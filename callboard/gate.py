@@ -73,8 +73,12 @@ def outputs(cfg: policy.Config, env: dict | None = None) -> dict[str, str]:
 def run(gate: str, ci: bool = False, code: str = "local", stream=None) -> int:
     stream = stream or sys.stdout
     try:
-        cfg = policy.Config(policy.find_file())
+        # (a gate reads what's committed: callboard.toml alone, never this computer's callboard.local.toml)
+        cfg = policy.Config(policy.find_file(local=False), local=False)
         cfg.gate(gate)   # (a gate the file hasn't got: said so)
+        if policy.git(["ls-files", "--", policy.LOCAL], cfg.root):
+            stream.write(f"{policy.LOCAL} is in git: it's this computer's own, never committed (git rm --cached {policy.LOCAL})\n")
+            return 1
         gh = github_config(cfg)
         if ci and (not gh["enabled"] or gh[gate] is False):
             stream.write(f"the {gate} gate is skipped on GitHub (callboard.toml: " + ("[github] enabled = false" if not gh["enabled"] else f"[gates.{gate}] github = false") + ")\n")
@@ -139,7 +143,7 @@ def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if args[:1] in (["--github"], ["--outputs"]):
         try:
-            cfg = policy.Config(policy.find_file())
+            cfg = policy.Config(policy.find_file(local=False), local=False)
             if args[0] == "--github":
                 print(json.dumps(github_config(cfg)))
             else:

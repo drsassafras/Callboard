@@ -8,7 +8,10 @@
 #                             running the code from before is no push), the checks running alongside
 #   callboard restart          restart the app, copying nothing
 #   callboard status [<code>]  how the NAS stands beside that code, as JSON (the callboard UI's Connected to): nothing run
-#   callboard init             set up callboard for the project you're in (callboard.toml and .callboard, where there's none)
+#   callboard init             set up callboard for the project you're in: its callboard.toml, to commit, from the tests and
+#                             checks found here, and the pre-push hook if you want it. --local: this computer's alone
+#                             (callboard.local.toml, never committed, no hook). Nothing is set up unless you run this
+#   callboard remove           take callboard out of this checkout: the hook, and this computer's callboard.local.toml
 #   callboard gate <name>      the checks as that gate holds them (push, merge, release: callboard/gate.py), the same as GitHub runs
 #   callboard hook install     a pre-push hook that runs the push gate (callboard hook remove takes it out)
 #   callboard config show      every integration's rules as they stand for this code (callboard/policy.py show)
@@ -176,6 +179,8 @@ if [ "${1:-}" = "ui" ]; then MODE="ui"; shift; UI_ARGS=("$@"); set --; fi
 case "${1:-}" in
     gate) shift; exec python3 "$LIB/gate.py" "$@" ;;
     config) shift; exec python3 "$LIB/policy.py" "${1:-show}" "${@:2}" ;;
+    init|remove)   # callboard in this project, set up (callboard.toml to commit, or --local: this computer's alone) or taken out: callboard/install.py
+        exec python3 "$LIB/install.py" "$@" ;;
     home) printf '%s\n' "$CALLBOARD_HOME"; exit 0 ;;   # (where this install is: a project's own tools ask)
     tool)   # callboard tool <name> [args]: one of the install's tools, in the project you're in (typecheck, buildcheck, coverage…)
         [[ "${2:-}" =~ ^[a-z][a-z0-9_]*$ ]] && [ -f "$LIB/$2.py" ] || {
@@ -183,18 +188,9 @@ case "${1:-}" in
             for t in "$LIB"/*.py; do t="$(basename "$t" .py)"; case "$t" in home|__init__) ;; *) printf ' %s' "$t" >&2 ;; esac; done
             printf '\n' >&2; exit 2; }
         t="$2"; shift 2; exec python3 "$LIB/$t.py" "$@" ;;
-    hook)
-        top="$(git rev-parse --show-toplevel 2>/dev/null)" || die "callboard hook: not in a git repository"
-        hook="$(git -C "$top" rev-parse --git-path hooks)/pre-push"
+    hook)   # callboard hook install|remove: the pre-push hook alone (callboard/install.py's, as callboard init offers it)
         case "${2:-}" in
-            install)
-                mkdir -p "$(dirname "$hook")"
-                # (the hook's own line: expanded when git runs it, not here)
-                # shellcheck disable=SC2016
-                printf '#!/bin/sh\n# callboard: the push gate (callboard.toml [gates.push]) before each push. callboard hook remove takes this out.\ncommand -v callboard >/dev/null 2>&1 || { echo "callboard is not on your PATH: the push gate was not run" >&2; exit 1; }\nexec callboard gate push\n' > "$hook"
-                chmod +x "$hook"
-                printf '%s\n' "wrote $hook: the push gate runs before each push"; exit 0 ;;
-            remove) rm -f "$hook"; printf '%s\n' "removed $hook"; exit 0 ;;
+            install|remove) exec python3 "$LIB/install.py" hook "$2" ;;
             *) printf '%s\n' "usage: callboard hook install|remove" >&2; exit 2 ;;
         esac ;;
 esac
@@ -225,7 +221,7 @@ while [ $# -gt 0 ]; do
 done
 case "$MODE" in
     local|master|main|dev|release|beta) [ "$ACTION" != "restart" ] || die "callboard restart restarts the app as it is: it takes no code" ;;
-    init|ui) [ "$ACTION" = "check" ] || die "callboard $ACTION $MODE: $MODE isn't code (use local, master, dev, release or beta)" ;;
+    ui) [ "$ACTION" = "check" ] || die "callboard $ACTION $MODE: $MODE isn't code (use local, master, dev, release or beta)" ;;
     "") [ "$ACTION" = "restart" ] || MODE="local" ;;   # (the code left out: your folder as it is)
     *)  die "unknown command: $MODE (use local, master, dev, release, beta, push, restart, status, init or ui)" ;;
 esac
@@ -288,56 +284,15 @@ find_project_root() {
             (cd "$dir" && pwd -P)
             return 0
         done
+        # (a project with no .callboard: its callboard.toml, or this computer's callboard.local.toml, says where it is)
+        if [ -f "$dir/callboard.toml" ] || [ -f "$dir/callboard.local.toml" ]; then
+            (cd "$dir" && pwd -P)
+            return 0
+        fi
         [ "$(cd "$dir" && pwd -P)" != "$top" ] && [ "$dir" != "/" ] || break
         dir="$(dirname "$dir")"
     done
-    die "no .callboard file here or in a folder above it in this project. In your project, run: callboard init"
-}
-
-# ----------------------------------------------------------------- init
-do_init() {
-    local root ans
-    root="$(git rev-parse --show-toplevel 2>/dev/null)" || root="$(pwd -P)"
-    if [ ! -f "$GLOBAL_CONF" ]; then
-        info "Shared settings ($GLOBAL_CONF)"
-        read -r -p "  TrueNAS address (e.g. 192.168.1.10): " ans
-        [ -n "$ans" ] || die "an address is needed"
-        local host="$ans"
-        read -r -p "  SSH user on TrueNAS [truenas_admin]: " ans
-        local user="${ans:-truenas_admin}"
-        mkdir -p "$(dirname "$GLOBAL_CONF")"
-        printf '# callboard shared settings\nTN_HOST=%s\nTN_USER=%s\nTN_PORT=22\n' "$host" "$user" > "$GLOBAL_CONF"
-        ok "wrote $GLOBAL_CONF"
-    fi
-    if [ ! -f "$root/callboard.toml" ]; then   # (the project's: the integrations, the branches' roles, the rules — callboard/starter.toml)
-        python3 "$LIB/policy.py" init --repo "$root" || die "couldn't write $root/callboard.toml"
-        ok "wrote $root/callboard.toml: the integrations and their rules (edit it, or the UI's Config tabs)"
-    fi
-    if [ -f "$root/.callboard" ]; then
-        move_old_keys "$root/.callboard"
-        ok "$root/.callboard already exists"
-        return 0
-    fi
-    info "Project settings ($root/.callboard)"
-    read -r -p "  TrueNAS app name to restart (e.g. myapp-dev): " ans
-    local app="$ans"
-    read -r -p "  Folder on TrueNAS to copy into (e.g. /mnt/tank/apps/$app/src): " ans
-    local dest="$ans"
-    read -r -p "  What to copy from this project [.]: " ans
-    local paths="${ans:-.}"
-    cat > "$root/.callboard" <<EOF
-# callboard settings for this project. See: callboard --help
-TN_APP=$app
-# The app's web port on the NAS (the callboard UI asks the Dionysus there who it is).
-TN_WEB_PORT=8642
-TN_DEST=$dest
-# Folders/files in this project to copy, separated by spaces ("." = everything).
-TN_PATHS=$paths
-# Patterns never copied.
-TN_EXCLUDE=.git .DS_Store __pycache__ *.pyc
-# (The tests and checks, and what they're held to, are the project's callboard.toml: committed, shared by everyone.)
-EOF
-    ok "wrote $root/.callboard (this computer's settings: never committed)"
+    die "no callboard.toml (or callboard.local.toml) here or in a folder above it in this project. In your project, run: callboard init"
 }
 
 # A .callboard from before callboard.toml: its check keys (MOVED_KEYS: the integrations' commands now, in callboard.toml). Kept
@@ -352,10 +307,6 @@ move_old_keys() {
     ok "moved the checks' settings out of $file (the lines above; kept in $file.before-toml): they're callboard.toml's [integrations] now"
 }
 
-if [ "$MODE" = "init" ]; then
-    do_init
-    exit 0
-fi
 if [ "$MODE" = "ui" ]; then   # (the UI, callboard/devui.py: the runs' records, and callboard itself for Sync and Run again)
     command -v python3 >/dev/null 2>&1 || die "python3 isn't installed: the callboard UI (callboard/devui.py) needs it"
     exec python3 "$LIB/devui.py" "${UI_ARGS[@]}"
@@ -370,10 +321,33 @@ load_conf "$ROOT/$PROJECT_FILE"
 [ -z "$MOVED_KEYS" ] || [ -n "${CALLBOARD_STEP:-}" ] || move_old_keys "$ROOT/$PROJECT_FILE"   # (met: taken out now, once)
 POLICY="$LIB/policy.py"   # (callboard.toml, read: the context each check is told, the integrations on the board)
 PLAN="$LIB/plan.py"       # (the board's plan from it)
-[ -f "$ROOT/callboard.toml" ] || die "no callboard.toml in $ROOT: the integrations and their rules. In your project, run: callboard init"
-[ -n "$TN_HOST" ] || die "TN_HOST isn't set: put it in $GLOBAL_CONF, or run: callboard init"
-[ -n "$TN_APP" ]  || die "TN_APP isn't set in $ROOT/$PROJECT_FILE"
-[ -n "$TN_DEST" ] || die "TN_DEST isn't set in $ROOT/$PROJECT_FILE"
+[ -f "$ROOT/callboard.toml" ] || [ -f "$ROOT/callboard.local.toml" ] || die "no callboard.toml in $ROOT: the integrations and their rules. In your project, run: callboard init"
+# (the file the run reads: callboard.toml, this computer's callboard.local.toml laid over it; or the local file alone, in a
+# project set up on this computer only — which has no gate: a gate holds the code to what's committed)
+CONFIG_FILE="$ROOT/callboard.toml"
+if [ ! -f "$CONFIG_FILE" ]; then
+    CONFIG_FILE="$ROOT/callboard.local.toml"
+    [ -z "$GATE" ] || die "--gate $GATE: this project has no callboard.toml (only this computer's callboard.local.toml), so no gate: a gate holds the code to what's committed"
+fi
+# Tour (the copy to a TrueNAS app, and its restart) is a project's choice: its [tour] table in callboard.toml or this
+# computer's callboard.local.toml (host, user, port, app, web_port, dest, paths, exclude), laid over the files above.
+# Without an app and a folder to copy into there's no Tour: the checks run alone, and nothing is asked of any NAS.
+TOUR_CONF="$(mktemp "${TMPDIR:-/tmp}/callboard-tour.XXXXXX")" || die "couldn't make a temp file"
+if ! CALLBOARD_PROJECT="$ROOT" python3 "$POLICY" tour --repo "$ROOT" > "$TOUR_CONF" 2>"$TOUR_CONF.err"; then
+    said="$(cat "$TOUR_CONF.err")"; rm -f "$TOUR_CONF" "$TOUR_CONF.err"; die "$said"
+fi
+load_conf "$TOUR_CONF"
+rm -f "$TOUR_CONF" "$TOUR_CONF.err"
+if [ -z "$TN_APP" ] && [ -z "$TN_DEST" ]; then
+    case "$ACTION" in
+        push|restart|status) die "Tour isn't set up for this project, so there's nothing to $ACTION: give it a [tour] table (app, dest; host if it isn't in $GLOBAL_CONF) in callboard.toml or callboard.local.toml" ;;
+    esac
+    CHECKS_ONLY=1
+    TN_HOST="${TN_HOST:-none}"; TN_APP="none"; TN_DEST="/none"   # (never used: no step of a checks-only run asks a NAS)
+fi
+[ -n "$TN_HOST" ] || die "TN_HOST isn't set: put it in $GLOBAL_CONF, or [tour] host in callboard.toml or callboard.local.toml"
+[ -n "$TN_APP" ]  || die "the Tour's app isn't set: [tour] app in callboard.toml or callboard.local.toml (or TN_APP in $ROOT/.callboard)"
+[ -n "$TN_DEST" ] || die "the Tour's folder isn't set: [tour] dest in callboard.toml or callboard.local.toml (or TN_DEST in $ROOT/.callboard)"
 # (TN_HOST and TN_USER: plain names, never one ssh would read as an option, -oProxyCommand=… say)
 [[ "$TN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "TN_HOST '$TN_HOST' doesn't look like a host name or address (letters, digits, . _ -)"
 [[ "$TN_USER" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || die "TN_USER '$TN_USER' doesn't look like a user name (letters, digits, . _ -)"
@@ -436,9 +410,11 @@ ensure_browser() {
 TMP=""
 # The SSH connection's socket, shared by the run's sections: in a folder only you own and can open (0700), never a name
 # anyone could take first in the shared /tmp. Under the state folder; a shorter one of your own in /tmp when that path
-# is too long for a socket's name.
+# is too long for a socket's name. (A socket's whole path fits in 104 bytes on macOS, 108 on Linux, its ending NUL
+# counted: this folder, a slash, %C's 40 characters and the 17 ssh adds while it sets the socket up (".XXXXXXXXXXXXXXXX")
+# leave the folder 45 at most. ssh says "too long for Unix domain socket" past that, and the Tour can't connect.)
 SSH_CTL_DIR="$STATE_DIR/ssh"
-[ "${#SSH_CTL_DIR}" -le 60 ] || SSH_CTL_DIR="/tmp/callboard-ssh-$(id -u)"
+[ "${#SSH_CTL_DIR}" -le 45 ] || SSH_CTL_DIR="/tmp/callboard-ssh-$(id -u)"
 mkdir -p "$SSH_CTL_DIR" 2>/dev/null && chmod 700 "$SSH_CTL_DIR" 2>/dev/null
 { [ -d "$SSH_CTL_DIR" ] && [ ! -L "$SSH_CTL_DIR" ] && [ -O "$SSH_CTL_DIR" ]; } \
     || die "can't keep the SSH connection's socket in $SSH_CTL_DIR (a folder of your own, only you can open): see that it's yours"
@@ -702,10 +678,10 @@ for i in "${!INT_IDS[@]}"; do
     [ "${INT_IDS[$i]}" != future ] || continue
     TEST_SIG="${TEST_SIG:+$TEST_SIG | }${INT_IDS[$i]}: ${INT_CMDS[$i]}"
 done
-if [ -f "$ROOT/callboard.toml" ]; then
-    _sum=shasum; command -v shasum >/dev/null 2>&1 || _sum=sha256sum
-    TEST_SIG="$TEST_SIG | rules: $("$_sum" < "$ROOT/callboard.toml" | cut -c1-12)"
-fi
+_sum=shasum; command -v shasum >/dev/null 2>&1 || _sum=sha256sum
+for f in "$ROOT/callboard.toml" "$ROOT/callboard.local.toml"; do   # (the rules, as both files have them)
+    [ ! -f "$f" ] || TEST_SIG="$TEST_SIG | rules: $("$_sum" < "$f" | cut -c1-12)"
+done
 # The future tests asked for this run: the future integration's, or nothing with --skip-future (or no tests at all).
 if [ "$SKIP_TESTS" = 1 ] || [ "$SKIP_FUTURE" = 1 ]; then FUTURE_CMD=""; fi
 # Prints why the last result doesn't count for this run; prints nothing if it passed.
@@ -1056,7 +1032,7 @@ run_board() {   # run_board copy|insync|passed|nothing|unreachable — sets RES 
     local future_passed=false
     [ "$(state_get future)" != pass ] || future_passed=true
     printf '{"want": %s, "code": %s, "src": %s, "root": %s, "config": %s, "self": %s, "orig_args": [%s], "env": {%s}, "tty": %s, "dry_run": %s, "tests_first": %s, "no_sample": %s, "skip_tests": %s, "skip_future": %s, "only": %s, "sync": %s, "changes": %s, "passed": %s, "future_passed": %s, "label": %s, "commit": %s, "action": %s, "sync_only": %s, "checks_only": %s, "ui": {"cmd": %s, "cwd": %s}}\n' \
-        "$(json_str "$want_copy")" "$(json_str "$MODE")" "$(json_str "$SRC")" "$(json_str "$ROOT")" "$(json_str "$ROOT/callboard.toml")" "$(json_str "$SELF")" \
+        "$(json_str "$want_copy")" "$(json_str "$MODE")" "$(json_str "$SRC")" "$(json_str "$ROOT")" "$(json_str "$CONFIG_FILE")" "$(json_str "$SELF")" \
         "$(local a o=""; for a in "${ORIG_ARGS[@]}"; do o="${o:+$o, }$(json_str "$a")"; done; printf '%s' "$o")" "$CHECK_ENV" \
         "$([ -t 0 ] && printf true || printf false)" "$(json_bool "$DRY_RUN")" "$(json_bool "$TESTS_FIRST")" "$(json_bool "$NO_SAMPLE")" \
         "$(json_bool "$SKIP_TESTS")" "$(json_bool "$SKIP_FUTURE")" "$(json_str "$ONLY")" "$sync" "${CHANGES_N:-0}" "$passed" "$future_passed" \

@@ -1,0 +1,117 @@
+[config]
+version = 1
+read_only = false
+package = "callboard"
+cache = "callboard"
+
+[branches]
+preset = "github-flow"
+
+[branches.main]
+role = "development"
+
+[branches."*"]
+role = "feature"
+
+[tags]
+release = "v{version}"
+freeze = "v{version}-rc.{n}"
+preview = "v{version}-beta.{n}"
+alpha = "v{version}-alpha.{n}"
+
+[phases.preview]
+role = "preview"
+
+[phases.freeze]
+role = "freeze"
+
+[roles.development]
+
+[roles.release]
+
+[roles.feature]
+inherits = "development"
+
+[roles.hotfix]
+inherits = "release"
+
+[roles.release-line]
+inherits = "release"
+
+[roles.preview]
+inherits = "release"
+cap = "warn"
+
+[roles.freeze]
+inherits = "release"
+
+[roles.alpha]
+inherits = "development"
+
+[github]
+enabled = false
+
+[gates.push]
+diff = true
+github = false
+
+[gates.merge]
+diff = true
+github = true
+
+[gates.release]
+diff = false
+github = true
+
+[integrations.unit]
+title = "Unit Tests"
+kind = "tests"
+cmd = "python3 -m unittest discover -s tests"
+
+[integrations.types]
+title = "Python Validation"
+kind = "checks"
+cmd = "callboard tool typecheck"
+
+[integrations.build]
+title = "Build Validation"
+kind = "checks"
+cmd = "callboard tool buildcheck"
+
+[integrations.coverage]
+title = "Coverage"
+kind = "coverage"
+cmd = "callboard tool coverage --callboard"
+after = ["unit"]
+
+[unit]
+failures = "fail"
+warnings = "info"
+skipped = "info"
+
+[unit.release]
+warnings = "fail"
+
+[types]
+errors = "fail"
+warnings = "fail"
+information = "info"
+
+[build]
+errors = "fail"
+warnings = "fail"
+information = "info"
+
+[coverage]
+level = "warn"
+fresh_days = 14
+fresh = "warn"
+settled = 98
+not_measured = "warn"
+
+[coverage.release]
+every_line = {value = 98, level = "fail"}
+each_file = {value = 90, level = "fail"}
+
+[coverage.diff]
+changed = 90

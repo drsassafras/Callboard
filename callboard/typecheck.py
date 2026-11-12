@@ -30,7 +30,6 @@ from callboard import home  # noqa: E402 — where the install is, and the proje
 ROOT = home.on_path()   # (the project: the folder with the callboard.toml, the code a check reads)
 from callboard import checks  # noqa: E402 — the check tools' shared code
 from callboard.checks import Check, Finding, Outcome  # noqa: E402
-from callboard.progress import counted  # noqa: E402
 
 
 def pyright_findings(got: dict) -> list[Finding]:
@@ -52,11 +51,7 @@ def pyright() -> Outcome:
     got, run = checks.json_out([*cmd, "--warnings", "--outputjson"], env=dict(os.environ, PYTHONPATH=path))
     if not isinstance(got, dict):   # (it didn't run: npx or node missing, no network for the download…)
         return Outcome("pyright", version, None, f"pyright didn't run: {checks.last_line(run)}")
-    total = got.get("summary") or {}
-    notes = int(total.get("informationCount") or 0)
-    return Outcome("pyright", str(got.get("version") or version), pyright_findings(got),
-                   facts=[counted(int(total.get("errorCount") or 0), "error"), counted(int(total.get("warningCount") or 0), "warning"),
-                          counted(notes, "information note") if notes else ""],
+    return Outcome("pyright", str(got.get("version") or version), pyright_findings(got), by_level=True,
                    failed=run.returncode != 0)
 
 
@@ -83,18 +78,39 @@ def ruff(fix: bool) -> Outcome:
     return Outcome("Ruff", version, ruff_findings(got))
 
 
+def _pyproject(tool: str) -> dict:
+    """pyproject.toml's [tool.<tool>], where a project keeps its settings there rather than in a file of the tool's own."""
+    try:
+        with open(os.path.join(ROOT, "pyproject.toml"), "rb") as fh:
+            got = tomllib.load(fh).get("tool", {}).get(tool, {})
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
 def pyright_files() -> list[str]:
-    """What pyright reads: the Python in pyrightconfig.json's include (its // comments left out)."""
+    """What pyright reads: the Python in pyrightconfig.json's include (its // comments left out), or pyproject.toml's
+    [tool.pyright]; without either, the project's Python, as pyright reads it then."""
     import re
-    with open(os.path.join(ROOT, "pyrightconfig.json"), encoding="utf-8") as fh:
-        config = json.loads(re.sub(r"^\s*//.*$", "", fh.read(), flags=re.M))
+    try:
+        with open(os.path.join(ROOT, "pyrightconfig.json"), encoding="utf-8") as fh:
+            config = json.loads(re.sub(r"^\s*//.*$", "", fh.read(), flags=re.M))
+    except OSError:
+        config = _pyproject("pyright")
     return checks.project_files("*.py", under=tuple(config.get("include") or [""]), skip=tuple(config.get("exclude") or ()))
 
 
 def ruff_files() -> list[str]:
-    """What Ruff reads: the project's Python, but ruff.toml's extend-exclude (and what git ignores, as Ruff does)."""
-    with open(os.path.join(ROOT, "ruff.toml"), "rb") as fh:
-        config = tomllib.load(fh)
+    """What Ruff reads: the project's Python, but ruff.toml's extend-exclude, or pyproject.toml's [tool.ruff] one (and what
+    git ignores, as Ruff does); without either, the project's Python."""
+    config = _pyproject("ruff")
+    for name in ("ruff.toml", ".ruff.toml"):
+        try:
+            with open(os.path.join(ROOT, name), "rb") as fh:
+                config = tomllib.load(fh)
+            break
+        except OSError:
+            continue
     return checks.project_files("*.py", skip=tuple(config.get("extend-exclude") or ()))
 
 

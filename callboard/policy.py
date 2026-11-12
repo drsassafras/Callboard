@@ -6,7 +6,6 @@
     callboard config integrations [--code …]   # the integrations on the board, one a line (id, title, letter, kind…)
     callboard config show [--code …] [--gate …] [--diff]   # every integration's rules as they stand for that code
     callboard config check                                 # the file against each integration's schema
-    callboard config init                                  # a callboard.toml for a project without one (callboard/starter.toml)
 
 The rules — which level a finding is (fail, warn, info or off), the thresholds, the windows — aren't in any tool's code:
 each tool holds only a SCHEMA (what its settings are called, and what kind each is), and reads what the project's
@@ -25,7 +24,9 @@ A check's exit code, from what it found and the levels those are (``exit_code()`
 4 as orange and 3 as grey for every integration alike (callboard), the note beside the block's title what the tool sent
 with progress.status().
 
-The file's shape (callboard.toml, at the project's root; callboard/starter.toml is one that does what callboard did before it):
+The file's shape (callboard.toml, at the project's root, committed; this computer's callboard.local.toml, never committed,
+is laid over it table by table and may say anything it may — or stand alone, in a project set up here only. A gate reads
+callboard.toml alone. callboard/starter.toml is one that does what callboard did before it):
 
     [config]              version, read_only (the UI may show but not save it), version_file (the code's version:
                           a pre-release tag of another version puts the code in no phase)
@@ -35,7 +36,10 @@ The file's shape (callboard.toml, at the project's root; callboard/starter.toml 
     [roles.<role>]        inherits = "<role>" (its rules first), cap = "warn" (no rule above that level)
     [github]              enabled, and what GitHub does with each gate
     [gates.<gate>]        diff (true: only what changed), github (true, false or "warn"), base
-    [integrations.<id>]   enabled, title, kind, cmd, after (the sections it waits for), needs (files it needs), letter
+    [integrations.<id>]   enabled, title, kind, cmd, after (the sections it waits for), needs (files it needs), letter,
+                          requires (the commands it runs: one not installed here is said, the block not run)
+    [tour]                the copy to a TrueNAS app and its restart, for a project that has one: host, user, port, app,
+                          web_port, dest, paths, exclude
     [<id>]                that integration's default rules (every role starts from them)
     [<id>.<role>]         …what's different for that role (over the role it inherits from)
     [<id>.diff]           …what's different in diff mode (and [<id>.<role>.diff])
@@ -50,6 +54,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -66,6 +71,10 @@ ROOT = home.on_path()   # (the project: the folder with the callboard.toml, the 
 if __name__ == "__main__":   # (the tools import callboard.policy: the same module as this one, so a Schema is a Schema)
     sys.modules.setdefault("callboard.policy", sys.modules[__name__])
 FILE = "callboard.toml"
+# The local file, beside it or alone: this computer's own, never committed (callboard init lists it in .git/info/exclude),
+# laid over callboard.toml table by table — more integrations (the ones set up by hand here), other rules. A gate never
+# reads it (the pre-push hook, GitHub, callboard gate …): what a gate holds the code to is what's committed, for everyone.
+LOCAL = "callboard.local.toml"
 STARTER = os.path.join(home.LIB, "starter.toml")
 
 LEVELS = ("fail", "warn", "info", "off")   # (worst first)
@@ -165,9 +174,71 @@ def schema(kind: str) -> Schema:
 
 
 # ---------------------------------------------------------------- the file
-def find_file(start: str | None = None) -> str:
+def use_local(env: dict | None = None) -> bool:
+    """Whether the local file is read: not in a gate's run (CALLBOARD_GATE), not on GitHub, not when CALLBOARD_LOCAL=0."""
+    e = os.environ if env is None else env
+    return not (e.get("CALLBOARD_GATE") or e.get("GITHUB_ACTIONS") or e.get("CALLBOARD_LOCAL") == "0")
+
+
+def laid(under: dict, over: dict) -> dict:
+    """``over`` laid on ``under``: a table into its table, anything else in its place. Neither is changed."""
+    out = dict(under)
+    for k, v in over.items():
+        out[k] = laid(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+def _load(path: str) -> dict:
+    with open(path, "rb") as fh:
+        try:
+            return tomllib.load(fh)
+        except tomllib.TOMLDecodeError as e:
+            raise ConfigError(f"{path}: {e}") from None
+
+
+# The Tour (the copy to a TrueNAS app, and its restart): a project's choice, its [tour] table in either file. Each
+# setting is bin/callboard's of that name (TN_APP…), which holds it to what it may be.
+TOUR_KEYS = {"host": "TN_HOST", "user": "TN_USER", "port": "TN_PORT", "app": "TN_APP", "web_port": "TN_WEB_PORT",
+             "dest": "TN_DEST", "paths": "TN_PATHS", "exclude": "TN_EXCLUDE"}
+
+
+def tour_set_up(cfg: Config) -> bool:
+    """Whether the project has a Tour: an app and a folder to copy into, in [tour] (either file) or the KEY=value
+    .callboard from before it (.devtools, .tnsync)."""
+    t = cfg.table("tour")
+    if t.get("app") and t.get("dest"):
+        return True
+    for name in (".callboard", ".devtools", ".tnsync"):
+        try:
+            with open(os.path.join(cfg.root, name), encoding="utf-8") as fh:
+                said = dict(ln.split("#", 1)[0].strip().split("=", 1) for ln in fh if "=" in ln.split("#", 1)[0])
+        except OSError:
+            continue
+        said = {k.strip(): v.strip().strip("\"'") for k, v in said.items()}
+        return bool(said.get("TN_APP") and said.get("TN_DEST"))
+    return False
+
+
+def modules(cfg: Config) -> list[str]:
+    """What this project has of callboard: the integrations on the board (on, and set up), and "tour" when it has a Tour.
+    The UI shows what belongs to one of them only where it's here."""
+    return [i["id"] for i in cfg.integrations()] + (["tour"] if tour_set_up(cfg) else [])
+
+
+def tour_value(key: str, v: Any) -> str:
+    """A [tour] setting as bin/callboard reads it: text, a number, or a list (paths, exclude) said with spaces."""
+    if isinstance(v, list) and key in ("paths", "exclude") and all(isinstance(x, str) for x in v):
+        v = " ".join(v)
+    if isinstance(v, bool) or not isinstance(v, (str, int)) or any(c in str(v) for c in "\n\r#"):
+        raise ConfigError(f"[tour] {key} = {v!r}: text or a number" + (", or a list of them" if key in ("paths", "exclude") else ""))
+    return str(v)
+
+
+def find_file(start: str | None = None, local: bool | None = None) -> str:
     """The project's callboard.toml: CALLBOARD_CONFIG when it names one (callboard: the folder's, whichever copy of the code a
-    check runs in), else the nearest one from ``start`` (this folder) up to the repository's top. "" when there's none."""
+    check runs in), else the nearest one from ``start`` (this folder) up to the repository's top. "" when there's none.
+    A project set up on this computer alone has only the local file (callboard.local.toml): that one then, where the
+    local file is read (``use_local``: never by a gate)."""
     named = os.environ.get("CALLBOARD_CONFIG", "")
     if named and named.endswith(".toml") and start is None:   # (a folder asked for by name is that folder's)
         return named if os.path.isfile(named) else ""   # (callboard checks the project's is there before a run)
@@ -179,6 +250,8 @@ def find_file(start: str | None = None) -> str:
         p = os.path.join(d, FILE)
         if os.path.isfile(p):
             return p
+        if (use_local() if local is None else local) and os.path.isfile(os.path.join(d, LOCAL)):
+            return os.path.join(d, LOCAL)
         if d == top or os.path.dirname(d) == d:
             return ""
         d = os.path.dirname(d)
@@ -203,20 +276,33 @@ def level_of(v: Any, where: str) -> str:
 
 class Config:
     """callboard.toml, read: the integrations it lists, the branches' roles, and each integration's rules resolved for a
-    context (``rules``)."""
+    context (``rules``). With this computer's callboard.local.toml laid over it, where there is one and it's read
+    (``local``: as ``use_local`` says when not given): ``own`` is the file at ``path`` as it is (what the UI edits and
+    saves), ``local`` the local file's tables, ``data`` the two together (what everything else reads)."""
 
-    def __init__(self, path: str = "", data: dict | None = None):
+    def __init__(self, path: str = "", data: dict | None = None, local: bool | None = None):
         self.path = path
+        self.local: dict = {}
+        self.local_path = ""
         if data is None:
             if not path:
                 raise ConfigError(f"no {FILE} here or above (in your project, run: callboard init)")
-            with open(path, "rb") as fh:
-                try:
-                    data = tomllib.load(fh)
-                except tomllib.TOMLDecodeError as e:
-                    raise ConfigError(f"{path}: {e}") from None
-        self.data: dict = data
+            data = _load(path)
+            beside = os.path.join(os.path.dirname(path), LOCAL)
+            if os.path.basename(path) != LOCAL and os.path.isfile(beside) and (use_local() if local is None else local):
+                self.local, self.local_path = _load(beside), beside
+        self.own: dict = data
+        self.data: dict = laid(data, self.local) if self.local else data
         self.root = os.path.dirname(os.path.realpath(path)) if path else ROOT
+
+    @property
+    def local_only(self) -> bool:
+        """A project with the local file alone: set up on this computer, nothing of callboard's committed, no gate."""
+        return os.path.basename(self.path) == LOCAL
+
+    def is_local(self, id_: str) -> bool:
+        """An integration this computer's local file brings (not one callboard.toml has): never part of a gate."""
+        return self.local_only or (id_ in self.local.get("integrations", {}) and id_ not in self.own.get("integrations", {}))
 
     def check(self) -> list[str]:
         """Everything the file says, read: every integration, role, gate and rule as its schema has it (ConfigError on the
@@ -277,12 +363,17 @@ class Config:
             stop_with = spec.get("stop_with") or []
             if not isinstance(stop_with, list) or not all(isinstance(n, str) for n in stop_with):
                 raise ConfigError(f"[integrations.{id_}] stop_with: a list of integrations")
+            requires = spec.get("requires") or []
+            if not isinstance(requires, list) or not all(isinstance(n, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", n) for n in requires):
+                raise ConfigError(f"[integrations.{id_}] requires: a list of commands (go, npm, pytest…)")
             cmd = str(spec.get("cmd") or "")
             enabled = bool(spec.get("enabled", True))
             ready = bool(cmd) and all(os.path.exists(os.path.join(self.root, n)) for n in needs)
             out.append({"id": id_, "title": str(spec.get("title") or id_.title()), "kind": kind, "cmd": cmd,
                         "after": list(after), "stop_with": list(stop_with), "needs": list(needs), "enabled": enabled, "ready": ready,
-                        "letter": str(spec.get("letter") or "")[:1].lower(), "doc": str(spec.get("doc") or "")})
+                        "letter": str(spec.get("letter") or "")[:1].lower(), "doc": str(spec.get("doc") or ""),
+                        "local": self.is_local(id_), "requires": list(requires),
+                        "missing": [n for n in requires if shutil.which(n) is None]})
         shown = [i for i in out if i["enabled"] and i["ready"]]
         for i, letter in zip(shown, letters(["Hub", "Sync"] + [i["title"] for i in shown], ["", ""] + [i["letter"] for i in shown])[2:], strict=True):
             i["letter"] = letter
@@ -844,7 +935,7 @@ def save(cfg: Config, data: dict) -> str:
     """Writes the file whole, checked first (Config(data).check()); returns the diff the UI shows."""
     if cfg.read_only:
         raise ConfigError(f"{cfg.path} is read only ([config] read_only): change the file itself")
-    Config(cfg.path, data).check()
+    Config(cfg.path, data).check()   # (the file alone: what a gate reads has to stand without the local file)
     text = dumps(data, Config(cfg.path, data).roles)
     with open(cfg.path + ".tmp", "w", encoding="utf-8") as fh:
         fh.write(text)
@@ -880,7 +971,11 @@ def _check(self: Config) -> list[str]:
         for a in i["after"] + i["stop_with"]:
             if a not in ids and a != "sync":
                 raise ConfigError(f"[integrations.{i['id']}] after = {a!r}: no such integration")
-    known = {"config", "branches", "tags", "phases", "roles", "github", "gates", "integrations", *ids}
+    for k, v in self.table("tour").items():
+        if k not in TOUR_KEYS:
+            raise ConfigError(f"[tour] {k}: not a setting of the Tour ({', '.join(TOUR_KEYS)})")
+        tour_value(k, v)
+    known = {"config", "branches", "tags", "phases", "roles", "github", "gates", "integrations", "tour", *ids}
     for k in self.data:
         if k not in known:
             raise ConfigError(f"[{k}]: not a table of {FILE} (an integration's rules go under its id in [integrations])")
@@ -906,20 +1001,16 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(f"policy.py: unknown option {a}", file=sys.stderr)
             return 2
-    if cmd == "init":
-        target = os.path.join(opts["repo"] or git(["rev-parse", "--show-toplevel"], os.getcwd()) or os.getcwd(), FILE)
-        if os.path.exists(target):
-            print(f"{target} already exists")
-            return 0
-        with open(STARTER, encoding="utf-8") as fh, open(target, "w", encoding="utf-8") as out:
-            out.write(fh.read())
-        print(f"wrote {target}")
-        return 0
+    if cmd == "init":   # (callboard init: callboard/install.py, which finds what the project has)
+        print("callboard config init is callboard init now (callboard init --local: this computer's alone)", file=sys.stderr)
+        return 2
     try:
         cfg = Config(find_file(opts["repo"] or None))
         if cmd == "check":
             cfg.check()
-            print(f"{cfg.path}: ok")
+            if cfg.local_path:
+                Config(cfg.path, local=False).check()   # (callboard.toml alone, as a gate reads it)
+            print(f"{cfg.path}: ok" + (f" (with {cfg.local_path})" if cfg.local_path else ""))
             return 0
         ctx = context(code=opts["code"], gate=opts["gate"], branch=opts["branch"], diff=True if opts["diff"] else None, cfg=cfg)
         if cmd == "env":
@@ -927,6 +1018,12 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{k}={v}")
             print(f"CALLBOARD_HEAD={ctx.head()}")
             print(f"CALLBOARD_COMMIT_REF={ctx.commit}")
+            return 0
+        if cmd == "tour":   # (bin/callboard: the [tour] table as its own settings, KEY=value lines)
+            for k, v in cfg.table("tour").items():
+                if k not in TOUR_KEYS:
+                    raise ConfigError(f"[tour] {k}: not a setting of the Tour ({', '.join(TOUR_KEYS)})")
+                print(f"{TOUR_KEYS[k]}={tour_value(k, v)}")
             return 0
         if cmd == "integrations":
             for i in cfg.integrations():
@@ -936,12 +1033,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{ctx.head()} · role {ctx.role} · {ctx.mode} mode" + (f" · {ctx.gate} gate (against {ctx.base})" if ctx.gate else ""))
             for i in cfg.integrations(all_=True):
                 state = "" if i["enabled"] and i["ready"] else " (hidden: " + ("off" if not i["enabled"] else "not set up") + ")"
-                print(f"\n[{i['id']}] {i['title']}{state}")
+                print(f"\n[{i['id']}] {i['title']}{state}" + (f" (local: {LOCAL})" if i["local"] else ""))
                 for line in cfg.rules(i["id"], ctx).said():
                     print("  " + line)
             return 0
         if cmd == "json":   # (the UI: the file, the integrations and the context, as one object)
-            print(json.dumps({"path": cfg.path, "read_only": cfg.read_only, "data": cfg.data, "context": ctx.__dict__,
+            print(json.dumps({"path": cfg.path, "read_only": cfg.read_only, "data": cfg.own, "local": cfg.local, "local_path": cfg.local_path, "context": ctx.__dict__,
                               "integrations": cfg.integrations(all_=True), "roles": cfg.roles,
                               "schemas": {k: {"title": schema(k).title, "doc": schema(k).doc, "settings": {n: s.__dict__ for n, s in schema(k).settings.items()}}
                                           for k in {i["kind"] for i in cfg.integrations(all_=True)}}}, default=str))

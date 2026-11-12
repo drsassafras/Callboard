@@ -59,10 +59,15 @@ function toast(text, err) {
 }
 
 // ---------------------------------------------------------------- bits
+// A box that belongs to a module (an integration's id, or "tour") says so: h(tag, {module: "tour"}, …). Where the
+// project hasn't got that module, it isn't drawn at all (h gives null, which a parent leaves out).
+function installed(m) { return !VIEW || !Array.isArray(VIEW.modules) || VIEW.modules.includes(m); }
 function h(tag, attrs, ...kids) {
+  if (attrs && attrs.module !== undefined && !installed(attrs.module)) return null;
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
-    if (k === "class") el.className = v; else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    if (k === "module") el.setAttribute("data-module", v);
+    else if (k === "class") el.className = v; else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
     else if (v !== null && v !== undefined && v !== false) el.setAttribute(k, v === true ? "" : v);
   }
   for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) el.append(kid.nodeType ? kid : String(kid));
@@ -179,6 +184,7 @@ function askStatus(force) {   // callboard status for the code picked (once, unl
   api("/api/status?mode=" + encodeURIComponent(c)).then(st => { STATUS[c] = st; render(); }).catch(err => { STATUS[c] = {error: err.message, mode: c}; render(); });
 }
 function connected() {
+  if (!installed("tour")) return null;   // (no Tour: nothing to be connected to, nor the NAS asked)
   const c = code(), st = STATUS[c];
   askStatus(false);
   const head = h("div", {class: "head"}, h("h2", {}, "Connected to"), h("button", {class: "link", onclick: () => { askStatus(true); render(); }}, "refresh"));
@@ -187,8 +193,8 @@ function connected() {
   const acts = h("div", {class: "acts"}, picker,
     runBtn("Push", () => api("/api/push", {mode: c}), true),
     runBtn("Restart", () => api("/api/restart", {})), tally());
-  if (!st) return h("section", {class: "card conn", "aria-label": "Connected to"}, head, h("p", {class: "hint"}, st === null ? "Asking the NAS…" : ""), acts);
-  if (st.error && !st.host) return h("section", {class: "card conn", "aria-label": "Connected to"}, head, h("div", {class: "banner bn-" + (st.slow ? "warn" : "fail")}, h("span", {class: "light l-" + (st.slow ? "warn" : "fail")}), st.error), acts);
+  if (!st) return h("section", {class: "card conn", module: "tour", "aria-label": "Connected to"}, head, h("p", {class: "hint"}, st === null ? "Asking the NAS…" : ""), acts);
+  if (st.error && !st.host) return h("section", {class: "card conn", module: "tour", "aria-label": "Connected to"}, head, h("div", {class: "banner bn-" + (st.slow ? "warn" : "fail")}, h("span", {class: "light l-" + (st.slow ? "warn" : "fail")}), st.error), acts);
   const he = st.hello || {}, id = he.identity || {};
   const pic = h("span", {class: "connpic"});
   pic.innerHTML = he.fingerprint || id.id ? stIdenticon(id.id || he.fingerprint) : "";   // (the identity the app's own pages show)
@@ -211,7 +217,7 @@ function connected() {
   }
   const last = [st.pushed && st.pushed.at ? "Last push " + ago(st.pushed.at) + " (" + [st.pushed.mode, st.pushed.commit].filter(Boolean).join(", ") + ")" : "No push from callboard yet",
                 st.restarted_at && (!st.pushed || st.restarted_at !== st.pushed.at) ? "restarted " + ago(st.restarted_at) : ""].filter(Boolean).join(" · ");
-  return h("section", {class: "card conn", "aria-label": "Connected to"}, head, who,
+  return h("section", {class: "card conn", module: "tour", "aria-label": "Connected to"}, head, who,
     h("div", {class: "banner bn-" + tone}, h("span", {class: "light l-" + tone}), said),
     h("div", {class: "muted small"}, last), acts);
 }
@@ -243,6 +249,7 @@ function hub() {
                VIEW.started ? "took " + took(VIEW.started, VIEW.ended) : ""].filter(Boolean).join(" · ");
   return h("div", {},
     h("div", {class: "top"}, h("div", {}, h("h1", {}, (VIEW.header || [])[0] || "No run yet"), h("div", {class: "sub"}, sub)), actions()),
+    installed("tour") ? null : h("div", {class: "tallyline"}, tally()),   // (the checks' tally: beside Restart, where there's a Tour)
     liveLine(),
     connected(),
     h("div", {class: "blocks"}, ...VIEW.blocks.map(card)),
@@ -261,7 +268,7 @@ function failedOutput() {
     h("div", {class: "head"}, h("h2", {}, "Output of the failed blocks"), copy), h("pre", {class: "log out"}, text));
 }
 function card(b) {
-  return h("section", {class: "card block st-" + (b.shown || b.state), "aria-label": b.title},
+  return h("section", {class: "card block st-" + (b.shown || b.state), module: b.id === "sync" ? "tour" : b.id, "aria-label": b.title},
     h("div", {class: "head"}, h("h2", {}, h("a", {href: "#" + b.id, onclick: (e) => { e.preventDefault(); go(b.id); }}, lettered(b.title, b.page || b.key))), badge(b)),
     meter(b),
     h("div", {class: "det"}, b.last || ""),

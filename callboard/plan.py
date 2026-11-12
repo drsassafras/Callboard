@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import sys
 
@@ -53,10 +54,45 @@ def page(i: dict) -> dict:
     return {"page": i["letter"]} if i.get("letter") and i["kind"] not in ("audit", "style") else {}
 
 
+def venv(root: str) -> str:
+    """The project's own Python environment, where it has one (.venv, or venv, at its root): its folder, or ""."""
+    for name in (".venv", "venv"):
+        d = os.path.join(root, name)
+        if os.path.isfile(os.path.join(d, "pyvenv.cfg")):
+            return d
+    return ""
+
+
+def venv_broken(where: str) -> str:
+    """What's wrong with that environment, when its Python can't run (the Python it was made from has since gone: a
+    Homebrew upgrade takes python@3.13 away, say): said with how to make it again. "" when it's whole."""
+    py = os.path.join(where, "bin", "python")
+    if os.path.exists(py) and os.access(py, os.X_OK):
+        return ""
+    home = ""
+    try:
+        with open(os.path.join(where, "pyvenv.cfg"), encoding="utf-8") as fh:
+            home = next((ln.split("=", 1)[1].strip() for ln in fh if ln.split("=", 1)[0].strip() == "home"), "")
+    except OSError:
+        pass
+    name = os.path.basename(where)
+    return (f"{name} can't run: the Python it was made from ({home or 'its pyvenv.cfg home'}) isn't there any more. "
+            f"Make it again: python3 -m venv --clear {name}, then install the project's packages into it")
+
+
 def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]:
     """The plan and the check ids, from the request."""
-    cfg = cfg or policy.Config(req.get("config") or policy.find_file(req["root"]))
+    # (a gate's run, CALLBOARD_GATE in the request's context, reads callboard.toml alone: never the local file)
+    local = policy.use_local({**os.environ, **(req.get("env") or {})})
+    cfg = cfg or policy.Config(req.get("config") or policy.find_file(req["root"], local=local), local=local)
     want, src, root, env = req["want"], req["src"], req["root"], dict(req.get("env") or {})
+    # A project with its own environment (.venv) runs its checks in it, as one activated would: python3, pytest, mypy are
+    # its, on this computer — so callboard.toml names them plainly, the same for everyone (GitHub has none: its own Python).
+    where = venv(root)
+    broken = venv_broken(where) if where else ""
+    if where:
+        env.setdefault("VIRTUAL_ENV", where)
+        env["PATH"] = os.path.join(where, "bin") + os.pathsep + str(env.get("PATH") or home.env()["PATH"])   # (callboard's bin next: callboard tool …)
     only, tty = req.get("only") or "", bool(req.get("tty"))
     ints = cfg.integrations()
     by = {i["id"]: i for i in ints}
@@ -81,6 +117,14 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
             sec["key"] = {"key": "a", "cmd": f"{i['cmd']} gui", "cwd": root, "does": "Open Audits", "opens": "the audits page",
                           "line": "press a to open the audits page"}
         sec.update(more)
+        if broken and (re.search(r"\b(python3?|pytest|mypy|pip3?)\b", i["cmd"]) or "python3" in i["requires"]):
+            sec["cmd"] = f"printf '%s\\n' {shlex.quote(broken)}; exit {policy.BROKEN}"   # (its Python would be the wrong one, or none)
+            sec.pop("key", None)
+        elif i["missing"]:   # (a command it runs isn't on this computer: said, the block not run — it couldn't have)
+            names = " and ".join(i["missing"])
+            said = f"{i['title']} needs {names}, which {'is' if len(i['missing']) == 1 else 'are'}n't installed on this computer (callboard.toml: [integrations.{i['id']}] requires)"
+            sec["cmd"] = f"printf '%s\\n' {shlex.quote(said)}; exit {policy.BROKEN}"
+            sec.pop("key", None)
         return sec
 
     skip_tests, skip_future = bool(req.get("skip_tests")), bool(req.get("skip_future"))

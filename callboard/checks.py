@@ -266,10 +266,18 @@ class Outcome:
     why: str = ""
     facts: list[str] = field(default_factory=list)   # its part of the result line; empty: "N <tool> findings"
     failed: bool | None = None   # (no longer read: what fails is each finding's level, callboard.toml's; kept for callers)
+    # its part of the result line counted from its findings as each is held, and so as each is printed ("error:" for one
+    # held as fail): "2 errors · 1 warning" — never its tool's own count by severity, which says "0 errors · 11 warnings"
+    # over eleven lines that each say error when the rules fail a warning. ``facts`` follow it.
+    by_level: bool = False
 
     def said(self) -> list[str]:
         if self.findings is None:
             return [f"{self.tool} didn't run"]
+        if self.by_level:
+            def n(level: str) -> int:
+                return sum(1 for f in self.findings or [] if f.level == level)
+            return [counted(n("fail"), "error"), counted(n("warn"), "warning"), *([counted(n("info"), "information note")] if n("info") else []), *self.facts]
         return self.facts or [counted(len(self.findings), f"{self.tool} finding")]
 
     def level(self) -> str:

@@ -24,6 +24,7 @@ LIB = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.dirname(LIB)
 SCRIPT = os.path.join(HOME, "bin", "callboard")
 FILE = "callboard.toml"
+LOCAL = "callboard.local.toml"   # (this computer's own, beside it or alone: callboard/policy.py)
 
 
 def version() -> str:
@@ -53,7 +54,7 @@ def project(start: str | None = None) -> str:
     top = _top(here)
     d = here
     while True:
-        if os.path.isfile(os.path.join(d, FILE)):
+        if os.path.isfile(os.path.join(d, FILE)) or os.path.isfile(os.path.join(d, LOCAL)):
             return d
         if d == top or os.path.dirname(d) == d:
             return top or here
@@ -77,6 +78,8 @@ def setting(name: str, root: str | None = None) -> str:
     path = os.environ.get("CALLBOARD_CONFIG", "")
     if not (path.endswith(".toml") and os.path.isfile(path)) or root is not None:
         path = os.path.join(root or project(), FILE)
+        if not os.path.isfile(path):   # (a project set up on this computer alone)
+            path = os.path.join(os.path.dirname(path), LOCAL)
     try:
         with open(path, "rb") as fh:
             got = tomllib.load(fh).get("config", {}).get(name, "")

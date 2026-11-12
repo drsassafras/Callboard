@@ -261,8 +261,9 @@ class Section:
         # (and where its tool writes its detail for its page in the callboard UI: callboard/progress.py's detail, in the record)
         detail = os.path.join(os.path.dirname(os.path.dirname(self.log)), "detail", f"{self.id}.json")
         # (CALLBOARD_HOME, and the install on Python's path and its callboard first on PATH: a project's own tools use this install's code)
-        env = dict(os.environ, **dict.fromkeys(MODE_VARS, "feed"), PYTHONDONTWRITEBYTECODE="1", PYTHONUNBUFFERED="1", CALLBOARD_DETAIL=detail,
-                   **home.env(), **self.env, **(more or {}))
+        # (laid over in this order, the block's own last: its PATH, say — a project's .venv first — over the install's)
+        env = {**os.environ, **dict.fromkeys(MODE_VARS, "feed"), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1", "CALLBOARD_DETAIL": detail,
+               **home.env(), **self.env, **(more or {})}
         self.proc = subprocess.Popen(["bash", "-c", cmd], cwd=cwd or self.cwd, env=env, stdin=subprocess.DEVNULL,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
         os.set_blocking(self.proc.stdout.fileno(), False)  # type: ignore[union-attr]
@@ -445,7 +446,7 @@ class Section:
         # its last line: what the tool says of it; while it runs with a bar, nothing else (the bar says how it goes:
         # no stray line, a warning on stderr say — that's kept for the failure printout); once done, what it printed last
         # (stopped or skipped part way, likewise: what it printed last is where it was, not a result)
-        last = self.said if self.said is not None else "" if self.upkeep or (self.bars and (not self.done or self.state in ("stopped", "skipped"))) else self.last
+        last = self.said if self.said or (self.said is not None and not self.done) else "" if self.upkeep or (self.bars and (not self.done or self.state in ("stopped", "skipped"))) else self.last
         if self.keyed and self.state == "warn" and self.key.get("line") and ": " in last:   # (warned, its key working: the key, not the command)
             last = last.rsplit(": ", 1)[0] + ": " + self.key["line"]
         last = self.key_said or last
@@ -459,6 +460,31 @@ class Section:
         body = BODY[self.shown]
         pad = width - len(ANSI.sub("", text))
         return body + text.replace(OFF, OFF + body) + " " * max(0, pad) + OFF
+
+
+def fit(header: list[str], blocks: list[tuple[Section, list[str]]], room: int) -> list[str]:
+    """The board's lines, in ``room`` lines at most: the terminal's height, less the line the cursor waits on. The board is
+    drawn again over itself by going back up the lines it took, and a terminal goes back up no further than its top line:
+    a board taller than the screen would leave a copy of itself in the scrollback at every frame. So it gives up room, a
+    little at a time, until it fits — the blank lines between the blocks first, then the lines under a block that's done
+    and passed (its header says so), then under every block but the ones running or failed, then under all of them; and
+    at last, how many blocks didn't fit, in a line of its own."""
+    def joined(parts: list[list[str]], gaps: bool) -> list[str]:
+        out = list(header)
+        for b in parts:
+            out += ([""] if gaps and out else []) + b
+        return out
+    full = [b for _, b in blocks]
+    tries = [joined(full, True), joined(full, False)]
+    quiet = {"pass", "info", "skipped", "notrun", "stopped"}
+    tries.append(joined([b[:1] if s.done and s.state in quiet else b for s, b in blocks], False))
+    tries.append(joined([b if s.state in ("running", "fail") else b[:1] for s, b in blocks], False))
+    tries.append(joined([b[:1] for _, b in blocks], False))
+    for t in tries:
+        if len(t) <= room:
+            return t
+    t, left = tries[-1], len(tries[-1]) - max(room, 1) + 1
+    return [*t[: max(room, 1) - 1], f"  … {left} more below: a taller terminal shows them"]
 
 
 def quoted(text: str) -> str:
@@ -765,7 +791,7 @@ class Board:
         for i, text in enumerate(header):
             body = HEAD if i == 0 else HEAD.replace("[1;", "[")
             right, drawn = (took, took) if i == 0 else self.tally()[::-1] if i == 1 else ("", "")
-            if i == 1 and len(text) + len(right) + 1 > width - 4:   # (the keys first: the tally gone when there's no room)
+            if i == 1 and width - 4 - len(right) - 1 < 20:   # (the tally always, the keys cut short beside it: gone only on a terminal too narrow for both)
                 right = drawn = ""
             room = width - 4 - (len(right) + 1 if right else 0)
             if i == 0 and self.commit:   # (the commit after it, cut first when there's no room)
@@ -774,8 +800,8 @@ class Board:
                 text = (text + (self.commit if len(self.commit) <= rest else self.commit[: rest - 1] + "…" if rest > 1 else "")).rstrip()
             text = text if len(text) <= room else text[: room - 1] + "…"
             lines.append(f"{body}  {text}{' ' * (width - 4 - len(text) - len(right))}{drawn}{body}  {OFF}")
-        for s in self.sections:   # (a blank line between blocks, so each stands apart)
-            lines += ([""] if lines else []) + s.lines(width, self.widths)
+        height = shutil.get_terminal_size((WIDTH, 40)).lines
+        lines = fit(lines, [(s, s.lines(width, self.widths)) for s in self.sections], height - 1)
         out = f"\033[{self.drawn}F" if self.drawn else ""
         if said:
             out += "\033[J" + said.replace("\n", "\033[K\n") + "\n"
@@ -882,9 +908,9 @@ class Board:
         """A section's issues: what it said it found; or, a section that failed (or warned) and said nothing of it,
         its result as one — so every red or yellow block is in the Issues."""
         got = list(s.issues)
-        last = s.said if s.said is not None else s.last
+        last = s.said or s.last   # (a tool that said nothing under its bar, "": what it printed last)
         if s.state == "fail" and not any(i["level"] == "error" for i in got):
-            got.insert(0, {"level": "error", "text": last or "failed", "fix": ""})
+            got.insert(0, {"level": "error", "text": last or f"failed and printed nothing (exit {s.rc}: {s.cmd})", "fix": ""})
         elif s.state == "warn" and not got:
             got.append({"level": "warning", "text": last or status(s.note or SAID[s.state]).lower(), "fix": ""})
         return got

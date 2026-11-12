@@ -45,6 +45,7 @@ if HOME not in sys.path:
 from callboard import home  # noqa: E402 — where the install is, and the project being checked
 
 ROOT = home.on_path()   # (the project: the folder with the callboard.toml, the code a check reads)
+MODULE_OF = {"sync": "tour"}   # (a block's module, where it isn't the integration of its id: the Tour's copy and restart)
 
 from callboard import devpage, gate, notes, policy  # noqa: E402
 
@@ -195,6 +196,11 @@ class Data:
             planned = next((s for s in newest.plan.get("sections") or [] if isinstance(s, dict) and s.get("id") == sid), {})
             block["cmd"] = str(planned.get("cmd") or "")   # (what runs it: the page says when that writes no detail)
             blocks.append(block)
+        # What the project has now (callboard.toml, and this computer's file over it): a block of an integration since taken
+        # out, or the Tour's copy where there's no Tour, isn't shown, whatever an older record says.
+        mods = self.modules()
+        if mods is not None:
+            blocks = [b for b in blocks if MODULE_OF.get(b["id"], b["id"]) in mods]
         live = next((r for r in runs if r.live), None)
         with self.lock:
             job = {"what": self.job_what, "running": self.job is not None and self.job.poll() is None,
@@ -217,8 +223,15 @@ class Data:
                 "hub_key": str(plan.get("hub_key") or "h"), "letters": plan.get("letters") or {},
                 "started": base.started if base else None, "ended": (base.state or {}).get("ended") if base else None,
                 "live": {"run": live.name, "kind": live.kind, "header": (live.state or {}).get("header") or live.plan.get("header")} if live else None,
-                "blocks": blocks, "job": job, "wanted": wanted, "history": [r.summary() for r in runs[:20]],
+                "blocks": blocks, "modules": mods, "job": job, "wanted": wanted, "history": [r.summary() for r in runs[:20]],
                 "project": base.plan.get("project", ROOT) if base else ROOT}
+
+    def modules(self) -> list[str] | None:
+        """policy.modules for this project: None when its file can't be read (then nothing is hidden for it)."""
+        try:
+            return policy.modules(policy.Config(policy.find_file(self.root)))
+        except (policy.ConfigError, OSError):
+            return None
 
     def block(self, sid: str) -> tuple[Run, dict] | None:
         for r in self.runs():
@@ -366,7 +379,10 @@ class Data:
                                   "config": str(t.get("config") or ""), "upstream": str(t.get("upstream") or "")})
         except OSError:
             pass
-        return {"path": cfg.path, "read_only": cfg.read_only, "data": cfg.data, "integrations": cfg.integrations(all_=True),
+        # (``data``: the file at ``path`` as it is, what the tabs edit and save; ``local``: this computer's callboard.local.toml,
+        # laid over it for everything shown, never saved into it)
+        return {"path": cfg.path, "read_only": cfg.read_only, "data": cfg.own, "local": cfg.local, "local_path": cfg.local_path,
+                "integrations": cfg.integrations(all_=True),
                 "roles": cfg.roles, "hub_key": policy.letters(["Hub"])[0], "said": said,
                 "kinds": list(policy.KIND_FILES), "tools": tools,
                 "languages": [{"code": c, "name": n} for c, n in languages()],   # (what a target may name)
