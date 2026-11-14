@@ -7,7 +7,8 @@
 #   get = "pip"      installed by pip into a venv of its own in the cache (``package``: its PyPI name; ``binary``: the
 #                    command, if not the package's name; ``module``: a tool written in Python, run as python -m <module>)
 #   get = "npm"      a package Node loads (DHTML's: callboard/webcheck.js), installed by npm into a folder of its own in
-#                    the cache with the packages it's used with ([<id>.with]: each at its pin, moved by hand)
+#                    the cache with the packages it's used with ([<id>.with]: each at its pin, moved by hand); one the
+#                    project pins in its own package.json runs its own install, asked of npm and moved there (with npm)
 #   ``config`` names the project file the tool reads its own settings from (shown by the UI).
 #   get = "release"  a release binary for this computer: ``url`` with {version} and {asset} (this platform's entry of
 #                    ``assets``), checked against this platform's ``sha256`` (moved with the version by dev/upkeep.py);

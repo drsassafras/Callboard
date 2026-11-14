@@ -121,7 +121,7 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
         if i["kind"] == "audit":   # a, once it says there's code to audit and while the board runs: the audits page
             sec["key"] = {"key": "a", "cmd": f"{i['cmd']} gui", "cwd": root, "does": "Open Audits", "opens": "the audits page",
                           "line": "press a to open the audits page"}
-        if tty and i["kind"] == "checks" and policy.runs_tool(i["cmd"], "envcheck"):   # i: callboard setup, on the terminal (it asks the internet)
+        if i["kind"] == "checks" and policy.runs_tool(i["cmd"], "envcheck"):   # i: callboard setup, on the terminal (it asks the internet); the UI's button
             sec["key"] = {"key": "i", "cmd": "callboard setup", "cwd": root, "does": "Install What's Missing", "opens": "the setup",
                           "line": "press i to install what's missing"}
         sec.update(more)

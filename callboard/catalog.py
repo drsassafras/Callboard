@@ -56,7 +56,8 @@ def tool_pins(root: str) -> dict[str, dict]:
     version, how it's fetched, the config file it reads, where upkeep asks for its newest release, and whether it's on
     this computer at that version already (``fetched``: callboard/checks.py's, where its first run puts it). A package
     Node loads (get = "npm": DHTML's tools) that the project pins in its own package.json is said at that version, the
-    project's own install (``own``: the package.json's folder), whichever tools.toml is read."""
+    project's own install (``own``: the package.json's folder), whichever tools.toml is read; its newest release is
+    asked of npm all the same, and moved there (callboard/pins.py: the one list of the tools, the page's and its own)."""
     from callboard import checks  # (here, not at the top: checks finds its project as it's imported)
     own = os.path.join(root, "dev", "tools.toml")
     try:
@@ -69,14 +70,15 @@ def tool_pins(root: str) -> dict[str, dict]:
     cache = os.path.join(home.cache(root), "tools")
     out = {k: {"id": k, "name": str(t.get("name") or k), "version": str(t.get("version") or ""), "get": str(t.get("get") or ""),
                "package": str(t.get("package") or ""), "config": str(t.get("config") or ""), "upstream": str(t.get("upstream") or ""),
-               "fetched": checks.fetched(k, t, cache)}
+               "major": int(t.get("major") or 1), "fetched": checks.fetched(k, t, cache)}
            for k, t in got.items() if isinstance(t, dict)}
     theirs = _own_packages(root)
     for k, t in ours.items():   # (the project's own install of a package Node loads: its package.json's pin)
         if isinstance(t, dict) and t.get("get") == "npm" and str(t.get("package")) in theirs:
             version, folder = theirs[str(t["package"])]
             out[k] = {"id": k, "name": str(t.get("name") or k), "version": version, "get": "npm", "package": str(t["package"]),
-                      "config": os.path.normpath(os.path.join(folder, "package.json")), "upstream": "", "own": folder,
+                      "config": os.path.normpath(os.path.join(folder, "package.json")), "upstream": str(t.get("upstream") or "npm"),
+                      "major": int(t.get("major") or 1), "own": folder,
                       "fetched": os.path.isfile(os.path.join(root, folder, "node_modules", *str(t["package"]).split("/"), "package.json"))}
     return out
 
@@ -159,7 +161,7 @@ def _entry(e: dict, cid: str, i: dict | None, here: dict[str, list[dict]], pins:
     for t in e.get("tools") or []:   # (a pinned check tool, or one of its runners: a language's own toolchain, unpinned)
         r = runners.get(t)
         pin = pins.get(t) or ({"id": t, "name": str(r.get("name") or t), "version": "", "get": "", "package": "", "config": "",
-                               "upstream": "", "how": str(r.get("how") or ""), "requires": str(r.get("requires") or ""), "fetched": True} if r else None)
+                               "upstream": "", "major": 1, "how": str(r.get("how") or ""), "requires": str(r.get("requires") or ""), "fetched": True} if r else None)
         if pin is None:
             continue
         s = sch.settings.get(t) if sch else None

@@ -192,10 +192,11 @@ def merge(parts: list[dict[str, list[int]]]) -> dict[str, list[int]]:
     return {rel: sorted(lines) for rel, lines in out.items()}
 
 
-def measured(run: Callable[[], int]) -> int:
+def measured(run: Callable[[], int], into: str = "") -> int:
     """``run`` (a test runner, in this process: callboard/unittests.py's) with the tracer on, and what it reached saved
-    for the checks, its exit code said back. The package's modules already imported (callboard's own, when these are
-    callboard's tests: this one among them) are imported again under the tracer, so their top lines count as well."""
+    for the checks, its exit code said back (``into``: a worker of several, its part written there as JSON for the run to
+    merge and save). The package's modules already imported (callboard's own, when these are callboard's tests: this one
+    among them) are imported again under the tracer, so their top lines count as well."""
     tracer = Tracer().start()
     for name, mod in list(sys.modules.items()):
         if (getattr(mod, "__file__", None) or "").startswith(PKG + os.sep):
@@ -204,7 +205,11 @@ def measured(run: Callable[[], int]) -> int:
             if parent in sys.modules and getattr(sys.modules[parent], child, None) is mod:   # (or ``from pkg import m`` finds the old one)
                 delattr(sys.modules[parent], child)
     rc = run()
-    save(tracer.stop(), "passed" if rc == 0 else "failed")
+    if into:
+        with open(into, "w", encoding="utf-8") as fh:
+            json.dump(tracer.stop(), fh)
+    else:
+        save(tracer.stop(), "passed" if rc == 0 else "failed")
     return rc
 
 

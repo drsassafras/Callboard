@@ -231,3 +231,19 @@ button.addr{cursor:pointer}
 .rule.ro{background:var(--guide-bg)}
 .rule .src{font:12px var(--mono);color:var(--muted)}
 .rule .lk{opacity:.7}
+/* The name in the menu: the tab icon's tile, then the name on its stage edge with the footlights, the subtitle under them
+   (devui.html's .logo; the tile's size: fitLogo). The menu is dark in both modes, so "board" is the theme's bright accent in both. */
+.brand{flex-direction:column;align-items:flex-start;gap:6px}
+.brand small{margin-top:0}
+.logo{display:flex;align-items:flex-end;gap:10px}
+.logo .tile{flex:none;display:block}
+.logo .stage{display:flex;flex-direction:column;gap:3px;width:max-content}
+.logo .name{font-family:var(--head);font-weight:700;font-size:23px;line-height:1.1;letter-spacing:-.2px;color:#E7EAE6;white-space:nowrap;--side-accent:#3FA596}
+:root[data-theme="dionysus"] .logo .name{font-size:22px;letter-spacing:.3px;--side-accent:#B5558A}
+.logo .name .b{color:var(--side-accent)}
+.logo .name .base{display:inline-block;width:0;height:0}
+.logo .edge{position:relative;height:4px;border-radius:2px;background:#8a6a3c}
+.logo .edge i{position:absolute;top:50%;width:6px;height:6px;border-radius:50%;transform:translate(-50%,-50%)}
+.logo .edge .r{right:22px;background:#dc9a8c}
+.logo .edge .y{right:12px;background:#ead795}
+.logo .edge .g{right:0;width:7px;height:7px;background:#3fb060;box-shadow:0 0 0 2.5px rgba(63,176,96,.38)}

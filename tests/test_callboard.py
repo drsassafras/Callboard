@@ -1329,7 +1329,8 @@ class PolicyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             policy.Schema("tests", "T", {"merge": policy.Setting("level", "x")})
         for path in (os.path.join(ROOT, "callboard.toml"), os.path.join(DEVLIB, "starter.toml")):
-            self.assertEqual(policy.Config(path).check(), [], path)
+            if os.path.isfile(path):   # (callboard's own file, where it has one: run as a guest, on the defaults, it hasn't)
+                self.assertEqual(policy.Config(path).check(), [], path)
         self.assertEqual(self.moved().check(), [])
         bad = [{"unit": {"push": {"failures": "loud"}}}, {"unit": {"push": {"nothing": "fail"}}}, {"coverage": {"merge": {"settled": "high"}}},
                {"coverage": {"merge": {"settled": {"value": 98, "level": "fail"}}}},   # (the old way of saying a number's level)
@@ -1344,8 +1345,12 @@ class PolicyTests(unittest.TestCase):
         with self.assertRaisesRegex(policy.ConfigError, r"\[unit\] failures: a rule is a gate's — say it under \[unit.push\], \[unit.merge\], \[unit.release\]"):
             self.starter(unit={"failures": "fail"}).check()
         import subprocess
-        got = subprocess.run([sys.executable, os.path.join(DEVLIB, "policy.py"), "check", "--repo", ROOT], capture_output=True, text=True, timeout=60)
-        self.assertEqual((got.returncode, got.stdout.strip()), (0, f"{os.path.join(ROOT, 'callboard.toml')}: ok"), got.stderr)
+        repo = ROOT   # (callboard's own file; run as a guest, with none, a project whose file is the starter)
+        if not os.path.isfile(os.path.join(ROOT, "callboard.toml")):
+            repo = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+            shutil.copy(os.path.join(DEVLIB, "starter.toml"), os.path.join(repo, "callboard.toml"))
+        got = subprocess.run([sys.executable, os.path.join(DEVLIB, "policy.py"), "check", "--repo", repo], capture_output=True, text=True, timeout=60)
+        self.assertEqual((got.returncode, got.stdout.strip()), (0, f"{os.path.join(repo, 'callboard.toml')}: ok"), got.stderr)
 
     def test_a_tools_option_is_only_where_that_tool_runs(self):
         """A check tool's option (mypy, Python Validation's: a checks setting with its tool) is a toggle a project ticks in
@@ -2555,6 +2560,7 @@ class UnitTestsToolTests(unittest.TestCase):
         import subprocess
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CALLBOARD_", "PLEXCACHE_"))}
         env.update({"CALLBOARD_PROGRESS": "feed"} if feed else {})
+        env["XDG_CACHE_HOME"] = os.path.join(folder, "cache")   # (what a whole run keeps, its own: never the cache of the run these tests are in)
         got = subprocess.run([sys.executable, os.path.join(DEVLIB, "unittests.py")], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
         return got.returncode, got.stdout.rstrip("\n").split("\n")   # (never splitlines: the board's mark, \x1e, is a line break to it)
 
@@ -2649,6 +2655,36 @@ class UnitTestsToolTests(unittest.TestCase):
             fh.write(unset)   # (not set: off, as every rule callboard.toml doesn't set — the Environment block still says it)
         got = subprocess.run([sys.executable, os.path.join(DEVLIB, "unittests.py")], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+
+    def test_workers_split_the_suite_by_class(self):
+        """--workers (or [unit] workers): that many processes, each a share of the classes, into the one bar; every test
+        run once, the coverage of all of them merged. No flag and no setting: one, the safe default."""
+        import subprocess
+
+        from callboard import testfeed, unittests
+        self.assertEqual(unittests.workers(None, ["-k", "x"]), (1, ["-k", "x"]))   # (no file, no flag: one)
+        self.assertEqual(unittests.workers(None, ["--workers", "3", "tests"]), (3, ["tests"]))
+        self.assertEqual(unittests.workers(None, ["--workers=auto"])[0], os.cpu_count() or 1)
+        self.assertEqual(unittests.workers(None, ["--workers", "lots"])[0], 1)   # (not a number: the safe default)
+        with mock.patch.object(testfeed, "_SHARD", "1/2"):
+            self.assertEqual(testfeed.share(["A", "A", "B", "C", "D"]), {"B", "D"})   # (each class whole, every other one)
+        classes = "".join(f"class T{c}(unittest.TestCase):\n    def test_a(self):\n        self.assertEqual(m.used(), 1)\n\n    def test_b(self):\n        pass\n\n" for c in "ABC")
+        folder = self.project("import unittest\n\nfrom pkg import m\n\n" + classes)
+        os.makedirs(os.path.join(folder, "pkg"))
+        with open(os.path.join(folder, "pkg", "m.py"), "w", encoding="utf-8") as fh:
+            fh.write("def used():\n    return 1\n")
+        with open(os.path.join(folder, "callboard.toml"), "a", encoding="utf-8") as fh:
+            fh.write('\n[unit]\nworkers = 3\n\n[config]\npackage = "pkg"\n\n[integrations.coverage]\ntitle = "Coverage"\nkind = "coverage"\n'
+                     'cmd = "callboard tool coverage --callboard"\nafter = ["unit"]\n')
+        cache = os.path.join(folder, "cache")
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CALLBOARD_", "PLEXCACHE_"))} | {"XDG_CACHE_HOME": cache}
+        got = subprocess.run([sys.executable, os.path.join(DEVLIB, "unittests.py")], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        self.assertRegex(got.stdout.rstrip().splitlines()[-1], r"^6 passed · 0 failed · 0 warnings · 6 total · Python \S+ \(\d+ s, 3 workers\)$")
+        with open(os.path.join(cache, "callboard", "coverage.json"), encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["hit"], {os.path.join("pkg", "m.py"): [1, 2]})   # (every worker's, merged)
+        got = subprocess.run([sys.executable, os.path.join(DEVLIB, "unittests.py"), "--workers", "1"], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
+        self.assertRegex(got.stdout.rstrip().splitlines()[-1], r"^6 passed · .* \(\d+ s\)$")   # (the flag over the file)
 
     @needs(package="pytest")   # (callboard needs nothing from PyPI: its tests do, pyproject.toml's dev group)
     def test_a_pytest_suite_runs_on_the_shared_bar_too(self):
@@ -3046,6 +3082,25 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual((key["key"], key["cmd"], key["line"]), ("i", "callboard setup", "press i to install what's missing"))
         self.assertNotIn("i", got["letters"].values())   # (no page takes the board's own key)
 
+    def test_after_a_run_on_a_terminal_it_asks_to_install(self):
+        """The board done, its Environment block warned: what setup would do, then "Install now? [y/N]" — on a terminal
+        only; a gate, CI, a hook or a pipe only warn."""
+        from callboard import board
+        env_block = types.SimpleNamespace(key={"key": "i", "cmd": "callboard setup", "cwd": "/p"}, cwd="/p", state="warn")
+        fake = types.SimpleNamespace(sections=[env_block], stdin_tty=True, tty=True)
+        quiet = {"CI": "", "GITHUB_ACTIONS": "", "CALLBOARD_GATE": ""}
+        for answer, ran in (("y", ["callboard setup --dry-run | tail -n +2", "callboard setup"]), ("", ["callboard setup --dry-run | tail -n +2"])):
+            with mock.patch.object(board.subprocess, "run") as run, mock.patch("builtins.input", return_value=answer), \
+                    mock.patch.dict(os.environ, quiet), contextlib.redirect_stdout(io.StringIO()):
+                board.offer_setup(cast(Any, fake))
+            self.assertEqual([c.args[0][2] for c in run.call_args_list], ran)
+        for fake2, env in ((types.SimpleNamespace(sections=[env_block], stdin_tty=False, tty=True), quiet),   # (a hook, a pipe: no terminal)
+                           (fake, quiet | {"CI": "true"}), (fake, quiet | {"CALLBOARD_GATE": "push"}),
+                           (types.SimpleNamespace(sections=[types.SimpleNamespace(key=env_block.key, cwd="/p", state="pass")], stdin_tty=True, tty=True), quiet)):
+            with mock.patch.object(board.subprocess, "run") as run, mock.patch("builtins.input") as asked, mock.patch.dict(os.environ, env):
+                board.offer_setup(cast(Any, fake2))
+            self.assertEqual((run.call_count, asked.call_count), (0, 0))
+
 
 class StandardsTests(unittest.TestCase):
     """The standards (callboard/standards.py, standards.toml): the PEPs Code Validation holds the Python to, what a project's
@@ -3278,7 +3333,7 @@ class CatalogTests(unittest.TestCase):
     def test_dhtml_is_found_where_the_project_has_pages_and_said_with_its_own_packages(self):
         """A project with stylesheets and pages: callboard init finds DHTML (its scripts the ones beside a page). Its
         tools on the Integrations page are callboard's pins, but for one the project's own package.json names: that one
-        at the project's pin, its own install (there or not yet), with no release of callboard's to move it to."""
+        at the project's pin, its own install (there or not yet), its newest release asked of npm like every tool's."""
         from callboard import catalog, install, policy
         repo = self.project(self.BASE, **{"web__app.css": "", "web__app.js": "", "web__index.html": "", "tools__x.js": "", "web__lib.min.css": "",
                                "dev__package.json": json.dumps({"devDependencies": {"stylelint": "^17.1.0"}})})
@@ -3289,7 +3344,7 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual((found["id"], found["kind"], found["cmd"], found["requires"]), ("dhtml", "checks", "callboard tool webcheck", ["node", "npm"]))
         pins = catalog.tool_pins(repo)
         self.assertEqual((pins["stylelint"]["version"], pins["stylelint"]["own"], pins["stylelint"]["config"], pins["stylelint"]["fetched"], pins["stylelint"]["upstream"]),
-                         ("17.1.0", "dev", "dev/package.json", False, ""))
+                         ("17.1.0", "dev", "dev/package.json", False, "npm"))
         self.assertEqual((pins["eslint"]["get"], pins["eslint"].get("own"), bool(pins["eslint"]["upstream"])), ("npm", None, True))
         os.makedirs(os.path.join(repo, "dev", "node_modules", "stylelint"))
         with open(os.path.join(repo, "dev", "node_modules", "stylelint", "package.json"), "w", encoding="utf-8") as fh:
@@ -3660,6 +3715,30 @@ class PinTests(unittest.TestCase):
         # an upstream that doesn't answer: said, not a crash
         with mock.patch.object(pins, "_json", lambda url: (_ for _ in ()).throw(OSError("offline"))):
             self.assertEqual({r["error"] for r in pins.look(repo)}, {"offline"})
+
+    def test_a_projects_own_package_is_asked_and_moved_with_npm(self):
+        """A package Node loads that the project pins in its own package.json (DHTML's, its own install): beside its newest
+        release like every tool, whatever pins file is read, and moved where it's pinned, with npm (its lock moves too)."""
+        from callboard import pins
+        repo = self.project()
+        with open(os.path.join(repo, "dev", "package.json"), "w", encoding="utf-8") as fh:
+            json.dump({"devDependencies": {"stylelint": "18.0.0"}}, fh)
+        def upstream(url):
+            return {"version": "18.1.0"} if "registry.npmjs.org/stylelint/latest" in url else self.upstream(url)
+        with mock.patch.object(pins, "_json", upstream):
+            rows = {r["id"]: r for r in pins.look(repo)}
+        self.assertEqual((rows["stylelint"]["version"], rows["stylelint"]["newest"], rows["stylelint"]["step"]), ("18.0.0", "18.1.0", "minor"))
+        self.assertNotIn("eslint", rows)   # (not the project's, and not in its pins file: nothing runs it here)
+        ran = []
+        def run(cmd, **kw):
+            ran.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        with mock.patch.object(pins.shutil, "which", lambda name: "/usr/bin/" + name):
+            self.assertEqual(pins.move(repo, "stylelint", "18.1.0", run=run), os.path.join(repo, "dev", "package.json"))
+            self.assertEqual(ran, [["npm", "install", "--prefix", os.path.join(repo, "dev"), "--save-exact", "--no-audit", "--no-fund", "stylelint@18.1.0"]])
+            with self.assertRaisesRegex(ValueError, "npm couldn't install stylelint@18.2.0: ETARGET no matching version"):
+                pins.move(repo, "stylelint", "18.2.0", run=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "npm error ETARGET\nnpm error no matching version\n"))
+        self.assertIn("[ruff]", _read(os.path.join(repo, "dev", "tools.toml"), encoding="utf-8"))   # (the pins file untouched)
 
     def test_the_page_updates_a_pin(self):
         from callboard import devui, pins

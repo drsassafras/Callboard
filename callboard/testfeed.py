@@ -17,6 +17,27 @@ import unittest
 # doesn't report into this one)
 _FD = os.environ.pop("CALLBOARD_TESTS_FD", "")
 _OUT = None
+# (a worker's share of the suite, "k/N", callboard/unittests.py's: the test classes — or, for pytest's tests outside a
+# class, the modules — whose place in the suite's order is k counting by N; taken as the FD is, so a runner a test starts
+# runs its whole suite)
+_SHARD = os.environ.pop("CALLBOARD_TESTS_SHARD", "")
+
+
+def shard() -> tuple[int, int]:
+    """This worker's share: (k, N); (0, 1) when it runs the whole suite."""
+    try:
+        k, n = (int(x) for x in _SHARD.split("/"))
+        return (k, n) if 0 <= k < n else (0, 1)
+    except ValueError:
+        return 0, 1
+
+
+def share(keys: list[str]) -> set[str]:
+    """Of the suite's groups (each test's class, in the order they're first found), the ones this worker runs: the k-th
+    of every N. Every group whole on one worker, so a class's setUpClass and its tests stay together."""
+    k, n = shard()
+    order = list(dict.fromkeys(keys))
+    return {g for i, g in enumerate(order) if i % n == k}
 
 
 def say(**event) -> None:
@@ -41,6 +62,19 @@ def pytest_collection_finish(session) -> None:
     except PackageNotFoundError:
         say(runner="pytest")
     say(total=len(session.items))
+
+
+def pytest_collection_modifyitems(session, config, items) -> None:
+    """pytest's hook: on a worker of several, only its share of the tests kept (the rest deselected, as -k does)."""
+    if shard()[1] == 1:
+        return
+    group = [it.nodeid.split("::")[0] + ("::" + it.nodeid.split("::")[1] if it.nodeid.count("::") > 1 else "") for it in items]
+    mine = share(group)
+    keep = [it for it, g in zip(items, group, strict=True) if g in mine]
+    gone = [it for it, g in zip(items, group, strict=True) if g not in mine]
+    items[:] = keep
+    if gone:
+        config.hook.pytest_deselected(items=gone)
 
 
 def pytest_runtest_logreport(report) -> None:
@@ -108,6 +142,15 @@ class FeedResult(unittest.TestResult):
         self._ended(test, failed=True, text="unexpected success")
 
 
+def _flat(suite):
+    """Each test of a suite, in its order (unittest's suites hold suites)."""
+    for t in suite:
+        if isinstance(t, unittest.TestSuite):
+            yield from _flat(t)
+        else:
+            yield t
+
+
 def run_unittest(start: str) -> int:
     """unittest's discovery from ``start`` (tests/), run with the result that says each test as it ends."""
     import warnings
@@ -118,6 +161,11 @@ def run_unittest(start: str) -> int:
         shown(*args, **kwargs)
     warnings.showwarning = showwarning
     suite = unittest.defaultTestLoader.discover(start)   # (as python -m unittest discover -s <start> finds them)
+    if shard()[1] > 1:   # (a worker of several: its share of the classes, in the suite's order)
+        tests = list(_flat(suite))
+        group = [f"{type(t).__module__}.{type(t).__qualname__}" for t in tests]
+        mine = share(group)
+        suite = unittest.TestSuite([t for t, g in zip(tests, group, strict=True) if g in mine])
     say(runner=f"unittest {sys.version.split()[0]}")
     say(total=suite.countTestCases())
     got = FeedResult()   # (nothing printed: unittests.py says each failure, from what this result says of it)

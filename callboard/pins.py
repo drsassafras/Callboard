@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """The check tools' versions, kept current: each tool's pin (the project's dev/tools.toml, else the install's
 callboard/tools.toml) beside the newest release where it comes from (its ``upstream``: npm, pypi or github:<owner>/<repo>),
-and a pin moved to it.
+and a pin moved to it. The tools are the Integrations page's (callboard/catalog.py's tool_pins), every one: a package Node
+loads that the project pins in its own package.json (DHTML's, its own install) is asked of npm like the rest, and moved
+there with npm (npm install --save-exact in that folder), so its lock and node_modules move with it.
 
     callboard tool pins               each tool: its pin, the newest release, and how big the step is (patch, minor, major)
     callboard tool pins --move        the patch and minor steps moved (a major is a breaking release: named, not moved)
@@ -19,6 +21,8 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import time
 import tomllib
@@ -31,6 +35,7 @@ if HOME not in sys.path:
 from callboard import checks, home  # noqa: E402 — the pins' file, a download, its URL for a platform
 
 ASK = 20   # seconds an upstream may take to answer
+NPM_WAIT = 600   # seconds npm may take to move a project's own package (its install resolves the whole tree)
 STABLE = re.compile(r"^v?(\d+(?:\.\d+)*)$")   # (a release: numbers only; a pre-release, -rc / b1 / .dev, is not one to pin)
 
 
@@ -85,14 +90,15 @@ def newest(tool: dict) -> str:
 
 
 def look(root: str, only: str = "") -> list[dict]:
-    """Each tool (or ``only`` that one): {"id", "name", "version", "newest", "step", "error"} — asked of its upstream now."""
-    with open(path(root), "rb") as fh:
-        pins = tomllib.load(fh)
+    """Each tool (or ``only`` that one): {"id", "name", "version", "newest", "step", "error"} — asked of its upstream now.
+    The tools are the page's (callboard/catalog.py's tool_pins): the pins file's, and the project's own installs at
+    their package.json's pins."""
+    from callboard import catalog  # (here, not at the top: catalog reads the project as checks finds it)
     out = []
-    for key, t in pins.items():
-        if not isinstance(t, dict) or (only and key != only):
+    for key, t in catalog.tool_pins(root).items():
+        if only and key != only:
             continue
-        row = {"id": key, "name": str(t.get("name") or key), "version": str(t.get("version") or ""), "newest": "", "step": "", "error": ""}
+        row = {"id": key, "name": t["name"], "version": t["version"], "newest": "", "step": "", "error": ""}
         try:
             row["newest"] = newest(t)
             row["step"] = step(row["version"], row["newest"], int(t.get("major") or 1))
@@ -102,13 +108,18 @@ def look(root: str, only: str = "") -> list[dict]:
     return out
 
 
-def move(root: str, key: str, version: str, fetch=None) -> str:
+def move(root: str, key: str, version: str, fetch=None, run=None) -> str:
     """The pin of tool ``key`` moved to ``version`` in its file, in place (the file's comments and order kept): its
     ``version``, and for a release binary each platform's ``sha256`` of that version's download (fetched now and hashed,
-    so the first run of it checks against what was seen here). The file's path."""
+    so the first run of it checks against what was seen here). A package the project pins in its own package.json is
+    moved there with npm (_npm_move). The file's path."""
     fetch = fetch or checks.fetch
     if not parse(version):
         raise ValueError(f"{version!r} isn't a release's version")
+    from callboard import catalog
+    own = catalog.tool_pins(root).get(key) or {}
+    if own.get("own"):
+        return _npm_move(root, own, version, run or subprocess.run)
     file = path(root)
     with open(file, encoding="utf-8") as fh:
         text = fh.read()
@@ -125,6 +136,25 @@ def move(root: str, key: str, version: str, fetch=None) -> str:
         fh.write(text)
     os.replace(file + ".tmp", file)
     return file
+
+
+def _npm_move(root: str, tool: dict, version: str, run) -> str:
+    """A package the project pins in its own package.json (``own``: its folder) moved to ``version`` there with npm, as
+    the project's own upkeep moves it: npm install --save-exact in that folder, so its package-lock.json and node_modules
+    move with it, the package kept in the section it's in. The package.json's path."""
+    folder = os.path.join(root, tool["own"])
+    if not shutil.which("npm"):
+        raise ValueError(f"npm isn't installed: {tool['package']} is pinned in {os.path.join(tool['own'], 'package.json')}, moved with npm")
+    want = f"{tool['package']}@{version}"
+    try:
+        got = run(["npm", "install", "--prefix", folder, "--save-exact", "--no-audit", "--no-fund", want],
+                  capture_output=True, text=True, timeout=NPM_WAIT)
+    except subprocess.TimeoutExpired:
+        raise ValueError(f"npm took longer than {NPM_WAIT // 60} minutes to install {want}") from None
+    if got.returncode:
+        said = [ln.removeprefix("npm error ").strip() for ln in (got.stderr or got.stdout or "").splitlines() if ln.strip()]
+        raise ValueError(f"npm couldn't install {want}: " + " ".join(said)[:300])
+    return os.path.join(folder, "package.json")
 
 
 def _set(text: str, table: str, name: str, value: str) -> str:
@@ -172,11 +202,11 @@ def main(args: list[str]) -> int:
         said = r["error"] and f"couldn't ask: {r['error']}" or (f"{r['newest']} out ({r['step']})" if r["step"] else "current")
         print(f"  {r['name']:<12} {r['version']:<10} {said}")
         if args[:1] == ["--move"] and r["step"] and (only or r["step"] != "major"):
-            move(root, r["id"], r["newest"])
-            print(f"    moved to {r['newest']}")
+            file = move(root, r["id"], r["newest"])
+            print(f"    moved to {r['newest']} in {os.path.relpath(file, root)}")
             moved += 1
     if args[:1] == ["--move"]:
-        print(f"{moved} moved in {path(root)}" + ("" if only else " (a major release is moved by name: --move <tool>)"))
+        print(f"{moved} moved" + ("" if only else " (a major release is moved by name: --move <tool>)"))
     return 0
 
 

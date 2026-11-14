@@ -7,6 +7,8 @@ unless callboard.toml says ([unit] python, go, node = true or false: the Integra
     callboard tool unittests              # the suite, as callboard init sets it up for a Python project
     callboard tool unittests -k export    # what follows is the runner's own (pytest's -k, -x…; unittest's start folder)
     callboard tool unittests --coverage   # and what of the package the Python tests ran, saved for callboard/coverage.py
+    callboard tool unittests --workers 4  # four processes at once (auto: one per CPU core); else callboard.toml's
+                                          # [unit] workers, else one — safe wherever tests share files or ports
 
 The whole Python suite saves its coverage (callboard/coverage.py's ``measured``) whenever callboard.toml has a Coverage
 block, so the block after this one reads it as it is; a part of the suite (-k …) saves it only with --coverage.
@@ -22,13 +24,16 @@ whole run keeps what was missing (needs.json in the project's cache) for the Env
 not found).
 """
 
+import contextlib
 import json
 import os
 import platform
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from typing import IO
 
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # (the callboard install: its ``callboard`` package is this folder)
 if HOME not in sys.path:
@@ -43,10 +48,11 @@ SCHEMA = schemas.TESTS   # (one schema for the tests: the levels, and a toggle p
 BAR = "unit"
 
 
-def runner(root: str, cover: bool = False) -> list[str]:
+def runner(root: str, cover: bool = False, part: str = "") -> list[str]:
     """The runner the project's tests are written for, as the code that starts it in the project's Python: pytest where
     the project uses it (install.uses_pytest, what callboard init reads), else unittest's discovery in tests/ or test/.
-    ``cover``: run under callboard/coverage.py's tracer, what the tests reached saved for the Coverage block."""
+    ``cover``: run under callboard/coverage.py's tracer, what the tests reached saved for the Coverage block (``part``: a
+    worker's, written there for the run to merge)."""
     feed = f"import sys; sys.path.append({HOME!r}); "   # (the install last: the project's own modules, tests/ too, come first)
     if install.uses_pytest(root):
         feed += "import pytest; "
@@ -58,7 +64,26 @@ def runner(root: str, cover: bool = False) -> list[str]:
     if not cover:
         return ["-c", feed + f"sys.exit(({go})())"]
     # (coverage.py puts the install first on the path as it's imported: the path put back as it was)
-    return ["-c", feed + f"path = sys.path[:]; from callboard import coverage; sys.path[:] = path; sys.exit(coverage.measured({go}))"]
+    return ["-c", feed + f"path = sys.path[:]; from callboard import coverage; sys.path[:] = path; sys.exit(coverage.measured({go}, {part!r}))"]
+
+
+def workers(held: policy.Rules | None, args: list[str]) -> tuple[int, list[str]]:
+    """How many processes run the tests, and the runner's arguments without callboard's --workers: the flag (a number,
+    or auto: one per CPU core), else callboard.toml's [unit] workers, else one (no file: the safe default)."""
+    asked, rest = "", []
+    it = iter(args)
+    for a in it:
+        if a == "--workers":
+            asked = next(it, "")
+        elif a.startswith("--workers="):
+            asked = a.split("=", 1)[1]
+        else:
+            rest.append(a)
+    if not asked and held is not None and "workers" in held.schema.settings:
+        asked = held.text("workers")
+    asked = asked.strip().lower()
+    n = (os.cpu_count() or 1) if asked == "auto" else int(asked) if asked.isdigit() else 1
+    return max(1, n), rest
 
 
 def measuring(args: list[str]) -> bool:
@@ -127,6 +152,7 @@ class Tally:
     def __init__(self):
         """A run's tally, its bar made when the first tests are counted."""
         self.progress: Progress | None = None
+        self.workers = 1   # (how many processes run the Python tests: at the bar's right on the board)
         self.failed = self.skipped = self.warned = 0
         self.missing: dict[str, list[str]] = {}   # (what a test needed and didn't have, "pytest (package)": the tests)
         self.failures: list[dict] = []
@@ -137,6 +163,7 @@ class Tally:
         """``n`` more tests to run: the bar made, or its total grown."""
         if self.progress is None:
             self.progress = Progress(n, bar=BAR, tests=True, unit="tests")
+            self.progress.workers = self.workers
             self.progress.show("running the tests", ticking=True)
         else:
             self.progress.total += n
@@ -161,58 +188,96 @@ class Tally:
             self.progress.draw(name, self.failed, self.warned)
 
 
-def run_python(t: Tally, args: list[str], cover: bool = False) -> None:
+def run_python(t: Tally, args: list[str], cover: bool = False, n: int = 1) -> None:
     """The Python suite (pytest's, or unittest's), callboard/testfeed.py inside it saying each test as it ends (``cover``:
-    what it reached saved, runner())."""
-    read_fd, write_fd = os.pipe()
-    # (the runner's own output kept, not shown as it comes: its failures are told one by one from the feed, and the
+    what it reached saved, runner()). ``n``: that many processes at once, each a share of the classes (testfeed's
+    shard), their events read as they come into the one bar and their coverage merged."""
+    # (each runner's own output kept, not shown as it comes: its failures are told one by one from the feed, and the
     # rest is said at the end only when the run couldn't go at all)
     # (and the tests see nothing of the board's: no bar, no page, no context — a tool a test runs reads its own rules as it
     # would by hand, so the suite comes out the same wherever it's run; the install's whereabouts stay)
     env = {k: v for k, v in os.environ.items() if not (k.startswith("CALLBOARD_") and k != "CALLBOARD_HOME") and k != "PLEXCACHE_PROGRESS"}
-    env["CALLBOARD_TESTS_FD"] = str(write_fd)
-    started = False
-    runner_name = ""
+    parts = tempfile.mkdtemp(prefix="callboard-coverage-") if cover else ""
+    seen = {"started": False, "runner": ""}
     failed_before = t.failed
-    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as out:
-        try:
-            proc = subprocess.Popen([sys.executable, *runner(ROOT, cover), *args], cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
-                                    stdout=out, stderr=subprocess.STDOUT, pass_fds=(write_fd,))
-        except OSError as e:
-            os.close(read_fd)
+    lock = threading.Lock()
+    procs: list[tuple[subprocess.Popen, int, IO[str]]] = []
+    t.workers = n
+    with contextlib.ExitStack() as files:   # (each worker's output, kept until the run's said what it needs of them)
+        for k in range(n):
+            read_fd, write_fd = os.pipe()
+            e = dict(env, CALLBOARD_TESTS_FD=str(write_fd), **({"CALLBOARD_TESTS_SHARD": f"{k}/{n}"} if n > 1 else {}))
+            out = files.enter_context(tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace"))
+            try:
+                proc = subprocess.Popen([sys.executable, *runner(ROOT, cover, os.path.join(parts, f"{k}.json") if cover else ""), *args], cwd=ROOT,
+                                        env=e, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, pass_fds=(write_fd,))
+            except OSError as err:
+                os.close(read_fd)
+                os.close(write_fd)
+                t.broken.append(f"the Python tests couldn't start: {err}")
+                continue
             os.close(write_fd)
-            t.broken.append(f"the Python tests couldn't start: {e}")
-            return
-        os.close(write_fd)
-        with os.fdopen(read_fd, encoding="utf-8", errors="replace") as events:
-            for line in events:
-                try:
-                    ev = json.loads(line)
-                except ValueError:
-                    continue
-                if "runner" in ev:
-                    runner_name = str(ev["runner"])
-                elif "total" in ev:
-                    started = True
-                    t.grow(int(ev["total"]))
-                elif "warned" in ev:
-                    t.warn(int(ev["warned"]))
-                elif "done" in ev or "failed_after" in ev:
-                    name = str(ev.get("id") or ev.get("done") or ev.get("failed_after"))
-                    text = str(ev.get("text") or "")
-                    if "failed_after" in ev:
-                        t.end(name, True, False, text, counted=False)
-                    else:
-                        t.end(str(ev["done"]) if not (ev.get("failed") and text) else name, bool(ev.get("failed")), bool(ev.get("skipped")), text,
-                              missing=str(ev.get("missing") or ""))
-        rc = proc.wait()
-        out.seek(0)
-        output = out.read()
+            procs.append((proc, read_fd, out))
+
+        def take(ev: dict) -> None:
+            if "runner" in ev:
+                seen["runner"] = str(ev["runner"])
+            elif "total" in ev:
+                seen["started"] = True
+                t.grow(int(ev["total"]))
+            elif "warned" in ev:
+                t.warn(int(ev["warned"]))
+            elif "done" in ev or "failed_after" in ev:
+                name = str(ev.get("id") or ev.get("done") or ev.get("failed_after"))
+                text = str(ev.get("text") or "")
+                if "failed_after" in ev:
+                    t.end(name, True, False, text, counted=False)
+                else:
+                    t.end(str(ev["done"]) if not (ev.get("failed") and text) else name, bool(ev.get("failed")), bool(ev.get("skipped")), text,
+                          missing=str(ev.get("missing") or ""))
+
+        def read(fd: int) -> None:
+            with os.fdopen(fd, encoding="utf-8", errors="replace") as events:
+                for line in events:
+                    try:
+                        ev = json.loads(line)
+                    except ValueError:
+                        continue
+                    with lock:   # (one bar, one tally: each worker's events one at a time)
+                        take(ev)
+        readers = [threading.Thread(target=read, args=(fd,), daemon=True) for _, fd, _ in procs]
+        for r in readers:
+            r.start()
+        for r in readers:
+            r.join()
+        rcs, output = [], ""
+        for proc, _, out in procs:
+            rcs.append(proc.wait())
+            out.seek(0)
+            said_ = out.read()
+            if proc.returncode not in (0, 1):
+                output += said_
+    if cover:   # (every worker's part, merged: what the whole suite reached)
+        import shutil
+
+        from callboard import coverage
+        got = []
+        for name in sorted(os.listdir(parts)):
+            try:
+                with open(os.path.join(parts, name), encoding="utf-8") as fh:
+                    got.append(json.load(fh))
+            except (OSError, ValueError):
+                continue
+        if len(got) == len(procs) and procs:
+            coverage.save(coverage.merge(got), "passed" if all(rc == 0 for rc in rcs) else "failed")
+        shutil.rmtree(parts, ignore_errors=True)
+    runner_name = str(seen["runner"])
     t.ran += [f"Python {platform.python_version()}", *([runner_name] if runner_name.startswith("pytest") else [])]
-    if not started or (rc not in (0, 1) and t.failed == failed_before):
+    bad = [rc for rc in rcs if rc not in (0, 1)]
+    if procs and (not seen["started"] or (bad and t.failed == failed_before)):
         # (the runner stopped before or between its tests: not installed, a test file that won't import, nothing found)
         lines = [x for x in output.strip().splitlines() if x.strip()]
-        why = "pytest isn't installed in " + sys.executable if "No module named 'pytest'" in output else (lines[-1] if lines else f"exit {rc}")
+        why = "pytest isn't installed in " + sys.executable if "No module named 'pytest'" in output else (lines[-1] if lines else f"exit {bad[0] if bad else rcs[0]}")
         print(output.rstrip())
         t.broken.append(f"the Python tests didn't run: {why}")
 
@@ -234,7 +299,7 @@ def keep_missing(missing: dict[str, list[str]]) -> None:
         pass
 
 
-def run_go(t: Tally) -> None:
+def run_go(t: Tally, n: int = 1) -> None:
     """go test -json ./...: each test one more of the bar as it starts, counted as it ends; a package that won't build
     one failed test (its output the failure)."""
     import shutil
@@ -244,7 +309,7 @@ def run_go(t: Tally) -> None:
     t.ran.append(subprocess.run(["go", "env", "GOVERSION"], cwd=ROOT, capture_output=True, text=True, timeout=60).stdout.strip() or "Go")
     out: dict[str, list[str]] = {}
     tested: set[str] = set()
-    with subprocess.Popen(["go", "test", "-json", "./..."], cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    with subprocess.Popen(["go", "test", "-json", *(["-p", str(n)] if n > 1 else []), "./..."], cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True, errors="replace") as proc:
         for line in proc.stdout or []:
             try:
@@ -283,9 +348,10 @@ def run_node(t: Tally) -> None:
 def main(argv: list[str] | None = None) -> int:
     """``callboard tool unittests``: each language's tests the project has on, run, and the result said."""
     args = list(sys.argv[1:] if argv is None else argv)
+    held = rules()
+    n, args = workers(held, args)
     cover = measuring(args)
     args = [a for a in args if a != "--coverage"]   # (callboard's, not the runner's)
-    held = rules()
     feed = feeding()
     started = time.monotonic()
     on = [lang for lang in ("python", "go", "node") if wanted(held, lang)]
@@ -295,7 +361,7 @@ def main(argv: list[str] | None = None) -> int:
         said(result("no tests to run"))
         return policy.BROKEN
     for lang in on:   # (one after another, into the one bar: the run's arguments are the Python runner's own)
-        run_python(t, args, cover) if lang == "python" else run_go(t) if lang == "go" else run_node(t)
+        run_python(t, args, cover, n) if lang == "python" else run_go(t, n) if lang == "go" else run_node(t)
     progress = t.progress
     if progress:
         progress.clear()
@@ -320,7 +386,7 @@ def main(argv: list[str] | None = None) -> int:
             print(line)
     gaps = [f"{counted(len(names), 'test')} {'needs' if len(names) == 1 else 'need'} {what.split(' ')[0].replace(',', ', ')}" for what, names in t.missing.items()]
     line = result(tested(done, failed, warned, progress.total, feed=feed), *t.ran, *gaps, *t.broken)
-    print(line + timed(f"{took:.0f} s", feed=feed))
+    print(line + timed(f"{took:.0f} s", *([counted(t.workers, "worker")] if t.workers > 1 else []), feed=feed))
     said(line)
     code, note = verdict(held, failed, warned, skipped, missing)
     if t.broken and code != policy.FAIL:   # (a runner that couldn't run: the run isn't whole, unless something failed)
@@ -328,7 +394,7 @@ def main(argv: list[str] | None = None) -> int:
     if note:
         status(note)
     detail({"kind": "tests", "passed": done - failed, "failed": failed, "warnings": warned, "skipped": skipped, "total": progress.total,
-            "not_run": max(0, progress.total - done), "missing": missing, "took": round(took, 1), "workers": 1, "stopped": False, "ran_on": t.ran,
+            "not_run": max(0, progress.total - done), "missing": missing, "took": round(took, 1), "workers": t.workers, "stopped": False, "ran_on": t.ran,
             "failures": [{"kind": "FAIL", "test": f["test"], "text": f["text"]} for f in t.failures], "times": []})
     return code
 

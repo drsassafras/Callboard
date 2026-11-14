@@ -18,6 +18,8 @@ TESTS = Schema("tests", "Tests", {
     # the runners, one per language the tests are in (callboard/unittests.py): each on where the project has tests in
     # it, unless the file says; a project's own tests/run.py has none of them
     "python": Setting("toggle", "the Python tests: pytest where the project uses it, else unittest's discovery", tool="unittests", lang="python"),
+    "workers": Setting("text", "how many processes run the tests at once: a number, or auto (one per CPU core); not set: one, safe for tests that share "
+                       "files or ports (the Python tests split by class, each class whole on one; go test -p)", tool="unittests"),
     "go": Setting("toggle", "the Go tests: go test ./..., each test counted", tool="unittests", lang="go"),
     "node": Setting("toggle", "the Node tests: npm test, package.json's test script (counted as one: it says no more)", tool="unittests", lang="node"),
 }, "A run of the test suite.")

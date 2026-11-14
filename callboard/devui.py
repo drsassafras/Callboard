@@ -347,6 +347,10 @@ class Data:
         """Restart: the app restarted, nothing copied (callboard restart)."""
         return self.start(["restart"], "the restart")
 
+    def setup(self, q: dict) -> dict:
+        """Install what's missing: what the Environment block found, put here (callboard setup), from its page."""
+        return self.start(["setup"], "installing what's missing")
+
     def status(self, q: dict) -> dict:
         """Connected to: how the NAS stands beside the code picked (callboard status <code>), and the Dionysus that answers
         at its web port (its open hello: who it is — its fingerprint and identity — and its version), each looked at now."""
@@ -718,7 +722,7 @@ def serve(data: Data, open_browser: bool = True, port: int = 0, ready=None, firs
         return html.replace("__TOKEN__", token, 1).replace("/*BEAT*/", devpage.beat(token, 5), 1)
     routes_get = {"/api/run": lambda q: data.view(), "/api/log": data.log, "/api/detail": data.detail, "/api/status": data.status,
                   "/api/config": data.config, "/api/pins": data.pins, "/api/gates": data.gates}
-    routes_post = {"/api/scan": data.scan, "/api/rerun": data.rerun, "/api/push": data.push, "/api/restart": data.restart,
+    routes_post = {"/api/scan": data.scan, "/api/rerun": data.rerun, "/api/push": data.push, "/api/restart": data.restart, "/api/setup": data.setup,
                    "/api/config": data.save_config, "/api/integration": data.switch, "/api/pins": data.move_pin, "/api/tick": data.tick,
                    "/api/hook": data.hook, "/api/github": data.github}
     devpage.serve("callboard", served, routes_get, routes_post, files=files(), gone=(3.0, 30.0), busy=data.busy,

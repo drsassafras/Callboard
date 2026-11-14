@@ -1018,7 +1018,30 @@ def main() -> int:
     board.report()
     with open(args[1], "w", encoding="utf-8") as fh:
         fh.write(board.results())
+    offer_setup(board)
     return 0
+
+
+def offer_setup(board: Board) -> None:
+    """After a run on a terminal whose Environment block found something missing: what callboard setup would do, then
+    "Install now? [y/N]", and on y, it run there. Never anywhere else — a gate, a hook (git gives it no terminal), CI, a
+    pipe: those only warn, as the block did."""
+    s = next((s for s in board.sections if s.key.get("cmd") == "callboard setup" and s.state in ("warn", "fail")), None)
+    if s is None or not (board.stdin_tty and board.tty) or os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS") or os.environ.get("CALLBOARD_GATE"):
+        return
+    cwd = s.key.get("cwd") or s.cwd
+    sys.stdout.write("\nSomething the checks or tests need isn't on this computer. What callboard setup would do:\n")
+    sys.stdout.flush()
+    subprocess.run(["bash", "-c", f"{s.key['cmd']} --dry-run | tail -n +2"], cwd=cwd)
+    try:
+        yes = input("Install now? [y/N] ").strip().lower() in ("y", "yes")
+    except (EOFError, KeyboardInterrupt):
+        sys.stdout.write("\n")
+        return
+    if yes:
+        subprocess.run(["bash", "-c", s.key["cmd"]], cwd=cwd)
+    else:
+        sys.stdout.write("Left as it is: callboard setup (or i on the board) installs it whenever you like.\n")
 
 
 if __name__ == "__main__":

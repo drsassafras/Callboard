@@ -662,13 +662,24 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
         status(note, stream)
     # (its page in the callboard UI: each tool, what it found, and the files the checks read)
     detail({"kind": "checks", "result": line, "files": sorted(readers), "level": worst, "rc": rc, "note": note,
-            "context": policy.context().__dict__ if rules is not None else {},
+            "context": _context(rules),
             "rules": rules.said() if rules is not None else [], "skipped": list(rules.skipped_rules) if rules is not None else [],
             "tools": [
         {"name": checks[i].name, "tool": o.tool, "version": o.version, "ran": o.findings is not None, "why": o.why, "facts": [f for f in o.said() if f.strip()],
          "failed": o.bad(), "level": o.level(), "findings": [asdict(f) for f in o.findings or []]}
         for i, o in enumerate(outcomes) if o is not None], **(more or {})})
     return rc
+
+
+def _context(rules: policy.Rules | None) -> dict:
+    """The context a run's page says it ran in: the run's own (policy.context), else, where no callboard.toml is found
+    (rules given as they are, a project on the defaults), the one its rules were resolved for."""
+    if rules is None:
+        return {}
+    try:
+        return policy.context().__dict__
+    except policy.ConfigError:
+        return dict(rules.ctx.__dict__)
 
 
 def repo_at() -> tuple[str, str] | None:
