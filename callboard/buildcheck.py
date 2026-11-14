@@ -50,12 +50,14 @@ LEVELS = {"error": "error", "warning": "warning", "info": "information", "style"
 
 
 def shellcheck_findings(got: dict) -> list[Finding]:
+    """ShellCheck's json1 output as findings: each comment, at its level."""
     return [Finding("ShellCheck", c.get("file", ""), int(c.get("line") or 0), int(c.get("column") or 0),
                     LEVELS.get(c.get("level", ""), "warning"), str(c.get("message", "")), f"SC{c.get('code')}")
             for c in got.get("comments") or []]
 
 
 def shellcheck() -> Outcome:
+    """ShellCheck run over the project's shell scripts."""
     version = checks.version("shellcheck")
     cmd, why = checks.command("shellcheck")
     if not cmd:
@@ -67,11 +69,13 @@ def shellcheck() -> Outcome:
 
 
 def actionlint_findings(got: list) -> list[Finding]:
+    """actionlint's JSON output as findings, each an error."""
     return [Finding("actionlint", f.get("filepath", ""), int(f.get("line") or 0), int(f.get("column") or 0), "error",
                     str(f.get("message", "")), str(f.get("kind", ""))) for f in got]
 
 
 def actionlint() -> Outcome:
+    """actionlint run over the project's GitHub workflows, each step's script checked by ShellCheck where it's there."""
     version = checks.version("actionlint")
     cmd, why = checks.command("actionlint")
     if not cmd:
@@ -86,11 +90,13 @@ def actionlint() -> Outcome:
 
 
 def hadolint_findings(got: list) -> list[Finding]:
+    """hadolint's JSON output as findings, each at its level."""
     return [Finding("hadolint", f.get("file", ""), int(f.get("line") or 0), int(f.get("column") or 0),
                     LEVELS.get(f.get("level", ""), "warning"), str(f.get("message", "")), str(f.get("code", ""))) for f in got]
 
 
 def hadolint() -> Outcome:
+    """hadolint run over the project's Dockerfiles, with the project's own config where it has one."""
     version = checks.version("hadolint")
     cmd, why = checks.command("hadolint")
     if not cmd:
@@ -103,6 +109,7 @@ def hadolint() -> Outcome:
 
 
 def main() -> int:
+    """``callboard tool buildcheck``: each check the project has files for, run, and the result said."""
     workflows = checks.project_files("*.yml", "*.yaml", under=(WORKFLOWS,))
     # (each check only where the project has something for it: a project without a Dockerfile has no hadolint to run)
     todo = [Check("ShellCheck", shellcheck, lambda: list(SCRIPTS))] if SCRIPTS else []

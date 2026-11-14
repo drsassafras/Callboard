@@ -10,19 +10,29 @@ someone ran ``callboard init`` in it.
     callboard remove          # callboard out of this checkout: the hook, callboard.local.toml and its line in
                               # .git/info/exclude (callboard.toml is the project's, committed: git rm it yourself)
 
+The three modes callboard runs in:
+    defaults                  no file: ``callboard`` in a repository with neither file runs on what's found here (``detect``)
+                              and the starter's rules, written only to this computer's cache (policy.defaults_file), no
+                              gate. After the run it offers the other two (``offer``), or not now, or never for this project
+    project                   callboard.toml, committed: the project's checks, for everyone, and its gates
+    contributor               callboard.local.toml, this computer's alone. Beside a callboard.toml it only adds: your own
+                              integrations, and the project's rules made stricter, never looser (policy.stricter) — so
+                              what you push meets the project's standards and yours. Alone, it's the whole setup
+
 The four ways a project has callboard:
     set up to ship            callboard init: callboard.toml committed, the hook here
     set up here only          callboard init --local: callboard.local.toml alone, no hook, nothing of it in git
     came with it              callboard.toml arrived with the clone; callboard init installs the hook (git never copies one)
     came with it, made yours  the same, and callboard init --local for what's different on this computer
 
-What's found (``detect``): Python (pytest, or unittest in tests/), Node (package.json's test script), Go (go.mod), and
+What's found (``detect``): Python (its tests, pytest's or unittest's, run by callboard/unittests.py; mypy ticked in Python Validation where its settings are), Node (package.json's test script), Go (go.mod), and
 what Build Validation reads (shell scripts, GitHub workflows, Dockerfiles). Each integration names the commands it runs
 (``requires``), so one that isn't installed here is said by name. The rules are callboard/starter.toml's for each kind.
 """
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import shutil
@@ -35,7 +45,7 @@ if HOME not in sys.path:
     sys.path.insert(0, HOME)
 from callboard import policy  # noqa: E402 — the files' names, how one is written and checked
 
-HOOK = ('#!/bin/sh\n# callboard: the push gate (callboard.toml [gates.push]) before each push. callboard hook remove takes this out.\n'
+HOOK = ('#!/bin/sh\n# callboard: the push gate (callboard.toml: each integration\'s [<id>.push]) before each push. callboard hook remove takes this out.\n'
         'command -v callboard >/dev/null 2>&1 || { echo "callboard is not on your PATH: the push gate was not run" >&2; exit 1; }\n'
         'exec callboard gate push\n')
 HEADER = """# callboard.toml — what this project's checks are, and what each finding is held to. Written by `callboard init` from
@@ -47,6 +57,11 @@ HEADER = """# callboard.toml — what this project's checks are, and what each f
 # laid over this file and never committed.
 
 """
+DEFAULTS_HEADER = """# callboard's defaults for {root}: what it found there, and the starter's rules. That project has no
+# callboard.toml, so callboard writes this again each run (defaults mode): change nothing here. callboard init makes it the
+# project's (callboard.toml), callboard init --local yours alone (callboard.local.toml).
+
+"""
 LOCAL_HEADER = """# callboard.local.toml — this computer's own: never committed (it's listed in .git/info/exclude), never read by a gate.
 # {what}
 # Anything callboard.toml may say, this may: more integrations, other rules, a [tour] (the copy to a TrueNAS app).
@@ -55,6 +70,7 @@ LOCAL_HEADER = """# callboard.local.toml — this computer's own: never committe
 
 
 def git(args: list[str], cwd: str) -> str:
+    """git's word on ``args`` in ``cwd``, stripped; "" when it fails or isn't there."""
     try:
         got = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired):
@@ -82,77 +98,151 @@ def _text(root: str, rel: str) -> str:
         return ""
 
 
-def detect(root: str) -> list[dict]:
-    """The integrations this project's code has: each {"id", "title", "kind", "cmd", "requires", "rules"} (``rules``: the
-    starter integration whose rules it takes), in the board's order."""
-    files = tracked(root)
+def uses_pytest(root: str, files: list[str] | None = None) -> bool:
+    """Whether the project's tests are pytest's: its settings (pytest.ini, pyproject.toml's [tool.pytest…], setup.cfg's
+    [tool:pytest]), a conftest.py, or pytest in its test requirements. Else they're unittest's."""
+    files = tracked(root) if files is None else files
+    return "pytest.ini" in files or "[tool.pytest" in _text(root, "pyproject.toml") or "[tool:pytest]" in _text(root, "setup.cfg") \
+        or any(os.path.basename(f) == "conftest.py" for f in files) or "pytest" in _text(root, "requirements_test.txt") + _text(root, "requirements-dev.txt")
+
+
+def test_languages(root: str, files: list[str] | None = None) -> dict[str, bool]:
+    """The languages this project's tests are in, as callboard's Unit Tests runs them: "python" (a Python project with
+    pytest's settings, or a tests/ or test/ folder), "go" (a go.mod), "node" (a package.json with a test script)."""
+    files = tracked(root) if files is None else files
     has = set(files)
     tops = {f.split("/", 1)[0] for f in files}
-    found: list[dict] = []
     python = any(f.endswith(".py") for f in files) and bool(has & {"pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", "requirements.txt"}
                                                            or any(f.startswith(("tests/", "test/")) and f.endswith(".py") for f in files))
-    if python:
-        pytest = "pytest.ini" in has or "[tool.pytest" in _text(root, "pyproject.toml") or "[tool:pytest]" in _text(root, "setup.cfg") \
-            or any(os.path.basename(f) == "conftest.py" for f in files) or "pytest" in _text(root, "requirements_test.txt") + _text(root, "requirements-dev.txt")
-        folder = "tests" if "tests" in tops else "test" if "test" in tops else ""
-        if pytest:
-            found.append({"id": "unit", "title": "Unit Tests", "kind": "tests", "cmd": "python3 -m pytest -q", "requires": ["python3"], "rules": "unit"})
-        elif folder:
-            found.append({"id": "unit", "title": "Unit Tests", "kind": "tests", "cmd": f"python3 -m unittest discover -s {folder}", "requires": ["python3"], "rules": "unit"})
-    if "go.mod" in has:
-        found.append({"id": "unit" if not found else "go", "title": "Unit Tests" if not found else "Go Tests", "kind": "tests", "cmd": "go test ./...",
-                      "requires": ["go"], "rules": "unit"})
-        found.append({"id": "vet", "title": "Go Vet", "kind": "checks", "cmd": "go vet ./...", "requires": ["go"], "rules": "types"})
+    node = False
     if "package.json" in has:
         try:
-            scripts = json.loads(_text(root, "package.json") or "{}").get("scripts") or {}
-        except ValueError:
-            scripts = {}
-        test = str(scripts.get("test") or "")
-        if test and "no test specified" not in test:
-            first = not any(i["kind"] == "tests" for i in found)
-            found.append({"id": "unit" if first else "node", "title": "Unit Tests" if first else "Node Tests", "kind": "tests", "cmd": "npm test",
-                          "requires": ["npm"], "rules": "unit"})
-    if python:
-        found.append({"id": "types", "title": "Python Validation", "kind": "checks", "cmd": "callboard tool typecheck", "requires": ["python3", "npx"], "rules": "types"})
+            test = str((json.loads(_text(root, "package.json") or "{}").get("scripts") or {}).get("test") or "")
+        except (ValueError, AttributeError):
+            test = ""
+        node = bool(test) and "no test specified" not in test
+    return {"python": python and (uses_pytest(root, files) or "tests" in tops or "test" in tops), "go": "go.mod" in has, "node": node}
+
+
+def _n(n: int, one: str, many: str = "") -> str:
+    return f"{n} {one if n == 1 else many or one + 's'}"
+
+
+def _python(files: list[str], has: set[str]) -> bool:
+    """A Python project: Python files, and its settings (pyproject.toml, setup.py…) or tests in tests/ or test/."""
+    return any(f.endswith(".py") for f in files) and bool(has & {"pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", "requirements.txt"}
+                                                         or any(f.startswith(("tests/", "test/")) and f.endswith(".py") for f in files))
+
+
+def evidence(root: str, files: list[str] | None = None) -> dict[str, list[dict]]:
+    """What callboard init finds here, by the catalogue entry it adds for it: each [{"what", "from", "needs", "option"}] —
+    ``what`` one of the entry's languages (catalog.toml's langs: "Go"), ``from`` the files that say so ("go.mod · 68
+    _test.go files"), ``needs`` the command it runs with, ``option`` the toggle that turns that part off. The Integrations
+    page says them; detect adds an entry where it has any."""
+    files = tracked(root) if files is None else files
+    has = set(files)
+    found: dict[str, list[dict]] = {}
+    langs = test_languages(root, files)
+    unit = []
+    if langs["python"]:
+        tests = [f for f in files if f.endswith(".py") and (f.startswith(("tests/", "test/")) or os.path.basename(f).startswith("test_"))]
+        unit.append({"what": "Python", "from": ("pytest's settings · " if uses_pytest(root, files) else "") + _n(len(tests), "test file"),
+                     "needs": "python3", "option": "python"})
+    if langs["go"]:
+        unit.append({"what": "Go", "from": "go.mod · " + _n(sum(f.endswith("_test.go") for f in files), "_test.go file"), "needs": "go", "option": "go"})
+    if langs["node"]:
+        unit.append({"what": "Node", "from": "package.json's test script", "needs": "npm", "option": "node"})
+    if unit:
+        found["unit"] = unit
+    types = []
+    if _python(files, has):
+        mypy = bool(has & {"mypy.ini", ".mypy.ini"}) or "[tool.mypy]" in _text(root, "pyproject.toml") or "[mypy]" in _text(root, "setup.cfg")
+        types.append({"what": "Python", "from": _n(sum(f.endswith(".py") for f in files), ".py file") + (" · mypy's settings" if mypy else ""),
+                      "needs": "npx", "option": "", "mypy": mypy})
+        # the standards and the linters the project's own settings say it keeps (callboard/standards.py): each said with
+        # what says so; a linter's toggle is on where it's found, a standard is held by the project's own tool
+        from callboard import standards
+        cat = standards.catalog()
+        for key, where in standards.found(root).items():
+            types.append({"what": cat[key]["title"] if key in cat else key, "from": where, "needs": "", "option": key})
+    if "go.mod" in has:
+        types.append({"what": "Go", "from": "go.mod · " + _n(sum(f.endswith(".go") for f in files), ".go file"), "needs": "go", "option": "govet"})
+    if types:
+        found["types"] = types
+    build = []
     scripts_ = [f for f in files if f.endswith((".sh", ".bash"))]
-    if scripts_ or any(f.startswith(".github/workflows/") for f in files) or any(os.path.basename(f).startswith("Dockerfile") for f in files):
-        found.append({"id": "build", "title": "Build Validation", "kind": "checks", "cmd": "callboard tool buildcheck", "requires": [], "rules": "build"})
+    flows = [f for f in files if f.startswith(".github/workflows/") and f.endswith((".yml", ".yaml"))]
+    docker = [f for f in files if os.path.basename(f).startswith("Dockerfile")]
+    if scripts_:
+        build.append({"what": "shell", "from": _n(len(scripts_), "shell script"), "needs": "", "option": ""})
+    if flows:
+        build.append({"what": "workflows", "from": _n(len(flows), "workflow") + " in .github/workflows", "needs": "", "option": ""})
+    if docker:
+        build.append({"what": "Docker", "from": docker[0] if len(docker) == 1 else _n(len(docker), "Dockerfile"), "needs": "", "option": ""})
+    if build:
+        found["build"] = build
+    return found
+
+
+def detect(root: str) -> list[dict]:
+    """The integrations this project's code has: each {"id", "title", "kind", "cmd", "requires", "rules", "catalog"}
+    (``rules``: the starter integration whose rules it takes; ``catalog``: the entry it is in callboard/catalog.toml,
+    the Integrations page's list), and "options" where it has some ticked (its tool's, laid over those rules),
+    in the board's order."""
+    ev = evidence(root)
+    found: list[dict] = []
+    # Unit Tests: one block, whatever languages the tests are in — callboard's own runner (callboard/unittests.py) runs
+    # each one this project has (test_languages: Python's suite, go test, npm test) into its one bar
+    if ev.get("unit"):
+        found.append({"id": "unit", "title": "Unit Tests", "kind": "tests", "cmd": "callboard tool unittests",
+                      "requires": [x["needs"] for x in ev["unit"]], "rules": "unit", "catalog": "unit"})
+    if ev.get("types"):
+        # Code Validation: one block for the code read without running it — pyright and Ruff on the Python, and mypy
+        # ticked where the project already keeps mypy's settings (it's the project's own type check); go vet on the Go
+        # (on where there's a go.mod: its toggle's default). Its key v, as it's always had
+        python = any(x["what"] == "Python" for x in ev["types"])
+        mypy = any(x.get("mypy") for x in ev["types"])
+        options = {"mypy": True} if mypy else {} if python else {"pyright": False, "ruff": False}   # (no Python: pyright and Ruff off)
+        found.append({"id": "types", "title": "Code Validation", "letter": "v", "kind": "checks", "cmd": "callboard tool typecheck",
+                      "requires": (["python3", "npx"] if python else []) + (["go"] if any(x["what"] == "Go" for x in ev["types"]) else []),
+                      "rules": "types", "catalog": "types", **({"options": options} if options else {})})
+    if ev.get("build"):
+        found.append({"id": "build", "title": "Build Validation", "kind": "checks", "cmd": "callboard tool buildcheck", "requires": [], "rules": "build", "catalog": "build"})
     return found
 
 
 def branches(root: str) -> dict:
-    """The branches' roles, from the branches the repository has: a dev branch beside the default one makes that one
-    the release's (dev-main); else the default branch is where the work is, and releases are its tags (github-flow)."""
+    """The branches, from the ones the repository has: a dev branch beside the default one is where the work is merged,
+    the default one where releases are cut; else the default branch is both (releases are its tags)."""
     names = set(git(["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes/origin"], root).replace("origin/", "").split())
     main = "master" if "master" in names and "main" not in names else "main"
     if names & {"dev", "develop"}:
-        dev = "dev" if "dev" in names else "develop"
-        return {"preset": "dev-main", main: {"role": "release"}, dev: {"role": "development"}, "hotfix/*": {"role": "hotfix"}, "*": {"role": "feature"}}
-    return {"preset": "github-flow", main: {"role": "development"}, "*": {"role": "feature"}}
+        return {"release": main, "development": "dev" if "dev" in names else "develop"}
+    return {"release": main}
 
 
 def starter() -> dict:
+    """callboard/starter.toml, read: the rules each integration starts with."""
     with open(policy.STARTER, "rb") as fh:
         return tomllib.load(fh)
 
 
 def config_for(root: str) -> tuple[dict, list[dict]]:
-    """A callboard.toml for the project as it is: the starter's roles, tags, phases and gates, the integrations found
-    here and the starter's rules for each."""
+    """A callboard.toml for the project as it is: its branches, the starter's tags, the integrations found here and
+    the starter's rules for each at each gate (a project's file is only ever written from the starter here, at init)."""
     base = starter()
     found = detect(root)
-    data: dict = {"config": {"version": 1, "read_only": False}, "branches": branches(root)}
-    for k in ("tags", "phases", "roles", "github", "gates"):
+    data: dict = {"config": {"version": 2, "read_only": False}, "branches": branches(root)}
+    for k in ("tags", "github"):
         data[k] = base[k]
     data["integrations"] = {}
     for i in found:
-        spec = {"title": i["title"], "kind": i["kind"], "cmd": i["cmd"]}
+        spec = {"title": i["title"], **({"letter": i["letter"]} if i.get("letter") else {}), "kind": i["kind"], "cmd": i["cmd"]}
         if i["requires"]:
             spec["requires"] = i["requires"]
         data["integrations"][i["id"]] = spec
     for i in found:
-        data[i["id"]] = {k: v for k, v in base.get(i["rules"], {}).items()}
+        data[i["id"]] = copy.deepcopy(base.get(i["rules"], {})) | i.get("options", {})
     return data, found
 
 
@@ -181,8 +271,22 @@ def exclude(root: str, add: bool) -> bool:
 
 
 def hook_path(root: str) -> str:
+    """Where this checkout's pre-push hook is (git's hooks path), "" when it's not a repository."""
     path = git(["rev-parse", "--git-path", "hooks/pre-push"], root)
     return os.path.join(root, path) if path else ""
+
+
+def hook_state(root: str) -> str:
+    """The pre-push hook in this checkout: "callboard" (the push gate runs before each push), "own" (a hook of the
+    project's own: callboard's line isn't in it), "none", or "nogit" (not a repository)."""
+    path = hook_path(root)
+    if not path:
+        return "nogit"
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return "callboard" if "callboard gate push" in fh.read() else "own"
+    except OSError:
+        return "none"
 
 
 def install_hook(root: str) -> str:
@@ -203,6 +307,8 @@ def install_hook(root: str) -> str:
 
 
 def remove_hook(root: str) -> str:
+    """The pre-push hook taken out where it's callboard's (one of the project's own is left as it is, and said so); what
+    was done, "" for nothing."""
     path = hook_path(root)
     if not path or not os.path.exists(path):
         return ""
@@ -214,6 +320,7 @@ def remove_hook(root: str) -> str:
 
 
 def ask(question: str, default: bool, yes: bool) -> bool:
+    """A yes or no asked on the terminal, ``default`` on Enter; without a terminal, or with ``yes``, the default."""
     if yes or not sys.stdin.isatty():
         return default
     got = input(f"  {question} [{'Y/n' if default else 'y/N'}] ").strip().lower()
@@ -221,6 +328,7 @@ def ask(question: str, default: bool, yes: bool) -> bool:
 
 
 def said_found(found: list[dict]) -> None:
+    """Each integration found, said with its command, and the commands it needs that aren't installed here."""
     for i in found:
         missing = [n for n in i["requires"] if shutil.which(n) is None]
         print(f"  {i['title']}: {i['cmd']}" + (f"   (not installed here: {', '.join(missing)})" if missing else ""))
@@ -229,6 +337,8 @@ def said_found(found: list[dict]) -> None:
 
 
 def init(root: str, local: bool, yes: bool) -> int:
+    """``callboard init``: callboard.toml written from what's found (or, ``local``, callboard.local.toml), and the
+    pre-push hook offered."""
     shared, own = os.path.join(root, policy.FILE), os.path.join(root, policy.LOCAL)
     if local:
         if os.path.exists(own):
@@ -266,7 +376,66 @@ def init(root: str, local: bool, yes: bool) -> int:
     return 0
 
 
+def write_defaults(root: str) -> tuple[str, list[dict]]:
+    """Defaults mode: what's found here as a callboard.toml in this computer's cache (policy.defaults_file), for a project
+    with neither file — written again each run, so it's the project as it is now. Nothing is written in the project."""
+    data, found = config_for(root)
+    data["config"]["defaults"] = os.path.realpath(root)   # (the project it's for: the file isn't in it)
+    path = policy.defaults_file(root)
+    policy.Config(path, data, local=False).check()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    text = DEFAULTS_HEADER.format(root=os.path.realpath(root)) + policy.dumps(data)
+    with open(path + ".tmp", "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.replace(path + ".tmp", path)
+    return path, found
+
+
+def declined_file() -> str:
+    """Where this computer keeps the projects whose offer to set callboard up was declined."""
+    return os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "callboard", "defaults-declined")
+
+
+def declined(root: str) -> bool:
+    """Whether the offer to set callboard up in that project was declined here."""
+    try:
+        with open(declined_file(), encoding="utf-8") as fh:
+            return os.path.realpath(root) in fh.read().split("\n")
+    except OSError:
+        return False
+
+
+def offer(root: str) -> int:
+    """After a run in defaults mode, at a terminal: make it this project's (callboard.toml), yours alone
+    (callboard.local.toml), not now, or never for this project (kept in this computer's state, not the project)."""
+    if declined(root) or not sys.stdin.isatty():
+        return 0
+    print("\nThis project has no callboard.toml: that run used the defaults callboard found here. Set it up?")
+    print("  1  for the project: callboard.toml, to commit, with its gates (callboard init)")
+    print("  2  for you only: callboard.local.toml, never committed, to add your own checks (callboard init --local)")
+    print("  3  not now (asked again next run)")
+    print("  4  never for this project")
+    try:
+        got = input("  [1-4, Enter: not now] ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return 0
+    if got == "1":
+        return init(root, local=False, yes=False)
+    if got == "2":
+        return init(root, local=True, yes=False)
+    if got == "4":
+        path = declined_file()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(os.path.realpath(root) + "\n")
+        print(f"  not asked again here (callboard init sets it up any time; {path} keeps the projects not to ask about)")
+    return 0
+
+
 def remove(root: str, yes: bool) -> int:
+    """``callboard remove``: callboard's pre-push hook taken out, and this computer's callboard.local.toml deleted when
+    you say so."""
     said = remove_hook(root)
     if said:
         print(said)
@@ -284,6 +453,7 @@ def remove(root: str, yes: bool) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """``callboard init``, ``remove``, ``defaults`` and ``hook``, as bin/callboard runs them."""
     args = list(sys.argv[1:] if argv is None else argv)
     if args[:1] == ["hook"] and args[1:] in (["install"], ["remove"]):
         root = git(["rev-parse", "--show-toplevel"], os.getcwd())
@@ -291,6 +461,23 @@ def main(argv: list[str] | None = None) -> int:
             print("callboard hook: not in a git repository", file=sys.stderr)
             return 1
         print((install_hook(root) if args[1] == "install" else remove_hook(root)) or "no pre-push hook here")
+        return 0
+    if args[:1] in (["defaults"], ["offer"]) and len(args) == 1:   # (bin/callboard's, in defaults mode: the file, then the offer)
+        root = git(["rev-parse", "--show-toplevel"], os.getcwd())
+        if not root:
+            print(f"callboard: no {policy.FILE} (or {policy.LOCAL}) here or in a folder above it, and this isn't a git repository: "
+                  "in your project, run: callboard init", file=sys.stderr)
+            return 1
+        try:
+            if args[0] == "offer":
+                return offer(root)
+            path, found = write_defaults(root)
+        except policy.ConfigError as e:
+            print(f"callboard: {e}", file=sys.stderr)
+            return 2
+        print(path)
+        print(f"No {policy.FILE} here: running on the defaults callboard found (" + (", ".join(i["title"] for i in found) or "no tests or checks")
+              + "). Nothing is written in the project.", file=sys.stderr)
         return 0
     if not args or args[0] in ("-h", "--help") or args[0] not in ("init", "remove"):
         print((__doc__ or "").split("\n\n")[1])

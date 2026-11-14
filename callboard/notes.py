@@ -37,6 +37,7 @@ def change_notes(repo: str, where: str, tag: str) -> list[str]:
 
 
 def manual_file(repo: str, where: str, version: str) -> str:
+    """The file that keeps the ticks of a version's manual release items."""
     return os.path.join(repo, where, f"manual-{version}.json")
 
 

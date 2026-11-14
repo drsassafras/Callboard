@@ -1,0 +1,145 @@
+# The catalogue: every integration callboard knows, as the UI's Integrations page lists them, ticked or not. Ticking one
+# a project's callboard.toml hasn't got adds it there ([integrations.<id>] from here, its rules callboard/starter.toml's
+# [<rules>]); callboard init (callboard/install.py's detect) adds the ones it finds in the project, by these ids. A new
+# tool callboard runs belongs here: one entry, and the list grows by it.
+#
+#   title, kind, cmd       the integration as callboard.toml has it (kind: which tool's schema its rules follow)
+#   group                  where the page lists it, by what it checks: unit (unit tests), integration (integration and
+#                          browser tests), analysis (the code read without running it), build (build and pipeline files),
+#                          coverage, security (security and dependencies), care (release and project care)
+#   project_tool           it runs a tool of the project's own (its kind's dev/<tool>.py): it needs that file
+#
+# One entry is one logical check, one bar on the board, however many tools do the work: its ``tools`` are each a
+# checkbox when it's opened (a pinned check tool, or one of its ``runners``: a language's own toolchain).
+#   about, why             what it is, and who'd want it: a line each
+#   langs                  what it reads (the page's tags)
+#   requires               the commands it runs (said by name where one isn't installed)
+#   after                  the blocks it waits for
+#   rules                  the starter.toml table its rules start from (else its id's)
+#   tools                  the tools it runs (callboard/tools.toml's ids: their versions; or its [<id>.runners.<tool>]:
+#                          name, requires, how), each one's on/off setting where its kind's schema has a toggle of that name
+#   found_with             found here where that entry is (Coverage, with the Python unit tests)
+#   slow, network          tags: a long run; it asks the internet each time
+
+[unit]
+title = "Unit Tests"
+kind = "tests"
+group = "unit"
+cmd = "callboard tool unittests"
+requires = ["python3"]
+langs = ["Python", "Go", "Node"]
+tools = ["python", "go", "node"]
+about = "Runs the project's tests, in each language it has them: the Python suite, go test, npm test. One bar for all of them."
+why = "The first check most projects want: a change that breaks something shows red before it's pushed."
+
+# its runners (no pins: each language's own toolchain, the one installed here)
+[unit.runners.python]
+name = "Python"
+requires = "python3"
+how = "pytest where the project uses it, else unittest's discovery"
+
+[unit.runners.go]
+name = "Go"
+requires = "go"
+how = "go test ./..., each test counted"
+
+[unit.runners.node]
+name = "Node"
+requires = "npm"
+how = "npm test, package.json's test script (one result: it says no more)"
+
+[types]
+title = "Code Validation"
+kind = "checks"
+group = "analysis"
+cmd = "callboard tool typecheck"
+requires = ["python3", "npx"]
+langs = ["Python", "Go"]
+tools = ["pyright", "ruff", "mypy", "govet", "flake8", "pylint", "black", "isort", "pydocstyle", "bandit"]
+letter = "v"
+about = "Reads the code without running it: pyright's types and Ruff's lint, mypy if you tick it, the PEP standards you hold the Python to, the project's own linters as it keeps them, and go vet on Go code. One bar for all of them."
+why = "Catches wrong types, typos and dead code that the tests don't reach, in seconds."
+
+[types.runners.govet]   # (comes with Go: no pin, the project's own Go runs it)
+name = "go vet"
+requires = "go"
+how = "comes with Go: the project's own Go runs it, at its version"
+
+[build]
+title = "Build Validation"
+kind = "checks"
+group = "build"
+cmd = "callboard tool buildcheck"
+langs = ["shell", "workflows", "Docker"]
+tools = ["shellcheck", "actionlint", "hadolint"]
+about = "ShellCheck on the shell scripts, actionlint on the GitHub workflows, hadolint on the Dockerfiles."
+why = "The scripts and pipelines that ship the code break quietly: this catches it before CI does."
+
+[coverage]
+title = "Coverage"
+kind = "coverage"
+group = "coverage"
+cmd = "callboard tool coverage --callboard"
+langs = ["Python"]
+after = ["unit"]
+found_with = "unit"
+about = "Which lines the tests ran: fresh code no test reaches, the settled code's share, and the bars for a release."
+why = "Shows the code a test should have reached and didn't, mostly what you just changed."
+
+[audit]
+title = "Security Audit"
+kind = "audit"
+group = "security"
+project_tool = true
+cmd = "python3 dev/audit.py"
+slow = true
+about = "Which app code the security audits have seen, the open findings, and the release rules."
+why = "A project that keeps its security audits beside its code."
+
+[i18n]
+title = "Translations"
+kind = "i18n"
+group = "care"
+project_tool = true
+cmd = "python3 dev/i18n.py --callboard"
+about = "How far each language's catalog is translated, and whether the catalogs are in step with the code."
+why = "An app shipped in more than one language."
+
+[release]
+title = "Release checks"
+kind = "release"
+group = "care"
+project_tool = true
+cmd = "python3 dev/release.py --callboard"
+after = ["unit"]
+about = "What has to be true before a release: the version, the change notes, the manual items ticked."
+why = "A project with a release routine worth writing down."
+
+[upkeep]
+title = "Dependencies"
+kind = "upkeep"
+group = "security"
+project_tool = true
+cmd = "python3 dev/upkeep.py --callboard"
+network = true
+about = "The dependencies: what's current, what's behind upstream, and the CVEs to act on."
+why = "Keeps the pinned versions moving and the known vulnerabilities in sight."
+
+[style]
+title = "Wardrobe"
+kind = "style"
+group = "care"
+project_tool = true
+cmd = "python3 dev/style.py check"
+about = "The looks the app wears, against the approved style guide."
+why = "A UI whose looks are reviewed and approved before they ship."
+
+[themekit]
+title = "Theme Kit"
+kind = "themekit"
+group = "care"
+cmd = "callboard tool themekit check"
+requires = ["git"]
+langs = ["CSS", "JavaScript"]
+about = "The copies of Dionysus's themes the project ships (callboard tool themekit sync): never edited by hand, and current with Dionysus."
+why = "A dev app that wears the Classic and Dionysus themes: it fails when its copy is edited by hand and warns when Dionysus has moved on."

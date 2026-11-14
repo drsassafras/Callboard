@@ -1,54 +1,42 @@
 #!/usr/bin/env python3
-"""The callboard UI's copy of Dionysus's themes (Plex Cache's: Classic and Dionysus, light and dark), taken again.
+"""The callboard UI's copies of what it wears from Dionysus, taken again.
 
     python3 callboard/ui/refresh.py ~/Code/Dionysus-Media-Server-Manager
 
-The UI wears the app's themes, but callboard is its own project: it ships a copy (this folder), so it needs no Plex Cache
-beside it. What's copied, from that checkout: the themes' CSS and the script that picks one (plexcache/themes.py's, as
-the app serves them with no custom themes, Classic the default), the app's stylesheet, the script that draws the decorations and the fonts
-(static/), and app.js's identicon. Run it when the app's look has moved on and the UI should follow; commit what changed.
+The UI wears the app's themes, but callboard is its own project: it ships copies (this folder), so it needs no Plex Cache
+beside it. The themes are the theme kit (theme/: callboard/themekit.py, the one way every dev app takes them, Classic and
+Auto its defaults), and app.js's identicon is copied beside it. Run it when the app's look has moved on and the UI should
+follow; commit what changed.
 """
 
-import importlib
 import os
 import re
-import shutil
 import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
+from callboard import themekit  # noqa: E402 — the theme kit every dev app takes its themes through
 
 
 def main(args: list[str]) -> int:
+    """The UI's copies of Dionysus's themes and identicon taken again from the checkout ``args[0]``."""
     if len(args) != 1 or not os.path.isdir(os.path.join(args[0], "plexcache", "web")):
         print((__doc__ or "").split("\n\n")[1])
         return 2
     src = os.path.realpath(args[0])
-    here = os.path.dirname(os.path.abspath(__file__))
-    sys.path.insert(0, src)
-    themes = importlib.import_module("plexcache.themes")   # (that checkout's, on the path just above)
-    web = os.path.join(src, "plexcache", "web")
-
-    def write(name: str, text: str):
-        with open(os.path.join(here, name), "w", encoding="utf-8") as fh:
-            fh.write(text)
-    write("themes.css", themes.css(None))
-    # (callboard's own default: Classic, the plain one — the app's is Dionysus. A choice made on the page still wins.)
-    script = themes.script(None)
-    picked = re.sub(r'SEL=\{"theme":"[^"]*"', 'SEL={"theme":"classic"', script, count=1)
-    if picked == script and 'SEL={"theme":"classic"' not in script:
-        print("theme.js has no SEL={\"theme\": …} to make Classic the default")
+    try:
+        themekit.sync(os.path.join(HERE, "theme"), src)
+    except themekit.KitError as e:
+        print(e)
         return 1
-    write("theme.js", picked)
-    with open(os.path.join(web, "app.js"), encoding="utf-8") as fh:
+    with open(os.path.join(src, "plexcache", "web", "app.js"), encoding="utf-8") as fh:
         got = re.search(r"\n( *)function stIdenticon\(id\) \{\n.*?\n\1\}\n", fh.read(), re.S)
     if got is None:
         print("app.js has no stIdenticon(id)")
         return 1
-    write("identicon.js", got.group(0).strip() + "\n")
-    static = os.path.join(here, "static")
-    shutil.rmtree(static, ignore_errors=True)
-    for name, path in {"static/app.css": os.path.join(web, "app.css"), **themes.files(web)}.items():
-        os.makedirs(os.path.dirname(os.path.join(here, name)), exist_ok=True)
-        shutil.copyfile(path, os.path.join(here, name))
-    print(f"copied the themes from {src}")
+    with open(os.path.join(HERE, "identicon.js"), "w", encoding="utf-8") as fh:
+        fh.write(got.group(0).strip() + "\n")
+    print(f"copied the themes and the identicon from {src}")
     return 0
 
 

@@ -1,4 +1,4 @@
-(function(){let INFO={"classic":{"spots":0,"vines":false,"film":false,"grapes":false},"dionysus":{"spots":5,"vines":true,"film":true,"grapes":true}},SEL={"theme":"classic","mode":"light"};
+(function(){let INFO={"classic":{"spots":0,"vines":false,"film":false,"grapes":false},"dionysus":{"spots":5,"vines":true,"film":true,"grapes":true}},SEL={"theme":"classic","mode":"auto"};
 const d=document.documentElement,mq=window.matchMedia?window.matchMedia("(prefers-color-scheme: dark)"):null;
 const ME=document.currentScript,NONCE=ME&&ME.nonce||"",ASSETS={"decor.js":["spots","vines","film","grapes"]},GOT={};
 function need(x){Object.keys(ASSETS).forEach(function(f){if(GOT[f]||!ASSETS[f].some(function(k){return x[k];}))return;GOT[f]=true;

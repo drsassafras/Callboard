@@ -10,7 +10,7 @@ put the same blocks on, with the same rules (callboard/policy.py). The request:
     {"want": "check",          # copy | check | insync | passed | nothing | unreachable | checks | restart | only
      "code": "local", "src": "/the/code", "root": "/the/project", "self": "/path/to/callboard",
      "orig_args": ["dev", "--tests-first"],   # (what callboard was run with: the copy's own section runs it again)
-     "env": {"CALLBOARD_ROLE": "…", …},        # what every check is told (callboard/policy.py's context)
+     "env": {"CALLBOARD_RULES": "…", …},       # what every check is told (callboard/policy.py's context)
      "tty": true, "dry_run": false, "tests_first": false, "no_sample": false, "skip_tests": false, "skip_future": false,
      "only": "", "sync": {…} | null, "changes": 12, "passed": {"when": "4 minutes ago (…)", "last": {"unit": "…"}},
      "future_passed": true, "label": "Local Copy on Dev", "commit": "a1b2c3d + uncommitted", "action": "check",
@@ -42,6 +42,7 @@ RECORDED = ("tests", "checks")   # (the kinds whose pass is kept for the code: n
 
 
 def q(cmd: str) -> str:
+    """A command as the plan shows it."""
     return cmd
 
 
@@ -51,6 +52,7 @@ def told(i: dict, head: str, line: str) -> dict:
 
 
 def page(i: dict) -> dict:
+    """The page an integration's block opens, where it has one."""
     return {"page": i["letter"]} if i.get("letter") and i["kind"] not in ("audit", "style") else {}
 
 
@@ -94,7 +96,10 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
         env.setdefault("VIRTUAL_ENV", where)
         env["PATH"] = os.path.join(where, "bin") + os.pathsep + str(env.get("PATH") or home.env()["PATH"])   # (callboard's bin next: callboard tool …)
     only, tty = req.get("only") or "", bool(req.get("tty"))
-    ints = cfg.integrations()
+    # the code's context (the gate and whose rules, the branch): an integration that isn't for this branch, or isn't
+    # this gate's (or, on GitHub, has no rule ticked for it there), isn't part of the run
+    ctx = policy.context(env=env, cfg=cfg) if env.get("CALLBOARD_CONTEXT") else policy.Context()
+    ints = [i for i in cfg.integrations() if cfg.runs(i["id"], ctx)]
     by = {i["id"]: i for i in ints}
     sections: list[dict] = []
     ids: list[str] = []
@@ -191,15 +196,12 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
                                  "checking": "checking again", "label": "looks · review page open", "enter": "Skip review",
                                  "pass_note": "all approved"}
         sections.append(sec)
-    # the board's header: what's sent and tested, the code's role or phase, the run's modes, the commit, how to stop it
-    ctx = policy.context(env=env, cfg=cfg) if env.get("CALLBOARD_ROLE") else policy.Context()
+    # the board's header: what's sent and tested, the tag's phase, the gate, the run's modes, the commit, how to stop it
     head = req.get("label", "")
-    if ctx.phase:   # (a phase names its role: said once)
+    if ctx.phase:
         head += f" · {ctx.phase} ({ctx.tag})"
-    elif ctx.role:
-        head += f" · {ctx.role}"
     if ctx.gate:
-        head += f" · {ctx.gate} gate"
+        head += f" · {ctx.gate} gate" + (f" ({ctx.rules} rules)" if ctx.rules and ctx.rules != ctx.gate else "") + (", warnings only" if ctx.cap == "warn" else "")
     if ctx.diff:
         head += " · Diff"
     if req.get("tests_first"):
@@ -226,13 +228,14 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
     keys = [{"key": "Enter", "does": "Cancel"}] if tty and ids else []
     import time
     plan = {"header": [head], "commit": req.get("commit", ""), "keys": keys, "mode": req["code"], "kind": kind, "only": only,
-            "role": ctx.role, "phase": ctx.phase, "tag": ctx.tag, "gate": ctx.gate, "diff": ctx.diff, "branch": ctx.branch,
+            "rules": ctx.rules, "cap": ctx.cap, "phase": ctx.phase, "tag": ctx.tag, "gate": ctx.gate, "diff": ctx.diff, "branch": ctx.branch,
             "started": int(time.time()), "project": root, "config": cfg.path, "ui": req.get("ui") or {},
             "letters": {i["id"]: i["letter"] for i in ints}, "hub_key": policy.letters(["Hub"])[0], "sections": sections}
     return plan, ids
 
 
 def main(argv: list[str] | None = None) -> int:
+    """The plan made from a request file and written for the board, the check ids printed."""
     args = sys.argv[1:] if argv is None else argv
     if len(args) != 2:
         print((__doc__ or "").split("\n")[2].strip(), file=sys.stderr)

@@ -1,17 +1,11 @@
 [config]
-version = 1
+version = 2
 read_only = false
 package = "callboard"
 cache = "callboard"
 
 [branches]
-preset = "github-flow"
-
-[branches.main]
-role = "development"
-
-[branches."*"]
-role = "feature"
+release = "main"
 
 [tags]
 release = "v{version}"
@@ -19,57 +13,17 @@ freeze = "v{version}-rc.{n}"
 preview = "v{version}-beta.{n}"
 alpha = "v{version}-alpha.{n}"
 
-[phases.preview]
-role = "preview"
-
-[phases.freeze]
-role = "freeze"
-
-[roles.development]
-
-[roles.release]
-
-[roles.feature]
-inherits = "development"
-
-[roles.hotfix]
-inherits = "release"
-
-[roles.release-line]
-inherits = "release"
-
-[roles.preview]
-inherits = "release"
-cap = "warn"
-
-[roles.freeze]
-inherits = "release"
-
-[roles.alpha]
-inherits = "development"
-
 [github]
 enabled = false
-
-[gates.push]
-diff = true
-github = false
-
-[gates.merge]
-diff = true
-github = true
-
-[gates.release]
-diff = false
-github = true
 
 [integrations.unit]
 title = "Unit Tests"
 kind = "tests"
-cmd = "python3 -m unittest discover -s tests"
+cmd = "callboard tool unittests"
 
 [integrations.types]
-title = "Python Validation"
+title = "Code Validation"
+letter = "v"
 kind = "checks"
 cmd = "callboard tool typecheck"
 
@@ -84,34 +38,106 @@ kind = "coverage"
 cmd = "callboard tool coverage --callboard"
 after = ["unit"]
 
-[unit]
+[integrations.themekit]
+title = "Theme Kit"
+kind = "themekit"
+cmd = "callboard tool themekit check"
+
+[unit.push]
+failures = "fail"
+warnings = "info"
+skipped = "info"
+
+[unit.merge]
+github = true
 failures = "fail"
 warnings = "info"
 skipped = "info"
 
 [unit.release]
+github = true
+failures = "fail"
 warnings = "fail"
+skipped = "info"
 
 [types]
+# The standards Code Validation holds the Python to (callboard/standards.toml): the recommended ones
+pep8 = true
+pep257 = true
+pep585 = true
+pep621 = true
+pep440 = true
+pep508 = true
+pep723 = true
+
+[types.push]
 errors = "fail"
 warnings = "fail"
 information = "info"
 
-[build]
+[types.merge]
+github = true
+errors = "fail"
+warnings = "fail"
+information = "info"
+
+[types.release]
+github = true
+errors = "fail"
+warnings = "fail"
+information = "info"
+
+[build.push]
+errors = "fail"
+warnings = "fail"
+information = "info"
+
+[build.merge]
+github = true
+errors = "fail"
+warnings = "fail"
+information = "info"
+
+[build.release]
+github = true
 errors = "fail"
 warnings = "fail"
 information = "info"
 
 [coverage]
-level = "warn"
 fresh_days = 14
+
+[coverage.push]
 fresh = "warn"
-settled = 98
+settled = {warn = 98}
 not_measured = "warn"
+changed = {warn = 90}
+
+[coverage.merge]
+github = true
+fresh = "warn"
+settled = {warn = 98}
+not_measured = "warn"
+changed = {warn = 90}
 
 [coverage.release]
-every_line = {value = 98, level = "fail"}
-each_file = {value = 90, level = "fail"}
+github = true
+fresh = "warn"
+settled = {warn = 98}
+not_measured = "warn"
+every_line = {fail = 98}
+each_file = {fail = 90}
 
-[coverage.diff]
-changed = 90
+[themekit.push]
+edited = "fail"
+behind = "warn"
+
+[themekit.merge]
+github = true
+edited = "fail"
+behind = "warn"
+
+[themekit.release]
+github = true
+edited = "fail"
+behind = "fail"

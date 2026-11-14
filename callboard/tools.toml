@@ -5,7 +5,7 @@
 #
 #   get = "npx"      run through npx at the version (``package``: its npm name)
 #   get = "pip"      installed by pip into a venv of its own in the cache (``package``: its PyPI name; ``binary``: the
-#                    command, if not the package's name)
+#                    command, if not the package's name; ``module``: a tool written in Python, run as python -m <module>)
 #   ``config`` names the project file the tool reads its own settings from (shown by the UI).
 #   get = "release"  a release binary for this computer: ``url`` with {version} and {asset} (this platform's entry of
 #                    ``assets``), checked against this platform's ``sha256`` (moved with the version by dev/upkeep.py);
@@ -25,11 +25,83 @@ upstream = "npm"
 [ruff]
 name = "Ruff"
 config = "ruff.toml"
-version = "0.17.4"
+version = "0.17.5"
 get = "pip"
 package = "ruff"
 upstream = "pypi"
 major = 2
+
+# (an option of Python Validation's, a project's to tick: [types] mypy = true. Its majors are its breaking releases)
+[mypy]
+name = "mypy"
+version = "2.4.1"
+get = "pip"
+package = "mypy"
+module = "mypy"
+upstream = "pypi"
+
+# The linters a project may keep beside Ruff (Code Validation runs each where the project keeps its settings: its
+# [types] toggles, on where callboard/standards.py finds them), with the project's settings, at the version its own
+# pre-commit hooks or requirements pin, else these. ``plugins``: a plugin a project's settings name, installed beside
+# it at this pin; one that isn't named here is never fetched.
+[flake8]
+name = "flake8"
+config = ".flake8"
+version = "7.5.0"
+get = "pip"
+package = "flake8"
+module = "flake8"
+upstream = "pypi"
+
+[flake8.plugins]
+"flake8-docstrings" = "1.7.0"
+"pep8-naming" = "0.15.1"
+"flake8-bugbear" = "26.11.9"
+
+[pylint]
+name = "pylint"
+config = ".pylintrc"
+version = "4.1.3"
+get = "pip"
+package = "pylint"
+module = "pylint"
+upstream = "pypi"
+
+[black]
+name = "black"
+config = "pyproject.toml"
+version = "26.10.1"
+get = "pip"
+package = "black"
+module = "black"
+upstream = "pypi"
+
+[isort]
+name = "isort"
+config = ".isort.cfg"
+version = "9.0.2"
+get = "pip"
+package = "isort"
+module = "isort"
+upstream = "pypi"
+
+[pydocstyle]
+name = "pydocstyle"
+config = ".pydocstyle"
+version = "6.3.0"
+get = "pip"
+package = "pydocstyle"
+module = "pydocstyle"
+upstream = "pypi"
+
+[bandit]
+name = "bandit"
+config = ".bandit"
+version = "1.9.4"
+get = "pip"
+package = "bandit"
+module = "bandit"
+upstream = "pypi"
 
 # Build Validation (callboard/buildcheck.py): the shell script, the workflows and the Dockerfile.
 [shellcheck]

@@ -37,16 +37,24 @@ callboard                 # the checks, on the board
 callboard ui              # the same in your browser
 callboard gate push       # the checks as the push gate holds them (merge, release likewise)
 callboard config show     # every integration's rules as they stand for this code
+callboard config migrate  # a callboard.toml from before the gates (roles and phases), shown in today's form; --write saves it
 callboard tool typecheck  # one of callboard's own tools, in the project you're in (buildcheck, coverage…)
 ```
 
 Two files, either of which may say anything the other may:
 
 - **`callboard.toml`**, at the project's root and committed, travels with the project: what's checked and what each finding
-  is held to (a failure, a warning, a note, or off), by the branch's role and the release phase. The gates — the pre-push
+  is held to (a failure, a warning, a note, or off) at each gate it runs at. The gates — the pre-push
   hook, `callboard gate …`, GitHub — read this file alone, so what's pushed is held to what's committed.
 - **`callboard.local.toml`**, beside it, is this computer's own: laid over `callboard.toml` table by table (what it sets
   wins) for your board and UI, never committed (`init --local` lists it in `.git/info/exclude`) and never read by a gate.
+
+Each integration says the gates it runs at, and its rules there: a table per gate (`[coverage.merge]`, `[coverage.release]`).
+Push is before each `git push`, merge a pull request, release a version tag. A rule is a failure or a warning, a number
+may be both (`changed = {fail = 90, warn = 95}`), and `github = true` has it hold on GitHub too (on the table for all
+its rules, or on one rule). Run by hand, an integration is held to the rules of its nearest gate. The UI's Integrations
+page sets all of this; its Gates page shows the whole picture, installs the hook and switches GitHub on
+(`.github/workflows/gates.yml`, written from `callboard/gates.yml`).
 
 | The project… | has | hook |
 |---|---|---|
@@ -68,17 +76,21 @@ anything. (`~/.config/callboard/config` and a project's `.callboard`, KEY=value 
 | Path | What it is |
 |------|------------|
 | `bin/callboard` | The command: the sync to a TrueNAS app, and the run of the checks. |
-| `callboard/policy.py`, `starter.toml` | `callboard.toml`, read: the integrations, the roles, each rule. The starter file `callboard init` writes. |
+| `callboard/policy.py`, `starter.toml` | `callboard.toml`, read: the integrations, each one's gates and the rules it's held to there. The starter file `callboard init` writes. |
 | `callboard/plan.py`, `board.py`, `progress.py` | The plan of a run, the board that draws it, the progress bar and result line every tool shares. |
+| `callboard/catalog.toml`, `catalog.py` | The catalogue: every integration callboard knows, what it is and why one would want it. The UI's Integrations page lists them with the project's own, each ticked on the board or not, opened for its tools, its rules and its place on the board; a new tool belongs here. |
+| `callboard/pins.py` | The check tools' pins kept current: `callboard tool pins` says each one's newest release (npm, PyPI, GitHub), `--move` moves the patch and minor steps (a major by name), and the Integrations page has an Update button on each tool. |
 | `callboard/install.py` | `callboard init` and `callboard remove`: what a project has, found; the two files written; the hook. |
 | `callboard/gate.py` | The gates, and what GitHub runs of them. |
 | `callboard/checks.py`, `tools.toml` | What every check tool shares: each tool at one pinned version (a project's own `dev/tools.toml` wins), fetched once, its findings said one way. |
-| `callboard/typecheck.py`, `buildcheck.py`, `coverage.py` | Python Validation (pyright, Ruff), Build Validation (ShellCheck, actionlint, hadolint), Coverage. |
+| `callboard/typecheck.py`, `buildcheck.py`, `coverage.py` | Code Validation (pyright and Ruff, each on unless set false: `[types] ruff = false`; mypy an option a project ticks: `[types] mypy = true`; go vet on where there's a go.mod, at the project's own Go: `[types] govet`), Build Validation (ShellCheck, actionlint, hadolint), Coverage. |
+| `callboard/unittests.py`, `testfeed.py` | Unit Tests for a project with no test runner of its own: its pytest suite, or unittest's, with the bar every run of tests has. |
 | `callboard/devui.py`, `devui.html`, `devui.css`, `devpage.py` | The UI, and what the dev tools' pages share (this computer only, the browser that opened it only). |
 | `callboard/notes.py` | Change notes and manual release items: what the Gates page shows and ticks. |
 | `callboard/schemas.py` | The rules of the kinds of check a project brings itself (its tests, its release checks…), for when its tool isn't there to say them. |
-| `callboard/ui/` | The UI's copy of Dionysus's themes (Plex Cache's look): `refresh.py <Plex Cache checkout>` takes it again. |
-| `tests/test_callboard.py` | callboard's own tests: the board, the rules, the gates, the check tools' shared code, Coverage and the UI, each in a project of its own in a temp folder (`python3 -m unittest discover -s tests`, callboard.toml's Unit Tests). |
+| `callboard/themekit.py` | The theme kit: Dionysus's themes (Classic and Dionysus, light and dark) as the dev apps wear them, made from its committed code. `callboard tool themekit sync <folder>` writes a project's copy (Classic and Auto its defaults), `check [<folder>]` says whether it was edited by hand or is behind Dionysus (every kit in the project when no folder is named): the catalogue's Theme Kit integration. Callboard's UI and Ghostlight's page wear it. |
+| `callboard/ui/` | The UI's copies from Dionysus: the theme kit (`theme/`) and the identicon. `refresh.py <Plex Cache checkout>` takes them again. |
+| `tests/test_callboard.py` | callboard's own tests: the board, the rules, the gates, the check tools' shared code, Coverage and the UI, each in a project of its own in a temp folder (`python3 -m unittest discover -s tests`, or `callboard tool unittests`: callboard.toml's Unit Tests). |
 | `callboard.toml`, `pyrightconfig.json`, `ruff.toml` | callboard checked by callboard: `callboard gate push` in this checkout. |
 
 ## What a project still brings

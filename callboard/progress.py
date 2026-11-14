@@ -44,6 +44,7 @@ MODE_VARS = ("CALLBOARD_PROGRESS", "PLEXCACHE_PROGRESS")
 
 
 def mode() -> str:
+    """The progress mode the environment names, or ""."""
     for name in MODE_VARS:
         if os.environ.get(name):
             return os.environ[name]
@@ -243,8 +244,11 @@ def drawn(stream) -> bool:
 
 
 class Progress:
+    """A progress bar: drawn on a terminal, a line now and then on a log, or records fed to the board."""
     def __init__(self, total: int, tty: bool | None = None, stream=None, unit: str = "tests done", bar: str = "main",
                  feed: bool | None = None, tests: bool = False):
+        """A bar for ``total`` of ``unit``, drawn on ``stream`` (a terminal's own where ``tty``), or fed to the board.
+        """
         self.stream = stream or sys.stdout
         self.tests = tests   # (a run of tests: its counts passed, failed, warnings and the total, ``counts``, not n/total)
         self.total = total
@@ -412,6 +416,7 @@ class Progress:
                 self._feed()
 
     def clear(self):
+        """The bar taken off: on the board it stays, labelled with what it counted."""
         with self.lock:
             self.since = None
             if self.feed:   # (on the board the bar stays: its label what it counted and what did it, once done)

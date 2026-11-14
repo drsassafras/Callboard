@@ -1,0 +1,33 @@
+{
+ "about": "Dionysus's themes, as the dev apps wear them: written by callboard tool themekit sync. Never edit this folder by hand: run sync again.",
+ "format": 1,
+ "from": {
+  "repo": "Dionysus-Media-Server-Manager",
+  "commit": "453391b2532ef0e2c05061fac5bd3c7e17a7aedc"
+ },
+ "default": {
+  "theme": "classic",
+  "mode": "auto"
+ },
+ "decorations": true,
+ "files": {
+  "fonts.css": "99d3f77c91ee78040440bc21f6fcecff8b9800088b37d4c9b53b932b2c750e43",
+  "static/app.css": "bad82528d51a50f012876c5608f955adc44cd70e062671ed49073299d1c61f98",
+  "static/decor.js": "a424964c86ecec52c03f52948fe5aefa64a615620c9f8a1df428b2a7b9c77e74",
+  "static/fonts/OFL-Cinzel.txt": "f2b3029aba64c378bf0963b62945eee15e564fe4330b934c8f2eb058282b5e83",
+  "static/fonts/OFL-SourceSans3.txt": "09746787287a289323b0ec3cff4d1a4a801331b82b7207c1e186f5d26619a392",
+  "static/fonts/cinzel-latin-ext.woff2": "8fc2606f8ae6c569f444e138dba052d9a6e3f0657f9031796503bbb94eced600",
+  "static/fonts/cinzel-latin.woff2": "09941fb1c169c38fd414536b37690057fc01b3117a5c63dd6571186540c8f370",
+  "static/fonts/sourcesans3-cyrillic.woff2": "b6b721e08d0324b9e743858e8260463085d4c5e1e684f036f9d4a8ca6c62996f",
+  "static/fonts/sourcesans3-greek.woff2": "dd6ec3878cf37dc8b864562acf1a37bd8c9e0ca638d7f75a7cd6b6f7ae16cf3d",
+  "static/fonts/sourcesans3-italic-cyrillic.woff2": "747ba5266ef049efc6d67eaa99058a81efa134ec00483c246ed388ef288186d2",
+  "static/fonts/sourcesans3-italic-greek.woff2": "7ebcf40b8c0e5576c16546bd3e94a3fd7f5f0a410c268af74e9cbcf444f32cf8",
+  "static/fonts/sourcesans3-italic-latin-ext.woff2": "6fe10a66ec416f77a26309b645471d032ad8175063bb605b886e9b7e57efaaa8",
+  "static/fonts/sourcesans3-italic-latin.woff2": "5fbc14d56cea35e60596c72ca969b349443c6a536f74e11748eed8b3a396e61d",
+  "static/fonts/sourcesans3-latin-ext.woff2": "a85a7459bdb3cdc1136751e151a506bae653fc29ada3ca86237477df6f1b59e6",
+  "static/fonts/sourcesans3-latin.woff2": "19143dca075972bc84e3fd9eab7416dd40cc565dccb2435a044bdfabe060c7d5",
+  "theme.js": "bd814f225d10dc5a9d300191c9ad249c79201ae7dccf8afe07518da863bb36a9",
+  "themes.css": "f8fa67b0a9f279bb764150577c6be452244381c246aa6747dba807ad9134502b",
+  "themes.json": "873efc9b483e955bfdd9bb1f2f7d6b8625fd90063fef3c047c2c2ed9b6dc4295"
+ }
+}

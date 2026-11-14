@@ -4,7 +4,7 @@
     callboard tool coverage              # run the suite (tests/run.py --coverage), then the table and the checks
     callboard tool coverage --missing    # the table with the lines that never ran
     callboard tool coverage --callboard     # the checks, from the coverage the last tests/run.py --coverage saved
-    callboard tool coverage --callboard --role release   # (CALLBOARD_ROLE: the rules of that role, the bars among them)
+    callboard tool coverage --callboard     # (as callboard runs it: CALLBOARD_RULES, the gate whose rules, the bars among them)
 
 What counts: every line of the package that holds code — not a docstring, nor a ``def`` or ``class`` line (they run on
 import, whatever the tests do), nor the ``if __name__ == "__main__":`` tail a test imports rather than runs. Nothing is
@@ -16,8 +16,9 @@ git says how long each line has stood (``git blame``), so nobody marks code fres
     each function (or server route) with a fresh line has to be reached by a test; no line target;
   - settled: unchanged for fresh_days days or more — settled % of its lines run by the tests, the lines that don't listed
     by file when it's under;
-  - the bars (a release's, as callboard.toml sets them by role): every_line % of every line, each file at each_file % or more;
-    in diff mode, changed % of the lines changed since the gate's base.
+  - the bars (a release's, as callboard.toml sets them at its gate): every_line % of every line, each file at each_file % or more;
+    in diff mode, changed % of the lines changed since the gate's base. Each bar is a number with what missing it is — a
+    failure's, a warning's, or both ({fail = 90, warn = 95}).
 
 The suite's run saves what it reached (tests/run.py --coverage, every worker's, in the project's cache, coverage.json), so
 the checks don't run it again; the coverage of other code (a change since) isn't used. Through callboard/checks.py, as every check says it: what's missing one line each (file:line -
@@ -33,7 +34,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # (the callboard install: its ``callboard`` package is this folder)
 if HOME not in sys.path:
@@ -52,12 +53,12 @@ DAY = 24 * 3600
 # The rules (callboard.toml's [coverage], read through callboard/policy.py: nothing here decides a number or a level).
 SCHEMA = policy.Schema("coverage", "Coverage", {
     "fresh_days": policy.Setting("window", "a line changed within this many days (or not committed) is fresh", unit="days"),
-    "fresh": policy.Setting("level", "a fresh function or route no test reaches"),
-    "settled": policy.Setting("threshold", "the share of the settled lines the tests must run", unit="%"),
-    "every_line": policy.Setting("threshold", "the share of every line the tests must run", full_only=True, unit="%"),
-    "each_file": policy.Setting("threshold", "the share of each file's lines the tests must run", full_only=True, unit="%"),
-    "changed": policy.Setting("threshold", "the share of the changed lines the tests must run (diff mode)", unit="%"),
-    "not_measured": policy.Setting("level", "the tests saved no coverage (run without --coverage)"),
+    "fresh": policy.Setting("level", "a fresh function or route no test reaches", label="New code no test reaches"),
+    "settled": policy.Setting("threshold", "the share of the settled lines the tests must run", unit="%", label="Settled lines covered"),
+    "every_line": policy.Setting("threshold", "the share of every line the tests must run", full_only=True, unit="%", label="Every line covered"),
+    "each_file": policy.Setting("threshold", "the share of each file's lines the tests must run", full_only=True, unit="%", label="Each file covered"),
+    "changed": policy.Setting("threshold", "the share of the changed lines the tests must run (diff mode)", unit="%", label="Changed lines covered"),
+    "not_measured": policy.Setting("level", "the tests saved no coverage (run without --coverage)", label="No coverage was measured"),
 }, "What of the code the tests reach, from the coverage the last test run saved.")
 TOOL = sys.monitoring.COVERAGE_ID
 
@@ -118,6 +119,8 @@ def _route(test) -> str:
 
 
 def units(path: str, code: set[int]) -> list[Unit]:
+    """The units of a file the tests should reach (its functions, and the routes a handler serves), each with its lines
+    of code (``code``: the file's)."""
     with open(path, encoding="utf-8") as fh:
         tree = ast.parse(fh.read())
     out: list[Unit] = []
@@ -149,11 +152,13 @@ class Tracer:
     then no longer watched (sys.monitoring's DISABLE), so the tests run at nearly their own speed."""
 
     def __init__(self, tool: int = TOOL):
+        """A tracer that counts the package's lines as they run, on sys.monitoring's ``tool`` id."""
         self.hit: dict[str, set[int]] = {}
         self.lock = threading.Lock()
         self.tool = tool
 
     def start(self) -> Tracer:
+        """Counting begun: every line of the package that runs, on every thread, noted once."""
         mon = sys.monitoring
         pkg = PKG + os.sep
 
@@ -168,6 +173,7 @@ class Tracer:
         return self
 
     def stop(self) -> dict[str, list[int]]:
+        """Counting stopped and the tool id given back: the lines that ran, per file from the project's root."""
         mon = sys.monitoring
         mon.set_events(self.tool, 0)
         mon.register_callback(self.tool, mon.events.LINE, None)
@@ -176,6 +182,7 @@ class Tracer:
 
 
 def merge(parts: list[dict[str, list[int]]]) -> dict[str, list[int]]:
+    """Several runs' lines as one: each file's lines that ran in any of them."""
     out: dict[str, set[int]] = {}
     for part in parts:
         for rel, lines in part.items():
@@ -214,6 +221,7 @@ def load() -> tuple[dict | None, str]:
 
 
 def package_files() -> list[str]:
+    """The package's Python files, from the project's root, in order."""
     out = []
     for dirpath, dirs, files in os.walk(PKG):
         dirs[:] = sorted(d for d in dirs if d != "__pycache__")
@@ -245,6 +253,8 @@ def blame(rel: str, where: tuple[str, str]) -> dict[int, float | None]:
 
 @dataclass
 class File:
+    """One file of the package as Coverage measures it: its lines of code, those that ran, those that are fresh, and its
+    units."""
     rel: str
     code: set[int]
     ran: set[int]
@@ -253,6 +263,7 @@ class File:
 
     @property
     def settled(self) -> set[int]:
+        """Its code that isn't fresh: unchanged for the window or longer."""
         return self.code - self.fresh
 
 
@@ -303,6 +314,7 @@ def _ranges(nums: list[int]) -> str:
 
 # ---------------------------------------------------------------- the rules
 def fresh_check(files: list[File], level: str = "warn") -> Outcome:
+    """Fresh code: each function or route changed within the window that no test reached, a finding at ``level``."""
     found = []
     fresh_units = 0
     for f in files:
@@ -317,12 +329,23 @@ def fresh_check(files: list[File], level: str = "warn") -> Outcome:
     return Outcome("Fresh code", "", found, facts=facts)
 
 
-def settled_check(files: list[File], settled: float, level: str = "warn") -> Outcome:
+def _missed(pct: float, bar: float | None, level: str, judge) -> str:
+    """What that share is against a bar: the rule's own word (``judge``: a failure's bar and a warning's), else
+    ``level`` when it's under ``bar``; "off" when it's met."""
+    if judge is not None:
+        return judge(pct)
+    return level if bar is not None and pct < bar else "off"
+
+
+def settled_check(files: list[File], settled: float, level: str = "warn", judge=None) -> Outcome:
+    """Settled code: the share of it the tests ran against ``settled`` %, the files with the most not run named when
+    it's short."""
     total = sum(len(f.settled) for f in files)
     ran = sum(len(f.settled & f.ran) for f in files)
     pct = _pct(ran, total)
     found = []
-    if pct < settled:
+    level = _missed(pct, settled, level, judge)
+    if level != "off":
         for f in sorted(files, key=lambda f: -len(f.settled - f.ran)):
             missing = sorted(f.settled - f.ran)
             if missing:
@@ -331,24 +354,26 @@ def settled_check(files: list[File], settled: float, level: str = "warn") -> Out
     return Outcome("Settled code", "", found, facts=[f"settled {pct:.1f}% (of {settled:g}%)"])
 
 
-def release_check(files: list[File], every_line: float | None, each_file: float | None, level: str = "fail") -> Outcome:
+def release_check(files: list[File], every_line: float | None, each_file: float | None, level: str = "fail", judge_every=None, judge_each=None) -> Outcome:
     """The bars of the whole codebase: ``every_line`` % of every line run, and each file at ``each_file`` % (None: not asked)."""
     total = sum(len(f.code) for f in files)
     ran = sum(len(f.ran) for f in files)
     pct = _pct(ran, total)
     found = []
-    if every_line is not None and pct < every_line:
-        found.append(Finding("Coverage", PKG_NAME, 0, 0, "error", f"{pct:.1f}% of every line run, under the bar's {every_line:g}%", "every_line", level=level))
+    missed = _missed(pct, every_line, level, judge_every) if every_line is not None else "off"
+    if missed != "off":
+        found.append(Finding("Coverage", PKG_NAME, 0, 0, "error", f"{pct:.1f}% of every line run, under the bar's {every_line:g}%", "every_line", level=missed))
     for f in files:
         mine = _pct(len(f.ran), len(f.code))
-        if each_file is not None and mine < each_file:
+        missed = _missed(mine, each_file, level, judge_each) if each_file is not None else "off"
+        if missed != "off":
             found.append(Finding("Coverage", f.rel, 0, 0, "error",
-                                 f"{mine:.1f}% of its lines run, under the bar's {each_file:g}% for each file", "each_file", level=level))
+                                 f"{mine:.1f}% of its lines run, under the bar's {each_file:g}% for each file", "each_file", level=missed))
     bars = [f"{every_line:g}% of every line" if every_line is not None else "", f"each file {each_file:g}%" if each_file is not None else ""]
     return Outcome("Bar", "", found, facts=[f"overall {pct:.1f}% (bar: {', '.join(b for b in bars if b)})" if any(bars) else f"overall {pct:.1f}%"])
 
 
-def changed_check(files: list[File], base: str, changed: float, level: str = "warn") -> Outcome:
+def changed_check(files: list[File], base: str, changed: float, level: str = "warn", judge=None) -> Outcome:
     """Diff mode: ``changed`` % of the lines changed since ``base`` run by the tests."""
     lines = policy.changed_lines(base, ROOT)
     total = ran = 0
@@ -364,12 +389,14 @@ def changed_check(files: list[File], base: str, changed: float, level: str = "wa
             found.append(Finding("Coverage", f.rel, missing[0], 0, "warning",
                                  f"{len(missing)} changed lines no test runs: {_ranges(missing)}", "changed", level=level))
     pct = _pct(ran, total) if total else 100.0
-    if pct >= changed:
-        found = []
+    missed = _missed(pct, changed, level, judge)
+    found = [] if missed == "off" else [replace(f, level=missed) for f in found]
     return Outcome("Changed code", "", found, facts=[f"changed {pct:.1f}% (of {changed:g}%, {total} lines since {base})"])
 
 
 def table(files: list[File], missing: bool) -> None:
+    """The table by hand: each file's lines, those that ran, its share and its fresh lines (``missing``: the lines not
+    run too)."""
     print(f"{'file':38} {'lines':>6} {'ran':>6} {'cover':>7} {'fresh':>6}")
     for f in sorted(files, key=lambda f: f.rel):
         print(f"{f.rel:38} {len(f.code):6} {len(f.ran):6} {_pct(len(f.ran), len(f.code)):6.1f}% {len(f.fresh):6}")
@@ -380,6 +407,8 @@ def table(files: list[File], missing: bool) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """``callboard tool coverage``: the tests run with the tracer (or what they saved, --callboard), then the bars
+    checked through the shared code."""
     args = ["--callboard" if a == "--tnsync" else a for a in (sys.argv[1:] if argv is None else argv)]   # (the flag's old name still read)
     r = checks.levels("coverage")
     if "--callboard" not in args and "--saved" not in args:
@@ -406,16 +435,16 @@ def main(argv: list[str] | None = None) -> int:
     if r.value("fresh_days") is not None and r.level("fresh") != "off":
         rules.append(Check("Fresh code", lambda: fresh_check(files, r.level("fresh"))))
     if r.value("settled") is not None:
-        rules.append(Check("Settled code", lambda: settled_check(files, r.value("settled") or 0, r.value_level("settled"))))
+        rules.append(Check("Settled code", lambda: settled_check(files, r.value("settled") or 0, judge=lambda pct: r.judge("settled", pct))))
     if r.value("every_line") is not None or r.value("each_file") is not None:
         rules.append(Check("Bar", lambda: release_check(files, r.value("every_line"), r.value("each_file"),
-                                                       policy.worst([lv for lv in (r.value_level("every_line"), r.value_level("each_file")) if lv != "off"]))))
+                                                       judge_every=lambda pct: r.judge("every_line", pct), judge_each=lambda pct: r.judge("each_file", pct))))
     if r.value("changed") is not None and r.ctx.base:
-        rules.append(Check("Changed code", lambda: changed_check(files, r.ctx.base, r.value("changed") or 0, r.value_level("changed"))))
+        rules.append(Check("Changed code", lambda: changed_check(files, r.ctx.base, r.value("changed") or 0, judge=lambda pct: r.judge("changed", pct))))
     if note:
         print(f"  ({note})")
     if not rules:
-        rules.append(Check("Coverage", lambda: Outcome("Coverage", "", [], facts=["no coverage rule set for this role"])))
+        rules.append(Check("Coverage", lambda: Outcome("Coverage", "", [], facts=["no coverage rule set at this gate"])))
     shown = {n: r.value(n) for n in ("fresh_days", "settled", "every_line", "each_file", "changed")}
     return checks.run(rules, bar="coverage", rules=r, notes={"warn": "tests to add", "fail": "under the bar"},
                       more=page(files, note, shown, saved.get("tests", "")))

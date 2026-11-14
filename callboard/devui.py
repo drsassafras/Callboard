@@ -16,7 +16,8 @@ there: its fingerprint and identicon, as its own pages show them (its open /peer
 drawn by app.js's own stIdenticon, put in the page). Opened with nothing under way, it starts a fresh scan of the checks
 (``--checks-only``, as the last run was: its code), unless --no-scan.
 
-Besides the board: the Integrations page (every integration callboard.toml lists, on the board or hidden, and its letter),
+Besides the board: the Integrations page (every integration callboard knows, callboard/catalog.toml's, and the project's own:
+each ticked on or off there, opened for its tools, its rules' levels and its place on the board),
 a Config tab per integration (its rules as they stand for each role — callboard/policy.py's reading — and the file's own
 tables, saved back to callboard.toml from the page unless [config] read_only: the whole file written again, never
 committed), and the Gates page (the gates and what GitHub runs of them, the tags and phases, the change notes written
@@ -32,11 +33,11 @@ guide: no approval is asked for the dev tools' pages). It closes once the page i
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
 import time
-import tomllib
 import urllib.request
 
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # (the callboard install: its ``callboard`` package is this folder)
@@ -47,13 +48,15 @@ from callboard import home  # noqa: E402 — where the install is, and the proje
 ROOT = home.on_path()   # (the project: the folder with the callboard.toml, the code a check reads)
 MODULE_OF = {"sync": "tour"}   # (a block's module, where it isn't the integration of its id: the Tour's copy and restart)
 
-from callboard import devpage, gate, notes, policy  # noqa: E402
+from callboard import baseline, catalog, devpage, gate, install, notes, pins, policy  # noqa: E402
 
 SCRIPT = home.SCRIPT
 PAGE = os.path.join(home.LIB, "devui.html")
 EXTRA = os.path.join(home.LIB, "devui.css")
-# The page's looks: a copy of Dionysus's themes, shipped with callboard (ui/refresh.py takes it again from Plex Cache).
+# The page's looks: Dionysus's themes, shipped with callboard as the theme kit (ui/theme: callboard/themekit.py; ui/refresh.py
+# takes it again from Plex Cache, with the identicon).
 UI = os.path.join(home.LIB, "ui")
+KIT = os.path.join(UI, "theme")
 
 
 def languages() -> list[tuple[str, str]]:
@@ -91,6 +94,8 @@ class Run:
     """One record: the plan callboard wrote for it and, once the board ran, how it stood (state.json, as it goes)."""
 
     def __init__(self, folder: str):
+        """A run read from its folder in the record: its plan, the state the board last wrote, and whether that's fresh.
+        """
         self.folder = folder
         self.name = os.path.basename(folder)
         self.plan = _json(os.path.join(folder, "plan.json")) or {}
@@ -102,14 +107,17 @@ class Run:
 
     @property
     def kind(self) -> str:
+        """What kind of run it was ("run", a push, a gate), as its plan says."""
         return str(self.plan.get("kind") or "run")
 
     @property
     def mode(self) -> str:
+        """The code it checked (local, master, dev, release, beta), as its plan says."""
         return str(self.plan.get("mode") or "local")
 
     @property
     def done(self) -> bool:
+        """Whether the board said it's over."""
         return bool(self.state and self.state.get("done"))
 
     @property
@@ -119,6 +127,7 @@ class Run:
 
     @property
     def started(self) -> float | None:
+        """When it started (seconds since the epoch), None where neither the state nor the plan says."""
         got = (self.state or {}).get("started") or self.plan.get("started")
         return float(got) if isinstance(got, (int, float)) else None
 
@@ -144,6 +153,8 @@ class Data:
     """The records, read anew at each request (the board writes them as it goes), and the runs started from the page."""
 
     def __init__(self, runs: str | None = None, record: str | None = None, script: str = SCRIPT, root: str = ROOT):
+        """The UI's state: the runs in ``runs`` (the record), the project at ``root``, the board's own run (``record``),
+        and the callboard script it starts runs with."""
         self.runs_dir = runs or runs_dir()
         self.root = root   # (the project: its callboard.toml, for the Config tabs and the Gates page)
         self.record = record   # (the board's own run, when it opened the page: where "wanted" is written)
@@ -201,6 +212,11 @@ class Data:
         mods = self.modules()
         if mods is not None:
             blocks = [b for b in blocks if MODULE_OF.get(b["id"], b["id"]) in mods]
+        else:   # (no file to say what it has: nothing hidden but the Tour's, which is only where one is set up)
+            blocks = [b for b in blocks if MODULE_OF.get(b["id"], b["id"]) != "tour"]
+        # and one ticked on the board since the last run (the Integrations page's checkbox): its block, not run yet, so the
+        # menu and the hub have every integration that's on, the next run its first
+        blocks += self.not_run(blocks)
         live = next((r for r in runs if r.live), None)
         with self.lock:
             job = {"what": self.job_what, "running": self.job is not None and self.job.poll() is None,
@@ -218,22 +234,36 @@ class Data:
         return {"header": (base.state or {}).get("header") if base and base.state else (plan.get("header") if base else []),
                 "commit": ((base.state or {}).get("commit") or plan.get("commit", "")) if base else "", "mode": base.mode if base else "local",
                 "run": base.name if base else "",
-                # the code's context, as the plan held it (callboard/plan.py: the role its branch or tag's phase gives it, the gate, diff mode)
-                "context": {k: plan.get(k) or ("" if k != "diff" else False) for k in ("role", "phase", "tag", "gate", "diff", "branch")},
+                # the code's context, as the plan held it (callboard/plan.py: whose rules it's held to, the tag's phase, the gate, diff mode)
+                "context": {k: plan.get(k) or ("" if k != "diff" else False) for k in ("rules", "phase", "tag", "gate", "diff", "branch")},
                 "hub_key": str(plan.get("hub_key") or "h"), "letters": plan.get("letters") or {},
                 "started": base.started if base else None, "ended": (base.state or {}).get("ended") if base else None,
                 "live": {"run": live.name, "kind": live.kind, "header": (live.state or {}).get("header") or live.plan.get("header")} if live else None,
                 "blocks": blocks, "modules": mods, "job": job, "wanted": wanted, "history": [r.summary() for r in runs[:20]],
                 "project": base.plan.get("project", ROOT) if base else ROOT}
 
+    def not_run(self, blocks: list[dict]) -> list[dict]:
+        """The integrations on the board (on, and set up) that no record has a block of yet: each a block waiting for its
+        first run ("notrun"), its letter the file's (callboard/policy.py's letters, as the next plan gives it)."""
+        try:
+            ints = policy.Config(policy.find_file(self.root)).integrations()
+        except (policy.ConfigError, OSError):
+            return []
+        have = {b["id"] for b in blocks}
+        return [{"id": i["id"], "title": i["title"], "page": i["letter"], "key": i["letter"], "state": "notrun", "shown": "notrun",
+                 "status": "NOT RUN YET", "note": "", "last": "on the board since the last run: Run again checks it",
+                 "rc": None, "bar": None, "issues": [], "started": None, "ended": None, "run": "", "before": None, "live": False,
+                 "detail": False, "cmd": i["cmd"], "fresh": True} for i in ints if i["id"] not in have]
+
     def modules(self) -> list[str] | None:
-        """policy.modules for this project: None when its file can't be read (then nothing is hidden for it)."""
+        """policy.modules for this project: None when its file can't be read (then nothing is hidden for it but the Tour's)."""
         try:
             return policy.modules(policy.Config(policy.find_file(self.root)))
         except (policy.ConfigError, OSError):
             return None
 
     def block(self, sid: str) -> tuple[Run, dict] | None:
+        """The newest run's block of that id and the run it's in, None when no run has one."""
         for r in self.runs():
             for s in r.sections():
                 if s["id"] == sid:
@@ -268,6 +298,7 @@ class Data:
 
     # ------------------------------------------------------------- callboard, run from here
     def busy(self) -> bool:
+        """Whether a run started here is still going."""
         with self.lock:
             return self.job is not None and self.job.poll() is None
 
@@ -298,9 +329,11 @@ class Data:
         return [mode]
 
     def scan(self, q: dict) -> dict:
+        """The checks again, as the page asks (its mode): callboard --checks-only."""
         return self.start([*self._mode(q), "--checks-only"], "the checks")
 
     def rerun(self, q: dict) -> dict:
+        """One block again (callboard --only <id>), its id one the page names."""
         sid = str(q.get("id", ""))
         if not sid.replace("_", "").isalnum():
             raise ValueError("no such block")
@@ -336,6 +369,7 @@ class Data:
         return st
 
     def stop(self) -> None:
+        """The run started here stopped, its process group with it."""
         with self.lock:
             if self.job is not None and self.job.poll() is None:
                 try:
@@ -355,40 +389,61 @@ class Data:
             raise ValueError(f"{policy.FILE}: {e}") from None
         return cfg
 
+    def broken(self, listed: list[dict]) -> None:
+        """Each part found here (``evidence``) that the integration's last run couldn't run (exit 2: broken, not failed):
+        its ``broken``, what that run said. With one part found, the run's; with several, each the run's last line names."""
+        try:
+            board = {b["id"]: b for b in self.view()["blocks"]}
+        except (OSError, ValueError, KeyError):
+            return
+        for e in listed:
+            b = board.get(e["id"]) if e["in_file"] else None
+            if not b or b.get("rc") != policy.BROKEN:
+                continue
+            said = str(b.get("last") or b.get("status") or "it couldn't run")
+            for x in e["evidence"]:
+                if not x["off"] and (len(e["evidence"]) == 1 or x["what"].lower() in said.lower()):
+                    x["broken"] = said
+
     def config(self, q: dict) -> dict:
         """callboard.toml as the page shows it: the file's tables (``data``), every integration (on the board or hidden, with
-        its letter), and each integration's rules as they stand for each role (callboard/policy.py's reading: ``said``, by
-        role, full and diff mode) — what the Config tab shows beside the tables it edits."""
+        its letter, the gates it runs at and the branches it's for), each kind's schema (its rules and settings: what a
+        gate's "more rules" offers), and each integration's rules as they stand at each gate (callboard/policy.py's
+        reading: ``said``, by gate — "" by hand — in the gate's own mode)."""
         cfg = self._cfg()
         said: dict[str, dict] = {}
         for i in cfg.integrations(all_=True):
             said[i["id"]] = {}
-            for role in cfg.roles:
+            for g in ("", *policy.GATES):
                 try:
-                    said[i["id"]][role] = {"full": cfg.rules(i["id"], policy.Context(role=role)).said(),
-                                           "diff": cfg.rules(i["id"], policy.Context(role=role, diff=True)).said()}
+                    diff = cfg.gate(g)["diff"] if g else False
+                    said[i["id"]][g] = cfg.rules(i["id"], policy.Context(rules=g, diff=diff)).said() if not g or g in i["gates"] else []
                 except policy.ConfigError as e:
-                    said[i["id"]][role] = {"full": [f"({e})"], "diff": []}
-        tools: list[dict] = []
-        try:   # the check tools (dev/tools.toml): pinned there, fetched by callboard/checks.py — shown, not edited here
-            own = os.path.join(self.root, "dev", "tools.toml")   # (the project's pins, else the install's)
-            with open(own if os.path.isfile(own) else os.path.join(home.LIB, "tools.toml"), "rb") as fh:
-                for key, t in tomllib.load(fh).items():
-                    tools.append({"id": key, "name": str(t.get("name") or key), "version": str(t.get("version") or ""),
-                                  "get": str(t.get("get") or ""), "package": str(t.get("package") or ""),
-                                  "config": str(t.get("config") or ""), "upstream": str(t.get("upstream") or "")})
-        except OSError:
-            pass
+                    said[i["id"]][g] = [f"({e})"]
+        # the check tools (dev/tools.toml, else the install's): pinned there, fetched by callboard/checks.py — shown, not edited here
+        tools = list(catalog.tool_pins(self.root).values())
+        try:   # the Integrations page's list: the catalogue's entries and the file's own (callboard/catalog.py)
+            listed = catalog.entries(cfg, self.root)
+        except (policy.ConfigError, OSError, ValueError) as e:
+            raise ValueError(f"the catalogue: {e}") from None
+        self.broken(listed)
         # (``data``: the file at ``path`` as it is, what the tabs edit and save; ``local``: this computer's callboard.local.toml,
         # laid over it for everything shown, never saved into it)
+        found = baseline.rows(cfg.root)
+        floors = {}
+        for i in cfg.integrations(all_=True):   # (the baseline: what the project's own tools hold already, by integration)
+            names = cfg.baseline(i["id"])
+            floors[i["id"]] = [r for r in found.get(i["kind"], []) if r["name"] in names]
         return {"path": cfg.path, "read_only": cfg.read_only, "data": cfg.own, "local": cfg.local, "local_path": cfg.local_path,
+                "local_only": cfg.local_only, "local_name": policy.LOCAL, "baseline": floors, "notes": cfg.notes,
                 "integrations": cfg.integrations(all_=True),
-                "roles": cfg.roles, "hub_key": policy.letters(["Hub"])[0], "said": said,
-                "kinds": list(policy.KIND_FILES), "tools": tools,
+                "gates": [dict(cfg.gate(g), id=g) for g in policy.GATES], "rule_kinds": list(policy.RULE_KINDS),
+                "hub_key": policy.letters(["Hub"])[0], "said": said,
+                "kinds": list(policy.KIND_FILES), "tools": tools, "catalog": listed,
                 "languages": [{"code": c, "name": n} for c, n in languages()],   # (what a target may name)
                 "schemas": {k: {"title": policy.schema(k).title, "doc": policy.schema(k).doc,
                                 "settings": {n: dict(st.__dict__) for n, st in policy.schema(k).settings.items()}}
-                            for k in {i["kind"] for i in cfg.integrations(all_=True)}}}
+                            for k in {i["kind"] for i in cfg.integrations(all_=True)} | {e["kind"] for e in listed if e["kind"]}}}
 
     def save_config(self, q: dict) -> dict:
         """The file written again from the page's tables (policy.save: checked first; refused when [config] read_only).
@@ -397,22 +452,66 @@ class Data:
         data = q.get("data")
         if not isinstance(data, dict):
             raise ValueError("no data to save")
+        if q.get("file") == "local":   # (this computer's own: callboard.local.toml, laid over the project's add only, never committed)
+            try:
+                path, text = policy.save_local(cfg, data)
+            except policy.ConfigError as e:
+                raise ValueError(f"{policy.LOCAL}: {e}") from None
+            install.exclude(self.root, True)
+            return {"ok": True, "path": path, "text": text}
         try:
             text = policy.save(cfg, data)
         except policy.ConfigError as e:
             raise ValueError(f"{policy.FILE}: {e}") from None
         return {"ok": True, "path": cfg.path, "text": text}
 
+    def switch(self, q: dict) -> dict:
+        """An integration ticked on or off on the Integrations page (callboard/catalog.py's switch: a catalogue entry the
+        file hasn't got added with its starter rules; off kept, enabled = false), the file saved as the Config tabs save it."""
+        cfg = self._cfg()
+        key = str(q.get("key") or "")
+        if not key:
+            raise ValueError("no integration")
+        try:
+            text = policy.save(cfg, catalog.switch(cfg, cfg.own, key, bool(q.get("on"))))
+        except policy.ConfigError as e:
+            raise ValueError(f"{policy.FILE}: {e}") from None
+        return {"ok": True, "path": cfg.path, "text": text}
+
+    def pins(self, q: dict) -> dict:
+        """The check tools' pins beside their newest releases (callboard/pins.py: asked once an hour, or now with fresh)."""
+        return {"pins": pins.cached(self.root, fresh=bool(q.get("fresh")))}
+
+    def move_pin(self, q: dict) -> dict:
+        """A tool's pin moved to its newest release (callboard/pins.py's move: the file written in place, never committed)."""
+        key = str(q.get("id") or "")
+        got = pins.look(self.root, key)
+        if not got:
+            raise ValueError(f"no tool {key!r}")
+        row = got[0]
+        if row["error"]:
+            raise ValueError(f"{row['name']}'s newest release couldn't be asked: {row['error']}")
+        if not row["step"]:
+            raise ValueError(f"{row['name']} {row['version']} is the newest already")
+        try:
+            file = pins.move(self.root, key, row["newest"])
+        except (OSError, ValueError) as e:
+            raise ValueError(f"{row['name']} couldn't be moved to {row['newest']}: {e}") from None
+        pins.cached(self.root, fresh=True)
+        return {"ok": True, "path": file, "name": row["name"], "version": row["newest"]}
+
     def gates(self, q: dict) -> dict:
-        """The Gates page: each gate as callboard.toml holds it and whether GitHub runs it ([github], [gates]), the tags and
-        the phases, the version and the change notes written since the last release (dev/release.py), and the manual
-        release items with what's ticked of them for this version."""
+        """The Gates page, the whole picture: each integration on the board with what it's held to at each gate (``grid``:
+        its rules there as rows — the level, the words, whether GitHub shows it too; None where it isn't that gate's),
+        what each gate looks at, the project's setup (the pre-push hook here, GitHub's switch and its workflow, the
+        branches, the tags), and — a release's — the version, the change notes written since the last release and the
+        manual release items with what's ticked of them for this version."""
         cfg = self._cfg()
         env = dict(os.environ, CALLBOARD_REPO=self.root, CALLBOARD_CONFIG=cfg.path)
         with _env(env):
             version = cfg.version()   # ([config] version_file)
             try:
-                r = cfg.rules("release", policy.Context(role="release"))
+                r = cfg.rules("release", policy.Context(rules="release"))
                 items = r.items("manual_items")
                 notes_dir = r.text("notes_dir") or "changes"
             except policy.ConfigError:
@@ -421,11 +520,55 @@ class Data:
         found = notes.change_notes(self.root, notes_dir, tag)
         ticked = notes.manual_state(self.root, notes_dir, version)
         gh = gate.github_config(cfg)
-        return {"github": gh, "gates": {g: {"diff": bool(cfg.table("gates", g).get("diff")), "github": gh[g]} for g in gate.GATES},
-                "tags": cfg.table("tags"), "phases": {p: cfg.phase_role(p) for p in cfg.table("phases")},
-                "branches": {b: spec.get("role", "") for b, spec in cfg.table("branches").items() if isinstance(spec, dict)},
+        shared = policy.Config(cfg.path, local=False) if cfg.local_path and not cfg.local_only else cfg   # (a gate reads callboard.toml alone)
+        layer = str(q.get("layer") or "project")   # (whose picture: the baseline's alone, the project's (what a gate holds), or this computer's with its own laid over)
+        if layer == "mine":
+            shared = cfg
+
+        grid = []
+        for i in shared.integrations():
+            row: dict = {"id": i["id"], "title": i["title"], "kind": i["kind"], "branches": i["branches"], "gates": {}}
+            for g in policy.GATES:
+                row["gates"][g] = rule_rows(shared, i["id"], g) if g in i["gates"] else None
+                if layer == "baseline" and g in i["gates"]:
+                    row["gates"][g] = baseline_rows(shared, i["id"])
+
+            grid.append(row)
+        return {"github": gh, "workflow": os.path.isfile(os.path.join(self.root, WORKFLOW)), "workflow_path": WORKFLOW,
+                "hook": install.hook_state(self.root), "local_only": cfg.local_only, "local_name": policy.LOCAL, "read_only": cfg.read_only,
+                "gates": [dict(shared.gate(g), id=g) for g in policy.GATES], "grid": grid,
+                "tags": cfg.table("tags"), "branches": {"release": cfg.release_branch(), "development": cfg.development_branch(),
+                                                        "default": policy.default_branch(self.root).removeprefix("origin/")},
                 "version": version, "last_release": tag, "notes_dir": notes_dir, "notes": found,
                 "manual": [{"item": i, "done": bool(ticked.get(i))} for i in items]}
+
+    def hook(self, q: dict) -> dict:
+        """The pre-push hook in this checkout, installed or taken out (callboard/install.py: a hook of the project's own
+        is never written over): what was done, said."""
+        if self._cfg().local_only:
+            raise ValueError(f"this project is set up here only ({policy.LOCAL}): no gate reads it, so there's no hook to run")
+        said = install.install_hook(self.root) if q.get("on", True) else install.remove_hook(self.root)
+        return {"ok": True, "said": said or "no hook of callboard's here", "hook": install.hook_state(self.root)}
+
+    def github(self, q: dict) -> dict:
+        """GitHub's switch ([github] enabled) set, the file saved; switched on where the project has no workflow for the
+        gates yet, callboard's is written (.github/workflows/gates.yml, from callboard/gates.yml: to commit). An existing
+        workflow is never written over."""
+        cfg = self._cfg()
+        on = bool(q.get("on", True))
+        data = json.loads(json.dumps(cfg.own))
+        data.setdefault("github", {})["enabled"] = on
+        try:
+            policy.save(cfg, data)
+        except policy.ConfigError as e:
+            raise ValueError(f"{policy.FILE}: {e}") from None
+        said = f"[github] enabled = {'true' if on else 'false'}"
+        path = os.path.join(self.root, WORKFLOW)
+        if on and not os.path.exists(path):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            shutil.copyfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "gates.yml"), path)
+            said += f"; wrote {WORKFLOW} (commit it: GitHub runs the gates from the next push)"
+        return {"ok": True, "said": said}
 
     def tick(self, q: dict) -> dict:
         """A manual release item ticked (or unticked: done = false) for this version (callboard/notes.py: the file a project's release tool reads)."""
@@ -434,10 +577,52 @@ class Data:
             raise ValueError("no item")
         cfg = self._cfg()
         try:
-            where = cfg.rules("release", policy.Context(role="release")).text("notes_dir") or "changes"
+            where = cfg.rules("release", policy.Context(rules="release")).text("notes_dir") or "changes"
         except policy.ConfigError:
             where = "changes"
         return {"ok": True, "said": notes.tick(self.root, where, cfg.version(), item, bool(q.get("done", True)))}
+
+
+WORKFLOW = os.path.join(".github", "workflows", "gates.yml")   # (what GitHub runs the gates from: callboard/gates.yml, written there)
+
+
+def rule_rows(cfg: policy.Config, id_: str, g: str) -> list[dict]:
+    """An integration's rules at a gate, as the Gates page's rows: {"level", "text", "github"} each — a level rule one
+    row, a number's one per bar ("Changed lines covered below 90%"), targets one; worst first."""
+    try:
+        r = cfg.rules(id_, policy.Context(rules=g))   # (full mode: every rule it has there, a full-only one among them)
+    except policy.ConfigError as e:
+        return [{"level": "fail", "text": str(e), "github": False}]
+    rows = []
+    for name in r.held:
+        s = r.schema.settings[name]
+        words = s.label or name.replace("_", " ")
+        unit = s.unit if s.unit == "%" else (" " + s.unit if s.unit else "")
+        on = r.github(name)
+        if s.kind == "level":
+            rows.append({"level": r.level(name), "text": words, "github": r.level(name) in on})
+        elif s.kind == "targets":
+            t = r.targets(name)
+            rows.append({"level": r.targets_level(name), "text": words + " below " + ", ".join(f"{v:g}% ({k})" if k != "*" else f"{v:g}%" for k, v in t.items()),
+                         "github": r.targets_level(name) in on})
+        else:
+            for level, n in r.bars(name).items():
+                rows.append({"level": level, "text": f"{words} {'below' if s.kind == 'threshold' else 'above'} {n:g}{unit}", "github": level in on})
+    return sorted(rows, key=lambda x: policy.LEVELS.index(x["level"]))
+
+
+def baseline_rows(cfg: policy.Config, id_: str) -> list[dict]:
+    """The baseline's rows for an integration, as the Gates page's (``rule_rows``): what its tools hold already."""
+    r = cfg.rules(id_, policy.Context())
+    out = []
+    for name, v in cfg.baseline(id_).items():
+        s = r.schema.settings[name]
+        words = s.label or name.replace("_", " ")
+        if isinstance(v, dict):
+            out += [{"level": level, "text": f"{words} {'below' if s.kind == 'threshold' else 'above'} {n:g}{s.unit if s.unit == '%' else ''}", "github": False} for level, n in v.items()]
+        else:
+            out.append({"level": v, "text": words, "github": False})
+    return out
 
 
 class _env:
@@ -501,15 +686,15 @@ def page() -> str:
         html = fh.read()
     with open(EXTRA, encoding="utf-8") as fh:
         extra = fh.read()
-    return (html.replace("/*THEMES*/", _ui("themes.css"), 1).replace("/*EXTRA*/", extra, 1)
-            .replace("/*THEME_JS*/", _ui("theme.js"), 1).replace("/*IDENTICON*/", identicon_js(), 1))
+    return (html.replace("/*THEMES*/", _ui("theme/themes.css"), 1).replace("/*EXTRA*/", extra, 1)
+            .replace("/*THEME_JS*/", _ui("theme/theme.js"), 1).replace("/*IDENTICON*/", identicon_js(), 1))
 
 
 def files() -> dict[str, str]:
     """What the page loads besides itself: the stylesheet, and what the themes load (their fonts and the script that
-    draws their decorations) — everything under ui/static, by its address."""
+    draws their decorations) — everything under the kit's static/ (ui/theme/static), by its address."""
     out = {}
-    static = os.path.join(UI, "static")
+    static = os.path.join(KIT, "static")
     for dirpath, _, names in os.walk(static):
         for n in sorted(names):
             full = os.path.join(dirpath, n)
@@ -532,9 +717,10 @@ def serve(data: Data, open_browser: bool = True, port: int = 0, ready=None, firs
     def served(token: str) -> str:
         return html.replace("__TOKEN__", token, 1).replace("/*BEAT*/", devpage.beat(token, 5), 1)
     routes_get = {"/api/run": lambda q: data.view(), "/api/log": data.log, "/api/detail": data.detail, "/api/status": data.status,
-                  "/api/config": data.config, "/api/gates": data.gates}
+                  "/api/config": data.config, "/api/pins": data.pins, "/api/gates": data.gates}
     routes_post = {"/api/scan": data.scan, "/api/rerun": data.rerun, "/api/push": data.push, "/api/restart": data.restart,
-                   "/api/config": data.save_config, "/api/tick": data.tick}
+                   "/api/config": data.save_config, "/api/integration": data.switch, "/api/pins": data.move_pin, "/api/tick": data.tick,
+                   "/api/hook": data.hook, "/api/github": data.github}
     devpage.serve("callboard", served, routes_get, routes_post, files=files(), gone=(3.0, 30.0), busy=data.busy,
                   idle=(idle, "callboard ui"), port=port, open_browser=open_browser, ready=ready,
                   note="Ctrl-C to stop; it stops by itself once the page is closed and nothing is running")
@@ -544,6 +730,8 @@ def serve(data: Data, open_browser: bool = True, port: int = 0, ready=None, firs
 
 
 def main(args: list[str]) -> int:
+    """``callboard ui``: the UI's server started on this computer (its port, the record it opens on, whether a scan runs
+    first) and the page opened in the browser."""
     record, first, port, from_board = "", "", 0, False
     open_browser, scan = True, True
     rest = list(args)

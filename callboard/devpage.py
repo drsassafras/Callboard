@@ -71,6 +71,7 @@ class Session:
     on a command line nor in what a tool prints: the browser is sent a file only you can read (opener) that takes it there."""
 
     def __init__(self, name: str):
+        """A page of the dev tools named ``name``: its code, its secret and a host name of its own."""
         import secrets
         self.name = name
         self.code = secrets.token_urlsafe(18)
@@ -81,6 +82,7 @@ class Session:
         self.folder = ""    # (opener's, until the code is spent or the page closes)
 
     def cookie(self, port: int) -> str:
+        """The name of the page's cookie at ``port``."""
         return f"{self.name}-{port}"   # (each page's its own name)
 
     def address(self, port: int, host: str = "") -> str:
@@ -88,6 +90,7 @@ class Session:
         return f"http://{host or self.host}:{port}/"
 
     def url(self, port: int, host: str = "") -> str:
+        """The page's address with its code: what the browser opens."""
         return f"{self.address(port, host)}?code={self.code}"
 
     def opener(self, port: int) -> str:
@@ -111,6 +114,7 @@ class Session:
         return path
 
     def close(self) -> None:
+        """The opener's folder removed, where there is one."""
         import shutil
         if self.folder:
             shutil.rmtree(self.folder, ignore_errors=True)

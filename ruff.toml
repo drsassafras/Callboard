@@ -26,8 +26,8 @@ ignore = [
 
 [lint.per-file-ignores]
 # The suite: asserts are the point, the temp files are fakes, and tests name handlers as unittest and http.server
-# call them (do_GET).
-"tests/**" = ["S", "N802", "E731", "E741"]
+# call them (do_GET); a test says what it checks in its name, so it needs no docstring.
+"tests/**" = ["S", "N802", "E731", "E741", "D1"]
 
 [lint.isort]
 known-first-party = ["callboard", "tests"]

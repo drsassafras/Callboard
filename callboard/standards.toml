@@ -1,0 +1,126 @@
+# The standards: the PEPs Code Validation (callboard/typecheck.py) can hold a project's Python to, each one a toggle of
+# its own in [types] (callboard.toml), read through the check tools' shared code (callboard/checks.py's SCHEMA, from here).
+# The Integrations page lists them under Code Validation with each one's ``why``; a project turns one off, a person's
+# callboard.local.toml turns more on (never off: it only tightens). callboard/standards.py reads this file.
+#
+#   title     the toggle's few words, as the page says it
+#   pep       the PEP it's from (a number, or several)
+#   about     what it checks, in a line
+#   why       why a project would hold its code to it
+#   on        recommended: on where the file doesn't say, in a project with Python (off: one to tighten with)
+#   ruff      the Ruff rules that check it, added to the project's own (ruff check --extend-select): its ruff.toml's
+#             ignores and per-file-ignores still hold, as its # noqa comments do
+#   ignore    Ruff rules of those it leaves out (they say something the standard doesn't ask for)
+#   preview   Ruff's rules for it are still its preview ones: run with --preview, each of them named outright
+#   check     the Standards check that holds it (callboard/standards.py), where Ruff has no rule for it
+#
+# Order is the page's.
+
+[pep8]
+title = "PEP 8 core"
+pep = [8]
+about = "Imports at the top, one statement a line, no bare except, no invalid escape in a string"
+why = "The part of PEP 8 every Python project keeps: code that reads the same in every file, and the mistakes it hides kept out."
+on = true
+ruff = ["E4", "E7", "E9", "W6"]
+
+[pep8_strict]
+title = "PEP 8 layout"
+pep = [8]
+about = "Indentation, whitespace, blank lines and line length, as PEP 8 lays them out"
+why = "For a project that keeps PEP 8's layout by hand rather than with a formatter: a change that breaks it is said on its line."
+on = false
+preview = true
+ruff = ["E101", "E111", "E112", "E113", "E114", "E115", "E116", "E117", "E201", "E202", "E203", "E204", "E211", "E221", "E222",
+        "E223", "E224", "E225", "E226", "E227", "E228", "E231", "E241", "E242", "E251", "E252", "E261", "E262", "E265", "E266",
+        "E271", "E272", "E273", "E274", "E275", "E301", "E302", "E303", "E304", "E305", "E306", "E501", "W191", "W291", "W292",
+        "W293", "W391"]
+
+[pep8_naming]
+title = "PEP 8 naming"
+pep = [8]
+about = "Classes in CapWords, functions and variables in lower_case, constants in UPPER_CASE"
+why = "A name says what kind of thing it is at a glance; for a project whose names already follow PEP 8."
+on = false
+ruff = ["N"]
+
+[pep257]
+title = "PEP 257 docstrings present"
+pep = [257]
+about = "Every public module, class, method and function has a docstring, and none is empty"
+why = "Public code says what it's for where it's read: in the editor, in help(), in the docs built from it."
+on = true
+ruff = ["D1", "D419"]
+
+[pep257_wording]
+title = "PEP 257 docstring layout"
+pep = [257]
+about = "A docstring's layout: its summary line, the blank lines around it, its quotes, in the project's convention"
+why = "For a project that keeps one docstring style (pep257, google or numpy, as its Ruff settings say): every docstring laid out alike."
+on = false
+ruff = ["D2", "D3", "D4"]
+
+[pep484]
+title = "PEP 484 annotations required"
+pep = [484]
+about = "Every function's arguments and return annotated (pyright checks the annotations there are either way)"
+why = "For a typed project: a function without its types is one the type checker can't hold to them."
+on = false
+ruff = ["ANN"]
+ignore = ["ANN401"]
+
+[pep585]
+title = "PEP 585 and 604 type syntax"
+pep = [585, 604]
+about = "list[int] and X | None in place of typing's List and Optional, where the project's Python has them"
+why = "The type hints the Python the project runs on says itself, not the older imports from typing."
+on = true
+ruff = ["UP006", "UP007", "UP035", "UP045"]
+
+[pep621]
+title = "PEP 621 and 517 metadata valid"
+pep = [621, 517, 518, 508, 440]
+about = "pyproject.toml's [project] and [build-system] as the PEPs define them: its fields, versions and requirements"
+why = "pip, the build tools and PyPI read the project as it means: a mistake there is said before a build fails on it."
+on = true
+ruff = ["RUF200"]
+
+[pep621_complete]
+title = "PEP 621 metadata complete"
+pep = [621]
+about = "pyproject.toml's [project] names the project, its version, the Python it needs, its readme and its license"
+why = "For a project published as a package: its page on PyPI, and pip's choice of Python, need these."
+on = false
+check = "pep621_complete"
+
+[pep440]
+title = "PEP 440 versions"
+pep = [440]
+about = "The project's version (pyproject.toml, [config] version_file) and its release tags are versions pip can read"
+why = "Versions that sort and compare as pip and the packaging tools read them: a release is never older than the one before."
+on = true
+check = "pep440"
+
+[pep508]
+title = "PEP 508 requirements"
+pep = [508]
+about = "Each line of the requirements files names a package and its versions as pip reads them"
+why = "A requirement pip can't read fails the install that needs it; said here, it fails no one's install."
+on = true
+check = "pep508"
+
+[pep723]
+title = "PEP 723 script metadata"
+pep = [723]
+about = "A script's # /// script block is valid TOML with the fields the PEP has, its requirements valid"
+why = "A single-file script carries the Python and the packages it needs, and a tool (uv, pipx) can run it with them."
+on = true
+check = "pep723"
+
+[pep561]
+title = "PEP 561 typed package complete"
+pep = [561]
+about = "A package with a py.typed file has types for all of its public API (pyright --verifytypes)"
+why = "For a library that ships its types: what it tells its users' type checkers is whole."
+on = false
+check = "pep561"

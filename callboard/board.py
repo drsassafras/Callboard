@@ -113,7 +113,11 @@ def plain(text: str) -> str:
 
 
 class Section:
+    """One section of the board: an integration's command, run in a shell of its own, its bars, what it said, and the
+    state it ended in."""
     def __init__(self, spec: dict, logs: str):
+        """A section as the plan gives it (``spec``: its id, title, command and what it waits for), its log kept in
+        ``logs``."""
         self.id = spec["id"]
         self.title = spec["title"]
         self.cmd = spec["cmd"]
@@ -176,6 +180,7 @@ class Section:
 
     @property
     def done(self) -> bool:
+        """Whether it's over: ended in any state but waiting or running."""
         return self.state not in ("waiting", "running")
 
     @property
@@ -258,6 +263,8 @@ class Section:
         self.key_said = "" if rc == 0 else said or f"(exit {rc})"   # (why, in its last line)
 
     def start(self, cmd: str, cwd: str | None = None, more: dict | None = None):
+        """Its command started (or a last step's, ``cmd`` in ``cwd``), in a process group of its own, its output read as
+        it comes; ``more``: the environment laid over its own."""
         # (and where its tool writes its detail for its page in the callboard UI: callboard/progress.py's detail, in the record)
         detail = os.path.join(os.path.dirname(os.path.dirname(self.log)), "detail", f"{self.id}.json")
         # (CALLBOARD_HOME, and the install on Python's path and its callboard first on PATH: a project's own tools use this install's code)
@@ -273,6 +280,8 @@ class Section:
             self.started = time.time()
 
     def take(self, chunk: bytes):
+        """Output as it came from its command: each whole line read, and a bar redrawn with no newline yet kept as its
+        latest state."""
         self.buf += chunk
         while b"\n" in self.buf:
             line, self.buf = self.buf.split(b"\n", 1)
@@ -284,6 +293,8 @@ class Section:
                 self.last = text
 
     def line(self, text: str):
+        """One line of its output: a record the shared code wrote (a bar, a status, an issue, a failure told) taken as
+        that, anything else logged and kept as its last line."""
         rec = record(text)
         if rec is not None and "said" in rec:   # (the line under its bar: what came of it, as the tool puts it)
             self.said = str(rec["said"])
@@ -319,6 +330,8 @@ class Section:
                 self.looked = shown   # (the first step's first line: what counts when it's the only step)
 
     def finished(self, rc: int):
+        """Its command ended with ``rc``: the rest of its output read, and its state (pass, warn, fail, info) from the
+        exit code, or its last step's next phase."""
         if self.buf:
             self.line(self.buf.decode("utf-8", "replace"))
             self.buf = b""
@@ -519,7 +532,11 @@ def stop_group(proc: subprocess.Popen):
 
 
 class Board:
+    """The board: every section of the plan run at once (each when what it waits for is done), drawn on a terminal frame
+    by frame, and the keys it takes."""
     def __init__(self, plan: list[dict] | dict, logs: str, tty: bool):
+        """The board for ``plan`` (its sections, header and keys), the logs in ``logs``, drawn on a terminal when
+        ``tty``."""
         if isinstance(plan, list):
             plan = {"sections": plan}
         self.header = [str(x) for x in plan.get("header") or []]   # (the board's own block on top: what this run is)
@@ -568,6 +585,8 @@ class Board:
                 and all(o.done for o in others) and not any(o.state == "fail" for o in others))
 
     def step(self):
+        """One turn of the loop: each section whose turn has come started (a last step, a check again, or one whose
+        waits are over), each one stopped with another stopped."""
         for s in self.sections:
             if self.finale_due(s):
                 s.kept, s.final_phase, s.state, s.ended = (s.note, s.said), 1, "running", None
@@ -609,11 +628,13 @@ class Board:
                         break
 
     def ready_note(self, s: Section) -> str:
+        """What a section still waits for, as its line says it ("waiting: Unit Tests"); "" when nothing."""
         wait = s.then.get("after", []) if s.phase == 1 and s.then else s.after
         pending = [self.by_id[i].title for i in wait if i in self.by_id and not self.by_id[i].done]
         return "waiting: " + ", ".join(pending) if pending else ""
 
     def close(self, s: Section):
+        """A section's output no longer read: its pipe taken off the selector."""
         if s.proc is not None and s.proc.stdout is not None:
             try:
                 self.sel.unregister(s.proc.stdout)
@@ -621,6 +642,8 @@ class Board:
                 pass
 
     def read(self, timeout: float):
+        """Up to ``timeout`` seconds of waiting on the sections' output and the keyboard: what came read into its
+        section, a key taken, a section whose command ended finished."""
         if self.stdin_tty:
             try:
                 self.sel.register(sys.stdin, selectors.EVENT_READ, None)
@@ -656,6 +679,7 @@ class Board:
         print(f"    {s.title}: {said}" + (f" ({last})" if last else ""), flush=True)
 
     def keys(self, typed: str):
+        """The keys typed: Enter, the hub's key (the UI), a section's own key or letter."""
         for ch in typed:
             if ch in "\r\n":
                 self.enter()
@@ -728,6 +752,8 @@ class Board:
         self.written = text
 
     def enter(self):
+        """Enter: a last step under way skipped (the section as it was before it), else, once the run is over or
+        stopped, the board closed."""
         for s in self.sections:   # (a last step under way: Enter skips it, the section as it was before it)
             if s.final_phase in (1, 2) and not s.done:
                 self.close(s)
@@ -765,6 +791,7 @@ class Board:
                     self.said(s)
 
     def frame(self):
+        """The board drawn again over itself on a terminal, what's been said since put above it first."""
         if not self.tty:
             return
         width = min(WIDTH, shutil.get_terminal_size((WIDTH, 40)).columns - 1)
@@ -820,6 +847,8 @@ class Board:
         return capsule(sum(s.done for s in self.sections), len(self.sections), failed, warned, HEAD_CAPSULE)
 
     def run(self) -> None:
+        """The whole run: the sections stepped, read and drawn until every one is done, then the last frame, what it
+        found and the issues."""
         if not self.tty and self.header:
             print("\n".join([self.header[0] + (f"   {self.commit}" if self.commit else ""), *self.header[1:]]), flush=True)
         if self.tty:   # (three blank lines first: what the board says above itself later comes under them)
@@ -850,6 +879,7 @@ class Board:
             sys.stdout.flush()
 
     def kill(self):
+        """Every section's command stopped, its process group with it."""
         for s in self.sections:
             if s.proc is not None:
                 stop_group(s.proc)
@@ -935,6 +965,8 @@ class Board:
         return "\n".join(out) + "\n"
 
     def results(self) -> str:
+        """How each section ended, as KEY=value lines for bin/callboard: its state, exit code, log, last line and first
+        line."""
         out = [f"aborted={1 if self.aborted else 0}"]
         for s in self.sections:
             out += [f"{s.id}={s.state}", f"{s.id}_rc={'' if s.rc is None else s.rc}", f"{s.id}_log={s.log}",
@@ -943,6 +975,8 @@ class Board:
 
 
 def main() -> int:
+    """``board.py <plan.json> <results>``: the board run for that plan, the results written; the exit code 0, or 1 when
+    it was stopped."""
     args = sys.argv[1:]
     if len(args) != 2:
         print((__doc__ or "").split("\n\n")[1])

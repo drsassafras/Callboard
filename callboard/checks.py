@@ -15,11 +15,13 @@ The exit code: 0 clean, 1 something found, 2 a tool couldn't run (not installed,
 """
 
 import errno
+import glob
 import hashlib
 import io
 import json
 import os
 import platform as _platform
+import re
 import shutil
 import subprocess
 import sys
@@ -39,16 +41,35 @@ if HOME not in sys.path:
 from callboard import home  # noqa: E402 — where the install is, and the project being checked
 
 ROOT = home.on_path()   # (the project: the folder with the callboard.toml, the code a check reads)
-from callboard import policy  # noqa: E402 — what each finding is held to (callboard.toml), and the exit code that says it
+from callboard import policy, standards  # noqa: E402 — what each finding is held to (callboard.toml), and the PEPs the Python is held to (standards.toml)
 from callboard.progress import Progress, counted, detail, feeding, result, said, status, tell  # noqa: E402 — the dev tools' bar and result line
 
 # The checks (DHTML, Python Validation, Build Validation: callboard/typecheck.py, callboard/buildcheck.py…): what a finding of each
 # severity is held as. Every check's tool follows this one schema; its rules are the integration's in callboard.toml.
 SCHEMA = policy.Schema("checks", "Checks", {
-    "errors": policy.Setting("level", "a finding the tool calls an error"),
-    "warnings": policy.Setting("level", "a finding the tool calls a warning"),
-    "information": policy.Setting("level", "a finding the tool calls information (a note)"),
-}, "What each finding's severity is held as: fail (red), warn (orange), info (grey) or off (not shown).")
+    "errors": policy.Setting("level", "a finding the tool calls an error", label="A tool reports an error"),
+    "warnings": policy.Setting("level", "a finding the tool calls a warning", label="A tool reports a warning"),
+    "information": policy.Setting("level", "a finding the tool calls information (a note)", label="A tool reports a note"),
+    # each tool's options, only where that tool runs: the checks it runs, each one a project may turn off (pyright and
+    # Ruff, on unless the file says false) or tick on (mypy, off unless it says true)
+    "pyright": policy.Setting("toggle", "pyright's type check: wrong types, missing attributes, bad calls (its settings: pyrightconfig.json)", tool="typecheck", on=True),
+    "ruff": policy.Setting("toggle", "Ruff's lint: unused code, likely bugs, risky patterns, the import order (its settings: ruff.toml)", tool="typecheck", on=True),
+    "mypy": policy.Setting("toggle", "mypy's type check too, a second type checker beside pyright (its settings: mypy.ini, or pyproject.toml's [tool.mypy])", tool="typecheck"),
+    "govet": policy.Setting("toggle", "go vet's checks of the Go code: suspicious calls, bad format strings, unreachable code (it comes with Go)", tool="typecheck", lang="go"),
+    # the linters a project may keep beside Ruff, each run as it is, with the project's own settings: on where it keeps
+    # them (callboard/standards.py's found), so its conventions hold here as they do in its own runs
+    "flake8": policy.Setting("toggle", "flake8's lint with the project's settings and plugins (on where it keeps them: .flake8, setup.cfg, tox.ini, a pre-commit hook)", tool="typecheck", found="flake8"),
+    "pylint": policy.Setting("toggle", "pylint with the project's settings (on where it keeps them: .pylintrc, pyproject.toml's [tool.pylint], a pre-commit hook)", tool="typecheck", found="pylint"),
+    "black": policy.Setting("toggle", "black's layout, checked, never written: a file it would change is a finding (on where the project keeps [tool.black] or its hook)", tool="typecheck", found="black"),
+    "isort": policy.Setting("toggle", "isort's import order, checked, never written (on where the project keeps its settings or its hook)", tool="typecheck", found="isort"),
+    "pydocstyle": policy.Setting("toggle", "pydocstyle's docstring checks with the project's settings (on where it keeps them)", tool="typecheck", found="pydocstyle"),
+    "bandit": policy.Setting("toggle", "bandit's security checks with the project's settings (on where it keeps them: .bandit, pyproject.toml's [tool.bandit])", tool="typecheck", found="bandit"),
+    # the standards (callboard/standards.toml): the PEPs the Python is held to, the recommended ones on
+    **standards.settings(),
+    # any check's: run by hand too, only what changed since the push gate's base is looked at (as a gate's diff mode)
+    "changed_only": policy.Setting("toggle", "only the lines changed since the push gate's base (the branch's upstream, else the default branch) are held to the checks, by hand too: "
+                                   "for working in someone else's code, whose own lines aren't yours to answer for (a gate holds its own: push and merge the change, release the whole)", label="Changed lines only"),
+}, "What each finding's severity is held as: fail (red), warn (orange), info (grey) or off (not shown); and the checks a tool runs that are a project's to tick.")
 
 # The check tools' versions: the project's own pins when it keeps some (dev/tools.toml, which its dependency check
 # moves), else the ones this install ships (callboard/tools.toml).
@@ -59,6 +80,12 @@ ON_GITHUB = os.environ.get("GITHUB_ACTIONS") == "true"
 TIMEOUT = 300   # a download or an install
 
 
+# The check tools that come with a language's own toolchain (go vet, with Go): no pin in tools.toml, since their version
+# is the project's toolchain, but run, said and counted through this same code as every pinned one (command, version).
+TOOLCHAIN = {"govet": {"name": "go vet", "requires": "go", "cmd": ["go", "vet"], "version": ["go", "env", "GOVERSION"],
+                       "how": "comes with Go: the project's own Go runs it, at its version"}}
+
+
 def tools() -> dict[str, dict]:
     """dev/tools.toml: each check tool by its key."""
     with open(TOOLS, "rb") as fh:
@@ -66,6 +93,12 @@ def tools() -> dict[str, dict]:
 
 
 def version(key: str) -> str:
+    """The version of a check tool that runs here: its pin, or the toolchain's own ("" where it isn't installed)."""
+    if key in TOOLCHAIN:   # (the toolchain's own version: what the project's Go says it is)
+        if not shutil.which(TOOLCHAIN[key]["requires"]):
+            return ""
+        got = subprocess.run(TOOLCHAIN[key]["version"], cwd=ROOT, capture_output=True, text=True, timeout=60)
+        return got.stdout.strip() if got.returncode == 0 else ""
     return str(tools()[key]["version"])
 
 
@@ -110,18 +143,62 @@ def _fetching(tool: dict) -> None:
         bar.show(f"fetching {tool['name']} {tool['version']} (the first run only)", ticking=True)
 
 
+def _venv(key: str, tool: dict, cache: str) -> tuple[str, str]:
+    """A pip tool's venv in ``cache`` and the command in it. (A tool written in Python, ``module``: run as its venv's
+    python -m, since the scripts pip writes name the folder the venv was built in, and it's moved into place whole once
+    it's ready.) A venv of its own for each version and set of plugins (``with``: the packages installed beside it)."""
+    venv = os.path.join(cache, f"{key}-{tool['version']}" + "".join(f"+{p}" for p in tool.get("with") or []))
+    return venv, os.path.join(venv, "bin", "python" if tool.get("module") else tool.get("binary") or tool["package"])
+
+
+def _binary(key: str, tool: dict, cache: str, plat: str) -> tuple[str, str, str]:
+    """A release tool's folder in ``cache`` for ``plat``, the file in its archive, and the command once it's there."""
+    folder = os.path.join(cache, f"{key}-{tool['version']}-{plat}")
+    inside = str(tool.get("binary", "")).format(version=tool["version"])
+    return folder, inside, os.path.join(folder, os.path.basename(inside) or key)
+
+
+def npm_cache() -> str:
+    """npm's own cache, where npx keeps a package it ran (npm_config_cache, else ~/.npm)."""
+    return os.environ.get("npm_config_cache") or os.environ.get("NPM_CONFIG_CACHE") or os.path.expanduser("~/.npm")
+
+
+def fetched(key: str, tool: dict, cache: str | None = None) -> bool:
+    """Whether tool ``key`` (its dev/tools.toml table) is on this computer at its pin already, so its next run neither
+    fetches it nor asks the internet: pip's venv or a release's binary where _pip and _release put them (``cache``: the
+    project's tools cache, CACHE when not given), npx's package where npx keeps it (npm's cache: _npx/<hash>/node_modules).
+    A tool that isn't fetched (a toolchain's own, go vet) is always here, as far as this goes."""
+    cache = cache or CACHE
+    get = tool.get("get") or ""
+    if get == "npx":
+        for path in glob.glob(os.path.join(npm_cache(), "_npx", "*", "node_modules", str(tool["package"]), "package.json")):
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    if str(json.load(fh).get("version")) == str(tool["version"]):
+                        return True
+            except (OSError, ValueError, AttributeError):
+                continue
+        return False
+    if get == "pip":
+        return os.path.exists(_venv(key, tool, cache)[1])
+    if get == "release":
+        plat = platform()
+        return plat in tool.get("assets", {}) and os.path.exists(_binary(key, tool, cache, plat)[2])
+    return True
+
+
 def _pip(key: str, tool: dict) -> tuple[list[str] | None, str]:
-    venv = os.path.join(CACHE, f"{key}-{tool['version']}")
-    exe = os.path.join(venv, "bin", tool.get("binary") or tool["package"])
+    venv, exe = _venv(key, tool, CACHE)
+    run = [exe, "-m", tool["module"]] if tool.get("module") else [exe]
     if os.path.exists(exe):
-        return [exe], ""
+        return run, ""
     tmp = ""
     _fetching(tool)
     try:
         tmp = _scratch(venv)
         subprocess.run([sys.executable, "-m", "venv", tmp], check=True, capture_output=True, text=True, timeout=TIMEOUT)
         subprocess.run([os.path.join(tmp, "bin", "python"), "-m", "pip", "install", "--quiet", "--disable-pip-version-check",
-                        f"{tool['package']}=={tool['version']}"], check=True, capture_output=True, text=True, timeout=TIMEOUT)
+                        f"{tool['package']}=={tool['version']}", *(tool.get("with") or [])], check=True, capture_output=True, text=True, timeout=TIMEOUT)
         _whole(tmp, venv, exe)
     except subprocess.CalledProcessError as e:
         lines = (e.stderr or e.stdout or "").strip().splitlines()
@@ -131,10 +208,11 @@ def _pip(key: str, tool: dict) -> tuple[list[str] | None, str]:
     finally:
         if tmp:
             shutil.rmtree(tmp, ignore_errors=True)
-    return [exe], ""
+    return run, ""
 
 
 def fetch(url: str) -> bytes:
+    """The bytes at a release URL, fetched within the timeout."""
     with urllib.request.urlopen(url, timeout=TIMEOUT) as r:   # (dev/tools.toml's own release URLs)
         return r.read()
 
@@ -154,6 +232,7 @@ def unpack(data: bytes, inside: str) -> bytes:
 
 
 def asset_url(tool: dict, plat: str, version: str | None = None) -> str:
+    """A tool's release download for a platform, at its pinned version unless ``version`` is given."""
     v = version or str(tool["version"])
     return tool["url"].format(version=v, asset=tool["assets"][plat])
 
@@ -162,9 +241,7 @@ def _release(key: str, tool: dict) -> tuple[list[str] | None, str]:
     plat = platform()
     if plat not in tool.get("assets", {}):
         return None, f"{tool['name']} has no release for {plat} in dev/tools.toml"
-    folder = os.path.join(CACHE, f"{key}-{tool['version']}-{plat}")
-    inside = str(tool.get("binary", "")).format(version=tool["version"])
-    exe = os.path.join(folder, os.path.basename(inside) or key)
+    folder, inside, exe = _binary(key, tool, CACHE, plat)
     if os.path.exists(exe):
         return [exe], ""
     tmp = ""
@@ -189,9 +266,29 @@ def _release(key: str, tool: dict) -> tuple[list[str] | None, str]:
     return [exe], ""
 
 
-def command(key: str) -> tuple[list[str] | None, str]:
-    """The command that runs tool ``key`` at its version (fetched or installed the first time), or None and why not."""
-    tool = tools()[key]
+def command(key: str, version: str = "", plugins: tuple[str, ...] = ()) -> tuple[list[str] | None, str]:
+    """The command that runs tool ``key`` at its version (fetched or installed the first time), or None and why not; a
+    toolchain's own (TOOLCHAIN) as the toolchain has it, or None where it isn't installed. A pip tool may be run at
+    another ``version`` (the one a project pins for itself), and with ``plugins``: each one of its tools.toml table's
+    [<key>.plugins], installed beside it at the version pinned there (never a package that isn't named there)."""
+    if key in TOOLCHAIN:
+        t = TOOLCHAIN[key]
+        if not shutil.which(t["requires"]):
+            return None, f"{t['name']} needs {t['requires']}, which isn't installed"
+        return list(t["cmd"]), ""
+    known = tools()
+    if key not in known:
+        return None, f"{key} has no version in {rel(TOOLS)}: add its [{key}] (as callboard/tools.toml has it)"
+    tool = known[key]
+    if version or plugins:
+        if tool["get"] != "pip":
+            return None, f"{tool['name']} is fetched at its own pin only"
+        pins = tool.get("plugins") or {}
+        if any(p not in pins for p in plugins):
+            return None, f"{tool['name']}'s plugins {', '.join(p for p in plugins if p not in pins)} aren't pinned in {rel(TOOLS)}"
+        if version and not re.fullmatch(r"[0-9][0-9A-Za-z.+!-]*", version):
+            return None, f"{tool['name']} {version!r} isn't a version pip can install"
+        tool = dict(tool, version=version or tool["version"], **({"with": [f"{p}=={pins[p]}" for p in sorted(plugins)]} if plugins else {}))
     if tool["get"] == "npx":
         if not shutil.which("npx"):
             return None, f"{tool['name']} needs npx (Node), which isn't installed"
@@ -222,6 +319,7 @@ SEVERITIES = ("error", "warning", "information")
 
 @dataclass
 class Finding:
+    """One thing a check tool found: where, how bad, what it says, and the rule that said it."""
     tool: str          # who found it, as the result line names it ("Ruff")
     path: str          # the file, from the project's root
     line: int
@@ -243,6 +341,7 @@ WORD_OF = {"fail": "error", "warn": "warning", "info": "information"}   # (a fin
 
 
 def say(f: Finding) -> str:
+    """A finding as its result line says it: where, its word for how bad, its message and its rule."""
     code = f" ({f.tool} {f.code})" if f.code else f" ({f.tool})"
     where = f"{rel(f.path)}:{f.line}:{f.col} - " if f.path else ""
     word = WORD_OF.get(f.level, f.severity) if f.level else f.severity   # (as the rules hold it: a preview's error is a warning)
@@ -260,6 +359,7 @@ def annotate(f: Finding) -> str:
 
 @dataclass
 class Outcome:
+    """What one check tool's run came to: its findings, or why it couldn't say (``findings`` None)."""
     tool: str
     version: str
     findings: list[Finding] | None = None   # None: it couldn't say (``why``)
@@ -272,6 +372,7 @@ class Outcome:
     by_level: bool = False
 
     def said(self) -> list[str]:
+        """Its part of the result line: what it found, by level where it counts them so, or that it didn't run."""
         if self.findings is None:
             return [f"{self.tool} didn't run"]
         if self.by_level:
@@ -293,6 +394,7 @@ class Outcome:
 
 @dataclass
 class Check:
+    """One check of a run: its name, what runs it, and the files it reads."""
     name: str
     run: Callable[[], Outcome]
     files: Callable[[], list[str]] | None = None   # what it reads (project_files): the bar counts them; None: the checks
@@ -340,6 +442,30 @@ def levels(integration: str = "", rules: policy.Rules | None = None) -> policy.R
         raise SystemExit(f"callboard.toml: {e}") from None
 
 
+def tool_rules(tool: str) -> policy.Rules | None:
+    """The rules of the integration a check tool runs as (levels()), else, run by hand, of the first integration whose
+    command runs it (``callboard tool <tool>``): what its options say either way. None outside a project."""
+    rules = levels()
+    if rules is not None or not policy.find_file():
+        return rules
+    try:
+        cfg = policy.Config(policy.find_file())
+        id_ = next((i["id"] for i in cfg.integrations(all_=True) if policy.runs_tool(i["cmd"], tool)), "")
+        return policy.rules(id_, cfg=cfg) if id_ else None
+    except policy.ConfigError as e:
+        raise SystemExit(f"callboard.toml: {e}") from None
+
+
+def ticked(rules: policy.Rules | None, option: str) -> bool:
+    """Whether a tool's option is on in these rules (a toggle of the checks schema's): as the file sets it, else as the
+    schema has it where nothing is set (no rules, or a schema of the project's own without the option: pyright and Ruff
+    on, mypy off)."""
+    if rules is None or option not in rules.schema.settings:
+        s = SCHEMA.settings.get(option)
+        return bool(s and policy.toggle_default(s))
+    return rules.on(option)
+
+
 SEVERITY_RULE = {"error": "errors", "warning": "warnings", "information": "information"}
 
 
@@ -351,6 +477,12 @@ def held(f: Finding, rules: policy.Rules | None) -> str:
     if rules is not None and rules.schema.kind == "checks":
         return rules.level(SEVERITY_RULE.get(f.severity, "information"))
     return {"error": "fail", "warning": "warn"}.get(f.severity, "info")
+
+
+def changed_base() -> str:
+    """What a change is against, run by hand with changed_only on: the push gate's base (the branch's upstream, else the
+    default branch), as the gate's diff mode has it."""
+    return policy.gate_base(ROOT, policy.Config(policy.find_file()), "push", "")
 
 
 def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None = None, rules: policy.Rules | None = None,
@@ -369,6 +501,8 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
     changed = None   # (diff mode, for the checks: the lines changed since the gate's base, per file)
     if rules is not None and rules.ctx.diff and rules.ctx.base and rules.schema.kind == "checks":
         changed = policy.changed_lines(rules.ctx.base, ROOT)
+    elif rules is not None and rules.schema.kind == "checks" and not rules.ctx.gate and "changed_only" in rules.schema.settings and rules.on("changed_only"):
+        changed = policy.changed_lines(changed_base(), ROOT)   # (by hand, held to the change alone: as the push gate's diff)
     # what the bar counts: the files the checks read (each once), when every check says which; else the checks
     read = [c.files() if c.files else None for c in checks] if feeding() else []
     readers: dict[str, set[int]] = {}
@@ -487,5 +621,6 @@ def json_out(cmd: list[str], **kw) -> tuple[object | None, subprocess.CompletedP
 
 
 def last_line(got: subprocess.CompletedProcess) -> str:
+    """The last line a command said (its errors first, else its output), or its exit code where it said nothing."""
     lines = (got.stderr or got.stdout or "").strip().splitlines()
     return lines[-1] if lines else f"exit {got.returncode}"

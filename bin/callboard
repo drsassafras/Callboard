@@ -50,13 +50,13 @@
 # workflows, the Dockerfile), the coverage (what of the code the unit tests reach, once they've passed), the security
 # audits (which code no audit has seen), the translations (how far the catalogs are), the release checks (what has to
 # be true before the code is released) — and, in your folder, the dependencies and the looks waiting for your approval.
-# What each one is held to — a failure (red), a warning (orange) or only told (grey) — is callboard.toml's for the code's
-# role: the branch it's on (main releases, dev develops, the rest are features: [branches]), or the phase its newest
-# tag puts it in (a beta previews, a release candidate freezes: [tags], [phases]). callboard/policy.py works that out once
-# and every check reads it there (CALLBOARD_ROLE and the rest of its context in each block's environment), so the board,
+# What each one is held to — a failure (red), a warning (orange) or only told (grey) — is callboard.toml's for the gate
+# the code is at: push, merge or release, each integration with its own rules there (by hand, with no gate: its nearest
+# one). A beta tag holds the release's rules as warnings, an alpha the merge's ([tags]). callboard/policy.py works that out
+# once and every check reads it there (CALLBOARD_RULES and the rest of its context in each block's environment), so the board,
 # the UI and GitHub can't disagree: a check exits 0 passed, 1 failed, 2 couldn't run, 3 only telling, 4 a warning, 5
-# not set up. A normal run on dev can't fail on what only a release needs; the same code on main, or tagged as a
-# release candidate, is held to the release's rules.
+# not set up. A push can't fail on what only a release needs; the same code at the release gate (a version tag) is
+# held to the release's rules.
 # Each section is blue while it runs, then green,
 # orange, red or grey (for the record: skipped, already in sync), its result in its own block (each block keeps its three lines
 # from the start, so nothing moves); what a failed one printed goes above the
@@ -84,8 +84,8 @@
 #   ~/.config/callboard/config   shared, KEY=value lines:      TN_HOST, TN_USER, TN_PORT
 #   <project>/.callboard         this computer's, KEY=value:  TN_APP, TN_WEB_PORT (the app's web port, 8642 if not set), TN_DEST,
 #                              TN_PATHS, TN_EXCLUDE (and may override any shared setting); never committed
-#   <project>/callboard.toml     the project's, committed: the integrations (each block's command), the branches' roles,
-#                              the tags, the gates, and every rule (callboard/policy.py; callboard/starter.toml is what init writes)
+#   <project>/callboard.toml     the project's, committed: the integrations (each block's command), the branches,
+#                              the tags, and each integration's rules at each gate (callboard/policy.py; callboard/starter.toml is what init writes)
 #
 # Written for the bash 3.2 that ships with macOS.
 
@@ -292,7 +292,12 @@ find_project_root() {
         [ "$(cd "$dir" && pwd -P)" != "$top" ] && [ "$dir" != "/" ] || break
         dir="$(dirname "$dir")"
     done
-    die "no callboard.toml (or callboard.local.toml) here or in a folder above it in this project. In your project, run: callboard init"
+    # (neither file: a git repository runs in defaults mode, on what callboard finds at its top; anywhere else, nothing)
+    if git rev-parse --show-toplevel >/dev/null 2>&1; then
+        printf '%s\n' "$top"
+        return 0
+    fi
+    die "no callboard.toml (or callboard.local.toml) here or in a folder above it, and this isn't a git repository. In your project, run: callboard init"
 }
 
 # A .callboard from before callboard.toml: its check keys (MOVED_KEYS: the integrations' commands now, in callboard.toml). Kept
@@ -321,11 +326,23 @@ load_conf "$ROOT/$PROJECT_FILE"
 [ -z "$MOVED_KEYS" ] || [ -n "${CALLBOARD_STEP:-}" ] || move_old_keys "$ROOT/$PROJECT_FILE"   # (met: taken out now, once)
 POLICY="$LIB/policy.py"   # (callboard.toml, read: the context each check is told, the integrations on the board)
 PLAN="$LIB/plan.py"       # (the board's plan from it)
-[ -f "$ROOT/callboard.toml" ] || [ -f "$ROOT/callboard.local.toml" ] || die "no callboard.toml in $ROOT: the integrations and their rules. In your project, run: callboard init"
-# (the file the run reads: callboard.toml, this computer's callboard.local.toml laid over it; or the local file alone, in a
-# project set up on this computer only — which has no gate: a gate holds the code to what's committed)
+# (the file the run reads: callboard.toml, this computer's callboard.local.toml laid over it, add only; or the local file
+# alone, in a project set up on this computer only — which has no gate: a gate holds the code to what's committed; or,
+# with neither, defaults mode: what callboard finds here, written to this computer's cache each run (callboard/install.py),
+# no gate, and after the run the offer to set the project up)
+DEFAULTS=0
 CONFIG_FILE="$ROOT/callboard.toml"
-if [ ! -f "$CONFIG_FILE" ]; then
+if [ ! -f "$CONFIG_FILE" ] && [ ! -f "$ROOT/callboard.local.toml" ]; then
+    [ -z "$GATE" ] || die "--gate $GATE: this project has no callboard.toml, so no gate (callboard is running on the defaults it found here: callboard init sets it up)"
+    DEFAULTS=1
+    export CALLBOARD_DEFAULTS=1
+    if [ -n "${CALLBOARD_STEP:-}" ]; then
+        CONFIG_FILE="$(cd "$ROOT" && python3 "$LIB/install.py" defaults 2>/dev/null)" || die "callboard's defaults for $ROOT couldn't be written"
+    else
+        CONFIG_FILE="$(cd "$ROOT" && python3 "$LIB/install.py" defaults)" || exit 1
+    fi
+    DEFAULTS_FILE="$CONFIG_FILE"
+elif [ ! -f "$CONFIG_FILE" ]; then
     CONFIG_FILE="$ROOT/callboard.local.toml"
     [ -z "$GATE" ] || die "--gate $GATE: this project has no callboard.toml (only this computer's callboard.local.toml), so no gate: a gate holds the code to what's committed"
 fi
@@ -453,6 +470,10 @@ cleanup() {
     [ -z "${CALLBOARD_STEP:-}" ] || return 0   # (the copy's section: the connection is the run's that started it)
     if [ "$rc" -lt 128 ]; then upkeep_banner || true; fi
     if [ -n "$TMP" ]; then rm -rf "$TMP"; fi
+    # (defaults mode, at a terminal, after a run that got going: set the project up for it, for you only, not now, or never)
+    if [ "${DEFAULTS:-0}" = 1 ] && [ "$rc" -lt 128 ] && [ -n "${BOARD_DIR:-}" ] && [ -t 0 ] && [ -t 1 ]; then
+        (cd "$ROOT" && python3 "$LIB/install.py" offer) || true
+    fi
     [ "$CHECKS_ONLY" = 1 ] || [ "$ACTION" = "status" ] || ssh -o ControlPath="$SSH_CTL" -O exit -p "$TN_PORT" -- "$TN_USER@$TN_HOST" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -542,9 +563,9 @@ fi
 
 # ----------------------------------------------------------------- the integrations, and the context
 # What's on the board (callboard.toml's [integrations], the ones on and set up, in order: callboard/policy.py), one a line:
-# id, title, letter, kind, after, cmd. And the context every check is told (CALLBOARD_ROLE, the branch's or the tag's
-# phase's, CALLBOARD_DIFF, CALLBOARD_GATE…: KEY=value lines), which callboard/policy.py works out once, here, from the code
-# asked for — so a copy of main is held to main's rules wherever it's checked.
+# id, title, letter, kind, after, cmd. And the context every check is told (CALLBOARD_RULES: the gate whose rules hold,
+# CALLBOARD_BRANCH, CALLBOARD_DIFF, CALLBOARD_GATE…: KEY=value lines), which callboard/policy.py works out once, here, from
+# the code asked for — so a copy of main is held to the same rules wherever it's checked.
 INT_IDS=(); INT_TITLES=(); INT_KINDS=(); INT_CMDS=()
 HAS_TESTS=0   # (an integration whose pass is kept for the code: the tests and checks)
 FUTURE_CMD=""; UPKEEP_CMD=""
@@ -583,7 +604,7 @@ load_context() {
             CALLBOARD_HEAD) CONTEXT_HEAD="$val" ;;
             CALLBOARD_COMMIT_REF) ;;
             CALLBOARD_*) CONTEXT_ENV="${CONTEXT_ENV:+$CONTEXT_ENV, }$(json_str "$key"): $(json_str "$val")"
-                        case "$key" in CALLBOARD_ROLE|CALLBOARD_PHASE|CALLBOARD_TAG) CONTEXT_SIG="${CONTEXT_SIG:+$CONTEXT_SIG }$key=$val" ;; esac ;;
+                        case "$key" in CALLBOARD_RULES|CALLBOARD_CAP|CALLBOARD_TAG) CONTEXT_SIG="${CONTEXT_SIG:+$CONTEXT_SIG }$key=$val" ;; esac ;;
         esac
     done < <(policy_lines "${args[@]}")
 }
@@ -679,7 +700,7 @@ for i in "${!INT_IDS[@]}"; do
     TEST_SIG="${TEST_SIG:+$TEST_SIG | }${INT_IDS[$i]}: ${INT_CMDS[$i]}"
 done
 _sum=shasum; command -v shasum >/dev/null 2>&1 || _sum=sha256sum
-for f in "$ROOT/callboard.toml" "$ROOT/callboard.local.toml"; do   # (the rules, as both files have them)
+for f in "$ROOT/callboard.toml" "$ROOT/callboard.local.toml" ${DEFAULTS_FILE:+"$DEFAULTS_FILE"}; do   # (the rules, as the files have them: defaults mode's too)
     [ ! -f "$f" ] || TEST_SIG="$TEST_SIG | rules: $("$_sum" < "$f" | cut -c1-12)"
 done
 # The future tests asked for this run: the future integration's, or nothing with --skip-future (or no tests at all).
@@ -697,7 +718,7 @@ last_tests_not_passed() {
     elif [ "$(state_get gate)" != "$GATE" ] || [ "$(state_get diff)" != "$DIFF" ]; then
         say "The last tests weren't run as this gate or mode (--gate, --diff)."
     elif [ "$(state_get role)" != "$CONTEXT_SIG" ]; then
-        say "The last tests weren't run for this code's role or phase ($CONTEXT_HEAD): its rules differ."
+        say "The last tests weren't run for this code's rules ($CONTEXT_HEAD): what it's held to differs."
     elif [ "$(state_get test)" != "$TEST_SIG" ]; then
         say "An integration's command, or a rule in callboard.toml, has changed since the last test run."
     elif [ -n "$CODE_SIG" ] && [ "$(state_get code)" != "$CODE_SIG" ]; then

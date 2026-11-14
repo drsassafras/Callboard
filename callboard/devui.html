@@ -31,7 +31,7 @@ const STATES = {pass: "b-pass", warn: "b-warn", fail: "b-fail", running: "b-runn
 const DOTS = {pass: "ok", warn: "warn", fail: "fail", stopped: "warn", running: "run", waiting: "wait"};
 let EDITED = () => {};   // (the Config tab's: Save and Undo kept in step with the draft)
 let VIEW = null, WHERE = "hub", LOGS = {}, DETAILS = {}, TIMER = null, SHOWN = null;   // (SHOWN: the record LOGS and DETAILS are from)
-// callboard.toml as the server reads it (/api/config: the Integrations page and the Config tabs; null while asked), what
+// callboard.toml as the server reads it (/api/config: the Integrations page; null while asked), what
 // the Config tabs changed and haven't saved (by integration), and the Gates page's facts (/api/gates)
 let CONFIG = null, DRAFT = {}, GATES = null;
 const LEVELS = ["fail", "warn", "info", "off"];
@@ -60,8 +60,10 @@ function toast(text, err) {
 
 // ---------------------------------------------------------------- bits
 // A box that belongs to a module (an integration's id, or "tour") says so: h(tag, {module: "tour"}, …). Where the
-// project hasn't got that module, it isn't drawn at all (h gives null, which a parent leaves out).
-function installed(m) { return !VIEW || !Array.isArray(VIEW.modules) || VIEW.modules.includes(m); }
+// project hasn't got that module, it isn't drawn at all (h gives null, which a parent leaves out). Where there's no
+// callboard.toml to say what the project has (modules null), nothing is hidden but the Tour's: Connected to, Push and
+// Restart are only where a Tour is set up.
+function installed(m) { return !VIEW || !Array.isArray(VIEW.modules) ? m !== "tour" : VIEW.modules.includes(m); }
 function h(tag, attrs, ...kids) {
   if (attrs && attrs.module !== undefined && !installed(attrs.module)) return null;
   const el = document.createElement(tag);
@@ -127,11 +129,11 @@ function render() {
   const main = document.getElementById("main");
   // the page's parts straight in <main>, as the app's are, so the theme finds them (decor.js: the film under .main > .top)
   const page = WHERE === "hub" ? hub() : WHERE === "runs" ? runs() : WHERE === "integrations" ? integrations() : WHERE === "gates" ? gates()
-             : WHERE.startsWith("config:") ? configTab(WHERE.slice(7)) : block(WHERE);
+             : block(WHERE);
   main.className = ["main", page.className].filter(Boolean).join(" ");
   main.replaceChildren(...Array.from(page.childNodes));
   const named = {hub: "callboard", runs: "Runs", integrations: "Integrations", gates: "Gates"};
-  document.title = (named[WHERE] || (WHERE.startsWith("config:") ? "Config · " + WHERE.slice(7) : (VIEW.blocks.find(b => b.id === WHERE) || {title: WHERE}).title)) + " · callboard";
+  document.title = (named[WHERE] || (VIEW.blocks.find(b => b.id === WHERE) || {title: WHERE}).title) + " · callboard";
 }
 // each place's icon in the sidebar (drawn as the app's menu draws its own: a 24-square stroke, the block's dot on its corner)
 const ICONS = {
@@ -165,7 +167,7 @@ function renderNav() {
   const item = (id, label, dot) => h("a", {class: "nav", href: "#" + id, onclick: (e) => { e.preventDefault(); go(id); }},
     h("span", {class: "icon"}, ico(id), dot ? h("span", {class: "dot " + dot}) : null), label);
   // the Hub's letter is the plan's (callboard/policy.py: the first free letter of its title, the menu's order), as the board's
-  const on = WHERE.startsWith("config:") ? "integrations" : WHERE;
+  const on = WHERE;
   const pick = (id, label, dot) => { const a = item(id, label, dot); a.className = "nav" + (on === id ? " on" : ""); return a; };
   nav.replaceChildren(pick("hub", lettered("Hub", VIEW.hub_key), VIEW.live ? "run" : "ok"),
     ...VIEW.blocks.map(b => pick(b.id, lettered(b.title, b.page), DOTS[b.shown || b.state] || "wait")),
@@ -239,9 +241,9 @@ function liveLine() {
     return h("div", {class: "banner bn-warn"}, h("span", {class: "light l-warn"}), "The last run from here ended with exit " + VIEW.job.rc + " (its blocks say why)");
   return null;
 }
-function contextLine() {   // the code's role or phase, the gate and the mode, as the plan held them (callboard/plan.py)
+function contextLine() {   // whose rules the run was held to (a gate's, a tag's), the gate and the mode, as the plan held them (callboard/plan.py)
   const c = VIEW.context || {};
-  return [c.phase ? c.phase + " phase (" + c.tag + ")" : c.role ? c.role + " role" + (c.branch ? " (" + c.branch + ")" : "") : "",
+  return [c.phase ? c.phase + " tag (" + c.tag + ")" : c.branch || "", c.rules ? (GATE_NAMES[c.rules] || c.rules) + " rules" : "",
           c.gate ? c.gate + " gate" : "", c.diff ? "diff mode" : ""].filter(Boolean).join(" · ");
 }
 function hub() {
@@ -293,11 +295,12 @@ function block(id) {
   if (b.detail && detail === undefined) { DETAILS[id] = null; api("/api/detail?id=" + encodeURIComponent(id)).then(d => { DETAILS[id] = d; if (WHERE === id) render(); }).catch(err => { DETAILS[id] = {error: err.message, gone: !!err.gone}; if (WHERE === id) render(); }); }
   if (detail && detail.detail) page.append(...(PAGES[id] || KINDS[detail.detail.kind] || generic)(detail.detail, b));
   else if (detail && detail.error) page.append(h("div", {class: "card"}, h("h2", {}, "Detail"), h("p", {class: "hint"}, "Couldn't be read: " + detail.error)));
-  else if (!b.detail && b.cmd && /--(callboard|tnsync)\b/.test(b.cmd) === false && !/^printf/.test(b.cmd) && b.state !== "waiting")
+  else if (!b.detail && b.cmd && /--(callboard|tnsync)\b/.test(b.cmd) === false && !/^printf/.test(b.cmd) && b.state !== "waiting" && b.state !== "notrun")
     page.append(h("div", {class: "card"}, h("h2", {}, "Detail"), h("p", {class: "hint"}, "This block's tool wrote no page: it's run as “" + b.cmd + "”. The tools write their page with --callboard (callboard.toml: [integrations." + b.id + "] cmd = \"… --callboard\").")));
   if (b.issues && b.issues.length) page.append(h("div", {class: "card"}, h("h2", {}, "Issues"),
     ...b.issues.map(i => h("div", {class: "row"}, h("span", {class: "badge " + (i.level === "error" ? "b-fail" : i.level === "warning" ? "b-warn" : "b-info")}, i.level),
       h("div", {class: "grow"}, h("div", {class: "what"}, i.text), i.fix ? h("div", {class: "fix mono"}, i.fix) : null)))));
+  if (b.state === "notrun") return page;   // (ticked on the board since the last run: no output yet, Run again its first)
   const out = h("div", {class: "card"}, h("div", {class: "head"}, h("h2", {}, "Output"), h("button", {class: "link", onclick: () => { delete LOGS[id]; render(); }}, "refresh")));
   if (LOGS[id] === undefined) { LOGS[id] = null; api("/api/log?id=" + encodeURIComponent(id)).then(l => { LOGS[id] = l; if (WHERE === id) render(); }).catch(err => { LOGS[id] = {error: err.message, gone: !!err.gone}; if (WHERE === id) render(); }); }
   const log = LOGS[id];
@@ -388,7 +391,7 @@ const KINDS = {
     if (d.tools) out.push(...KINDS.checks(d));
     return out;
   },
-  release(d) {   // dev/release.py: each thing that has to be true of a release, as callboard.toml's [release] holds it for this role
+  release(d) {   // dev/release.py: each thing that has to be true of a release, as callboard.toml's [release] holds it for this run
     const checks = d.checks || [], ready = d.ready === d.total, tone = (lv) => ({fail: "fail", warn: "warn", info: "info"})[lv] || "warn";
     const out = [h("div", {class: "banner " + (ready ? "bn-ok" : d.strict ? "bn-fail" : "bn-warn")}, h("span", {class: "light " + (ready ? "l-ok" : d.strict ? "l-fail" : "l-warn")}),
       d.ready + " of " + d.total + (ready ? " ready: it can be released." : " ready" + (d.strict ? " — the release's rules hold here, so the rest block it." : " — between releases this only says what's still to go.")))];
@@ -425,7 +428,7 @@ const KINDS = {
                   set(rules.settled) ? "settled is older: " + rules.settled + "% of those lines run" : "",
                   set(rules.every_line) ? rules.every_line + "% of every line" : "", set(rules.each_file) ? rules.each_file + "% of each file's" : "",
                   set(rules.changed) ? rules.changed + "% of the changed lines (diff mode)" : ""].filter(Boolean);
-    out.push(h("div", {class: "card"}, h("h2", {}, "The rules"), h("p", {class: "hint"}, "callboard.toml's [coverage], for this role — git says how long each line has stood; " + (said.join("; ") || "no rule set") + "." + (d.note ? " (" + d.note + ")" : "") + (d.tests ? " Measured by: " + d.tests : ""))));
+    out.push(h("div", {class: "card"}, h("h2", {}, "The rules"), h("p", {class: "hint"}, "callboard.toml's [coverage], as this run was held to them — git says how long each line has stood; " + (said.join("; ") || "no rule set") + "." + (d.note ? " (" + d.note + ")" : "") + (d.tests ? " Measured by: " + d.tests : ""))));
     const fresh = (d.files || []).flatMap(f => f.units.map(u => Object.assign({path: f.path}, u)));
     if (fresh.length) out.push(h("div", {class: "card"}, h("h2", {}, "Fresh functions"),
       h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Where"), h("th", {}, "What"), h("th", {}, ""))),
@@ -487,257 +490,598 @@ function askConfig(force) {
   CONFIG = null;
   api("/api/config").then(c => { CONFIG = c; DRAFT = {}; render(); }).catch(err => { CONFIG = {error: err.message}; render(); });
 }
+// Whose rules are in view, on the Integrations and the Gates pages: the baseline's (what the project's own tools hold
+// already: read only), the project's (callboard.toml: committed, what a gate holds) or mine (callboard.local.toml: this
+// computer's, never committed). Each may only add to the one under it and make it stricter, so a row shows the floor
+// under it where it differs. A project set up here only has no project file: the baseline, and mine.
+let LAYER = "project";
+try { LAYER = localStorage.getItem("callboard.layer") || "project"; } catch (e) { /* (no storage: the project's) */ }
+function layer(localOnly) { return LAYER === "project" && localOnly ? "mine" : LAYER; }
+function layerPick(localOnly, localName) {
+  const now = layer(localOnly);
+  const all = [["baseline", "Baseline", "the project's own tools"], ...(localOnly ? [] : [["project", "Project", "callboard.toml"]]), ["mine", "Mine", localName || "callboard.local.toml"]];
+  const say = {baseline: "What the project's own tools already require, read from their config files. Nothing to edit here: to change one, change or remove the tool's own setting.",
+    project: "Committed and shared: what the gates and GitHub hold. It can add to the baseline and make it stricter, never looser.",
+    mine: localOnly ? "This project is set up on this computer only: never committed, no gate. It can add to the baseline and make it stricter, never looser."
+                    : "Only on this computer, never committed. It can add to the project's rules and make them stricter, never looser."}[now];
+  const pick = (k) => { if (k === now) return; LAYER = k; try { localStorage.setItem("callboard.layer", k); } catch (e) { /* (not kept) */ } DRAFT = {}; GATES = null; render(); };
+  return [h("div", {class: "pick"}, h("span", {class: "lab"}, "Viewing"),
+      h("div", {class: "pseg", role: "tablist", "aria-label": "Whose rules"}, ...all.map(([k, name, file]) =>
+        h("button", {role: "tab", "aria-selected": String(now === k), class: now === k ? "on " + k : "", onclick: () => pick(k)}, name, h("small", {}, file)))),
+      h("span", {class: "say"}, say)),
+    h("div", {class: "stripe " + now})];
+}
 function askGates(force) {
   if (GATES !== null && !force) return;
   GATES = null;
-  api("/api/gates").then(g => { GATES = g; render(); }).catch(err => { GATES = {error: err.message}; render(); });
+  api("/api/gates?layer=" + encodeURIComponent(LAYER)).then(g => { GATES = g; render(); }).catch(err => { GATES = {error: err.message}; render(); });
 }
 function loading(what, got, title) {   // the page while the server's asked, or when it can't say
   return h("div", {}, h("div", {class: "top"}, h("div", {}, h("h1", {}, title))),
     h("div", {class: "card"}, got && got.error ? h("div", {class: "banner bn-fail"}, h("span", {class: "light l-fail"}), got.error) : h("p", {class: "hint"}, "Reading " + what + "…")));
 }
-function integrations() {   // every integration callboard.toml lists: on the board (its letter) or hidden (off, or not set up), its kind and command
+// The Integrations page: every integration callboard knows (callboard/catalog.toml) and the project's own, one list by
+// group — each ticked on the board or not (ticking saves callboard.toml at once: callboard/catalog.py's switch), its tags
+// (what it reads, found here, a command not installed, a tool of the project's own it needs…), and opened, its settings:
+// the tools it runs (each one's checkbox where it's a toggle of its kind's schema), what its findings count as (its
+// settings), its place on the board, and its gates: when it runs, and what fails or warns there.
+let OPEN = "", CATFILTER = "all", CATQ = "";   // (the entry opened, by its key; the filter; the search)
+// The check tools' newest releases (/api/pins: callboard/pins.py, asked of npm, PyPI and GitHub once an hour), asked the
+// first time a panel with tools opens: null not asked, {} while asked, {pins: [...]} or {error}
+let PINS = null;
+function askPins(fresh) {
+  if (PINS !== null && !fresh) return;
+  PINS = {};
+  api("/api/pins" + (fresh ? "?fresh=1" : "")).then(p => { PINS = p; render(); }).catch(err => { PINS = {error: err.message}; render(); });
+}
+function pinNews(t) {   // a tool's row: its newer release, and Update (a major one asked first: its changes are breaking)
+  if (!PINS || !PINS.pins) return PINS && PINS.error ? h("span", {class: "muted small"}, "newest release not known") : null;
+  const p = PINS.pins.find(x => x.id === t.id);
+  if (!p) return null;
+  if (p.error) return h("span", {class: "muted small", title: p.error}, "newest release not known");
+  if (!p.step) return h("span", {class: "tag t-ok"}, "newest");
+  return h("span", {class: "pinnew"}, h("span", {class: "tag " + (p.step === "major" ? "t-warn" : "t-info")}, p.newest + " out · " + p.step),
+    CONFIG.read_only ? null : h("button", {class: "btn sm", onclick: async (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      if (p.step === "major" && !confirm(t.name + " " + p.newest + " is a major release: its changes may break the check. Read its release notes first. Update the pin to it?")) return;
+      ev.target.disabled = true; ev.target.textContent = "Updating…";
+      try { const got = await api("/api/pins", {id: t.id}); toast(got.name + " pinned at " + got.version + " in " + got.path); askPins(false); askConfig(true); }
+      catch (err) { toast(err.message, true); ev.target.disabled = false; ev.target.textContent = "Update"; }
+    }}, "Update"));
+}
+// (by what each checks: one entry one logical check, one bar on the board, however many tools do the work)
+const GROUP_NAMES = {unit: "Unit tests", integration: "Integration and browser tests", analysis: "Code analysis", build: "Build and pipeline files",
+                     coverage: "Test coverage", security: "Security and dependencies", care: "Release and project care", own: "Your own"};
+function onBoard(e) { return e.enabled && e.ready; }
+function integrations() {
   askConfig(false);
   if (!CONFIG || CONFIG.error) return loading("callboard.toml", CONFIG, "Integrations");
-  const shown = CONFIG.integrations.filter(i => i.enabled && i.ready);
-  const state = (i) => !i.enabled ? ["b-info", "off"] : !i.ready ? ["b-warn", !i.cmd ? "no command" : "not set up"] : ["b-pass", "on the board"];
-  return h("div", {}, h("div", {class: "top"}, h("div", {}, h("h1", {}, "Integrations"),
-      h("div", {class: "sub"}, shown.length + " of " + CONFIG.integrations.length + " on the board · " + CONFIG.path + (CONFIG.read_only ? " · read only" : ""))),
+  const all = CONFIG.catalog || [];
+  const counts = {all: all.length, on: all.filter(onBoard).length, found: all.filter(e => e.found).length};
+  counts.off = all.length - counts.on;
+  const words = (e) => [e.title, e.id, e.kind, e.about, e.why, e.cmd, ...e.langs, ...(e.evidence || []).map(x => x.from), ...e.tools.map(t => t.name)].join(" ").toLowerCase();
+  const keep = (e) => (CATFILTER === "all" || (CATFILTER === "on" ? onBoard(e) : CATFILTER === "found" ? e.found : !onBoard(e)))
+    && (!CATQ || CATQ.toLowerCase().split(/\s+/).every(w => words(e).includes(w)));
+  const filter = h("div", {class: "seg small", role: "tablist", "aria-label": "Show"},
+    ...[["all", "All"], ["on", "On"], ["found", "Found here"], ["off", "Off"]].map(([k, label]) =>
+      h("button", {role: "tab", "aria-selected": String(CATFILTER === k), onclick: () => { CATFILTER = k; render(); }}, label + " " + counts[k])));
+  const search = h("input", {type: "search", id: "catq", class: "catsearch", value: CATQ, placeholder: "Search integrations, tools, languages…", "aria-label": "Search the integrations",
+    oninput: (e) => { CATQ = e.target.value; render(); const el = document.getElementById("catq"); if (el) { el.focus(); el.setSelectionRange(CATQ.length, CATQ.length); } }});
+  const list = h("div", {class: "card cat"});
+  for (const g of Object.keys(GROUP_NAMES)) {
+    const shown = all.filter(e => e.group === g && keep(e));
+    const adding = g === "own" && !CONFIG.read_only && CATFILTER === "all" && !CATQ;
+    if (!shown.length && !adding) continue;
+    list.append(h("div", {class: "cathead"}, GROUP_NAMES[g]));
+    for (const e of shown) { list.append(catRow(e)); if (OPEN === e.key) list.append(catPanel(e)); }
+    if (adding) {
+      list.append(h("div", {class: "catrow add" + (OPEN === "_add" ? " open" : ""), role: "button", tabindex: "0", "aria-expanded": String(OPEN === "_add"),
+        onclick: () => { OPEN = OPEN === "_add" ? "" : "_add"; render(); }},
+        h("span", {class: "plus", "aria-hidden": "true"}, "+"),
+        h("div", {class: "catbody"}, h("div", {class: "catline"}, h("span", {class: "what"}, "Add your own command")),
+          h("div", {class: "det"}, "Any command that runs from the project's root. Pick which kind it is (tests, checks…) so its findings follow that kind's rules.")),
+        h("span", {class: "chev", "aria-hidden": "true"}, "›")));
+      if (OPEN === "_add") list.append(addIntegration());
+    }
+  }
+  if (!list.children.length) list.append(h("p", {class: "hint catnone"}, "Nothing matches."));
+  return h("div", {class: "cfg"}, h("div", {class: "top"}, h("div", {}, h("h1", {}, "Integrations"),
+      h("div", {class: "sub"}, counts.on + " on the board · " + all.length + " to pick from · " + CONFIG.path + (CONFIG.read_only ? " · read only" : ""))),
       h("div", {class: "acts"}, h("button", {class: "btn", onclick: () => { askConfig(true); render(); }}, "Read again"))),
-    h("p", {class: "hint"}, "Each is a block on the board and a page here, in the file's order. One that's off (enabled = false) or not set up (no cmd, or a file it needs missing) is hidden everywhere but here. " +
-      "The letters that open each page follow the menu (the first free letter of the title; Hub " + CONFIG.hub_key + " and Sync s first), unless the integration asks for one (letter). The rules each tool holds the code to are in its Config tab."),
-    h("div", {class: "card tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Integration"), h("th", {}, "Key"), h("th", {}, "Kind"), h("th", {}, ""), h("th", {}, "Runs"), h("th", {}, "After"), h("th", {}, "Needs"), h("th", {}, ""))),
-      h("tbody", {}, ...CONFIG.integrations.map(i => { const st = state(i); return h("tr", {}, h("td", {}, h("div", {class: "what"}, i.title), h("div", {class: "muted small mono"}, i.id)),
-        h("td", {class: "c"}, i.letter ? h("kbd", {}, i.letter) : h("span", {class: "muted"}, "—")), h("td", {}, i.kind), h("td", {}, h("span", {class: "badge " + st[0]}, st[1])),
-        h("td", {class: "mono small"}, i.cmd || h("span", {class: "muted"}, "(none)")), h("td", {class: "small"}, (i.after || []).join(", ")),
-        h("td", {class: "mono small"}, (i.needs || []).map(n => h("div", {}, n))), h("td", {class: "nw"}, h("button", {class: "btn sm", onclick: () => go("config:" + i.id)}, "Config"))); })))),
-    CONFIG.read_only ? null : addIntegration(),
-    toolsCard());
+    h("p", {class: "hint"}, "Tick one to put it on the board (saved to callboard.toml at once; unticked, it's kept there off, its rules with it). Open one for its settings. " +
+      "The letters that open each page follow the menu: the first free letter of the title, Hub " + CONFIG.hub_key + " and Sync s first."),
+    ...layerPick(CONFIG.local_only, CONFIG.local_name),
+    ...(layer(CONFIG.local_only) === "baseline" ? [baselineList()] : [h("div", {class: "catbar"}, filter, search), list]));
 }
-// New integrations: an id, a kind (which tool runs it: its schema and rules), a title and the command. Saved to
-// callboard.toml at once; its rules then have a Config tab like any other's.
-function addIntegration() {
-  const f = DRAFT._new || (DRAFT._new = {id: "", kind: CONFIG.kinds[0] || "checks", title: "", cmd: ""});
-  return h("div", {class: "card cfg"}, h("h2", {}, "Add an integration"),
-    h("p", {class: "hint"}, "A new block on the board and a page here. The kind says which tool's schema its rules follow; the command runs from the project's root (its arguments are part of it)."),
-    h("div", {class: "fields"},
-      h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, "id"), h("div", {class: "det"}, "lowercase letters, digits and _ (the file's [integrations.<id>] and [<id>] tables)")),
-        h("input", {type: "text", value: f.id, "aria-label": "id", oninput: (e) => { f.id = e.target.value.trim(); EDITED(); }})),
-      h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, "kind"), h("div", {class: "det"}, "the tool whose schema and rules it follows")),
-        h("select", {"aria-label": "kind", onchange: (e) => { f.kind = e.target.value; }}, ...CONFIG.kinds.map(k => h("option", {value: k, selected: f.kind === k ? true : null}, k)))),
-      h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, "title"), h("div", {class: "det"}, "the block's name on the board and in the menu")),
-        h("input", {type: "text", value: f.title, "aria-label": "title", oninput: (e) => { f.title = e.target.value; }})),
-      h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, "cmd"), h("div", {class: "det"}, "what callboard runs for it, with its arguments (e.g. callboard tool typecheck)")),
-        h("input", {type: "text", value: f.cmd, "aria-label": "cmd", oninput: (e) => { f.cmd = e.target.value; EDITED(); }}))),
-    h("div", {class: "acts"}, h("button", {class: "btn pri", onclick: async () => {
-      const ok = /^[a-z][a-z0-9_]*$/.test(f.id) && !CONFIG.integrations.some(x => x.id === f.id) && f.cmd.trim();   // (as typed now, not as last drawn)
-      if (!ok) return toast(!f.cmd.trim() ? "A command is needed" : "An id is lowercase letters, digits and _, and not taken", true);
-      const data = JSON.parse(JSON.stringify(CONFIG.data));
-      data.integrations[f.id] = Object.assign({kind: f.kind, cmd: f.cmd.trim()}, f.title.trim() ? {title: f.title.trim()} : {});
-      try { await api("/api/config", {data}); toast("Added " + f.id); delete DRAFT._new; askConfig(true); render(); } catch (err) { toast(err.message, true); }
-    }}, "Add")));
+// The baseline, in view: each integration on the board with what its tools hold already, and where each is said.
+function baselineList() {
+  const list = h("div", {class: "card cat"});
+  for (const i of CONFIG.integrations.filter(x => x.enabled !== false)) {
+    const sch = CONFIG.schemas[i.kind] || {settings: {}}, rows = (CONFIG.baseline[i.id] || []).filter(r => sch.settings[r.name]);
+    if (!rows.length) continue;
+    list.append(h("div", {class: "catrow setrow"}, h("span", {}), h("div", {class: "catbody"}, h("div", {class: "catline"}, h("span", {class: "what"}, i.title), h("span", {class: "tag t-kind"}, i.kind))), h("span", {})),
+      h("div", {class: "catdetail one"}, h("div", {class: "gate"}, ...rows.map(r => h("div", {class: "rule ro"},
+        h("div", {class: "lbl"}, lv(r.level), ruleWords({name: r.name, s: sch.settings[r.name], level: r.level, n: r.n})),
+        h("span", {class: "src"}, r.source), h("span", {}), h("span", {class: "lk", title: "Held by the project's own tool", "aria-label": "locked"}, "\uD83D\uDD12"))))));
+  }
+  if (!list.children.length) list.append(h("p", {class: "hint catnone"}, "None of the integrations on the board has a tool that holds anything by itself."));
+  else list.append(h("p", {class: "hint catnone"}, "These hold at every gate an integration runs at. One goes only when its tool, or the tool's setting, goes from the project."));
+  return list;
 }
-// The check tools (dev/tools.toml): what Python Validation, Build Validation… run, each pinned at one version so the
-// board and GitHub agree. Their own settings are project files (ruff.toml, pyrightconfig.json…), not callboard.toml's.
-function toolsCard() {
-  if (!(CONFIG.tools || []).length) return null;
-  return h("div", {class: "card"}, h("h2", {}, "The check tools"),
-    h("p", {class: "hint"}, "Pinned in dev/tools.toml and fetched at that version the first time a check needs them (callboard/checks.py), so every computer and GitHub run the same one. Dependencies (dev/upkeep.py) moves patch and minor releases there itself. What each tool checks is its own config file in the project, under Reads."),
-    h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Tool"), h("th", {}, "Version"), h("th", {}, "How it's fetched"), h("th", {}, "Reads"))),
-      h("tbody", {}, ...CONFIG.tools.map(t => h("tr", {}, h("td", {}, h("div", {class: "what"}, t.name)), h("td", {class: "mono"}, t.version),
-        h("td", {class: "small"}, t.get + (t.package ? " · " + t.package : "")),
-        h("td", {class: "mono small"}, t.config || h("span", {class: "muted"}, "its command line"))))))));
+function catTags(e) {
+  const titles = Object.fromEntries((CONFIG.catalog || []).filter(x => x.in_file).map(x => [x.id, x.title]));
+  const tag = (cls, text) => h("span", {class: "tag " + cls}, text);
+  // what was found here, each by how it stands: green ready, yellow a command it needs isn't installed, red the last
+  // run couldn't run it, grey turned off; the tooltip says the files it was found from
+  const chip = (x) => {
+    const [cls, how] = x.off ? ["t-plain", "turned off"] : x.broken ? ["t-bad", "the last run couldn't run it: " + x.broken]
+      : x.missing ? ["t-warn", x.missing + " isn't installed on this computer"] : ["t-ok", "found, and ready"];
+    return h("span", {class: "tag " + cls, title: x.what + " · found from " + x.from + " · " + how, "aria-label": x.what + ", " + how + " (found from " + x.from + ")"}, x.what);
+  };
+  const seen = new Set((e.evidence || []).map(x => x.missing));
+  return [...(e.evidence || []).map(chip),
+    ...e.missing.filter(m => !seen.has(m)).map(m => tag("t-warn", m + " not installed")),
+    e.needs ? tag("t-warn", "needs " + e.needs) : null,
+    e.in_file && e.enabled && !e.ready ? tag("t-warn", e.cmd ? "not set up: a file it needs is missing" : "not set up: no command") : null,
+    // the tools it runs that aren't on this computer yet, yellow until its first run has fetched them (then nothing to say)
+    e.to_fetch.length ? h("span", {class: "tag t-warn", title: e.to_fetch.join(", ") + (e.to_fetch.length > 1 ? " aren't" : " isn't") +
+        " on this computer yet: the first run installs " + (e.to_fetch.length > 1 ? "them" : "it") + ", so that run needs the internet and takes longer"},
+      "tools will install") : null,
+    e.network ? tag("t-info", "asks the internet") : null, e.slow ? tag("t-plain", "slow") : null,
+    e.after.length ? tag("t-plain", "waits for " + e.after.map(a => titles[a] || a).join(", ")) : null,
+    e.local ? tag("t-info", "this computer only") : null];
 }
-// A Config tab: one integration's rules — the file's own tables for it ([<id>], [<id>.<role>], [<id>.diff]…), each setting
-// a field by its kind, and beside them the rules as they come out for each role (callboard/policy.py's reading: what the tool is
-// told). Save writes callboard.toml again (the whole file, comments not kept; never committed) unless [config] read_only.
-function configTab(id) {
-  askConfig(false);
-  if (!CONFIG || CONFIG.error) return loading("callboard.toml", CONFIG, "Config");
-  const i = CONFIG.integrations.find(x => x.id === id);
-  if (!i) return h("div", {}, h("div", {class: "card"}, h("p", {}, "No integration called " + id + " in callboard.toml."), h("button", {class: "btn", onclick: () => go("integrations")}, "Back to the integrations")));
-  const sch = CONFIG.schemas[i.kind] || {settings: {}}, roles = CONFIG.roles;
-  if (!DRAFT[id]) DRAFT[id] = JSON.parse(JSON.stringify(CONFIG.data[id] || {}));
-  const specWas = (CONFIG.data.integrations || {})[id] || {};
-  const spec = (DRAFT._spec || (DRAFT._spec = {}))[id] || (DRAFT._spec[id] = JSON.parse(JSON.stringify(specWas)));
-  const draft = DRAFT[id], dirty = JSON.stringify(draft) !== JSON.stringify(CONFIG.data[id] || {}) || JSON.stringify(spec) !== JSON.stringify(specWas);
-  // the tables shown: the default (its own [<id>]: what every role starts from, the one it must have), then each role it says something for (or
-  // one just added here), in the roles' order; the others are added from the picker. Each table's diff checks under it.
-  const added = (DRAFT._added || (DRAFT._added = {}))[id] || (DRAFT._added[id] = []);
-  const says = (t) => !!t && Object.keys(t).some(k => k === "diff" ? says(t.diff) : !roles.includes(k));
-  const shown = roles.filter(r => says(draft[r]) || added.includes(r));
-  let where = (DRAFT._where || {})[id] || "";
-  if (where && !shown.includes(where)) where = "";
-  const pickTable = (r) => { DRAFT._where = Object.assign(DRAFT._where || {}, {[id]: r}); render(); };
-  const sel = h("div", {class: "seg small", role: "tablist", "aria-label": "Table"},
-    ...[["", "default"], ...shown.map(r => [r, r])].map(([r, label]) => h("button", {role: "tab", "aria-selected": String(where === r), onclick: () => pickTable(r)}, label)));
-  const free = roles.filter(r => !shown.includes(r));
-  const add = free.length && !CONFIG.read_only ? h("select", {"aria-label": "Add a role", onchange: (e) => { if (!e.target.value) return; added.push(e.target.value); pickTable(e.target.value); }},
-    h("option", {value: ""}, "+ Add a role…"), ...free.map(r => h("option", {value: r}, r + " (" + inherits(r) + ")"))) : null;
-  const table = where ? (draft[where] || (draft[where] = {})) : draft;
-  const sub = [sch.title || i.kind, i.enabled && i.ready ? "on the board" : "hidden", CONFIG.read_only ? "read only ([config] read_only)" : ""].filter(Boolean).join(" · ");
-  const page = h("div", {class: "stack cfg"}, h("div", {class: "top"}, h("div", {}, h("h1", {}, i.title + ": Config"), h("div", {class: "sub"}, sub)),
-    h("div", {class: "acts"}, h("button", {class: "btn pri", id: "cfg-save", disabled: CONFIG.read_only || !dirty ? true : null, onclick: () => saveConfig(id)}, "Save"),
-      h("button", {class: "btn", id: "cfg-undo", disabled: dirty ? null : true, onclick: () => { delete DRAFT[id]; delete DRAFT._added[id]; delete DRAFT._spec[id]; render(); }}, "Undo"))));
-  EDITED = () => {   // (a field changed: Save and Undo as the draft now stands, the page not drawn again under the field)
-    const now = JSON.stringify(draft) !== JSON.stringify(CONFIG.data[id] || {}) || JSON.stringify(spec) !== JSON.stringify(specWas);
-    const save = document.getElementById("cfg-save"), undo = document.getElementById("cfg-undo");
+function catRow(e) {
+  const tick = h("input", {type: "checkbox", checked: e.enabled ? true : null, disabled: CONFIG.read_only || !e.can || layer(CONFIG.local_only) !== (CONFIG.local_only ? "mine" : "project") ? true : null,
+    "aria-label": e.title + (e.enabled ? " on the board" : ""), title: e.why_not || null,
+    onclick: (ev) => ev.stopPropagation(),
+    onchange: async (ev) => {
+      try {
+        await api("/api/integration", {key: e.key, on: ev.target.checked});
+        toast((ev.target.checked ? "Added " : "Took off ") + e.title);
+        if (OPEN === e.key) OPEN = e.id;
+        askConfig(true);
+      } catch (err) { ev.target.checked = !ev.target.checked; toast(err.message, true); }
+    }});
+  return h("div", {class: "catrow" + (e.enabled ? " on" : "") + (!e.can ? " off" : "") + (OPEN === e.key ? " open" : ""), role: "button", tabindex: "0",
+      "aria-expanded": String(OPEN === e.key), onclick: () => { OPEN = OPEN === e.key ? "" : e.key; render(); },
+      onkeydown: (ev) => { if ((ev.key === "Enter" || ev.key === " ") && ev.target === ev.currentTarget) { ev.preventDefault(); ev.currentTarget.click(); } }},
+    tick,
+    h("div", {class: "catbody"},
+      h("div", {class: "catline"}, h("span", {class: "what"}, e.title), onBoard(e) && e.letter ? h("kbd", {}, e.letter) : null, ...catTags(e)),
+      e.about ? h("div", {class: "det"}, e.about) : h("div", {class: "det mono"}, e.cmd || "(no command)"),
+      e.why || e.why_not ? h("div", {class: "why"}, e.why_not ? "Can't be ticked here: " + e.why_not + "." : "Why: " + e.why) : null),
+    h("span", {class: "chev", "aria-hidden": "true"}, "›"));
+}
+function catTool(t, draft, put) {   // one tool it runs: its checkbox where the project may turn it on or off, its pin
+  const on = draft && t.option ? (draft[t.option] === undefined ? t.default : !!draft[t.option]) : true;
+  const says = [t.doc ? t.doc.replace(/\s*\((its settings|on where)[^)]*\)$/, "") : t.how || "", t.config ? "reads " + t.config : "", t.get ? "fetched with " + t.get : ""].filter(Boolean);
+  const box = t.option && draft ? h("input", {type: "checkbox", checked: on ? true : null, disabled: CONFIG.read_only ? true : null, "aria-label": t.name,
+      onchange: (ev) => { put(t.option, ev.target.checked === t.default ? "" : ev.target.checked); ev.target.closest(".toolrow").classList.toggle("dim", !ev.target.checked); }})
+    : h("span", {class: "toolfix", title: t.option ? "" : "always runs"}, "•");
+  return h("label", {class: "toolrow" + (on ? "" : " dim")}, box,
+    h("div", {}, h("div", {class: "toolname"}, h("span", {class: "what"}, t.name), h("span", {class: "mono muted small"}, t.version), t.version ? pinNews(t) : null,
+        t.missing ? h("span", {class: "tag t-warn"}, t.missing + " not installed") : null,
+        t.get && !t.fetched && !t.missing ? h("span", {class: "tag t-warn", title: "fetched the first time it runs (that run needs the internet)"}, "will install") : null),
+      h("div", {class: "det"}, says.join(" · ") + (t.option ? "" : " · always runs"))));
+}
+function toolsSec(e, draft, put) {   // the tools it runs, each at its pin, and whether a newer release is out
+  askPins(false);
+  const asking = PINS && !PINS.pins && !PINS.error;
+  return h("div", {class: "catsec"}, h("h3", {class: "toolshead"}, "The tools it runs",
+      h("button", {class: "linkbtn small", disabled: asking ? true : null, onclick: () => askPins(true)}, asking ? "asking for newer releases…" : "Check for updates")),
+    h("div", {class: "tools"}, ...e.tools.map(t => catTool(t, draft, put))));
+}
+function catPanel(e) {
+  const panel = h("div", {class: "catdetail"});
+  if (!e.in_file) {
+    panel.append(h("div", {class: "catsec"}, h("h3", {}, "What it adds"), h("div", {class: "fields"},
+        h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, "command"), h("div", {class: "det mono"}, e.cmd))),
+        h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, "kind"), h("div", {class: "det"}, e.kind + ": its findings follow that kind's rules (callboard/starter.toml's, to start with)")))),
+        h("p", {class: "hint"}, e.why_not ? "It can't be ticked here: " + e.why_not + "." : "Tick it to add it to callboard.toml with its starter rules; its settings are here then.")));
+    if (e.tools.length) panel.append(toolsSec(e, null, null));
+    return panel;
+  }
+  const id = e.id, i = CONFIG.integrations.find(x => x.id === id) || {id, cmd: e.cmd};
+  // whose it is, and which file is in hand: the project's (callboard.toml), or mine laid over it (callboard.local.toml) —
+  // there a project's integration has only its rules to make stricter (floored), one of this computer's own is all mine
+  const overlay = layer(CONFIG.local_only) === "mine" && !CONFIG.local_only;
+  const ownLocal = !!e.local && !(CONFIG.data.integrations || {})[id];
+  const SRC = overlay ? (CONFIG.local || {}) : CONFIG.data, floored = overlay && !ownLocal, dkey = (overlay ? "mine:" : "") + id;
+  if (!DRAFT[dkey]) DRAFT[dkey] = JSON.parse(JSON.stringify(SRC[id] || {}));
+  const specWas = (SRC.integrations || {})[id] || {};
+  const spec = (DRAFT._spec || (DRAFT._spec = {}))[id] || (DRAFT._spec[dkey] = JSON.parse(JSON.stringify(specWas)));
+  const draft = DRAFT[dkey];
+  const dirtyNow = () => JSON.stringify(draft) !== JSON.stringify(SRC[id] || {}) || JSON.stringify(spec) !== JSON.stringify(specWas);
+  EDITED = () => {
+    const now = dirtyNow(), save = document.getElementById("cat-save"), undo = document.getElementById("cat-undo");
     if (save) save.disabled = CONFIG.read_only || !now;
     if (undo) undo.disabled = !now;
   };
-  if (sch.doc) page.append(h("p", {class: "hint"}, sch.doc));
-  // the integration itself ([integrations.<id>]): on or off, its title, the command it runs (arguments included), its
-  // letter and what it waits for — the rules below are what its findings are held to
-  const sput = (k, v) => { if (v === "" || v === undefined || v === null || (k === "enabled" && v === true)) delete spec[k]; else spec[k] = v; EDITED(); };
+  const put = (k, v) => { if (v === "" || v === undefined || v === null) delete draft[k]; else draft[k] = v; EDITED(); };
+  const sput = (k, v) => { if (v === "" || v === undefined || v === null || (Array.isArray(v) && !v.length)) delete spec[k]; else spec[k] = v; EDITED(); };
+  const local = ownLocal && !overlay;
+  if (e.tools.length) panel.append(toolsSec(e, local || floored ? null : draft, put));
+  // its settings ([<id>]: the same at every gate; its tools' toggles are above, not again here), then its gates
+  const sch = CONFIG.schemas[e.kind] || {settings: {}, title: e.kind};
+  const own = new Set(e.tools.map(t => t.option).filter(Boolean));
+  const settings = Object.fromEntries(Object.entries(sch.settings).filter(([n, st]) => !own.has(n) && !isRule(st) && (!st.tool || runsTool(i.cmd, st.tool))));
+  if (Object.keys(settings).length && !floored) panel.append(h("div", {class: "catsec"}, h("h3", {}, "Its settings"),
+    local ? h("p", {class: "hint"}, "This computer's own (callboard.local.toml): change it there.") : fields(draft, Object.assign({}, sch, {settings}), i)));
+  // its place on the board ([integrations.<id>]): title, letter, command, what it waits for
+  const others = CONFIG.integrations.filter(x => x.id !== id);
+  const after = spec.after || [];
+  const multiOpen = (DRAFT._multi || (DRAFT._multi = {}))[id];
+  const waits = h("details", {class: "multi", open: multiOpen ? true : null, ontoggle: (ev) => { DRAFT._multi[id] = ev.target.open; }},
+    h("summary", {}, after.length ? after.map(a => (others.find(x => x.id === a) || {title: a}).title).join(", ") : "none"),
+    h("div", {class: "multilist"}, ...(others.length ? others.map(x => h("label", {}, h("input", {type: "checkbox", checked: after.includes(x.id) ? true : null,
+      onchange: (ev) => { const now = (spec.after || []).filter(a => a !== x.id); if (ev.target.checked) now.push(x.id); sput("after", now); render(); }}), x.title))
+      : [h("span", {class: "muted small"}, "no other integration")])));
   const srow = (what, det, field) => h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, what), h("div", {class: "det"}, det)), field);
-  page.append(h("div", {class: "card cfg"}, h("h2", {}, "Integration"),
-    h("p", {class: "hint"}, "The block itself ([integrations." + id + "]): what runs and where it sits. The tool's own settings (what it checks) are its config file — the Integrations page's tools card names each."),
-    h("div", {class: "fields"},
-      srow("enabled", "off: hidden everywhere (the board, the menu, GitHub's gates), its rules kept",
-        h("label", {class: "chk"}, h("input", {type: "checkbox", checked: spec.enabled === false ? null : true, onchange: (e) => sput("enabled", e.target.checked)}), spec.enabled === false ? "off" : "on")),
-      srow("title", "the block's name on the board and in the menu (blank: the id)",
-        h("input", {type: "text", value: spec.title || "", placeholder: id, "aria-label": "title", oninput: (e) => sput("title", e.target.value)})),
-      srow("cmd", "what callboard runs for it, from the project's root — its arguments are part of it",
-        h("input", {type: "text", value: spec.cmd || "", "aria-label": "cmd", class: "wide mono", oninput: (e) => sput("cmd", e.target.value)})),
-      srow("letter", "the key that opens its page (blank: the first free letter of the title)",
-        h("input", {type: "text", value: spec.letter || "", maxlength: "1", "aria-label": "letter", oninput: (e) => sput("letter", e.target.value.trim())})),
-      srow("after", "the blocks it waits for, by id, separated by commas (e.g. unit)",
-        h("input", {type: "text", value: (spec.after || []).join(", "), placeholder: "none", "aria-label": "after", onchange: (e) => sput("after", e.target.value.trim() ? e.target.value.split(",").map(x => x.trim()).filter(Boolean) : "")}))),
-    CONFIG.read_only ? null : h("div", {class: "acts"}, h("button", {class: "btn", onclick: async () => {
-      if (!confirm("Remove " + (i.title || id) + " from callboard.toml? Its block, page and rules go; the file is in git, so this can be undone there.")) return;
-      const data = JSON.parse(JSON.stringify(CONFIG.data));
+  if (!local && !floored) panel.append(h("div", {class: "catsec"}, h("h3", {}, "On the board"), h("div", {class: "fields"},
+    srow("title", "the block's name on the board and in the menu", h("input", {type: "text", value: spec.title || "", placeholder: id, "aria-label": "title", oninput: (ev) => sput("title", ev.target.value)})),
+    srow("letter", "the key that opens its page; blank picks one" + (e.letter ? ": " + e.letter + " now" : "") + " (p, a and r are the board's own)",
+      h("input", {type: "text", class: "short", value: spec.letter || "", placeholder: e.letter || "", maxlength: "1", "aria-label": "letter", oninput: (ev) => sput("letter", ev.target.value.trim())})),
+    srow("command", "what callboard runs, from the project's root", h("input", {type: "text", class: "mono", value: spec.cmd || "", "aria-label": "command", oninput: (ev) => sput("cmd", ev.target.value)})),
+    srow("waits for", "the blocks it starts after (one or more)", waits),
+    srow("branches", "the branches it's for, where they differ (names or patterns, with commas); blank: every branch",
+      h("input", {type: "text", value: (spec.branches || []).join(", "), placeholder: "every branch", "aria-label": "branches", onchange: (ev) => sput("branches", ev.target.value.split(",").map(x => x.trim()).filter(Boolean))})))));
+  if (!local) panel.append(gatesSec(e, i, draft, floored, overlay));
+  if (!local && !CONFIG.read_only) panel.append(h("div", {class: "acts catacts"},
+    h("button", {class: "btn pri", id: "cat-save", disabled: dirtyNow() ? null : true, onclick: () => saveConfig(id, overlay, dkey)}, overlay ? "Save to my config" : CONFIG.local_only ? "Save" : "Save to callboard.toml"),
+    h("button", {class: "btn", id: "cat-undo", disabled: dirtyNow() ? null : true, onclick: () => { delete DRAFT[dkey]; delete DRAFT._spec[dkey]; render(); }}, "Undo"),
+    h("span", {class: "grow"}),
+    floored ? null : h("button", {class: "btn danger", onclick: async () => {
+      if (!confirm("Remove " + e.title + " from callboard.toml? Its block, page and rules go; the file is in git, so this can be undone there.")) return;
+      const data = JSON.parse(JSON.stringify(SRC));
       delete data.integrations[id]; delete data[id];
-      try { await api("/api/config", {data}); toast("Removed " + id); go("integrations"); askConfig(true); } catch (err) { toast(err.message, true); }
-    }}, "Remove this integration"))));
-  // the diff checks: hidden behind their arrow unless the table has some; opened or closed here, it stays so (the page
-  // is drawn again each second)
-  const key = id + "." + where, openNow = (DRAFT._diff || (DRAFT._diff = {}))[key];
-  const diffOpen = openNow === undefined ? says(table.diff) : openNow;
-  const remove = where && !CONFIG.read_only ? h("button", {class: "btn", onclick: () => { delete draft[where]; DRAFT._added[id] = added.filter(r => r !== where); pickTable(""); }}, "Remove " + where) : null;
-  // what a blank field falls back to: the default table's (and, in diff mode, the full mode's), then each role the role
-  // inherits from, as the draft has them now — said beside "default", so a blank isn't a guess
-  const chainOf = (r) => { const out = []; let at = r; while (at && !out.includes(at)) { out.unshift(at); at = ((CONFIG.data.roles || {})[at] || {}).inherits || ""; } return out; };
-  const fallback = (name, diff) => {
-    let v = diff ? draft[name] : undefined;
-    if (!diff && !where) return undefined;   // (the default table's own: nothing under it — off)
-    if (where || diff) {
-      if (where) v = draft[name];
-      if (where && diff && draft.diff && draft.diff[name] !== undefined) v = draft.diff[name];
-      for (const r of where ? chainOf(where) : []) {
-        const t = draft[r] || {};
-        if (r === where && !diff) break;   // (the role's own full table is what's being filled in)
-        if (t[name] !== undefined) v = t[name];
-        if (diff && t.diff && t.diff[name] !== undefined && r !== where) v = t.diff[name];
-        if (r === where) break;
-      }
-    }
-    return v;
-  };
-  page.append(h("div", {class: "card"}, h("div", {class: "roles"}, sel, add), h("h2", {class: "tname"}, where ? "[" + id + "." + where + "]" : "[" + id + "]"),
-    h("p", {class: "hint"}, where ? "What differs for the " + where + " role, over the rules it inherits (" + inherits(where) + "). A setting left blank is as the inherited rules say."
-                               : "The default: the rules every role starts from. A setting left blank is off: nothing in the tool decides it. Add a role to set what differs for it."),
-    fields(table, sch, i, false, (n) => fallback(n, false), !where),
-    h("button", {class: "reveal", "aria-expanded": String(!!diffOpen), onclick: () => { DRAFT._diff[key] = !diffOpen; render(); }},
-      h("span", {class: "arrow", "aria-hidden": "true"}, "▸"), "Diff Checks",
-      h("span", {class: "muted small"}, says(table.diff) ? "" : "none set: in diff mode, only what changed since the gate's base is looked at")),
-    diffOpen ? fields(table.diff || (table.diff = {}), sch, i, true, (n) => fallback(n, true), false) : null,
-    remove ? h("div", {class: "acts"}, remove) : null));
-  // the rules as they come out, per role: what a run as that role is told (full mode, and diff mode)
-  const seen = (DRAFT._seen || {})[id] || "full";
-  page.append(h("div", {class: "card"}, h("div", {class: "head"}, h("h2", {}, "As each role reads them"),
-      h("div", {class: "seg small", role: "tablist", "aria-label": "Mode"}, ...["full", "diff"].map(m => h("button", {role: "tab", "aria-selected": String(seen === m), onclick: () => { DRAFT._seen = Object.assign(DRAFT._seen || {}, {[id]: m}); render(); }}, m + " mode")))),
-    h("p", {class: "hint"}, "What the file says now (not what's unsaved here): each role's rules once its inheritance and cap are applied — callboard config show says the same for the code's own role."),
-    h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Role"), h("th", {}, "Rules"))),
-      h("tbody", {}, ...roles.map(r => h("tr", {}, h("td", {class: "nw"}, h("div", {class: "what"}, r), h("div", {class: "muted small"}, inherits(r))),
-        h("td", {class: "small"}, ((CONFIG.said[id] || {})[r] || {})[seen] ? ((CONFIG.said[id][r][seen]).map(x => h("div", {class: "mono"}, x))) : h("span", {class: "muted"}, "—")))))))));
-  return page;
-  function inherits(r) { const spec = (CONFIG.data.roles || {})[r] || {}; return [spec.inherits ? "inherits " + spec.inherits : "its own rules", spec.cap ? "capped at " + spec.cap : ""].filter(Boolean).join(", "); }
+      try { await api("/api/config", overlay ? {data, file: "local"} : {data}); toast("Removed " + id); OPEN = ""; askConfig(true); } catch (err) { toast(err.message, true); }
+    }}, "Remove from callboard.toml")));
+  return panel;
 }
-// A table's fields: one per setting of the schema, by its kind. What's typed goes straight into the draft table (a blank
-// removes the key); a number may carry its own level ({value = 98, level = "fail"}: the second field).
-// ``under(name)``: what a blank falls back to (shown beside "default"); ``base``: the default table, where a blank is off.
-function fields(table, sch, i, diff, under, base) {
-  const rows = [];
-  under = under || (() => undefined);
-  const shown = (v) => v === undefined || v === null ? "off" : typeof v === "object" ? (v.value !== undefined ? v.value + (v.level ? " · " + v.level : "") : Object.entries(v).map(([k, t]) => k + " " + t).join(", ")) : String(v);
-  const blankOf = (name) => base ? "off" : "default (" + shown(under(name)) + ")";
-  const levelPick = (value, onpick, blank) => h("select", {onchange: (e) => onpick(e.target.value)}, h("option", {value: "", selected: !value ? true : null}, blank),
-    ...LEVELS.map(lv => h("option", {value: lv, selected: value === lv ? true : null}, lv)));
-  const put = (k, v) => { if (v === "" || v === null || v === undefined) delete table[k]; else table[k] = v; EDITED(); };
-  if (!diff) rows.push(h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, "level"), h("div", {class: "det"}, "What a number not met is, when the rule doesn't say its own.")),
-    levelPick(table.level, (v) => put("level", v), base ? "default (warn)" : "default (" + (under("level") || "warn") + ")")));
+// Your own command: an id, a kind (which tool's schema its rules follow), a title and the command. Saved to callboard.toml
+// at once; it's listed under Your own then, opened like any other.
+function addIntegration() {
+  const f = DRAFT._new || (DRAFT._new = {id: "", kind: CONFIG.kinds[0] || "checks", title: "", cmd: ""});
+  const named = (k) => (CONFIG.schemas[k] && CONFIG.schemas[k].title) ? k + " (" + CONFIG.schemas[k].title + ")" : k;
+  return h("div", {class: "catdetail one"}, h("div", {class: "catsec"},
+    h("div", {class: "fields"},
+      h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, "title"), h("div", {class: "det"}, "the block's name on the board and in the menu")),
+        h("input", {type: "text", value: f.title, "aria-label": "title", oninput: (e) => { f.title = e.target.value; if (!f.idTyped) { f.id = f.title.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^[^a-z]+|_+$/g, ""); const el = document.getElementById("new-id"); if (el) el.value = f.id; } }})),
+      h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, "id"), h("div", {class: "det"}, "lowercase letters, digits and _ (the file's [integrations.<id>] and [<id>] tables)")),
+        h("input", {type: "text", id: "new-id", value: f.id, "aria-label": "id", oninput: (e) => { f.id = e.target.value.trim(); f.idTyped = true; EDITED(); }})),
+      h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, "kind"), h("div", {class: "det"}, "which rules its findings follow")),
+        h("select", {"aria-label": "kind", onchange: (e) => { f.kind = e.target.value; }}, ...CONFIG.kinds.map(k => h("option", {value: k, selected: f.kind === k ? true : null}, named(k))))),
+      h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, "command"), h("div", {class: "det"}, "what callboard runs for it, with its arguments, from the project's root")),
+        h("input", {type: "text", class: "mono", value: f.cmd, "aria-label": "command", oninput: (e) => { f.cmd = e.target.value; EDITED(); }}))),
+    h("div", {class: "acts catacts"}, h("button", {class: "btn pri", onclick: async () => {
+      const ok = /^[a-z][a-z0-9_]*$/.test(f.id) && !CONFIG.integrations.some(x => x.id === f.id) && f.cmd.trim();   // (as typed now, not as last drawn)
+      if (!ok) return toast(!f.cmd.trim() ? "A command is needed" : "An id is lowercase letters, digits and _, and not taken", true);
+      const data = JSON.parse(JSON.stringify(CONFIG.data));
+      data.integrations = data.integrations || {};
+      data.integrations[f.id] = Object.assign({kind: f.kind, cmd: f.cmd.trim()}, f.title.trim() ? {title: f.title.trim()} : {});
+      try { await api("/api/config", {data}); toast("Added " + f.id); OPEN = f.id; delete DRAFT._new; askConfig(true); render(); } catch (err) { toast(err.message, true); }
+    }}, "Add"))));
+}
+// An integration's Gates section (its panel on the Integrations page): each gate it runs at ([<id>.push], [<id>.merge],
+// [<id>.release]) a card of its rules there — a row per rule, a number's a row per bar (a failure below 90%, a warning
+// below 95%), each with its own "On GitHub" tick and its × — and under them what's left to add: the rules not set yet
+// (hidden until asked for), the gates not used yet. What's typed goes into the draft's tables as callboard/policy.py
+// reads them; Save writes the file.
+const GATE_NAMES = {push: "Push", merge: "Merge", release: "Release"};
+const LEVEL_NAMES = {fail: "Failure", warn: "Warning", info: "Note", off: "Off"};
+function isRule(s) { return !!s && (CONFIG.rule_kinds || ["level", "threshold", "count", "targets"]).includes(s.kind); }
+function gateSays(g) {   // what a gate is and looks at, in a line
+  return g.id === "push" ? "Before each git push: " + (g.diff ? "only what changed since the last push." : "the whole code.")
+       : g.id === "merge" ? "A pull request: " + (g.diff ? "only the lines it changes, compared with the branch it's going into." : "the whole code.")
+       : "A version tag: " + (g.diff ? "only what changed since the last release." : "the whole code, as it will ship.");
+}
+function lv(level) { return h("span", {class: "lv lv-" + level}, LEVEL_NAMES[level] || level); }
+function ruleWords(r, blank) {   // a rule in words: "Changed lines covered below 90%"
+  const s = r.s, words = s.label || r.name.replace(/_/g, " "), unit = s.unit === "%" ? "%" : s.unit ? " " + s.unit : "";
+  if (r.level === "off" || s.kind === "level") return words;
+  if (s.kind === "targets") return words + " below " + (blank ? "…%" : Object.entries(r.t).filter(([k]) => k !== "level" && k !== "github").map(([k, v]) => v + "%" + (k === "*" ? "" : " (" + k + ")")).join(", "));
+  return words + (s.kind === "threshold" ? " below " : " above ") + (blank ? "…" : r.n) + unit;
+}
+// A gate's table as rows ({name, s, level, n | t, gh}), and the rows written back as the table. ``inherit``: whether a
+// rule is on GitHub when the table doesn't say (false for a gate's own; the gate's, for a branch's table under it).
+function ruleRows(table, sch, inherit) {
+  const def = table.github === undefined ? !!inherit : table.github === true, rows = [];
+  const shown = (g, level) => g === undefined ? def : Array.isArray(g) ? g.includes(level) : !!g;
   for (const [name, s] of Object.entries(sch.settings)) {
     const v = table[name];
-    let field;
-    if (s.kind === "level") field = levelPick(v, (x) => put(name, x), blankOf(name));
-    else if (["threshold", "window", "count"].includes(s.kind)) {
-      const num = (typeof v === "object" && v !== null) ? v.value : v, lv = (typeof v === "object" && v !== null) ? v.level : "";
-      const save = (n, l) => put(name, n === "" ? "" : (l ? {value: Number(n), level: l} : Number(n)));
-      field = h("span", {class: "pair"}, h("input", {type: "number", step: "any", value: num === undefined || num === null ? "" : num, placeholder: blankOf(name), "aria-label": name, oninput: (e) => save(e.target.value, lv)}),
-        s.unit ? h("span", {class: "muted small"}, s.unit) : null, levelPick(lv, (x) => save(num === undefined || num === null ? "" : num, x), "the level above"));
-    } else if (s.kind === "toggle") field = h("label", {class: "chk"}, h("input", {type: "checkbox", checked: v ? true : null, onchange: (e) => put(name, e.target.checked ? true : "")}), v ? "on" : "off");
-    else if (s.kind === "list") field = h("input", {type: "text", value: Array.isArray(v) ? v.join(", ") : "", placeholder: "one, another", "aria-label": name, onchange: (e) => put(name, e.target.value.trim() ? e.target.value.split(",").map(x => x.trim()).filter(Boolean) : "")});
-    else if (s.kind === "targets") {   // one row per language: every language ("*"), then each one set apart, and its level
-      const t = (typeof v === "object" && v !== null) ? Object.assign({}, v) : (v === undefined ? {} : {"*": v});
-      const save = () => put(name, Object.keys(t).filter(k => k !== "level").length || t.level ? Object.assign({}, t) : "");
+    if (!isRule(s) || v === undefined || v === null) continue;
+    const o = (typeof v === "object") ? v : null;
+    if (v === "off" || v === false) rows.push({name, s, level: "off", gh: false});
+    else if (s.kind === "level") rows.push({name, s, level: o ? o.level : v, gh: shown(o ? o.github : undefined, o ? o.level : v)});
+    else if (s.kind === "targets") { const t = o || {"*": v}; rows.push({name, s, level: t.level || "fail", t, gh: shown(t.github, t.level || "fail")}); }
+    else { const b = o || {fail: v}; for (const level of LEVELS) if (typeof b[level] === "number") rows.push({name, s, level, n: b[level], gh: shown(b.github, level)}); }
+  }
+  return rows;
+}
+// The rows in view: the table's own with the floor's laid under ({name, s, level, n, from}: the baseline's, the
+// project's): a row of the table's over a floor carries it (``floor``); a floor the table says nothing of is shown as it
+// is (``ghost``: not in the table until it's made stricter).
+function atFloor(r) { return !!r.floor && r.level === r.floor.level && r.n === r.floor.n; }
+function viewRows(table, sch, inherit, floor) {
+  const own = ruleRows(table, sch, inherit), key = (r) => r.name + (r.n !== undefined ? ":" + r.level : "");
+  const def = table.github === undefined ? !!inherit : table.github === true;
+  for (const f of floor || []) {
+    const mine = own.find(r => (r.level === "off" ? r.name : key(r)) === key(f));
+    if (!mine) own.push({name: f.name, s: f.s, level: f.level, n: f.n, gh: def, floor: f, ghost: true});
+    else { mine.floor = f; if (mine.level === "off") Object.assign(mine, {level: f.level, n: f.n, gh: def}); }
+  }
+  const names = Object.keys(sch.settings);
+  return own.sort((a, b) => names.indexOf(a.name) - names.indexOf(b.name) || LEVELS.indexOf(a.level) - LEVELS.indexOf(b.level));
+}
+function stricterRow(a, b) {   // whether a is at least as strict as b (the same rule's)
+  return a.n !== undefined && b.n !== undefined && a.level === b.level ? (a.s.kind === "threshold" ? a.n >= b.n : a.n <= b.n) : LEVELS.indexOf(a.level) <= LEVELS.indexOf(b.level);
+}
+function floorsOf(id, g, sch, withProject) {   // the floor under an integration's rules at a gate: the stricter of the baseline's and (under mine) the project's; a tie is the baseline's
+  const base = (CONFIG.baseline[id] || []).filter(r => sch.settings[r.name] && !(sch.settings[r.name].full_only && g.diff)).map(r => ({name: r.name, s: sch.settings[r.name], level: r.level, n: r.n, from: "Baseline"}));
+  if (!withProject) return base;
+  const key = (r) => r.name + (r.n !== undefined ? ":" + r.level : "");
+  const out = ruleRows((CONFIG.data[id] || {})[g.id] || {}, sch, false).filter(r => r.level !== "off" && r.s.kind !== "targets").map(r => ({name: r.name, s: r.s, level: r.level, n: r.n, from: "Project"}));
+  for (const b of base) {
+    const at = out.findIndex(r => key(r) === key(b));
+    if (at < 0) out.push(b); else if (stricterRow(b, out[at])) out[at] = b;
+  }
+  return out;
+}
+function putRules(table, sch, rows, inherit) {
+  const rest = Object.entries(table).filter(([k]) => k !== "github" && !isRule(sch.settings[k]));
+  const live = rows.filter(r => r.level !== "off");
+  const def = live.length ? live.every(r => r.gh) : (table.github === undefined ? !!inherit : table.github === true);
+  for (const k of Object.keys(table)) delete table[k];
+  if (def !== !!inherit) table.github = def;
+  for (const [name, s] of Object.entries(sch.settings)) {
+    const mine = rows.filter(r => r.name === name), r = mine[0];
+    if (!r) continue;
+    if (r.level === "off") table[name] = "off";
+    else if (s.kind === "level") table[name] = r.gh === def ? r.level : {level: r.level, github: r.gh};
+    else if (s.kind === "targets") {
+      const t = Object.fromEntries(Object.entries(r.t).filter(([k]) => k !== "level" && k !== "github"));
+      if (r.level !== "fail") t.level = r.level;
+      if (r.gh !== def) t.github = r.gh;
+      table[name] = t;
+    } else {
+      const b = {}, on = mine.filter(x => x.gh).map(x => x.level);
+      for (const x of mine) b[x.level] = x.n;
+      if (on.length === mine.length) { if (!def) b.github = true; } else if (!on.length) { if (def) b.github = false; } else b.github = on;
+      table[name] = b;
+    }
+  }
+  for (const [k, v] of rest) table[k] = v;
+  EDITED();
+}
+// A table's rules, to change: the rows, then "+ More <integration> <gate> rules" and, asked for, what's left to add.
+// ``base``: the gate's own rows, for a branch's table under it (a rule of the gate's can be switched off there).
+function ruleList(e, i, g, table, sch, key, inherit, base, opts) {
+  opts = opts || {};
+  const ro = CONFIG.read_only, rows = viewRows(table, sch, inherit, opts.floor), gate = GATE_NAMES[g.id];
+  // (a floor's row is the table's once it differs — or, in the project's, once it's the file's own: ticked for GitHub)
+  const save = (now) => { putRules(table, sch, now.filter(r => !(atFloor(r) && (r.ghost || opts.noGh))), inherit); if (opts.attach) opts.attach(); };
+  const out = [];
+  for (const r of rows) {
+    const s = r.s, one = s.kind === "level" || s.kind === "targets";
+    const others = rows.filter(x => x !== r);
+    // (a level rule's level is picked on its row; a number's bars are each their own row: another is added below)
+    const levels = ["fail", "warn", "info"].filter(x => !r.floor || LEVELS.indexOf(x) <= LEVELS.indexOf(r.floor.level));   // (never under its floor)
+    const level = r.level === "off" || !one || ro || levels.length < 2 ? lv(r.level) : h("select", {class: "lv lv-" + r.level, "aria-label": "what it counts as",
+      onchange: (ev) => { r.level = ev.target.value; r.ghost = false; save(rows); render(); }}, ...levels.map(x => h("option", {value: x, selected: r.level === x ? true : null}, LEVEL_NAMES[x])));
+    const num = (value, set, label) => h("input", {type: "number", step: "any", class: "num", value, disabled: ro ? true : null, "aria-label": label,
+      oninput: (ev) => { const n = Number(ev.target.value); if (ev.target.value === "" || Number.isNaN(n)) return; set(n); r.ghost = false; save(rows); },
+      onchange: () => { if (r.floor && r.n !== undefined && !stricterRow(r, r.floor)) { r.n = r.floor.n; save(rows); } render(); }});   // (looser than its floor: back to it)
+    const words = s.label || r.name.replace(/_/g, " ");
+    let line, more = null;
+    if (r.level === "off") line = [level, h("span", {class: "muted"}, words + ": not checked for these pull requests")];
+    else if (s.kind === "level") line = [level, words];
+    else if (s.kind === "targets") {
       const named = Object.fromEntries((CONFIG.languages || []).map(l => [l.code, l.name]));
-      const fallen = under(name), from = (typeof fallen === "object" && fallen !== null) ? fallen : (fallen === undefined ? {} : {"*": fallen});
-      const cell = (k) => h("span", {class: "pair"}, h("input", {type: "number", min: "0", max: "100", step: "any", value: t[k] === undefined ? "" : t[k], "aria-label": name + " " + k,
-          placeholder: base ? "off" : "default (" + (from[k] !== undefined ? from[k] : from["*"] !== undefined ? from["*"] : "off") + ")",
-          oninput: (e) => { if (e.target.value === "") delete t[k]; else t[k] = Number(e.target.value); save(); }}), h("span", {class: "muted small"}, "%"));
-      const langs = Object.keys(t).filter(k => k !== "level" && k !== "*");
+      const langs = Object.keys(r.t).filter(k => !["level", "github", "*"].includes(k));
       const left = (CONFIG.languages || []).filter(l => !langs.includes(l.code));
-      const add = h("select", {"aria-label": "Add a language", onchange: (e) => { if (!e.target.value) return; t[e.target.value] = t["*"] !== undefined ? t["*"] : 100; save(); render(); }},
-        h("option", {value: ""}, "+ Add a language…"), ...left.map(l => h("option", {value: l.code}, l.name + " (" + l.code + ")")));
-      rows.push(h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, name), h("div", {class: "det"}, s.doc + " A language not listed needs what every language needs."),
-        h("table", {class: "tbl targets"}, h("thead", {}, h("tr", {}, h("th", {}, "Language"), h("th", {}, "Needs"), h("th", {}, ""))),
-          h("tbody", {}, h("tr", {}, h("td", {}, "every language (*)"), h("td", {}, cell("*")), h("td", {})),
-            ...langs.map(k => h("tr", {}, h("td", {}, (named[k] || k) + " (" + k + ")"), h("td", {}, cell(k)),
-              h("td", {}, h("button", {class: "btn sm", onclick: () => { delete t[k]; save(); render(); }}, "Remove")))),
-            left.length ? h("tr", {}, h("td", {colspan: "3"}, add)) : null))),
-        h("span", {class: "pair"}, h("span", {class: "muted small"}, "short of it:"), levelPick(t.level, (x) => { if (x) t.level = x; else delete t.level; save(); }, "the level above"))));
-      continue;
-    } else field = h("input", {type: "text", value: v === undefined ? "" : String(v), "aria-label": name, onchange: (e) => put(name, e.target.value.trim())});
-    rows.push(h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, name, s.full_only ? h("span", {class: "badge b-info lvl"}, "full mode only") : null), h("div", {class: "det"}, s.doc)), field));
+      line = [level, words + " below", num(r.t["*"] === undefined ? "" : r.t["*"], (n) => { r.t = Object.assign({}, r.t, {"*": n}); }, words), h("span", {class: "muted small"}, "% in any language")];
+      more = h("div", {class: "rsub"}, ...langs.map(k => h("span", {class: "lang"}, (named[k] || k) + " below", num(r.t[k], (n) => { r.t = Object.assign({}, r.t, {[k]: n}); }, words + " " + k), h("span", {class: "muted small"}, "%"),
+          ro ? null : h("button", {class: "rx", title: "Remove " + (named[k] || k), "aria-label": "Remove " + (named[k] || k), onclick: () => { r.t = Object.assign({}, r.t); delete r.t[k]; save(rows); render(); }}, "×"))),
+        left.length && !ro ? h("select", {class: "addlang", "aria-label": "A language with its own share", onchange: (ev) => { if (!ev.target.value) return; r.t = Object.assign({}, r.t, {[ev.target.value]: r.t["*"] === undefined ? 100 : r.t["*"]}); save(rows); render(); }},
+          h("option", {value: ""}, "+ A language with its own share…"), ...left.map(l => h("option", {value: l.code}, l.name + " (" + l.code + ")"))) : null);
+    } else line = [level, words + (s.kind === "threshold" ? " below" : " above"), num(r.n, (n) => { r.n = n; }, words + " " + r.level), s.unit ? h("span", {class: "muted small"}, s.unit) : null];
+    const under = r.floor && !atFloor(r) ? h("span", {class: "pv"}, r.floor.from + ":", r.floor.n !== undefined && r.floor.level === r.level ? h("b", {}, r.floor.n + (s.unit === "%" ? "%" : s.unit ? " " + s.unit : "")) : lv(r.floor.level)) : h("span", {});
+    out.push(h("div", {class: "rule"}, h("div", {}, h("div", {class: "lbl"}, ...line), more, s.doc && r.level !== "off" ? h("div", {class: "gsub"}, s.doc) : null),
+      under,
+      r.level === "off" || opts.noGh ? h("span", {}) : h("label", {class: "cbx"}, h("input", {type: "checkbox", checked: r.gh ? true : null, disabled: ro ? true : null, onchange: (ev) => { r.gh = ev.target.checked; r.ghost = false; save(rows); render(); }}), "On GitHub"),
+      ro ? h("span", {}) : r.floor ? (atFloor(r) ? h("span", {}) : h("button", {class: "linkbtn reset", title: "Back to " + (r.floor.from === "Baseline" ? "the baseline's" : "the project's"), onclick: () => { save(others); render(); }}, "Reset"))
+         : h("button", {class: "rx", title: "Remove this rule", "aria-label": "Remove: " + ruleWords(r), onclick: () => { save(others); render(); }}, "×")));
+  }
+  if (ro) return out.length ? out : [h("div", {class: "addr muted"}, "No rule set here.")];
+  // what's left to add: a level rule not set (as a failure, or as a warning), a number's bar not set; a rule of the whole
+  // code's isn't offered where the gate looks only at what changed
+  const offers = [], whole = [];
+  for (const [name, s] of Object.entries(sch.settings)) {
+    if (!isRule(s) || (s.tool && !runsTool(i.cmd, s.tool))) continue;
+    const mine = rows.filter(r => r.name === name);
+    if (s.full_only && g.diff) { if (!mine.length) whole.push(s.label || name); continue; }
+    if (mine.some(r => r.level === "off")) continue;
+    const one = s.kind === "level" || s.kind === "targets";
+    for (const level of ["fail", "warn"]) if (one ? !mine.length : !mine.some(r => r.level === level)) offers.push({name, s, level});
+    if (base && !mine.length && base.some(r => r.name === name)) offers.push({name, s, level: "off"});
+  }
+  const open = (DRAFT._pick || "") === key;
+  const add = (o) => {
+    const gh = !opts.noGh && o.level !== "off" && (rows.some(r => r.level !== "off") ? rows.filter(r => r.level !== "off").every(r => r.gh) : (table.github === undefined ? !!inherit : table.github === true));
+    const like = rows.find(r => r.name === o.name && r.n !== undefined) || (base || []).find(r => r.name === o.name && r.n !== undefined);
+    const row = {name: o.name, s: o.s, level: o.level, gh};
+    if (o.level !== "off" && o.s.kind === "targets") row.t = {"*": 100};
+    else if (o.level !== "off" && o.s.kind !== "level") row.n = like ? like.n : o.s.kind === "threshold" ? (o.level === "fail" ? 90 : 95) : 0;
+    save(rows.concat([row])); render();
+  };
+  out.push(offers.length
+    ? h("button", {class: "addr", "aria-expanded": String(open), onclick: () => { DRAFT._pick = open ? "" : key; render(); }},
+        h("span", {class: "plus", "aria-hidden": "true"}, "+"), "More " + e.title + " " + gate + " rules" + (opts.noGh ? " of my own" : ""), h("span", {class: "muted"}, "· " + offers.length + " available"))
+    : h("div", {class: "addr muted"}, rows.length ? "Every " + e.title + " rule is set here." : "It has no rule to set here."));
+  if (open && offers.length) out.push(h("div", {class: "picker"},
+    ...offers.map(o => h("button", {class: "mi", onclick: () => add(o)}, lv(o.level), h("span", {}, ruleWords({name: o.name, s: o.s, level: o.level}, true)),
+      h("span", {class: "gsub"}, o.level === "off" ? "not checked for these pull requests" : o.s.doc))),
+    whole.length ? h("div", {class: "mi dim"}, h("span", {}, whole.join(" · ")), h("span", {class: "gsub"}, "not at " + gate + ": it only looks at what changed. Add " + (whole.length > 1 ? "them" : "it") + " at Release.")) : null));
+  return out;
+}
+function gateCard(e, i, draft, g, sch, floored, noGh) {
+  const id = e.id, table = draft[g.id] || {}, key = id + "." + g.id, ro = CONFIG.read_only, name = GATE_NAMES[g.id];
+  // (mine over a project's gate: its table is in the file only while it says something)
+  const opts = {floor: floorsOf(id, g, sch, floored), noGh, attach: floored ? () => { if (Object.keys(table).length) draft[g.id] = table; else delete draft[g.id]; EDITED(); } : null};
+  const opened = DRAFT._gopen || (DRAFT._gopen = {});
+  const rows = viewRows(table, sch, false, opts.floor), flip = () => { opened[key] = !opened[key]; if (DRAFT._pick && DRAFT._pick.startsWith(key)) DRAFT._pick = ""; render(); };
+  const keyed = (ev) => { if ((ev.key === "Enter" || ev.key === " ") && ev.target === ev.currentTarget) { ev.preventDefault(); flip(); } };
+  if (!opened[key]) {
+    const on = rows.filter(r => r.gh).length, into = Object.keys(table.into || {});
+    return h("div", {class: "gate"}, h("div", {class: "gclosed", role: "button", tabindex: "0", "aria-expanded": "false", onclick: flip, onkeydown: keyed},
+      h("span", {class: "gname"}, name), ...(rows.length ? rows.flatMap(r => [lv(r.level), h("span", {class: "tag t-kind"}, ruleWords(r))]) : [h("span", {class: "muted small"}, "no rule yet")]),
+      ...into.map(b => h("span", {class: "tag t-plain"}, "its own for PRs into " + b)),
+      noGh ? null : h("span", {class: "tag " + (on ? "t-info" : "t-plain")}, on ? on + " on GitHub" : "here only"), h("span", {class: "chev", "aria-hidden": "true"}, "›")));
+  }
+  const card = h("div", {class: "gate open"}, h("div", {class: "ghead"},
+    h("span", {class: "gname", role: "button", tabindex: "0", "aria-expanded": "true", onclick: flip, onkeydown: keyed}, name), h("span", {class: "gsub"}, gateSays(g)),
+    floored ? h("span", {class: "pv"}, "the project's gate") : ro ? null : h("button", {class: "rx", title: "Take " + e.title + " off the " + name + " gate", "aria-label": "Remove the " + name + " gate", onclick: () => { delete draft[g.id]; EDITED(); render(); }}, "×")),
+    ...ruleList(e, i, g, table, sch, key, false, null, opts));
+  if (g.id === "merge" && !floored) {   // a pull request into one branch held to its own: [<id>.merge.into."<branch>"], over the gate's rules
+    const def = table.github === true, into = table.into || {};
+    for (const b of Object.keys(into)) card.append(h("div", {class: "into"}, h("div", {class: "ghead"}, h("span", {class: "gname"}, "Pull requests into " + b),
+        h("span", {class: "gsub"}, "What's set here replaces the Merge rule of the same name; the rest stay as above."),
+        ro ? null : h("button", {class: "rx", title: "Remove these", "aria-label": "Remove the rules for pull requests into " + b, onclick: () => { delete into[b]; if (!Object.keys(into).length) delete table.into; EDITED(); render(); }}, "×")),
+      ...ruleList(e, i, g, into[b], sch, key + ".into." + b, def, rows)));
+    const want = DRAFT._into === key;
+    const branches = CONFIG.data.branches || {};
+    if (!ro) card.append(want
+      ? h("div", {class: "addr"}, "Pull requests into", h("input", {type: "text", id: "into-new", value: [branches.release, branches.development].find(b => b && !into[b]) || "", placeholder: "a branch, or a pattern (release/*)", "aria-label": "branch"}),
+          h("button", {class: "btn sm", onclick: () => { const b = document.getElementById("into-new").value.trim(); if (!b || into[b]) return toast(b ? "That branch has its own already" : "A branch is needed", true);
+            (table.into || (table.into = {}))[b] = {}; DRAFT._into = ""; DRAFT._pick = key + ".into." + b; EDITED(); render(); }}, "Add"),
+          h("button", {class: "btn sm", onclick: () => { DRAFT._into = ""; render(); }}, "Cancel"))
+      : h("button", {class: "addr quiet", onclick: () => { DRAFT._into = key; render(); }}, h("span", {class: "plus", "aria-hidden": "true"}, "+"), "Different rules for pull requests into one branch"));
+  }
+  return card;
+}
+function gatesSec(e, i, draft, floored, noGh) {
+  const sch = CONFIG.schemas[e.kind] || {settings: {}}, ro = CONFIG.read_only;
+  const of = floored ? (CONFIG.data[e.id] || {}) : draft;   // (mine over a project's integration: the project's gates, no other)
+  const has = CONFIG.gates.filter(g => of[g.id] && typeof of[g.id] === "object"), free = floored ? [] : CONFIG.gates.filter(g => !has.includes(g));
+  const opened = DRAFT._gopen || (DRAFT._gopen = {});
+  if (has.length && !has.some(g => (e.id + "." + g.id) in opened)) opened[e.id + "." + has[0].id] = true;   // (the first one open, to start with)
+  const hand = has.length ? "Run by hand, it's held to its " + GATE_NAMES[has[0].id] + " rules." : "At no gate, it runs by hand only, and nothing it finds fails or warns.";
+  const picking = DRAFT._gadd === e.id;
+  const sec = h("div", {class: "catsec gatesec"}, h("h3", {}, "Gates ", h("span", {class: "muted"}, "· when this check runs, and what fails or warns there")),
+    !noGh && (CONFIG.data.github || {}).enabled === false && has.some(g => ruleRows(draft[g.id], sch, false).some(r => r.gh))
+      ? h("p", {class: "hint"}, "GitHub is switched off for this project, so the On GitHub ticks wait: switch it on from the Gates page.") : null,
+    ...has.map(g => gateCard(e, i, draft, g, sch, floored, noGh)),
+    free.length && !ro ? h("button", {class: "addr gadd", "aria-expanded": String(picking), onclick: () => { DRAFT._gadd = picking ? "" : e.id; render(); }},
+      h("span", {class: "plus", "aria-hidden": "true"}, "+"), "Add a gate", h("span", {class: "muted"}, "· " + list(free.map(g => GATE_NAMES[g.id])) + (free.length > 1 ? " are" : " is") + " still available")) : null,
+    picking && free.length ? h("div", {class: "picker"}, ...free.map(g => h("button", {class: "mi", onclick: () => {
+      draft[g.id] = g.id === "push" ? {} : {github: true}; opened[e.id + "." + g.id] = true; DRAFT._gadd = ""; DRAFT._pick = e.id + "." + g.id; EDITED(); render(); }},
+      h("span", {class: "gname"}, GATE_NAMES[g.id]), h("span", {class: "gsub"}, gateSays(g))))) : null,
+    h("p", {class: "hint"}, noGh ? "GitHub holds only the project's rules. Mine hold on this computer: its pre-push hook, and runs by hand." : hand + " A failure stops that moment; a warning is shown and never blocks."));
+  return sec;
+  function list(a) { return a.length > 1 ? a.slice(0, -1).join(", ") + " and " + a[a.length - 1] : a[0]; }
+}
+// A setting's field, by its kind (a window's number, a toggle, a list, a text): what an integration is told besides its
+// rules ([<id>]: the same at every gate). What's typed goes straight into the draft table; a blank removes the key.
+// Whether a command runs that tool of callboard's ("callboard tool <tool>", its arguments after it): policy.py's runs_tool.
+function runsTool(cmd, tool) { return new RegExp("(?:^|[\\s;&|(])callboard tool " + tool + "(?=$|[\\s;&|)])").test(cmd || ""); }
+function fields(table, sch, i) {
+  const rows = [];
+  const put = (k, v) => { if (v === "" || v === null || v === undefined) delete table[k]; else table[k] = v; EDITED(); };
+  for (const [name, s] of Object.entries(sch.settings)) {
+    if (isRule(s) || (s.tool && !runsTool(i && i.cmd, s.tool))) continue;   // (a rule is a gate's; a tool's own option only where that tool runs)
+    const v = table[name];
+    let field;
+    if (s.kind === "window") field = h("span", {class: "pair"}, h("input", {type: "number", step: "any", value: v === undefined || v === null ? "" : v, placeholder: "off", "aria-label": name,
+        oninput: (e) => put(name, e.target.value === "" ? "" : Number(e.target.value))}), s.unit ? h("span", {class: "muted small"}, s.unit) : null);
+    else if (s.kind === "toggle") {   // (a blank is the schema's own: off, or on for a tool a check runs unless told not to)
+      const now = v === undefined || v === null ? !!s.on : !!v;
+      field = h("label", {class: "chk"}, h("input", {type: "checkbox", checked: now ? true : null, onchange: (e) => put(name, e.target.checked === !!s.on ? "" : e.target.checked)}), now ? "on" : "off");
+    }
+    else if (s.kind === "list") field = h("input", {type: "text", value: Array.isArray(v) ? v.join(", ") : "", placeholder: "one, another", "aria-label": name, onchange: (e) => put(name, e.target.value.trim() ? e.target.value.split(",").map(x => x.trim()).filter(Boolean) : "")});
+    else field = h("input", {type: "text", value: v === undefined ? "" : String(v), "aria-label": name, onchange: (e) => put(name, e.target.value.trim())});
+    rows.push(h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, s.label || name.replace(/_/g, " ")), h("div", {class: "det"}, s.doc)), field));
   }
   return h("div", {class: "fields"}, ...rows);
 }
-async function saveConfig(id) {
-  const data = JSON.parse(JSON.stringify(CONFIG.data));
-  data[id] = prune(DRAFT[id]);
-  if ((DRAFT._spec || {})[id]) data.integrations[id] = JSON.parse(JSON.stringify(DRAFT._spec[id]));
-  try {
-    const got = await api("/api/config", {data});
-    toast("Saved " + got.path);
-    askConfig(true); render();
-  } catch (err) { toast(err.message, true); }
-  function prune(t) {   // the empty tables the tab opened (a role's, a diff's) left out of the file
-    const out = {};
-    for (const [k, v] of Object.entries(t || {})) {
-      if (k === "diff" || CONFIG.roles.includes(k)) { const p = prune(v); if (Object.keys(p).length) out[k] = p; }
-      else if (v !== "" && v !== undefined && v !== null) out[k] = v;
-    }
-    return out;
+async function saveConfig(id, overlay, dkey) {
+  const src = overlay ? (CONFIG.local || {}) : CONFIG.data;
+  const data = JSON.parse(JSON.stringify(src));
+  data[id] = JSON.parse(JSON.stringify(DRAFT[dkey || id] || {}));
+  for (const g of CONFIG.gates) {   // (a branch's table left empty says nothing: out of the file)
+    const into = (data[id][g.id] || {}).into;
+    if (!into) continue;
+    for (const b of Object.keys(into)) if (!Object.keys(into[b]).length) delete into[b];
+    if (!Object.keys(into).length) delete data[id][g.id].into;
   }
+  const mineToo = !overlay || !!(src.integrations || {})[id];   // (an integration of the file's own: its place on the board too)
+  if (mineToo && (DRAFT._spec || {})[dkey || id]) (data.integrations || (data.integrations = {}))[id] = JSON.parse(JSON.stringify(DRAFT._spec[dkey || id]));
+  if (!mineToo && !Object.keys(data[id]).length) delete data[id];
+  try {
+    const got = await api("/api/config", overlay ? {data, file: "local"} : {data});
+    toast("Saved " + got.path);
+    askConfig(true); GATES = null; render();
+  } catch (err) { toast(err.message, true); }
 }
-function gates() {   // the gates, and GitHub; the tags and phases; the change notes since the last release; the manual release items, ticked here
+// The Gates page, the whole picture (read only: each integration's gates are set in its panel on the Integrations page):
+// what each gate is, every integration on the board with what it's held to at each, the project's setup (the pre-push
+// hook here, GitHub, the branches, the tags), and a release's own: the change notes since the last one, the manual
+// items, ticked here.
+function gates() {
   askGates(false);
   if (!GATES || GATES.error) return loading("the gates", GATES, "Gates");
-  const g = GATES, ghWord = (v) => v === "warn" ? ["b-warn", "reports (never blocks)"] : v ? ["b-pass", "a required check"] : ["b-info", "not on GitHub"];
-  const page = h("div", {class: "stack"}, h("div", {class: "top"}, h("div", {}, h("h1", {}, "Gates"),
-      h("div", {class: "sub"}, ["version " + (g.version || "?"), g.last_release ? "last release " + g.last_release : "no release yet"].join(" · "))),
+  const g = GATES, ro = g.read_only, gh = g.github.enabled, by = Object.fromEntries(g.gates.map(x => [x.id, x]));
+  const tag = (cls, text) => h("span", {class: "tag " + cls}, text);
+  const act = async (path, body) => { try { const got = await api(path, body); toast(got.said || "Done"); askGates(true); askConfig(true); } catch (err) { toast(err.message, true); } };
+  const page = h("div", {class: "stack gatespage"}, h("div", {class: "top"}, h("div", {}, h("h1", {}, "Gates"),
+      h("div", {class: "sub"}, "The whole picture · set each one in its integration")),
       h("div", {class: "acts"}, h("button", {class: "btn", onclick: () => { askGates(true); render(); }}, "Read again"))));
-  page.append(h("div", {class: "card"}, h("h2", {}, "The gates"),
-    h("p", {class: "hint"}, "A run of the checks at a moment (callboard.toml's [gates]): push is the pre-push hook and a push on GitHub, merge a pull request, release a release tag. callboard gate <name> runs one here as GitHub would." +
-      (g.github.enabled ? "" : " GitHub runs none of them: [github] enabled = false.")),
-    h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Gate"), h("th", {}, "Mode"), h("th", {}, "On GitHub"))),
-      h("tbody", {}, ...Object.entries(g.gates).map(([name, spec]) => { const w = ghWord(g.github.enabled ? spec.github : false); return h("tr", {}, h("td", {class: "what"}, name), h("td", {}, spec.diff ? "diff (what changed since its base)" : "full"), h("td", {}, h("span", {class: "badge " + w[0]}, w[1]))); }))))));
-  page.append(h("div", {class: "card"}, h("h2", {}, "Tags and phases"),
-    h("p", {class: "hint"}, "A version tag pushed starts the release process ([tags]); until the version's release tag, a beta puts the code in its preview phase and a release candidate in its freeze ([phases]: that role's rules hold). python3 dev/release.py start tags a preview, candidate a release candidate."),
-    h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Phase"), h("th", {}, "Tag"), h("th", {}, "Role"))),
-      h("tbody", {}, ...Object.entries(g.tags).map(([phase, pat]) => h("tr", {}, h("td", {class: "what"}, phase), h("td", {class: "mono"}, pat), h("td", {}, g.phases[phase] ? g.phases[phase] : h("span", {class: "muted"}, phase === "release" ? "the branch's" : "none: changes nothing"))))))),
-    h("p", {class: "hint"}, "Branches: " + Object.entries(g.branches).map(([b, r]) => b + " → " + r).join(", ") + ".")));
+  page.append(...layerPick(g.local_only, g.local_name));
+  page.append(h("p", {class: "hint lead"}, "A gate is a checkpoint: a moment when the checks run. Each integration says which gates it runs at, and what counts as a failure or a warning there. A failure stops that moment; a warning is shown but never blocks."));
+  const cell = (id, when, pairs) => h("div", {class: "card gcell"}, h("h2", {}, GATE_NAMES[id]), h("div", {class: "muted small"}, when),
+    h("dl", {}, ...pairs.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])));
+  const looks = (id, changed) => by[id] && by[id].diff ? changed : "everything";
+  page.append(h("div", {class: "cards3"},
+    cell("push", "Before each git push.", [["Runs", (g.hook === "callboard" ? "this computer's hook" : "this computer's hook, once installed") + "; GitHub where ticked"],
+      ["Looks at", looks("push", "what changed since the last push")], ["A failure", "stops the push"]]),
+    cell("merge", "A pull request.", [["Runs", "on GitHub"], ["Looks at", looks("merge", "what the PR changes, against the branch it's going into")], ["A failure", "blocks the merge"]]),
+    cell("release", "A version tag pushed.", [["Runs", "on GitHub"], ["Looks at", looks("release", "what changed since the last release")], ["A failure", "fails the release"],
+      ["Tags", "beta: warnings only · alpha: the Merge rules"]])));
+  const rules = (rows) => rows === null ? h("span", {class: "no"}, "—") : !rows.length ? h("span", {class: "muted small"}, "runs; nothing it finds fails or warns")
+    : rows.map(r => h("div", {class: "r"}, lv(r.level), h("span", {}, r.text), LAYER === "baseline" ? null : h("span", {class: "gh" + (r.github && gh ? "" : " off")}, r.github ? (gh ? "GitHub" : "GitHub off") : "here only")));
+  page.append(h("div", {class: "card cat"}, h("div", {class: "tbl-wrap"}, h("table", {class: "matrix"},
+    h("thead", {}, h("tr", {}, h("th", {}, "Integration"), h("th", {}, "Push", h("div", {class: "gsub"}, "before each git push")), h("th", {}, "Merge", h("div", {class: "gsub"}, "a pull request")), h("th", {}, "Release", h("div", {class: "gsub"}, "a version tag")))),
+    h("tbody", {}, ...(g.grid.length ? g.grid.map(i => h("tr", {}, h("td", {}, h("b", {}, i.title),
+        i.branches && i.branches.length ? h("div", {class: "gsub"}, "only on " + i.branches.join(", ")) : null,
+        h("div", {}, h("button", {class: "linkbtn small", onclick: () => { OPEN = i.id; go("integrations"); }}, "Edit in Integrations ›"))),
+      ...["push", "merge", "release"].map(x => h("td", {}, rules(i.gates[x])))))
+      : [h("tr", {}, h("td", {colspan: "4", class: "muted"}, "No integration on the board yet: tick some on the Integrations page."))])))),
+    h("div", {class: "legend"}, h("span", {}, lv("fail"), "stops the gate"), h("span", {}, lv("warn"), "shown, never blocks"), h("span", {}, lv("info"), "a note"),
+      h("span", {}, h("span", {class: "gh"}, "GitHub"), "also a check on GitHub"), h("span", {}, h("span", {class: "gh off"}, "here only"), "the hook on this computer, or by hand"), gh ? null : h("span", {}, h("span", {class: "gh off"}, "GitHub off"), "ticked for GitHub, which is switched off below"))));
+  // the project's setup: what makes the gates run at all
+  const srow = (icon, name, tags, desc, why, button) => h("div", {class: "catrow setrow"}, h("span", {class: "ic", "aria-hidden": "true"}, icon),
+    h("div", {class: "catbody"}, h("div", {class: "catline"}, h("span", {class: "what"}, name), ...tags), h("div", {class: "det"}, desc), why ? h("div", {class: "why"}, why) : null), button || h("span", {}));
+  const hook = {callboard: [tag("t-ok", "installed here")], none: [tag("t-warn", "not installed here")], own: [tag("t-plain", "the project has its own hook")], nogit: [tag("t-plain", "not a git checkout")]}[g.hook] || [];
+  const b = g.branches, tags = g.tags || {};
+  page.append(h("div", {class: "card cat setup"}, h("div", {class: "cathead"}, "Setup for this project"),
+    srow("↑", "Pre-push hook", hook, "Runs the Push gate before each git push from this computer. Each computer installs its own; git never copies hooks.",
+      g.local_only ? "This project is set up on this computer only (callboard.local.toml): no gate reads it." : g.hook === "own" ? "Its own hook is never written over: add a line running callboard gate push to it." : "",
+      g.local_only || g.hook === "own" || g.hook === "nogit" ? null
+        : h("button", {class: "btn sm", onclick: () => act("/api/hook", {on: g.hook !== "callboard"})}, g.hook === "callboard" ? "Remove" : "Install")),
+    srow("⎇", "GitHub", [tag(gh ? "t-ok" : "t-warn", gh ? "on" : "off"), g.workflow ? null : tag("t-warn", "gates.yml missing")],
+      "Runs the rules marked GitHub above as checks on pushes, pull requests and tags. Off, GitHub runs none of them.",
+      "To make a failure really block a merge, also mark the check as required in the repository's branch rules." + (g.workflow ? "" : " Set up writes " + g.workflow_path + ", to commit."),
+      ro ? null : h("span", {class: "acts"}, gh && !g.workflow ? h("button", {class: "btn sm", onclick: () => act("/api/github", {on: true})}, "Write gates.yml") : null,
+        h("button", {class: "btn sm", onclick: () => act("/api/github", {on: !gh})}, gh ? "Switch off" : "Set up"))),
+    srow("⑂", "Branches", [b.release ? tag("t-kind", b.release) : null, b.development && b.development !== b.release ? tag("t-kind", b.development) : null],
+      b.development && b.development !== b.release ? h("span", {}, "Work happens on ", h("b", {}, b.development), "; ", h("b", {}, b.release), " is what's released. A pull request into " + b.release + " can have its own rules in each integration.")
+                    : h("span", {}, h("b", {}, b.release || b.default || "the default branch"), " is what's released, and where pull requests go. A project with a branch for the work names it too ([branches] development)."),
+      "callboard.toml's [branches]."),
+    srow("#", "Tags", Object.entries(tags).map(([k, v]) => tag("t-kind", v)),
+      "A version tag pushed runs the Release gate. A release tag and a release candidate are held to the Release rules; a beta to the same, as warnings only; an alpha to the Merge rules, like the work it's cut from.",
+      "callboard.toml's [tags]: " + Object.entries(tags).map(([k, v]) => k + " " + v).join(", ") + ".")));
   page.append(h("div", {class: "card"}, h("h2", {}, "Change notes since " + (g.last_release || "the start")),
+    h("div", {class: "sub"}, ["version " + (g.version || "?"), g.last_release ? "last release " + g.last_release : "no release yet"].join(" · ")),
     h("p", {class: "hint"}, "Written as the work goes, one file per change under " + g.notes_dir + "/; the release's notes are made of them (python3 dev/release.py notes)."),
     g.notes.length ? h("div", {class: "log mono"}, ...g.notes.map(n => h("div", {}, n))) : h("div", {class: "banner bn-warn"}, h("span", {class: "light l-warn"}), "None yet: a release needs at least one.")));
   const left = g.manual.filter(m => !m.done).length;
@@ -782,6 +1126,7 @@ function pickers() {
   seg("themepick", info, "theme"); seg("modepick", {auto: "Auto", light: "Light", dark: "Dark"}, "mode");
 }
 WHERE = (location.hash || "#hub").slice(1) || "hub";
+if (WHERE.startsWith("config:")) { OPEN = WHERE.slice(7); WHERE = "integrations"; }   // (an old link to a Config tab: its panel now)
 pickers();
 poll();
 TIMER = setInterval(poll, 1000);

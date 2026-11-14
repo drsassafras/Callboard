@@ -47,6 +47,8 @@ def _top(here: str) -> str:
 
 
 def project(start: str | None = None) -> str:
+    """The project's root: $CALLBOARD_PROJECT where it's named, else the top of the checkout ``start`` (or here) is in.
+    """
     named = os.environ.get("CALLBOARD_PROJECT", "")
     if named and start is None and os.path.isdir(named):
         return os.path.realpath(named)
@@ -89,6 +91,8 @@ def setting(name: str, root: str | None = None) -> str:
 
 
 def cache(root: str | None = None) -> str:
+    """The project's cache folder: $CALLBOARD_CACHE, else the one its settings name ("callboard"
+    by default), under the user's cache."""
     named = os.environ.get("CALLBOARD_CACHE", "")
     if named:
         return named
