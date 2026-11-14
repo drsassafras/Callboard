@@ -2,8 +2,8 @@
 (``-p callboard.testfeed``) and, for a project without pytest, unittest's runner with a result that says the same.
 
 Each event is one JSON line on the file descriptor CALLBOARD_TESTS_FD names: {"total": n} once the tests are found,
-{"done": name, "failed": bool, "skipped": bool, "text": "…"} as each one ends (``text``: a failure as the runner prints
-it), {"warned": n} for the warnings the run prints, {"runner": "pytest 9.0.1"} once. unittests.py draws the bar from
+{"done": name, "failed": bool, "skipped": bool, "text": "…", "missing": "…"} as each one ends (``text``: a failure as the
+runner prints it; ``missing``: for a test skipped as missing what it needs, callboard/needs.py's, "pytest (package)"), {"warned": n} for the warnings the run prints, {"runner": "pytest 9.0.1"} once. unittests.py draws the bar from
 them and says the result: nothing here draws or decides anything.
 """
 
@@ -33,8 +33,13 @@ def say(**event) -> None:
 # ---------------------------------------------------------------- pytest's plugin (its hooks, by name)
 def pytest_collection_finish(session) -> None:
     """pytest's hook: the runner and the number of tests said, once they're collected."""
-    import pytest
-    say(runner=f"pytest {pytest.__version__}")
+    # (its version from its install's record, not ``import pytest``: callboard needs nothing from PyPI, so the pytest a
+    # project's run brings isn't one callboard's own type check can see)
+    from importlib.metadata import PackageNotFoundError, version
+    try:
+        say(runner=f"pytest {version('pytest')}")
+    except PackageNotFoundError:
+        say(runner="pytest")
     say(total=len(session.items))
 
 
@@ -45,7 +50,10 @@ def pytest_runtest_logreport(report) -> None:
     # (the bar's label the test's own name; a failure said by its whole id, file and all: tests/test_a.py::test_bad)
     name = report.nodeid.split("::", 1)[-1]
     if report.when == "call" or (report.when == "setup" and not report.passed):
-        say(done=name, id=report.nodeid, failed=report.failed, skipped=report.skipped, text=report.longreprtext if report.failed else "")
+        # (a skip's longrepr: (file, line, "Skipped: <reason>"))
+        why = str(report.longrepr[2]) if report.skipped and isinstance(report.longrepr, tuple) and len(report.longrepr) == 3 else ""
+        say(done=name, id=report.nodeid, failed=report.failed, skipped=report.skipped, text=report.longreprtext if report.failed else "",
+            missing=_missing(why))
     elif report.when == "teardown" and report.failed:
         say(failed_after=name, id=report.nodeid, text=report.longreprtext)
 
@@ -56,10 +64,18 @@ def pytest_warning_recorded(warning_message, when, nodeid, location) -> None:
 
 
 # ---------------------------------------------------------------- unittest's runner
+def _missing(why: str) -> str:
+    """A skip's reason, where it's a need that wasn't met (callboard/needs.py): what and its kind, "pytest (package)"; else ""."""
+    from callboard.needs import missing
+    got = missing(why)
+    return f"{got[0]} ({got[1]})" if got else ""
+
+
 class FeedResult(unittest.TestResult):
     """unittest's result that says each test as it ends, as pytest's hooks do."""
-    def _ended(self, test, failed: bool = False, skipped: bool = False, text: str = "") -> None:
-        say(done=f"{type(test).__name__}.{getattr(test, '_testMethodName', '')}", id=test.id(), failed=failed, skipped=skipped, text=text)
+    def _ended(self, test, failed: bool = False, skipped: bool = False, text: str = "", why: str = "") -> None:
+        say(done=f"{type(test).__name__}.{getattr(test, '_testMethodName', '')}", id=test.id(), failed=failed, skipped=skipped, text=text,
+            missing=_missing(why))
 
     def addSuccess(self, test):  # noqa: N802 — unittest's name
         """A test passed: said."""
@@ -79,7 +95,7 @@ class FeedResult(unittest.TestResult):
     def addSkip(self, test, reason):  # noqa: N802 — unittest's name
         """A test skipped: said."""
         super().addSkip(test, reason)
-        self._ended(test, skipped=True)
+        self._ended(test, skipped=True, why=reason)
 
     def addExpectedFailure(self, test, err):  # noqa: N802 — unittest's name
         """A test expected to fail that did: said as a pass."""

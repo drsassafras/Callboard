@@ -31,6 +31,11 @@ alpha = "v{version}-alpha.{n}"
 [github]
 enabled = false
 
+[integrations.env]
+title = "Environment"
+kind = "checks"
+cmd = "callboard tool envcheck"
+
 [integrations.unit]
 title = "Unit Tests"
 kind = "tests"
@@ -45,7 +50,8 @@ stop_with = ["unit"]
 [integrations.dhtml]
 title = "DHTML"
 kind = "checks"
-cmd = "python3 tests/run.py tests.test_plexcache.WebBuildTests"
+cmd = "callboard tool webcheck"
+requires = ["node", "npm"]
 
 [integrations.types]
 title = "Code Validation"
@@ -95,6 +101,11 @@ cmd = "python3 dev/style.py check"
 title = "Theme Kit"
 kind = "themekit"
 cmd = "callboard tool themekit check"
+
+[env.push]
+errors = "fail"
+warnings = "warn"
+information = "info"
 
 [unit.push]
 failures = "fail"

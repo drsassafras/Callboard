@@ -1,0 +1,6 @@
+# Callboard needs nothing from PyPI to run. What its own tests need on top, for development: callboard setup installs
+# it into .venv (the board runs every check in that .venv), and the Environment block warns where it's missing.
+[dependency-groups]
+dev = [
+    "pytest>=9",   # the Unit Tests runner's pytest path, tested on a real pytest suite
+]

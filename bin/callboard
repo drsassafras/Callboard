@@ -12,6 +12,8 @@
 #                             checks found here, and the pre-push hook if you want it. --local: this computer's alone
 #                             (callboard.local.toml, never committed, no hook). Nothing is set up unless you run this
 #   callboard remove           take callboard out of this checkout: the hook, and this computer's callboard.local.toml
+#   callboard setup            what the Environment block says is missing, put here: the project's .venv with its
+#                             development packages (pyproject.toml's [dependency-groups] dev), the tools its tests need
 #   callboard gate <name>      the checks as that gate holds them (push, merge, release: callboard/gate.py), the same as GitHub runs
 #   callboard hook install     a pre-push hook that runs the push gate (callboard hook remove takes it out)
 #   callboard config show      every integration's rules as they stand for this code (callboard/policy.py show)
@@ -182,6 +184,7 @@ case "${1:-}" in
     init|remove)   # callboard in this project, set up (callboard.toml to commit, or --local: this computer's alone) or taken out: callboard/install.py
         exec python3 "$LIB/install.py" "$@" ;;
     home) printf '%s\n' "$CALLBOARD_HOME"; exit 0 ;;   # (where this install is: a project's own tools ask)
+    setup) shift; exec python3 "$LIB/setup.py" "$@" ;;   # what the Environment block says is missing, put here: callboard/setup.py
     tool)   # callboard tool <name> [args]: one of the install's tools, in the project you're in (typecheck, buildcheck, coverage…)
         [[ "${2:-}" =~ ^[a-z][a-z0-9_]*$ ]] && [ -f "$LIB/$2.py" ] || {
             printf 'usage: callboard tool <name> [args] — one of:' >&2

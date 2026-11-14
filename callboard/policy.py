@@ -117,8 +117,9 @@ def kind_file(kind: str) -> tuple[str, str, str]:
         return os.path.join(ROOT, path), path, ("dev." + base[:-3] if path.startswith("dev/") else "")
     return os.path.join(home.LIB, base), f"callboard/{base}", "callboard." + base[:-3]
 GITHUB_ACTIONS = os.environ.get("GITHUB_ACTIONS") == "true"
-# The board's own keys (bin/callboard: p pushes, a opens the audits page, r the wardrobe, the style review): no page takes them.
-RESERVED_KEYS = {"p", "a", "r"}
+# The board's own keys (bin/callboard: p pushes, a opens the audits page, r the wardrobe, the style review, i installs what
+# the Environment block says is missing: callboard setup): no page takes them.
+RESERVED_KEYS = {"p", "a", "r", "i"}
 
 
 class ConfigError(Exception):
@@ -190,6 +191,24 @@ def toggle_default(s: Setting, root: str = "") -> bool:
 def runs_tool(cmd: str, tool: str) -> bool:
     """Whether an integration's command runs that tool of callboard's (``callboard tool <tool>``, its arguments after it)."""
     return bool(re.search(rf"(?:^|[\s;&|(]){re.escape('callboard tool ' + tool)}(?=$|[\s;&|)])", cmd))
+
+
+# The rules a tool of callboard's holds beyond its kind's, which starter.toml can't give every integration of that kind
+# (its unit tests run a runner of their own, tests/run.py, that has no such rule): callboard tool unittests holds a test
+# missing what it needs (callboard/needs.py) to [unit] missing.
+TOOL_RULES = {"unittests": {"push": {"missing": "warn"}, "merge": {"missing": "warn"}, "release": {"missing": "fail"}}}
+
+
+def starting_rules(rules: dict, cmd: str) -> dict:
+    """An integration's rules as it starts (callboard init, a tick on the Integrations page): starter.toml's table for it
+    (``rules``), with its tool's own (TOOL_RULES) at each gate it has."""
+    out = {k: dict(v) if isinstance(v, dict) else v for k, v in rules.items()}
+    for tool, more in TOOL_RULES.items():
+        if runs_tool(cmd, tool):
+            for gate, add in more.items():
+                if isinstance(out.get(gate), dict):
+                    out[gate] = {**out[gate], **add}
+    return out
 
 
 def options_for(sch: Schema, cmd: str) -> Schema:

@@ -9,7 +9,6 @@ dev tools on callboard.)
 
 import contextlib
 import hashlib
-import importlib.util
 import io
 import json
 import os
@@ -36,6 +35,7 @@ for _k in [k for k in os.environ if (k.startswith("CALLBOARD_") and k != "CALLBO
     del os.environ[_k]
 CALLBOARD = ROOT   # (the install under test: bin/callboard, and its Python in callboard/)
 DEVLIB = os.path.join(CALLBOARD, "callboard")
+from callboard.needs import needs  # noqa: E402 — what a test needs from this computer: skipped as missing it, never quietly
 
 # The tests' temp folder, reached through a symlink on every system, as a Mac's own is (/var is /private/var): a path
 # said as given where one as it really is was meant (or the other way round) fails here, on Linux and GitHub too, and
@@ -444,7 +444,8 @@ class BoardTests(unittest.TestCase):
                     self.assertTrue(s.lines(80)[0].startswith(board.COLOUR["info"]))   # (grey)
                     self.assertIn("4 of 7 ready", s.lines(80)[2])
 
-    @unittest.skipUnless(shutil.which("rsync") and shutil.which("bash"), "no rsync here (callboard copies with it)")
+    @needs(command="rsync")   # (callboard copies with it)
+    @needs(command="bash")
     def test_callboard_copies_no_link_out_and_keeps_its_socket_private(self):
         """callboard's copy never puts a link that leads out of the copy on the NAS (one committed to /mnt/..., say, would
         be the running app's), and its SSH connection's socket is in a folder only you can open, not a name anyone could
@@ -490,7 +491,9 @@ class BoardTests(unittest.TestCase):
         self.assertIn(sock, (os.path.join(state, "callboard", "ssh"), f"/tmp/callboard-ssh-{os.getuid()}"))
         self.assertEqual((stat.S_IMODE(os.lstat(sock).st_mode), os.lstat(sock).st_uid), (0o700, os.getuid()))
 
-    @unittest.skipUnless(shutil.which("rsync") and shutil.which("bash") and shutil.which("git"), "no rsync here (callboard copies with it)")
+    @needs(command="rsync")   # (callboard copies with it)
+    @needs(command="bash")
+    @needs(command="git")
     def test_callboard_holds_its_settings_to_what_they_say(self):
         """callboard's settings can't be walked round: TN_DEST is never the NAS's root however it's written (rsync --delete
         works on it), a TN_PATHS entry stays in the project and TN_DEST and carries no quote into the NAS's shell, TN_HOST
@@ -1559,7 +1562,7 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(policy.letters(["Hub", "Sync", "Translations", "Style Approval"]), ["h", "s", "t", "y"])   # (menu order: the first takes the letter)
         self.assertEqual(policy.letters(["Hub", "Sync", "Unit Tests"], ["", "", "x"]), ["h", "s", "x"])   # (a letter asked for, when free)
         self.assertEqual(policy.letters(["Hub", "Sync", "Unit Tests"], ["", "", "p"]), ["h", "s", "u"])
-        self.assertEqual(policy.letters(["Hi", "Hi", "Hi"]), ["h", "i", ""])   # (none left: no key)
+        self.assertEqual(policy.letters(["Ho", "Ho", "Ho"]), ["h", "o", ""])   # (none left: no key)
 
     def test_the_integrations_on_the_board_are_the_ones_set_up(self):
         from callboard import policy
@@ -1844,7 +1847,7 @@ class ModeTests(unittest.TestCase):
             return got.returncode, got.stdout + got.stderr
         rc, out = run("--only", "unit")
         self.assertEqual(rc, 0, out)
-        self.assertIn("running on the defaults callboard found (Unit Tests, Code Validation)", out)
+        self.assertIn("running on the defaults callboard found (Environment, Unit Tests, Code Validation)", out)
         self.assertIn("Unit Tests: PASSED", out)
         self.assertEqual(sorted(os.listdir(project)), [".git", "tests"])   # (nothing written in the project)
         self.assertEqual(subprocess.run(["git", "status", "--porcelain", "--ignored"], cwd=project, capture_output=True, text=True).stdout.strip(), "?? tests/")
@@ -1852,7 +1855,7 @@ class ModeTests(unittest.TestCase):
             made = policy.defaults_file(project)
         self.assertTrue(made.startswith(env["XDG_CACHE_HOME"]))
         cfg = policy.Config(made)
-        self.assertEqual((cfg.defaults, cfg.root, [i["id"] for i in cfg.integrations()]), (True, os.path.realpath(project), ["unit", "types"]))
+        self.assertEqual((cfg.defaults, cfg.root, [i["id"] for i in cfg.integrations()]), (True, os.path.realpath(project), ["env", "unit", "types"]))
         # no gate in defaults mode: --gate says so, and a gate never reads the defaults
         rc, out = run("--gate", "push")
         self.assertEqual(rc, 1, out)
@@ -1916,7 +1919,8 @@ class InstallTests(unittest.TestCase):
         from callboard import install
         py = self.repo(**{"pyproject.toml": "[tool.pytest.ini_options]\n", "pkg__a.py": "", "tests__test_a.py": "", ".github__workflows__ci.yml": "on: push\n"})
         self.assertEqual([(i["id"], i["cmd"], i["requires"]) for i in install.detect(py)],
-                         [("unit", "callboard tool unittests", ["python3"]), ("types", "callboard tool typecheck", ["python3", "npx"]),
+                         [("env", "callboard tool envcheck", []),   # (first, where there's Python: what its tests and checks need, here)
+                          ("unit", "callboard tool unittests", ["python3"]), ("types", "callboard tool typecheck", ["python3", "npx"]),
                           ("build", "callboard tool buildcheck", [])])
         # mypy's settings kept by the project: init ticks it in Python Validation's table (and nowhere else); without them, not
         from callboard import install as inst
@@ -1925,7 +1929,8 @@ class InstallTests(unittest.TestCase):
             data, _ = inst.config_for(self.repo(**files, **{"pkg__a.py": "", "run.sh": "#!/bin/sh\n"}))
             self.assertEqual((data["types"].get("mypy"), "mypy" in data["build"]), (True if ticked else None, False), files)
         plain = self.repo(**{"tests__test_a.py": ""})
-        self.assertEqual([(i["id"], i["cmd"]) for i in install.detect(plain)], [("unit", "callboard tool unittests"), ("types", "callboard tool typecheck")])
+        self.assertEqual([(i["id"], i["cmd"]) for i in install.detect(plain)],
+                         [("env", "callboard tool envcheck"), ("unit", "callboard tool unittests"), ("types", "callboard tool typecheck")])
         self.assertEqual((install.uses_pytest(py), install.uses_pytest(plain)), (True, False))
         go = self.repo(**{"go.mod": "module x\n", "main.go": "package main\n", "package.json": '{"scripts": {"test": "node --test"}}'})
         self.assertEqual([(i["id"], i["kind"], i["cmd"], i["requires"], i.get("options")) for i in install.detect(go)],
@@ -1947,7 +1952,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         cfg = policy.Config(os.path.join(ship, "callboard.toml"), local=False)
         self.assertEqual(cfg.check(), [])
-        self.assertEqual([i["id"] for i in cfg.integrations()], ["unit", "types", "build"])
+        self.assertEqual([i["id"] for i in cfg.integrations()], ["env", "unit", "types", "build"])
         self.assertEqual(cfg.rules("unit", policy.Context()).level("failures"), "fail")
         hook = os.path.join(ship, ".git", "hooks", "pre-push")
         self.assertIn("exec callboard gate push", _read(hook, encoding="utf-8"))
@@ -2033,7 +2038,7 @@ class GateTests(unittest.TestCase):
             data.get(id_, {}).get("release", {}).pop("github", None)
         self.assertEqual(gate.outputs(cfg, {"GITHUB_REF_TYPE": "tag"}), {"enabled": "true", "gate": "release", "run": "false"})
 
-    @unittest.skipUnless(shutil.which("git"), "no git here")
+    @needs(command="git")
     def test_a_gate_runs_the_board_as_the_moment_holds_it(self):
         """python3 callboard/gate.py push: the integrations that have a table for the gate, as the board runs them, in the
         gate's context (its rules, its mode); the verdict the exit code — a warning passes, a failure doesn't.
@@ -2158,7 +2163,7 @@ class GateTests(unittest.TestCase):
 class CheckToolTests(unittest.TestCase):
     """The check tools' shared code (callboard/checks.py): every check tool at its version in tools.toml, fetched by it, its findings said one way, the board's bar and the result line its."""
 
-    WRAPPERS = ("typecheck.py", "buildcheck.py")   # (each check tool's section on callboard's board, run through callboard/checks.py)
+    WRAPPERS = ("typecheck.py", "buildcheck.py", "webcheck.py", "envcheck.py")   # (each check tool's section on callboard's board, run through callboard/checks.py)
     # (pinned in tools.toml for a project's own tool, which fetches it through callboard/checks.py too: Plex Cache's dev/cves.py,
     # held to that by its own tests)
     PROJECTS_OWN = ("trivy",)
@@ -2176,7 +2181,7 @@ class CheckToolTests(unittest.TestCase):
         cmds = [str(i.get("cmd") or "") for i in starter["integrations"].values() if i.get("kind") == "checks"]
         folder = tempfile.mkdtemp(dir=TMP)
         for rel, text in {"pyproject.toml": "[tool.mypy]\n", "a.py": "", "tests/test_a.py": "", "run.sh": "#!/bin/sh\n", ".github/workflows/ci.yml": "on: push\n",
-                          "Dockerfile": "FROM scratch\n"}.items():
+                          "Dockerfile": "FROM scratch\n", "web/app.css": "", "web/index.html": ""}.items():
             os.makedirs(os.path.dirname(os.path.join(folder, rel)) or folder, exist_ok=True)
             with open(os.path.join(folder, rel), "w", encoding="utf-8") as fh:
                 fh.write(text)
@@ -2189,7 +2194,7 @@ class CheckToolTests(unittest.TestCase):
             self.assertIn("from callboard import checks", text, f"callboard/{name} isn't on callboard/checks.py")
             self.assertIn("checks.run(", text, f"callboard/{name} doesn't report through checks.run")
             self.assertNotRegex(text, r'"npx"|"pip"|urlopen\(|Progress\(', f"callboard/{name} fetches or reports a tool its own way")
-            used |= set(re.findall(r'checks\.command\("([\w-]+)"[,)]', text))
+            used |= set(re.findall(r'checks\.(?:command|packages)\("([\w-]+)"[,)]', text))   # (packages: a tool Node loads, DHTML's)
         # (a toolchain's own tool, go vet with Go: run through checks.command as the rest are, its only difference no pin
         # in tools.toml, its version the project's toolchain — and each one is run by a check tool)
         self.assertLessEqual(set(checks.TOOLCHAIN), used, "a toolchain tool that no check tool runs")
@@ -2215,6 +2220,10 @@ class CheckToolTests(unittest.TestCase):
                 self.assertIn("for k in standards.catalog() if checks.ticked(rules, k)", _read(os.path.join(DEVLIB, f"{s.tool}.py"), encoding="utf-8"), opt)
                 self.assertTrue(bool(held[opt].get("ruff")) != bool(held[opt].get("check")), f"{opt}: held by Ruff's rules or by a check, one of them")
                 continue
+            if s.tool and s.kind in ("text", "list"):   # (a tool's own setting that isn't a tick box: where DHTML's files are — read through the shared code too)
+                self.assertIn(f"{s.tool}.py", tools, opt)
+                self.assertIn(f'checks.{"listed" if s.kind == "list" else "setting"}(rules, "{opt}")', _read(os.path.join(DEVLIB, f"{s.tool}.py"), encoding="utf-8"), opt)
+                continue
             if s.tool:
                 self.assertIn(f"{s.tool}.py", tools, opt)
                 self.assertEqual(s.kind, "toggle", opt)
@@ -2225,7 +2234,7 @@ class CheckToolTests(unittest.TestCase):
                 else:
                     self.assertIn(opt, checks.tools(), f"{opt}: an option that runs a tool has its version in tools.toml")
         for key, tool in checks.tools().items():
-            self.assertIn(tool["get"], ("npx", "pip", "release"), key)
+            self.assertIn(tool["get"], ("npx", "pip", "release", "npm"), key)
             self.assertTrue(tool.get("name") and tool.get("version") and tool.get("upstream"), key)
 
     def test_result_line_and_exit_code(self):
@@ -2441,7 +2450,7 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(coverage.release_check([self.file(code, set(range(1, 90)))], None, None).findings, [])   # (no bar set: nothing asked)
         self.assertEqual([f.code for f in some(coverage.release_check([self.file(code, set(range(1, 90)))], 98, None).findings)], ["every_line"])
 
-    @unittest.skipUnless(shutil.which("git"), "no git here")
+    @needs(command="git")
     def test_fresh_and_settled_from_git(self):
         import subprocess
 
@@ -2466,6 +2475,9 @@ class CoverageTests(unittest.TestCase):
         self.assertIsNone(got[5])   # (not committed: fresh)
         head = run("rev-parse", "HEAD").stdout.decode().strip()
         self.assertEqual(set(coverage.blame("f.py", (repo, head))), {1, 2, 3, 4})   # (a copy callboard made: the commit it is)
+        with open(os.path.join(repo, "g.py"), "w") as fh:
+            fh.write("x = 1\ny = 2\n")
+        self.assertEqual(coverage.blame("g.py", (repo, "")), {1: None, 2: None})   # (a file git hasn't got yet: every line fresh, never a failed blame)
 
     def test_what_the_tests_ran_is_saved_for_this_code_only(self):
         from callboard import coverage
@@ -2508,7 +2520,8 @@ class CoverageTests(unittest.TestCase):
         with mock.patch.object(coverage, "SAVED", os.path.join(folder, "none.json")), contextlib.redirect_stdout(out), \
                 mock.patch.dict(os.environ, _policy_env(PLEXCACHE_PROGRESS="feed")):
             self.assertEqual(coverage.main(["--callboard"]), 4)   # (nothing saved: "not measured", a warning ([coverage] not_measured), not a test to add)
-        self.assertIn("Coverage not measured · no coverage saved yet: the tests save it with --coverage (", out.getvalue())
+        self.assertIn("Coverage not measured · no coverage saved yet: the unit tests save it as they run (callboard tool unittests): run them once",
+                      out.getvalue())
         self.assertIn({"status": "not measured"}, [r for r in map(record, out.getvalue().split("\n")) if r])   # (the note beside its title)
         # (on the board: exit 4 a warning with the tool's own note, 3 a note, 5 not run; anything else red)
         for rc, state, header in ((4, "warn", "TESTS TO ADD"), (3, "info", "NOT MEASURED"), (5, "notrun", "NOT RUN"), (1, "fail", "FAILED"), (2, "fail", "")):
@@ -2580,7 +2593,64 @@ class UnitTestsToolTests(unittest.TestCase):
         self.assertEqual(rc, 1 if lines and "failed" in lines[-1] else 2, lines)   # (unittest says an import error as a failed test)
         self.assertNotIn("0 total", lines[-1])
 
-    @unittest.skipUnless(importlib.util.find_spec("pytest"), "no pytest in this Python (callboard needs nothing from PyPI)")
+    def test_the_suite_saves_its_coverage_for_the_coverage_block(self):
+        """With a Coverage block in callboard.toml, the whole suite's run saves what of the package it ran, for the block
+        after it to read (callboard/coverage.py's load); without one, or for a part of the suite, nothing unless asked."""
+        import subprocess
+        folder = self.project("import unittest\n\nfrom pkg import m\n\nclass T(unittest.TestCase):\n    def test_a(self):\n"
+                              "        self.assertEqual(m.used(), 1)\n")
+        os.makedirs(os.path.join(folder, "pkg"))
+        with open(os.path.join(folder, "pkg", "m.py"), "w", encoding="utf-8") as fh:
+            fh.write("def used():\n    return 1\n\n\ndef unused():\n    return 2\n")
+        cache = os.path.join(folder, "cache")
+        saved = os.path.join(cache, "callboard", "coverage.json")
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CALLBOARD_", "PLEXCACHE_"))}
+        env["XDG_CACHE_HOME"] = cache
+
+        def run(*args: str) -> None:
+            got = subprocess.run([sys.executable, os.path.join(DEVLIB, "unittests.py"), *args], cwd=folder, env=env,
+                                 capture_output=True, text=True, timeout=120)
+            self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        run()
+        self.assertFalse(os.path.exists(saved))   # (no Coverage block: nothing measured)
+        with open(os.path.join(folder, "callboard.toml"), "a", encoding="utf-8") as fh:
+            fh.write('\n[config]\npackage = "pkg"\n\n[integrations.coverage]\ntitle = "Coverage"\nkind = "coverage"\n'
+                     'cmd = "callboard tool coverage --callboard"\nafter = ["unit"]\n')
+        run("tests")
+        self.assertFalse(os.path.exists(saved))   # (a part of the suite: not the whole one's coverage)
+        run()
+        with open(saved, encoding="utf-8") as fh:
+            got = json.load(fh)
+        self.assertEqual((got["tests"], got["hit"]), ("passed", {os.path.join("pkg", "m.py"): [1, 2, 5]}))   # (the import ran the defs; unused's body never)
+        os.remove(saved)
+        run("tests", "--coverage")   # (asked: a part of the suite saves it too)
+        self.assertTrue(os.path.exists(saved))
+
+    def test_a_test_missing_what_it_needs_is_a_warning_not_a_skip(self):
+        """A test skipped because something it needs isn't here (callboard/needs.py) is held to [unit] missing, a warning
+        where the file doesn't say, and said with what it needs; a whole run keeps what was missing for callboard setup."""
+        import subprocess
+        folder = self.project("import unittest\n\nfrom callboard.needs import needs\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n\n"
+                              "    @needs(package='no_such_package_here')\n    def test_b(self):\n        pass\n\n"
+                              "    @unittest.skip('later')\n    def test_c(self):\n        pass\n")
+        cache = os.path.join(folder, "cache")
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CALLBOARD_", "PLEXCACHE_"))} | {"XDG_CACHE_HOME": cache}
+        with open(os.path.join(folder, "callboard.toml"), encoding="utf-8") as fh:
+            unset = fh.read()
+        with open(os.path.join(folder, "callboard.toml"), "a", encoding="utf-8") as fh:
+            fh.write('missing = "warn"\n')   # (as callboard init writes it)
+        got = subprocess.run([sys.executable, os.path.join(DEVLIB, "unittests.py")], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(got.returncode, 4, got.stdout + got.stderr)
+        self.assertIn("1 test not run: no_such_package_here not on this computer (callboard setup puts it here)", got.stdout)
+        self.assertRegex(got.stdout.rstrip().splitlines()[-1], r"^3 passed · 0 failed · 0 warnings · 3 total · Python \S+ · 1 test needs no_such_package_here")   # (a skip ends as run, as ever)
+        with open(os.path.join(cache, "callboard", "needs.json"), encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["missing"], [{"what": "no_such_package_here", "kind": "package", "tests": ["T.test_b"]}])
+        with open(os.path.join(folder, "callboard.toml"), "w", encoding="utf-8") as fh:
+            fh.write(unset)   # (not set: off, as every rule callboard.toml doesn't set — the Environment block still says it)
+        got = subprocess.run([sys.executable, os.path.join(DEVLIB, "unittests.py")], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+
+    @needs(package="pytest")   # (callboard needs nothing from PyPI: its tests do, pyproject.toml's dev group)
     def test_a_pytest_suite_runs_on_the_shared_bar_too(self):
         from callboard.progress import FEED, record
         folder = self.project("import warnings\n\ndef test_ok():\n    warnings.warn('careful')\n\ndef test_bad():\n    assert 1 == 2\n")
@@ -2757,6 +2827,224 @@ class TypeCheckTests(unittest.TestCase):
         got = {"generalDiagnostics": [{"file": os.path.join(ROOT, "b.py"), "severity": "warning", "message": "w", "rule": "reportX",
                                        "range": {"start": {"line": 4, "character": 2}}}]}
         self.assertEqual([checks.say(x) for x in typecheck.pyright_findings(got)], ["  b.py:5:3 - warning: w (pyright reportX)"])
+
+
+class WebCheckTests(unittest.TestCase):
+    """DHTML (callboard/webcheck.py, callboard/webcheck.js): the web's files found, the project's own settings and
+    install read, each tool's findings said through the check tools' shared code."""
+
+    def project(self, **files: str) -> str:
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        for rel, text in files.items():
+            rel = rel.replace("__", "/")
+            os.makedirs(os.path.dirname(os.path.join(folder, rel)) or folder, exist_ok=True)
+            with open(os.path.join(folder, rel), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        return folder
+
+    def test_the_webs_files_are_the_pages_and_the_scripts_beside_them(self):
+        """With no folders named: every .css and .html the project has, and the scripts in a folder that holds one (a
+        script elsewhere is Node's or a tool's, not a browser's); never a minified copy. With folders: theirs alone."""
+        from callboard import checks, webcheck
+        folder = self.project(**{"web__app.css": "", "web__app.js": "", "web__index.html": "", "web__lib.min.js": "", "tools__build.js": "",
+                                 "docs__guide.html": "", "docs__more__x.js": ""})
+        with mock.patch.object(webcheck, "ROOT", folder), mock.patch.object(checks, "ROOT", folder):
+            self.assertEqual(webcheck.web_files([]), ["docs/guide.html", "web/app.css", "web/app.js", "web/index.html"])
+            self.assertEqual(webcheck.web_files(["web/"]), ["web/app.css", "web/app.js", "web/index.html"])
+            self.assertEqual(webcheck.web_files(["tools"]), ["tools/build.js"])
+
+    def test_the_projects_package_json_is_its_settings_and_its_own_install(self):
+        """The package.json the checks read: [dhtml] package's folder, else the root's, else dev's. Its browserslist is the
+        targets (the key CALLBOARD_WEB_TARGETS names in its place; Browserslist's defaults with none). A tool it names is
+        the project's own install — said with what to run when it isn't installed — and one it doesn't is callboard's pin."""
+        from callboard import checks, webcheck
+        folder = self.project(**{"dev__package.json": json.dumps({"browserslist": ["last 5 years"], "futureBrowserslist": ["last 4 years"],
+                                                                  "devDependencies": {"stylelint": "18.0.0"}}),
+                                 "dev__jsconfig.json": "{}"})
+        with mock.patch.object(webcheck, "ROOT", folder), mock.patch.object(checks, "ROOT", folder):
+            self.assertEqual(webcheck.package_folder(None), "dev")
+            package = webcheck.package_json("dev")
+            self.assertEqual(webcheck.targets(package), ["last 5 years"])
+            with mock.patch.dict(os.environ, {"CALLBOARD_WEB_TARGETS": "futureBrowserslist"}):
+                self.assertEqual(webcheck.targets(package), ["last 4 years"])
+            self.assertEqual((webcheck.targets({}), webcheck.targets({"browserslist": "defaults"})), (["defaults"], ["defaults"]))
+            self.assertEqual(webcheck.tsconfig("dev"), os.path.join(folder, "dev", "jsconfig.json"))
+            pinned = mock.Mock(return_value=("/cache/eslint", ""))
+            self.assertEqual(webcheck.own_install("stylelint", package, "dev", pinned), (None, "stylelint isn't installed: npm ci --prefix dev"))
+            os.makedirs(os.path.join(folder, "dev", "node_modules", "stylelint"))
+            with open(os.path.join(folder, "dev", "node_modules", "stylelint", "package.json"), "w", encoding="utf-8") as fh:
+                fh.write("{}")
+            self.assertEqual(webcheck.own_install("stylelint", package, "dev", pinned), (os.path.join(folder, "dev"), ""))
+            pinned.assert_not_called()
+            self.assertEqual(webcheck.own_install("eslint", package, "dev", pinned), ("/cache/eslint", ""))   # (not the project's: callboard's pin)
+            with open(os.path.join(folder, "package.json"), "w", encoding="utf-8") as fh:
+                fh.write("{}")
+            self.assertEqual(webcheck.package_folder(None), ".")   # (the root's own first)
+        self.assertEqual(webcheck.package_json(""), {})
+
+    def test_findings_are_said_as_every_check_says_them(self):
+        """What callboard/webcheck.js prints, as findings: a file's by its line, one with no file (a page as the app draws
+        it, an accessibility finding) by its message; a severity it doesn't know is an error."""
+        from callboard import checks, webcheck
+        got = webcheck.findings("Stylelint", [
+            {"path": "web/app.css", "line": 2, "col": 6, "severity": "error", "message": "Unexpected vendor-prefixed property", "code": "property-no-vendor-prefix"},
+            {"path": "", "line": 0, "col": 0, "severity": "warning", "message": "drawn/health.html:3:1: <dialog> isn't in Safari 15.2", "code": "web-compat/compat"},
+            {"path": "web/a.css", "line": 1, "col": 1, "severity": "odd", "message": "m", "code": ""}, "not a finding"])
+        self.assertEqual([checks.say(f) for f in got],
+                         ["  web/app.css:2:6 - error: Unexpected vendor-prefixed property (Stylelint property-no-vendor-prefix)",
+                          "  warning: drawn/health.html:3:1: <dialog> isn't in Safari 15.2 (Stylelint web-compat/compat)",
+                          "  web/a.css:1:1 - error: m (Stylelint)"])
+
+    def test_the_plan_is_the_projects_command(self):
+        """[dhtml] plan: the project's command, run in the project with the folder to make its files in, its JSON read; one
+        that stops, or prints something else, is said (and the run says it as a check that couldn't run)."""
+        from callboard import webcheck
+        folder = self.project(**{"plan.py": "import json, os\nprint(json.dumps({'files': [{'path': os.environ['CALLBOARD_WEB_OUT'] + '/x.html', 'as': 'drawn/x.html'}]}))\n",
+                                 "bad.py": "print('hello')\n", "stops.py": "import sys\nsys.exit('no pages today')\n"})
+        with mock.patch.object(webcheck, "ROOT", folder):
+            self.assertEqual(webcheck.planned(f"{sys.executable} plan.py", "/out"), ({"files": [{"path": "/out/x.html", "as": "drawn/x.html"}]}, ""))
+            self.assertEqual(webcheck.planned(f"{sys.executable} bad.py", "/out"), ({}, f"the plan ({sys.executable} bad.py) didn't print JSON"))
+            self.assertEqual(webcheck.planned(f"{sys.executable} stops.py", "/out"), ({}, f"the plan ({sys.executable} stops.py) stopped: no pages today"))
+            self.assertIn("couldn't run", webcheck.planned("no-such-command-here", "/out")[1])
+
+    def test_a_tool_that_cant_run_says_why(self):
+        """No Node, a tool not installed, a run that prints no JSON or says an error: each an outcome that couldn't say
+        (never a pass), by the tool's name."""
+        from callboard import checks, webcheck
+        job = {"package": {}, "folder": "", "scratch": tempfile.mkdtemp(dir=TMP), "files": []}
+        with mock.patch.object(webcheck.shutil, "which", return_value=None):
+            got = webcheck.tool_run("eslint", job, lambda: ("/cache", ""))
+        self.assertEqual((got.findings, got.why), (None, "ESLint needs Node, which isn't installed"))
+        with mock.patch.object(webcheck.shutil, "which", return_value="/usr/bin/node"):
+            got = webcheck.tool_run("eslint", job, lambda: (None, "ESLint 10.15.0 couldn't be installed: no network"))
+            self.assertEqual((got.findings, got.why), (None, "ESLint 10.15.0 couldn't be installed: no network"))
+            run = mock.Mock(stdout="", stderr="boom", returncode=2)
+            with mock.patch.object(checks, "json_out", return_value=(None, run)):
+                got = webcheck.tool_run("eslint", job, lambda: ("/cache", ""))
+            self.assertEqual((got.findings, got.why), (None, "ESLint didn't run: boom"))
+            with mock.patch.object(checks, "json_out", return_value=({"error": "eslint isn't installed in /cache"}, run)):
+                got = webcheck.tool_run("eslint", job, lambda: ("/cache", ""))
+            self.assertEqual((got.findings, got.why), (None, "ESLint didn't run: eslint isn't installed in /cache"))
+            with mock.patch.object(checks, "json_out", return_value=({"version": "10.15.0", "findings": []}, run)) as ran:
+                got = webcheck.tool_run("eslint", job, lambda: ("/cache", ""))
+            self.assertEqual((got.findings, got.version), ([], "10.15.0"))
+            sent = json.loads(_read(ran.call_args[0][0][3], encoding="utf-8"))   # (the job Node reads: where the packages are, never this tool's own keys)
+            self.assertEqual((sent["packages"], sorted(sent)), ("/cache", ["files", "packages"]))
+
+    def test_the_checks_hold_the_code_to_the_targets(self):
+        """What callboard/webcheck.js holds every project to, whatever its settings: the scripts' language features checked
+        against the targets too (not only the DOM's), the pages' elements and attributes against MDN's data, the CSS
+        against caniuse's in what postcss-preset-env makes of it — the same list of browsers for all three."""
+        tool = _read(os.path.join(DEVLIB, "webcheck.js"), encoding="utf-8")
+        self.assertIn("lintAllEsApis: true", tool)
+        self.assertIn("process.env.BROWSERSLIST = JOB.targets.join", tool)
+        self.assertIn('"web-compat/compat": "error"', tool)
+        self.assertIn('"plugin/no-unsupported-browser-features": [true, { ignorePartialSupport: true, ignore: graceful }]', tool)
+        self.assertIn("preserve: false", tool)
+
+    def test_the_tools_run_on_a_project(self):
+        """The whole of it, where the tools are on this computer already (fetched by a run of DHTML: this test never asks
+        the internet): a prefix-free stylesheet with a feature the targets lack, a script with an undefined name and a
+        page with an element out of place, each found by its tool at its line and said as every check says it."""
+        from callboard import checks
+        needs(command="node")()
+        folder = self.project(**{"callboard.toml": '[config]\nversion = 2\n\n[integrations.dhtml]\ntitle = "DHTML"\nkind = "checks"\ncmd = "callboard tool webcheck"\n\n'
+                                                   '[dhtml.push]\nerrors = "fail"\nwarnings = "warn"\ninformation = "info"\n',
+                                 "package.json": json.dumps({"browserslist": ["last 5 years", "not and_qq >= 1"]}),
+                                 "web__a.css": ".a { color: oklch(60% 0.15 30); }\n\n@container (min-width: 400px) {\n  .c { color: red; }\n}\n",
+                                 "web__a.js": "const x = 1;\nif (x === 2) { console.log(y); }\n",
+                                 "web__index.html": '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>T</title></head>\n<body><ul><p>hi</p></ul></body></html>\n'})
+        cache = os.path.join(checks.home.cache(folder), "tools")
+        needs(tool="stylelint,eslint,htmlvalidate", cache=cache)()   # (fetched by a run of DHTML, or callboard setup)
+        got = subprocess.run([sys.executable, os.path.join(DEVLIB, "webcheck.py")], cwd=folder, capture_output=True, text=True, timeout=300,
+                             env={k: v for k, v in os.environ.items() if not k.startswith("CALLBOARD_")} | {"CALLBOARD_CONFIG": os.path.join(folder, "callboard.toml")})
+        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+        self.assertRegex(got.stdout, r"web/a\.css:3:1 - error: .*css-container-queries.*\(Stylelint plugin/no-unsupported-browser-features\)")
+        self.assertNotIn("a.css:1", got.stdout)   # (oklch: rewritten for the targets, so the CSS can use it)
+        self.assertRegex(got.stdout, r"web/a\.js:2:28 - error: 'y' is not defined\. \(ESLint no-undef\)")
+        self.assertRegex(got.stdout, r"web/index\.html:3:\d+ - error: .*\(html-validate element-permitted-content\)")
+        self.assertIn("1 Stylelint finding · 1 ESLint finding · 1 html-validate finding", got.stdout)
+
+
+class EnvironmentTests(unittest.TestCase):
+    """What a test needs from this computer (callboard/needs.py), the Environment block that says what's missing
+    (callboard/envcheck.py), and callboard setup, which puts it here (callboard/setup.py)."""
+
+    def test_a_need_not_met_skips_the_test_as_missing_it(self):
+        from callboard import needs as nd
+        self.assertEqual(nd.missing(nd.met(package="no_such_package_here")), ("no_such_package_here", "package"))
+        self.assertEqual(nd.missing("Skipped: " + nd.met(command="no-such-command-here")), ("no-such-command-here", "command"))   # (as pytest says it)
+        self.assertIsNone(nd.missing("later"))   # (a skip of the test's own)
+        self.assertEqual(nd.met(package="json", command="sh"), "")
+
+        @needs(package="no_such_package_here")
+        def gone():
+            return "ran"
+        with self.assertRaises(unittest.SkipTest):
+            gone()
+        self.assertEqual(needs(package="json")(lambda: "ran")(), "ran")
+
+    def test_a_requirement_says_which_versions_it_takes(self):
+        from callboard import envcheck
+        for version, spec, ok in (("9.0.1", ">=9", True), ("8.4", ">=9", False), ("3.15.0", ">=3.15", True), ("3.14.2", ">=3.15", False),
+                                  ("3.15.2", "==3.15.*", True), ("3.16.0", "==3.15.*", False), ("1.4.5", "~=1.4", True), ("2.0", "~=1.4", False),
+                                  ("2.0", "!=2.0", False), ("1.2", ">=1,<2", True), ("2.1", ">=1,<2", False), ("5", "", True)):
+            self.assertEqual(envcheck.satisfies(version, spec), ok, (version, spec))
+
+    def project(self, pyproject: str) -> tuple[str, dict]:
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        cache = os.path.join(folder, "cache")
+        os.makedirs(os.path.join(cache, "callboard"))
+        files = {"pyproject.toml": pyproject,
+                 "callboard.toml": '[config]\nversion = 2\n\n[integrations.env]\ntitle = "Environment"\nkind = "checks"\ncmd = "callboard tool envcheck"\n\n'
+                                   '[integrations.web]\ntitle = "Web"\nkind = "checks"\ncmd = "true"\nrequires = ["no-such-command-here"]\n\n'
+                                   '[env.push]\nerrors = "fail"\nwarnings = "warn"\ninformation = "info"\n',
+                 os.path.join("cache", "callboard", "needs.json"): json.dumps({"missing": [{"what": "json", "kind": "package", "tests": ["T.test_here"]},
+                                                                                         {"what": "no_such_package_here", "kind": "package", "tests": ["T.test_a", "T.test_b"]}]})}
+        for rel, text in files.items():
+            with open(os.path.join(folder, rel), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        return folder, {k: v for k, v in os.environ.items() if not k.startswith(("CALLBOARD_", "PLEXCACHE_"))} | {"XDG_CACHE_HOME": cache}
+
+    def test_the_environment_block_says_what_is_missing_and_what_fixes_it(self):
+        import subprocess
+        folder, env = self.project('[dependency-groups]\ndev = ["no-such-dist-here>=1", {include-group = "more"}]\nmore = ["pip>=1"]\n')
+        got = subprocess.run([sys.executable, os.path.join(DEVLIB, "envcheck.py")], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(got.returncode, 4, got.stdout + got.stderr)
+        self.assertIn("pyproject.toml:2:0 - warning: no-such-dist-here isn't installed in this Python: callboard setup installs it into a .venv of the project's", got.stdout)
+        self.assertNotIn("pip isn't", got.stdout)   # (in the included group, and here)
+        self.assertIn("callboard.toml:9:0 - warning: Web needs no-such-command-here, which isn't installed on this computer (Commands requires)", got.stdout)
+        self.assertIn("warning: 2 tests didn't run: they need no_such_package_here (package): callboard setup installs it", got.stdout)
+        self.assertNotIn("need json", got.stdout)   # (here since: the next run of the tests says so for itself)
+        self.assertIn("1 of 2 development packages here · 0 of 1 command here · 1 test need missing", got.stdout)
+        # a Python older than the project supports: an error, held as fail
+        with open(os.path.join(folder, "pyproject.toml"), "a", encoding="utf-8") as fh:
+            fh.write('\n[project]\nname = "x"\nrequires-python = ">=99"\n')
+        got = subprocess.run([sys.executable, os.path.join(DEVLIB, "envcheck.py")], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+        self.assertRegex(got.stdout, r"pyproject\.toml:7:0 - error: Python \S+ runs the project here .*but it supports >=99: install a Python that does, then callboard setup")
+
+    def test_setup_says_what_it_will_put_here(self):
+        import subprocess
+        folder, env = self.project('[dependency-groups]\ndev = ["no-such-dist-here>=1"]\n')
+        got = subprocess.run([sys.executable, os.path.join(DEVLIB, "setup.py"), "--dry-run"], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        self.assertIn("making .venv: ", got.stdout)
+        self.assertIn("installing into .venv: no-such-dist-here>=1 no_such_package_here", got.stdout)   # (json: here already)
+        self.assertIn("(no_such_package_here: a test needs it, but pyproject.toml's [dependency-groups] dev doesn't list it: add it there)", got.stdout)
+        self.assertIn("no-such-command-here isn't on this computer, and Web needs it", got.stdout)
+        self.assertFalse(os.path.exists(os.path.join(folder, ".venv")))   # (a dry run: nothing made)
+
+    def test_the_board_offers_setup_on_the_environment_block(self):
+        from callboard import plan, policy
+        folder, _ = self.project("")
+        path = os.path.join(folder, "callboard.toml")
+        req = {"want": "check", "code": "local", "src": folder, "root": folder, "config": path, "self": "/x/callboard", "orig_args": ["local"],
+               "env": _policy_env(CALLBOARD_CONFIG=path), "tty": True, "label": "Local Copy", "commit": "abc", "action": "check", "sync": None}
+        got, _ = plan.build(req, policy.Config(path))
+        key = next(s for s in got["sections"] if s["id"] == "env")["key"]
+        self.assertEqual((key["key"], key["cmd"], key["line"]), ("i", "callboard setup", "press i to install what's missing"))
+        self.assertNotIn("i", got["letters"].values())   # (no page takes the board's own key)
 
 
 class StandardsTests(unittest.TestCase):
@@ -2984,8 +3272,33 @@ class CatalogTests(unittest.TestCase):
                 self.assertIn(a, cat, (cid, a))
         repo = self.project(**{"tests__test_a.py": "", "run.sh": "echo\n", "go.mod": "module x\n", "package.json": '{"scripts": {"test": "node --test"}}'})
         got = install.detect(repo)
-        self.assertEqual({d["catalog"] for d in got}, {"unit", "types", "build"})   # (Go's and Node's tests: in Unit Tests, not bars of their own)
+        self.assertEqual({d["catalog"] for d in got}, {"env", "unit", "types", "build"})   # (Go's and Node's tests: in Unit Tests, not bars of their own)
         self.assertEqual(catalog.found(repo), {"unit", "types", "build", "coverage"})
+
+    def test_dhtml_is_found_where_the_project_has_pages_and_said_with_its_own_packages(self):
+        """A project with stylesheets and pages: callboard init finds DHTML (its scripts the ones beside a page). Its
+        tools on the Integrations page are callboard's pins, but for one the project's own package.json names: that one
+        at the project's pin, its own install (there or not yet), with no release of callboard's to move it to."""
+        from callboard import catalog, install, policy
+        repo = self.project(self.BASE, **{"web__app.css": "", "web__app.js": "", "web__index.html": "", "tools__x.js": "", "web__lib.min.css": "",
+                               "dev__package.json": json.dumps({"devDependencies": {"stylelint": "^17.1.0"}})})
+        ev = install.evidence(repo)["dhtml"]
+        self.assertEqual([(x["what"], x["from"], x["option"]) for x in ev],
+                         [("CSS", "1 stylesheet", "stylelint"), ("JavaScript", "1 script beside the pages", "eslint"), ("HTML", "1 page", "htmlvalidate")])
+        found = next(d for d in install.detect(repo) if d["catalog"] == "dhtml")
+        self.assertEqual((found["id"], found["kind"], found["cmd"], found["requires"]), ("dhtml", "checks", "callboard tool webcheck", ["node", "npm"]))
+        pins = catalog.tool_pins(repo)
+        self.assertEqual((pins["stylelint"]["version"], pins["stylelint"]["own"], pins["stylelint"]["config"], pins["stylelint"]["fetched"], pins["stylelint"]["upstream"]),
+                         ("17.1.0", "dev", "dev/package.json", False, ""))
+        self.assertEqual((pins["eslint"]["get"], pins["eslint"].get("own"), bool(pins["eslint"]["upstream"])), ("npm", None, True))
+        os.makedirs(os.path.join(repo, "dev", "node_modules", "stylelint"))
+        with open(os.path.join(repo, "dev", "node_modules", "stylelint", "package.json"), "w", encoding="utf-8") as fh:
+            fh.write("{}")
+        self.assertTrue(catalog.tool_pins(repo)["stylelint"]["fetched"])
+        entry = next(e for e in catalog.entries(policy.Config(os.path.join(repo, "callboard.toml"), local=False), repo) if e["catalog"] == "dhtml")
+        self.assertEqual([t["id"] for t in entry["tools"]], ["stylelint", "eslint", "typescript", "htmlvalidate", "axe"])
+        self.assertEqual({t["id"]: (t["option"], t["default"]) for t in entry["tools"]},
+                         {"stylelint": ("stylelint", True), "eslint": ("eslint", True), "typescript": ("typescript", True), "htmlvalidate": ("htmlvalidate", True), "axe": ("axe", False)})
 
     def test_one_list_of_the_catalogue_and_the_projects_own(self):
         from callboard import catalog, policy

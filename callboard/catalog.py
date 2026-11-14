@@ -12,6 +12,7 @@ callboard init (callboard/install.py's detect) names the entries it finds here b
 from __future__ import annotations
 
 import copy
+import json
 import os
 import shutil
 import tomllib
@@ -34,22 +35,50 @@ def catalog() -> dict[str, dict]:
     return got
 
 
+def _own_packages(root: str) -> dict[str, tuple[str, str]]:
+    """The npm packages the project pins for itself, by name: (the version, the folder of the package.json that names
+    it) — the root's and dev's, as callboard/webcheck.py finds them where [dhtml] package names no other."""
+    got: dict[str, tuple[str, str]] = {}
+    for folder in ("dev", "."):   # (the root's own wins)
+        try:
+            with open(os.path.join(root, folder, "package.json"), encoding="utf-8") as fh:
+                pkg = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if isinstance(pkg, dict):
+            for name, v in {**(pkg.get("dependencies") or {}), **(pkg.get("devDependencies") or {})}.items():
+                got[name] = (str(v).lstrip("^~="), folder)
+    return got
+
+
 def tool_pins(root: str) -> dict[str, dict]:
     """The check tools' pins (the project's dev/tools.toml, else the install's callboard/tools.toml), by id: name,
     version, how it's fetched, the config file it reads, where upkeep asks for its newest release, and whether it's on
-    this computer at that version already (``fetched``: callboard/checks.py's, where its first run puts it)."""
+    this computer at that version already (``fetched``: callboard/checks.py's, where its first run puts it). A package
+    Node loads (get = "npm": DHTML's tools) that the project pins in its own package.json is said at that version, the
+    project's own install (``own``: the package.json's folder), whichever tools.toml is read."""
     from callboard import checks  # (here, not at the top: checks finds its project as it's imported)
     own = os.path.join(root, "dev", "tools.toml")
     try:
+        with open(os.path.join(home.LIB, "tools.toml"), "rb") as fh:
+            ours = tomllib.load(fh)
         with open(own if os.path.isfile(own) else os.path.join(home.LIB, "tools.toml"), "rb") as fh:
             got = tomllib.load(fh)
     except OSError:
         return {}
     cache = os.path.join(home.cache(root), "tools")
-    return {k: {"id": k, "name": str(t.get("name") or k), "version": str(t.get("version") or ""), "get": str(t.get("get") or ""),
-                "package": str(t.get("package") or ""), "config": str(t.get("config") or ""), "upstream": str(t.get("upstream") or ""),
-                "fetched": checks.fetched(k, t, cache)}
-            for k, t in got.items() if isinstance(t, dict)}
+    out = {k: {"id": k, "name": str(t.get("name") or k), "version": str(t.get("version") or ""), "get": str(t.get("get") or ""),
+               "package": str(t.get("package") or ""), "config": str(t.get("config") or ""), "upstream": str(t.get("upstream") or ""),
+               "fetched": checks.fetched(k, t, cache)}
+           for k, t in got.items() if isinstance(t, dict)}
+    theirs = _own_packages(root)
+    for k, t in ours.items():   # (the project's own install of a package Node loads: its package.json's pin)
+        if isinstance(t, dict) and t.get("get") == "npm" and str(t.get("package")) in theirs:
+            version, folder = theirs[str(t["package"])]
+            out[k] = {"id": k, "name": str(t.get("name") or k), "version": version, "get": "npm", "package": str(t["package"]),
+                      "config": os.path.normpath(os.path.join(folder, "package.json")), "upstream": "", "own": folder,
+                      "fetched": os.path.isfile(os.path.join(root, folder, "node_modules", *str(t["package"]).split("/"), "package.json"))}
+    return out
 
 
 def match(entries: dict[str, dict], spec: dict, id_: str) -> str:
@@ -183,7 +212,7 @@ def switch(cfg: policy.Config, data: dict, key: str, on: bool) -> dict:
             if id_ not in out:
                 with open(policy.STARTER, "rb") as fh:
                     rules = tomllib.load(fh).get(e.get("rules") or cid) or {}
-                out[id_] = copy.deepcopy(rules)
+                out[id_] = policy.starting_rules(copy.deepcopy(rules), str(e.get("cmd") or ""))
             return out
         key = id_
     spec = ints.get(key)

@@ -65,6 +65,17 @@ name = "go vet"
 requires = "go"
 how = "comes with Go: the project's own Go runs it, at its version"
 
+[dhtml]
+title = "DHTML"
+kind = "checks"
+group = "analysis"
+cmd = "callboard tool webcheck"
+requires = ["node", "npm"]
+langs = ["CSS", "JavaScript", "HTML"]
+tools = ["stylelint", "eslint", "typescript", "htmlvalidate", "axe"]
+about = "Reads the web's files without shipping them: Stylelint on the CSS, ESLint on the pages' scripts, TypeScript where there's a jsconfig for them, html-validate on the pages, and axe-core's accessibility check if you tick it. Each also holds the code to the browsers you target. One bar for all of them."
+why = "A page that breaks in an older browser, or for someone using a screen reader, looks fine on your own: this says so before it ships."
+
 [build]
 title = "Build Validation"
 kind = "checks"
@@ -143,3 +154,12 @@ requires = ["git"]
 langs = ["CSS", "JavaScript"]
 about = "The copies of Dionysus's themes the project ships (callboard tool themekit sync): never edited by hand, and current with Dionysus."
 why = "A dev app that wears the Classic and Dionysus themes: it fails when its copy is edited by hand and warns when Dionysus has moved on."
+
+[env]
+title = "Environment"
+kind = "checks"
+group = "care"
+cmd = "callboard tool envcheck"
+langs = ["Python"]
+about = "Whether this computer has what the checks and tests need: the Python the project supports, its development packages in .venv, each integration's commands, and whatever the last test run was missing. callboard setup (i on the board) installs it."
+why = "A test that skips because something isn't installed is a test that didn't run: this says so, and what fixes it."

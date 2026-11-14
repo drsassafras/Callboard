@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Test coverage, held by how settled the code is (callboard's Coverage block): nothing to install (sys.monitoring).
 
-    callboard tool coverage              # run the suite (tests/run.py --coverage), then the table and the checks
+    callboard tool coverage              # run the suite (saving_cmd: callboard tool unittests, or tests/run.py --coverage), then the table and the checks
     callboard tool coverage --missing    # the table with the lines that never ran
-    callboard tool coverage --callboard     # the checks, from the coverage the last tests/run.py --coverage saved
+    callboard tool coverage --callboard     # the checks, from the coverage the last run of the tests saved
     callboard tool coverage --callboard     # (as callboard runs it: CALLBOARD_RULES, the gate whose rules, the bars among them)
 
 What counts: every line of the package that holds code — not a docstring, nor a ``def`` or ``class`` line (they run on
@@ -20,8 +20,9 @@ git says how long each line has stood (``git blame``), so nobody marks code fres
     in diff mode, changed % of the lines changed since the gate's base. Each bar is a number with what missing it is — a
     failure's, a warning's, or both ({fail = 90, warn = 95}).
 
-The suite's run saves what it reached (tests/run.py --coverage, every worker's, in the project's cache, coverage.json), so
-the checks don't run it again; the coverage of other code (a change since) isn't used. Through callboard/checks.py, as every check says it: what's missing one line each (file:line -
+The suite's run saves what it reached (in the project's cache, coverage.json): callboard tool unittests saves it whenever
+callboard.toml has a Coverage block (``measured``), a runner of the project's own with --coverage (tests/run.py --coverage,
+every worker's). So the checks don't run it again; the coverage of other code (a change since) isn't used. Through callboard/checks.py, as every check says it: what's missing one line each (file:line -
 warning: …), then the result line. The exit code is callboard/policy.py's: 0 every rule met, 4 something to add (callboard's block
 orange), 1 a rule held as fail not met (red), 3 only notes, 2 no coverage saved for this code.
 """
@@ -33,6 +34,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 
@@ -58,7 +60,7 @@ SCHEMA = policy.Schema("coverage", "Coverage", {
     "every_line": policy.Setting("threshold", "the share of every line the tests must run", full_only=True, unit="%", label="Every line covered"),
     "each_file": policy.Setting("threshold", "the share of each file's lines the tests must run", full_only=True, unit="%", label="Each file covered"),
     "changed": policy.Setting("threshold", "the share of the changed lines the tests must run (diff mode)", unit="%", label="Changed lines covered"),
-    "not_measured": policy.Setting("level", "the tests saved no coverage (run without --coverage)", label="No coverage was measured"),
+    "not_measured": policy.Setting("level", "the tests saved no coverage (not run yet, or a runner of the project's own run without --coverage)", label="No coverage was measured"),
 }, "What of the code the tests reach, from the coverage the last test run saved.")
 TOOL = sys.monitoring.COVERAGE_ID
 
@@ -190,8 +192,30 @@ def merge(parts: list[dict[str, list[int]]]) -> dict[str, list[int]]:
     return {rel: sorted(lines) for rel, lines in out.items()}
 
 
+def measured(run: Callable[[], int]) -> int:
+    """``run`` (a test runner, in this process: callboard/unittests.py's) with the tracer on, and what it reached saved
+    for the checks, its exit code said back. The package's modules already imported (callboard's own, when these are
+    callboard's tests: this one among them) are imported again under the tracer, so their top lines count as well."""
+    tracer = Tracer().start()
+    for name, mod in list(sys.modules.items()):
+        if (getattr(mod, "__file__", None) or "").startswith(PKG + os.sep):
+            del sys.modules[name]
+            parent, _, child = name.rpartition(".")
+            if parent in sys.modules and getattr(sys.modules[parent], child, None) is mod:   # (or ``from pkg import m`` finds the old one)
+                delattr(sys.modules[parent], child)
+    rc = run()
+    save(tracer.stop(), "passed" if rc == 0 else "failed")
+    return rc
+
+
+def saving_cmd() -> str:
+    """The run of the tests that saves their coverage here: the project's own runner (tests/run.py --coverage) where it
+    has one, else callboard's (callboard tool unittests, which saves it while callboard.toml has a Coverage block)."""
+    return "python3 tests/run.py --coverage" if os.path.isfile(os.path.join(ROOT, "tests", "run.py")) else "callboard tool unittests"
+
+
 def save(hit: dict[str, list[int]], tests: str) -> None:
-    """What the suite reached (tests/run.py --coverage), for the checks: where it ran, when, and on what code."""
+    """What the suite reached (``measured``, or tests/run.py --coverage), for the checks: where it ran, when, and on what code."""
     os.makedirs(os.path.dirname(SAVED), exist_ok=True)
     with open(SAVED, "w", encoding="utf-8") as fh:
         json.dump({"at": time.time(), "code": code_signature(), "tests": tests, "hit": hit}, fh)
@@ -214,9 +238,9 @@ def load() -> tuple[dict | None, str]:
         with open(SAVED, encoding="utf-8") as fh:
             got = json.load(fh)
     except (OSError, ValueError):
-        return None, "no coverage saved yet: the tests save it with --coverage (callboard.toml: the unit integration, python3 tests/run.py --coverage …)"
+        return None, f"no coverage saved yet: the unit tests save it as they run ({saving_cmd()}): run them once"
     if got.get("code") != code_signature():
-        return None, f"{PKG_NAME}/ has changed since the coverage was saved: python3 tests/run.py --coverage again"
+        return None, f"{PKG_NAME}/ has changed since the coverage was saved: run the unit tests again ({saving_cmd()})"
     return got, ""
 
 
@@ -231,10 +255,13 @@ def package_files() -> list[str]:
 
 # ---------------------------------------------------------------- fresh and settled: git blame
 def blame(rel: str, where: tuple[str, str]) -> dict[int, float | None]:
-    """Each line's last change: when it was committed, or None when it isn't."""
+    """Each line's last change: when it was committed, or None when it isn't (a file git doesn't have yet: every line)."""
     repo, commit = where
     got = subprocess.run(["git", "-C", repo, "blame", "--line-porcelain", *([commit] if commit else []), "--", rel],
                          capture_output=True, text=True, timeout=120)
+    if got.returncode != 0 and "no such path" in got.stderr:   # (new, not committed: fresh, as a line changed and not committed is)
+        with open(os.path.join(repo, rel) if os.path.isfile(os.path.join(repo, rel)) else os.path.join(ROOT, rel), encoding="utf-8") as fh:
+            return {n: None for n in range(1, sum(1 for _ in fh) + 1)}
     if got.returncode != 0:
         raise OSError(got.stderr.strip().splitlines()[-1] if got.stderr.strip() else f"git blame {rel}: exit {got.returncode}")
     out: dict[int, float | None] = {}
@@ -412,7 +439,9 @@ def main(argv: list[str] | None = None) -> int:
     args = ["--callboard" if a == "--tnsync" else a for a in (sys.argv[1:] if argv is None else argv)]   # (the flag's old name still read)
     r = checks.levels("coverage")
     if "--callboard" not in args and "--saved" not in args:
-        run = subprocess.run([sys.executable, os.path.join(ROOT, "tests", "run.py"), "--coverage"], cwd=ROOT)
+        own = os.path.join(ROOT, "tests", "run.py")
+        cmd = [own, "--coverage"] if os.path.isfile(own) else [os.path.join(HOME, "callboard", "unittests.py"), "--coverage"]
+        run = subprocess.run([sys.executable, *cmd], cwd=ROOT)
         if run.returncode not in (0, 1, policy.INFO, policy.WARN):
             return 2
     saved, why = load()

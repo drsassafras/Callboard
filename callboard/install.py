@@ -169,6 +169,18 @@ def evidence(root: str, files: list[str] | None = None) -> dict[str, list[dict]]
         types.append({"what": "Go", "from": "go.mod · " + _n(sum(f.endswith(".go") for f in files), ".go file"), "needs": "go", "option": "govet"})
     if types:
         found["types"] = types
+    web = []
+    css, pages = [f for f in files if f.endswith(".css") and ".min." not in f], [f for f in files if f.endswith((".html", ".htm"))]
+    beside = {os.path.dirname(f) for f in css + pages}   # (a script beside a page is the page's: callboard/webcheck.py's web_files)
+    js = [f for f in files if f.endswith((".js", ".mjs", ".cjs")) and os.path.dirname(f) in beside and ".min." not in f]
+    if css:
+        web.append({"what": "CSS", "from": _n(len(css), "stylesheet"), "needs": "npm", "option": "stylelint"})
+    if js:
+        web.append({"what": "JavaScript", "from": _n(len(js), "script") + " beside the pages", "needs": "npm", "option": "eslint"})
+    if pages:
+        web.append({"what": "HTML", "from": _n(len(pages), "page"), "needs": "npm", "option": "htmlvalidate"})
+    if web:
+        found["dhtml"] = web
     build = []
     scripts_ = [f for f in files if f.endswith((".sh", ".bash"))]
     flows = [f for f in files if f.startswith(".github/workflows/") and f.endswith((".yml", ".yaml"))]
@@ -191,6 +203,11 @@ def detect(root: str) -> list[dict]:
     in the board's order."""
     ev = evidence(root)
     found: list[dict] = []
+    # Environment: first, where there's Python (its tests or its checks): whether this computer has what they need, so a
+    # test never skips for want of a package nobody was told about (callboard/envcheck.py; callboard setup installs it)
+    if any(x.get("what") == "Python" for x in (ev.get("unit") or []) + (ev.get("types") or [])):
+        found.append({"id": "env", "title": "Environment", "kind": "checks", "cmd": "callboard tool envcheck", "requires": [],
+                      "rules": "env", "catalog": "env"})
     # Unit Tests: one block, whatever languages the tests are in — callboard's own runner (callboard/unittests.py) runs
     # each one this project has (test_languages: Python's suite, go test, npm test) into its one bar
     if ev.get("unit"):
@@ -206,6 +223,11 @@ def detect(root: str) -> list[dict]:
         found.append({"id": "types", "title": "Code Validation", "letter": "v", "kind": "checks", "cmd": "callboard tool typecheck",
                       "requires": (["python3", "npx"] if python else []) + (["go"] if any(x["what"] == "Go" for x in ev["types"]) else []),
                       "rules": "types", "catalog": "types", **({"options": options} if options else {})})
+    if ev.get("dhtml"):
+        # DHTML: one block for the web's files — Stylelint, ESLint, html-validate (TypeScript where there's a jsconfig);
+        # the accessibility check is the project's to tick, since it needs a browser
+        found.append({"id": "dhtml", "title": "DHTML", "kind": "checks", "cmd": "callboard tool webcheck", "requires": ["node", "npm"],
+                      "rules": "dhtml", "catalog": "dhtml"})
     if ev.get("build"):
         found.append({"id": "build", "title": "Build Validation", "kind": "checks", "cmd": "callboard tool buildcheck", "requires": [], "rules": "build", "catalog": "build"})
     return found
@@ -242,7 +264,7 @@ def config_for(root: str) -> tuple[dict, list[dict]]:
             spec["requires"] = i["requires"]
         data["integrations"][i["id"]] = spec
     for i in found:
-        data[i["id"]] = copy.deepcopy(base.get(i["rules"], {})) | i.get("options", {})
+        data[i["id"]] = policy.starting_rules(copy.deepcopy(base.get(i["rules"], {})), i["cmd"]) | i.get("options", {})
     return data, found
 
 

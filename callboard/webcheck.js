@@ -1,0 +1,366 @@
+#!/usr/bin/env node
+// DHTML's checks, the part of them Node runs (callboard/webcheck.py runs this, one tool a run, and says what it found
+// through callboard/checks.py like every other check tool):
+//
+//     node webcheck.js <stylelint|eslint|typescript|htmlvalidate|axe> <job.json>
+//
+// The job (a JSON file callboard/webcheck.py writes): "packages" (the folder whose node_modules has the tool: the
+// project's own, or the one callboard fetched at its pin), "files" (each {"path", "as"}: the file, and what it's called
+// in a finding; "made": true for one the project's plan made, which has no line of the project's to name), "targets"
+// (the browsers, a Browserslist query), "graceful" (what a target lacks but the pages can do without: {feature: why}),
+// "settings" (the tool's own, from the project's package.json), and for TypeScript "tsconfig", for axe-core "a11y".
+// What it prints: one JSON object, {"version", "findings": [{"path", "line", "col", "severity", "message", "code"}]}
+// or {"error": why it couldn't run}. Nothing here decides what a finding is held as: callboard.toml's rules do.
+//
+// Stylelint reads the CSS twice: as written (the project's "stylelint" settings, else its recommended checks) and as the
+// oldest targets get it (stylelint-no-unsupported-browser-features, caniuse's data, on what postcss-preset-env makes
+// for them: a newer feature it rewrites for them is one the CSS can use). ESLint reads the scripts (its recommended
+// checks; no feature a target lacks: eslint-plugin-compat). html-validate reads the pages (its standard checks; no
+// element, attribute or input type a target lacks: MDN's data). TypeScript checks the scripts the project's jsconfig or
+// tsconfig names. axe-core (its standard rules, none turned off) reads each page drawn in Chromium by Playwright.
+"use strict";
+
+const fs = require("fs");
+const path = require("path");
+const { createRequire } = require("module");
+
+const [TOOL, JOB_FILE] = process.argv.slice(2);
+let JOB = {};
+let from = require;
+
+function need(name) {
+  try {
+    return from(name);
+  } catch (e) {
+    if (e && e.code !== "MODULE_NOT_FOUND") throw e;
+    throw new Error(`${name} isn't installed in ${JOB.packages}`);
+  }
+}
+
+function versionOf(name) {
+  try {
+    return String(JSON.parse(fs.readFileSync(from.resolve(`${name}/package.json`), "utf8")).version || "");
+  } catch {
+    return "";
+  }
+}
+
+const SEVERITY = { 2: "error", 1: "warning", error: "error", warning: "warning" };
+
+// A finding, told by the name its file was given: a made file (the project's plan drew it: a page as the app draws it)
+// has no line of the project's, so where it is goes in the message.
+function finding(file, line, col, severity, message, code) {
+  const at = `${line || 0}:${col || 0}`;
+  if (file && file.made) return { path: "", line: 0, col: 0, severity, message: `${file.as}:${at}: ${message}`, code: code || "" };
+  return { path: file ? file.as : "", line: Number(line) || 0, col: Number(col) || 0, severity, message, code: code || "" };
+}
+
+const filesOf = (...exts) => (JOB.files || []).filter((f) => exts.includes(path.extname(f.path)));
+const byPath = (files) => new Map(files.map((f) => [fs.existsSync(f.path) ? fs.realpathSync(f.path) : f.path, f]));
+
+// ---------------------------------------------------------------- Stylelint
+// What postcss-preset-env makes of the CSS for the oldest targets (the newer forms left out), with a map back to the
+// lines it was written on: what the check of the targets looks at.
+async function forTargets(file) {
+  const preset = need("postcss-preset-env")({ browsers: JOB.targets, autoprefixer: false, preserve: false });
+  const result = await need("postcss")([preset]).process(fs.readFileSync(file, "utf8"),
+    { from: file, map: { inline: false, annotation: false, sourcesContent: false } });
+  const postcssDir = path.dirname(from.resolve("postcss/package.json"));
+  const { SourceMapConsumer } = createRequire(path.join(postcssDir, "x.js"))("source-map-js");   // (postcss's own)
+  const map = new SourceMapConsumer(result.map.toJSON());
+  return { css: result.css, at: (line, column) => map.originalPositionFor({ line, column: Math.max(0, column - 1) }) };
+}
+
+async function stylelint() {
+  const lint = need("stylelint");
+  const files = filesOf(".css");
+  const found = [];
+  const config = JOB.settings.stylelint || { extends: ["stylelint-config-recommended"] };
+  // as written. Each file by its real path, told by the name it was given: Stylelint's glob finds nothing at a path
+  // that goes through a symlink inside a symlinked folder (a Mac's /tmp is /private/tmp)
+  const given = byPath(files);
+  if (files.length) {
+    const { results } = await lint.lint({ files: [...given.keys()], config, configBasedir: JOB.packages });
+    for (const r of results) {
+      for (const w of r.warnings) found.push(finding(given.get(r.source), w.line, w.column, SEVERITY[w.severity] || "error", w.text.replace(/\s*\([\w/-]+\)$/, ""), w.rule));
+      for (const w of r.invalidOptionWarnings || []) found.push(finding(null, 0, 0, "error", `stylelint settings: ${w.text}`, "settings"));
+    }
+  }
+  // as the targets get it: no CSS feature a target lacks (partly: what's there is what the pages use), but the ones the
+  // pages can do without; found, it's told by the line it was written on
+  const graceful = Object.keys(JOB.graceful || {}).filter((id) => !id.includes("."));
+  const compat = { plugins: ["stylelint-no-unsupported-browser-features"],
+    rules: { "plugin/no-unsupported-browser-features": [true, { ignorePartialSupport: true, ignore: graceful }] } };
+  for (const file of files) {
+    const built = await forTargets(file.path);
+    const got = await lint.lint({ code: built.css, codeFilename: file.path, config: compat, configBasedir: JOB.packages });
+    for (const r of got.results) {
+      for (const w of r.warnings) {
+        const at = built.at(w.line, w.column);
+        const text = w.text.replace(/\s*\([\w/-]+\)$/, "");
+        found.push(at.line ? finding(file, at.line, at.column + 1, "error", text, w.rule)
+          : finding(file, 0, 0, "error", `${text} (as the targets get it, line ${w.line})`, w.rule));
+      }
+    }
+  }
+  return { version: versionOf("stylelint"), findings: found };
+}
+
+// ---------------------------------------------------------------- ESLint
+// The scripts' checks: the settings' "extends" (ESLint's recommended checks, eslint-plugin-compat's), then their own
+// language settings and rules.
+function eslintConfig() {
+  const own = { extends: ["@eslint/js:recommended", "eslint-plugin-compat:flat/recommended"], ecmaVersion: "latest", sourceType: "script", ...(JOB.settings.eslint || {}) };
+  const presets = { "@eslint/js:recommended": () => need("@eslint/js").configs.recommended,
+    "eslint-plugin-compat:flat/recommended": () => need("eslint-plugin-compat").configs["flat/recommended"] };
+  const globals = need("globals");
+  return [
+    ...own.extends.map((name) => {
+      if (!presets[name]) throw new Error(`eslint settings: no such preset: ${name} (${Object.keys(presets).join(", ")})`);
+      return presets[name]();
+    }),
+    { languageOptions: { ecmaVersion: own.ecmaVersion, sourceType: own.sourceType, globals: { ...globals.browser, ...(own.globals || {}) } },
+      settings: { browserslistOpts: { path: JOB.packages }, lintAllEsApis: true }, rules: own.rules || {} },
+  ];
+}
+
+// The folder that holds every file named (ESLint passes over a file outside its own folder)
+function common(files) {
+  let dir = path.resolve(JOB.root);
+  for (const f of files) {
+    while (path.relative(dir, path.resolve(f)).startsWith("..")) dir = path.dirname(dir);
+  }
+  return dir;
+}
+
+async function eslint() {
+  const { ESLint } = need("eslint");
+  const files = filesOf(".js", ".mjs", ".cjs");
+  const given = byPath(files);
+  const found = [];
+  if (files.length) {
+    const paths = [...given.keys()];
+    const linter = new ESLint({ cwd: common(paths), overrideConfigFile: true, overrideConfig: eslintConfig(), errorOnUnmatchedPattern: true });
+    for (const r of await linter.lintFiles(paths)) {
+      for (const m of r.messages) found.push(finding(given.get(r.filePath), m.line, m.column, SEVERITY[m.severity] || "error", m.message, m.ruleId || ""));
+    }
+  }
+  return { version: versionOf("eslint"), findings: found };
+}
+
+// ---------------------------------------------------------------- TypeScript
+// tsc on the project's jsconfig.json or tsconfig.json (checkJs: the scripts as they are, no build): what it finds in any
+// of the scripts it names counts, since they share their globals.
+function typescript() {
+  const tsc = path.join(path.dirname(from.resolve("typescript/package.json")), "bin", "tsc");
+  const base = path.dirname(JOB.tsconfig);
+  const got = require("child_process").spawnSync(process.execPath, [tsc, "-p", JOB.tsconfig, "--noEmit", "--pretty", "false"], { encoding: "utf8", cwd: base });
+  if (got.error) throw got.error;
+  const shown = (p) => {
+    const r = path.relative(JOB.root, path.resolve(base, p));
+    return r && !r.startsWith("..") ? r.split(path.sep).join("/") : p;
+  };
+  const found = [];
+  for (const line of (got.stdout + got.stderr).split("\n")) {
+    const m = line.match(/^(.+?)\((\d+),(\d+)\): (error|warning) (TS\d+): (.*)$/);
+    if (m) found.push({ path: shown(m[1]), line: Number(m[2]), col: Number(m[3]), severity: m[4], message: m[6], code: m[5] });
+    else if (line.trim() && !/^\s/.test(line)) found.push({ path: "", line: 0, col: 0, severity: "error", message: line.trim(), code: "" });  // (tsc couldn't run as asked)
+    else if (line.trim() && found.length) found[found.length - 1].message += " " + line.trim();
+  }
+  if (got.status && !found.length) return { error: `tsc stopped (${got.status})` };
+  return { version: versionOf("typescript"), findings: found };
+}
+
+// ---------------------------------------------------------------- html-validate
+// The browsers of the targets as MDN's compatibility data names them (the rest, UC Browser and the like, it has no data for).
+const BCD_BROWSERS = { chrome: "chrome", edge: "edge", firefox: "firefox", safari: "safari", opera: "opera", ios_saf: "safari_ios",
+  and_chr: "chrome_android", and_ff: "firefox_android", samsung: "samsunginternet_android", op_mob: "opera_android", android: "webview_android" };
+
+// The oldest version of each target browser (MDN's names): what a feature has to be in, for the pages to use it.
+function oldestTargets() {
+  const oldest = {};
+  for (const entry of need("browserslist")(JOB.targets)) {
+    const [name, version] = entry.split(" ");
+    const bcd = BCD_BROWSERS[name];
+    const v = parseFloat(version.split("-")[0]);
+    if (bcd && !Number.isNaN(v) && !(oldest[bcd] <= v)) oldest[bcd] = v;
+  }
+  return oldest;
+}
+
+// Which of the targets lack a feature (an element, an attribute, an input type): from its MDN support statements, a
+// version it's in (not behind a flag, not prefixed or under another name, not removed since) no newer than the oldest target.
+function lacking(compat, oldest, bcd) {
+  if (!compat) return [];
+  const has = (stmt, v) => {
+    if (!stmt || stmt.flags || stmt.prefix || stmt.alternative_name) return false;
+    const added = stmt.version_added;
+    if (added === true) return true;
+    if (!added || added === "preview") return false;
+    const removed = typeof stmt.version_removed === "string" ? parseFloat(stmt.version_removed.replace("≤", "")) : null;
+    return parseFloat(added.replace("≤", "")) <= v && !(removed !== null && removed <= v);
+  };
+  return Object.entries(oldest).filter(([b, v]) => {
+    const support = compat.support[b];
+    if (support === undefined) return false;  // (no data for it)
+    return ![].concat(support).some((stmt) => has(stmt, v));
+  }).map(([b, v]) => `${bcd.browsers[b].name} ${v}`);
+}
+
+// html-validate's check of the pages against the targets: each element, attribute and input type in a version of every
+// one (MDN's data; the CSS's and scripts' checks are Stylelint's and eslint-plugin-compat's, on the same list).
+function compatPlugin() {
+  const { Rule } = need("html-validate");
+  const bcd = need("@mdn/browser-compat-data");
+  const oldest = oldestTargets();
+  const graceful = JOB.graceful || {};
+  class Compat extends Rule {
+    setup() {
+      // a feature: its MDN path (as "graceful" names it) and data
+      const at = (id) => [id, id.split(".").reduce((o, k) => (o ? o[k] : undefined), bcd)];
+      const check = (node, what, [id, data], location) => {
+        if (!data || graceful[id]) return;
+        const missing = lacking(data.__compat, oldest, bcd);
+        if (missing.length) this.report(node, `${what} isn't in ${missing.join(", ")} (${id})`, location);
+      };
+      this.on("tag:start", (event) => {
+        const el = event.target;
+        if (!el || !el.tagName) return;
+        const tag = el.tagName.toLowerCase();
+        check(el, `<${tag}>`, at(bcd.html.elements[tag] ? `html.elements.${tag}` : `svg.elements.${tag}`));
+      });
+      this.on("attr", (event) => {
+        const el = event.target, key = String(event.key || "").toLowerCase();
+        const tag = el && el.tagName ? el.tagName.toLowerCase() : "";
+        const html = bcd.html.elements[tag];
+        if (!html || key.includes(".")) return;  // (an SVG's attributes: drawn as the element is)
+        let id = html[key] ? `html.elements.${tag}.${key}` : `html.global_attributes.${key}`;
+        const type = tag === "input" && key === "type" && event.value ? `type_${String(event.value).toLowerCase()}` : "";
+        if (type && html[type]) id = `html.elements.input.${type}`;
+        check(el, `${tag}[${key}${type ? `=${event.value}` : ""}]`, at(id), event.keyLocation);
+      });
+    }
+  }
+  return { name: "web-compat", rules: { "web-compat/compat": Compat } };
+}
+
+async function htmlvalidate() {
+  const { HtmlValidate } = need("html-validate");
+  const own = { extends: ["html-validate:standard"], rules: {}, ...(JOB.settings.htmlvalidate || {}) };
+  const hv = new HtmlValidate({ ...own, plugins: [compatPlugin()], rules: { ...own.rules, "web-compat/compat": "error" } });
+  const found = [];
+  for (const file of filesOf(".html", ".htm")) {
+    const report = await hv.validateFile(file.path);
+    for (const r of report.results) {
+      for (const m of r.messages) found.push(finding(file, m.line, m.column, SEVERITY[m.severity] || "error", m.message, m.ruleId || ""));
+    }
+  }
+  return { version: versionOf("html-validate"), findings: found };
+}
+
+// ---------------------------------------------------------------- axe-core
+// The accessibility check (axe-core, its standard rules, none turned off) of each page of the job's "a11y", drawn in
+// Chromium by Playwright: {"servers": {name: {"cmd": [...], "env": {...}, "ready": "/path"}}, "pages": [{"url" or
+// "server" + "path", "label", "scheme": "light" | "dark", "storage": {key: value}}], "wait_for": a selector the page has
+// once it's drawn, "settle": ms to wait after it}. A server's command is given the port as {port}. A finding is the
+// rule, the element and the pages it's on (the same element on forty pages is one finding, not forty).
+const IMPACT = { critical: "error", serious: "error", moderate: "warning", minor: "warning" };
+
+async function startServer(name, spec) {
+  const net = require("net"), { spawn } = require("child_process");
+  const port = await new Promise((ok) => { const srv = net.createServer().listen(0, "127.0.0.1", () => { const p = srv.address().port; srv.close(() => ok(p)); }); });
+  const cmd = spec.cmd.map((a) => String(a).replace("{port}", String(port)));
+  const proc = spawn(cmd[0], cmd.slice(1), { cwd: JOB.root, env: { ...process.env, ...(spec.env || {}) }, stdio: "ignore" });
+  const url = `http://127.0.0.1:${port}`;
+  const stop = () => { try { proc.kill(); } catch { /* gone */ } };
+  for (let i = 0; i < 120; i++) {
+    if (proc.exitCode !== null) break;
+    const up = await new Promise((ok) => {
+      require("http").get(url + (spec.ready || "/"), (res) => { res.resume(); ok(res.statusCode < 500); }).on("error", () => ok(false));
+    });
+    if (up) return { url, stop };
+    await new Promise((ok) => setTimeout(ok, 500));
+  }
+  stop();
+  throw new Error(`the ${name} server didn't start within a minute (to see why: ${spec.cmd.join(" ")})`);
+}
+
+async function axe() {
+  const plan = JOB.a11y || {};
+  const { chromium } = need("playwright");
+  const source = fs.readFileSync(from.resolve("axe-core/axe.min.js"), "utf8");
+  let browser;
+  try {
+    browser = await chromium.launch(JOB.chromium ? { executablePath: JOB.chromium } : {});
+  } catch (e) {
+    return { error: `Chromium won't start for Playwright (npx --prefix ${JOB.packages} playwright install chromium, or CALLBOARD_CHROMIUM: a Chromium of this computer's): ${String(e.message || e).split("\n")[0]}` };
+  }
+  const servers = {};
+  const found = new Map();   // rule + element -> { id, el, impact, help, where: [] }
+  let pages = 0;
+  try {
+    for (const [name, spec] of Object.entries(plan.servers || {})) servers[name] = await startServer(name, spec);
+    const jobs = plan.pages || [];
+    const one = async (job) => {
+      // bypassCSP: a page may forbid inline scripts, and axe-core is put in the page as one
+      const ctx = await browser.newContext({ colorScheme: job.scheme === "dark" ? "dark" : "light", bypassCSP: true, viewport: { width: 1280, height: 900 } });
+      try {
+        if (job.storage) {
+          await ctx.addInitScript((o) => { try { for (const [k, v] of Object.entries(o)) localStorage.setItem(k, v); } catch { /* none */ } }, job.storage);
+        }
+        const p = await ctx.newPage();
+        await p.goto(job.url || `${servers[job.server].url}${job.path}`);
+        // the page drawn (slower on a busy machine), then what it paints on the next frames; a page that never draws
+        // is axe-core's to say, so it's checked all the same
+        if (plan.wait_for) await p.waitForSelector(plan.wait_for, { timeout: 30000 }).catch(() => {});
+        if (plan.settle) await p.waitForTimeout(plan.settle);
+        await p.addScriptTag({ content: source });
+        const got = await p.evaluate(async () => (await window.axe.run(document)).violations
+          .map((v) => ({ id: v.id, impact: v.impact, help: v.help, nodes: v.nodes.map((n) => n.target.join(" ")) })));
+        for (const v of got) for (const el of v.nodes) {
+          const key = `${v.id}\t${el}`;
+          if (!found.has(key)) found.set(key, { id: v.id, el, impact: v.impact, help: v.help, where: [] });
+          found.get(key).where.push(job.label || job.url || job.path);
+        }
+        pages++;
+      } finally {
+        await ctx.close();
+      }
+    };
+    let next = 0;
+    await Promise.all([0, 1, 2, 3].map(async () => { while (next < jobs.length) await one(jobs[next++]); }));
+  } finally {
+    await browser.close();
+    for (const s of Object.values(servers)) s.stop();
+  }
+  const list = [...found.values()].sort((a, b) => a.id.localeCompare(b.id) || a.el.localeCompare(b.el));
+  return { version: versionOf("axe-core"), pages, findings: list.map((f) => {
+    const shown = f.where.slice(0, 3).join(", ") + (f.where.length > 3 ? ` and ${f.where.length - 3} more` : "");
+    return { path: "", line: 0, col: 0, severity: IMPACT[f.impact] || "error", message: `${f.el}: ${f.help} (${f.impact}) on ${shown}`, code: f.id };
+  }) };
+}
+
+const TOOLS = { stylelint, eslint, typescript, htmlvalidate, axe };
+
+async function main() {
+  if (!TOOLS[TOOL] || !JOB_FILE) {
+    console.error(`usage: node webcheck.js <${Object.keys(TOOLS).join("|")}> <job.json>`);
+    return 2;
+  }
+  JOB = JSON.parse(fs.readFileSync(JOB_FILE, "utf8"));
+  JOB.settings = JOB.settings || {};
+  from = createRequire(path.join(JOB.packages, "x.js"));
+  // The tools that read the targets themselves (eslint-plugin-compat, doiuse) read the same list, by the variable
+  // Browserslist looks at first.
+  process.env.BROWSERSLIST = JOB.targets.join(", ");
+  let got;
+  try {
+    got = await TOOLS[TOOL]();
+  } catch (e) {
+    got = { error: String((e && e.message) || e).split("\n")[0] };
+  }
+  process.stdout.write(JSON.stringify(got));
+  return 0;
+}
+
+if (require.main === module) main().then((code) => { process.exitCode = code; }, (e) => { console.error(e.message || e); process.exitCode = 2; });

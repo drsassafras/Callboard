@@ -64,6 +64,15 @@ SCHEMA = policy.Schema("checks", "Checks", {
     "isort": policy.Setting("toggle", "isort's import order, checked, never written (on where the project keeps its settings or its hook)", tool="typecheck", found="isort"),
     "pydocstyle": policy.Setting("toggle", "pydocstyle's docstring checks with the project's settings (on where it keeps them)", tool="typecheck", found="pydocstyle"),
     "bandit": policy.Setting("toggle", "bandit's security checks with the project's settings (on where it keeps them: .bandit, pyproject.toml's [tool.bandit])", tool="typecheck", found="bandit"),
+    # DHTML's (callboard/webcheck.py): each of its tools, run where the project has files for it, and where it looks
+    "stylelint": policy.Setting("toggle", "Stylelint on the CSS: as written (its recommended checks, or the project's own stylelint settings) and as the oldest target browsers get it (no feature a target lacks)", tool="webcheck", on=True),
+    "eslint": policy.Setting("toggle", "ESLint on the pages' scripts: its recommended checks (or the project's own eslint settings), and no feature a target browser lacks (eslint-plugin-compat)", tool="webcheck", on=True),
+    "typescript": policy.Setting("toggle", "TypeScript's check of the scripts, where the project keeps a jsconfig.json or tsconfig.json for them", tool="webcheck", on=True),
+    "htmlvalidate": policy.Setting("toggle", "html-validate on the pages: its standard checks (or the project's own htmlvalidate settings), and no element, attribute or input type a target browser lacks (MDN's data)", tool="webcheck", on=True),
+    "axe": policy.Setting("toggle", "axe-core's accessibility check of each page, drawn in Chromium by Playwright (a browser of some 150 MB the first time; the pages: the project's plan, else each .html file)", tool="webcheck"),
+    "folders": policy.Setting("list", "the folders the web's files are in (their .css, .html and .js); not set: every .css and .html the project has, and the scripts beside them", tool="webcheck"),
+    "package": policy.Setting("text", "the folder of the package.json the web checks read: their settings (browserslist, graceful, stylelint, eslint, htmlvalidate) and, where it names a tool, the project's own install of it; not set: the project's root, else dev", tool="webcheck"),
+    "plan": policy.Setting("text", "a command of the project's that says what else to check, as JSON: files it makes (a page as the app draws it) and the pages the accessibility check draws", tool="webcheck"),
     # the standards (callboard/standards.toml): the PEPs the Python is held to, the recommended ones on
     **standards.settings(),
     # any check's: run by hand too, only what changed since the push gate's base is looked at (as a gate's diff mode)
@@ -181,6 +190,8 @@ def fetched(key: str, tool: dict, cache: str | None = None) -> bool:
         return False
     if get == "pip":
         return os.path.exists(_venv(key, tool, cache)[1])
+    if get == "npm":
+        return os.path.exists(_npm_folder(key, tool, cache)[1])
     if get == "release":
         plat = platform()
         return plat in tool.get("assets", {}) and os.path.exists(_binary(key, tool, cache, plat)[2])
@@ -209,6 +220,52 @@ def _pip(key: str, tool: dict) -> tuple[list[str] | None, str]:
         if tmp:
             shutil.rmtree(tmp, ignore_errors=True)
     return run, ""
+
+
+def _npm_folder(key: str, tool: dict, cache: str) -> tuple[str, str]:
+    """An npm tool's folder in ``cache`` (its node_modules: the package and the ones it's installed with, ``with``) and the
+    package's own package.json once it's there. A folder of its own for each version and set of packages beside it."""
+    beside = sorted(f"{p}@{v}" for p, v in (tool.get("with") or {}).items())
+    mark = "-" + hashlib.sha256(" ".join(beside).encode()).hexdigest()[:8] if beside else ""
+    folder = os.path.join(cache, f"{key}-{tool['version']}{mark}")
+    return folder, os.path.join(folder, "node_modules", *str(tool["package"]).split("/"), "package.json")
+
+
+def _npm(key: str, tool: dict) -> tuple[str | None, str]:
+    folder, there = _npm_folder(key, tool, CACHE)
+    if os.path.exists(there):
+        return folder, ""
+    if not shutil.which("npm"):
+        return None, f"{tool['name']} needs npm (Node), which isn't installed"
+    tmp = ""
+    _fetching(tool)
+    try:
+        tmp = _scratch(folder)
+        with open(os.path.join(tmp, "package.json"), "w", encoding="utf-8") as fh:   # (a folder npm installs into, not above it)
+            json.dump({"name": f"callboard-{key}", "private": True}, fh)
+        subprocess.run(["npm", "install", "--prefix", tmp, "--no-audit", "--no-fund", "--save-exact", "--loglevel=error",
+                        f"{tool['package']}@{tool['version']}", *(f"{p}@{v}" for p, v in sorted((tool.get("with") or {}).items()))],
+                       check=True, capture_output=True, text=True, timeout=TIMEOUT * 2)
+        _whole(tmp, folder, there)
+    except subprocess.CalledProcessError as e:
+        lines = (e.stderr or e.stdout or "").strip().splitlines()
+        return None, f"{tool['name']} {tool['version']} couldn't be installed: {lines[-1] if lines else e}"
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, f"{tool['name']} {tool['version']} couldn't be installed: {e}"
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+    return folder, ""
+
+
+def packages(key: str) -> tuple[str | None, str]:
+    """The folder whose node_modules has tool ``key`` (get = "npm": a package Node loads, with the ones it's used with) at
+    its pin, installed the first time; or None and why not."""
+    known = tools()
+    if key not in known or known[key].get("get") != "npm":
+        return None, f"{key} has no npm pin in {rel(TOOLS)}: add its [{key}] (as callboard/tools.toml has it)"
+    with _one_fetch(key):
+        return _npm(key, known[key])
 
 
 def fetch(url: str) -> bytes:
@@ -289,6 +346,8 @@ def command(key: str, version: str = "", plugins: tuple[str, ...] = ()) -> tuple
         if version and not re.fullmatch(r"[0-9][0-9A-Za-z.+!-]*", version):
             return None, f"{tool['name']} {version!r} isn't a version pip can install"
         tool = dict(tool, version=version or tool["version"], **({"with": [f"{p}=={pins[p]}" for p in sorted(plugins)]} if plugins else {}))
+    if tool["get"] == "npm":
+        return None, f"{tool['name']} is a package Node loads, not a command: checks.packages"
     if tool["get"] == "npx":
         if not shutil.which("npx"):
             return None, f"{tool['name']} needs npx (Node), which isn't installed"
@@ -466,6 +525,21 @@ def ticked(rules: policy.Rules | None, option: str) -> bool:
     return rules.on(option)
 
 
+def setting(rules: policy.Rules | None, name: str) -> str:
+    """A tool's own text setting (one of the checks schema's that isn't a toggle: the folder DHTML's package.json is in),
+    as the file says it: "" where it doesn't, or there are no rules (a tool run outside a project)."""
+    if rules is None or name not in rules.schema.settings:
+        return ""
+    return rules.text(name)
+
+
+def listed(rules: policy.Rules | None, name: str) -> list[str]:
+    """A tool's own list setting (where DHTML's files are), as the file says it: [] where it doesn't, or with no rules."""
+    if rules is None or name not in rules.schema.settings:
+        return []
+    return rules.items(name)
+
+
 SEVERITY_RULE = {"error": "errors", "warning": "warnings", "information": "information"}
 
 
@@ -612,8 +686,12 @@ def repo_at() -> tuple[str, str] | None:
 
 
 def json_out(cmd: list[str], **kw) -> tuple[object | None, subprocess.CompletedProcess]:
-    """A tool's JSON output (its findings), or None when it didn't give any."""
-    got = call(cmd, cwd=ROOT, capture_output=True, text=True, timeout=TIMEOUT, **kw)
+    """A tool's JSON output (its findings), or None when it didn't give any (``timeout``: a slow tool's own, in seconds)."""
+    kw.setdefault("timeout", TIMEOUT)
+    try:
+        got = call(cmd, cwd=ROOT, capture_output=True, text=True, **kw)
+    except subprocess.TimeoutExpired:
+        return None, subprocess.CompletedProcess(cmd, 124, "", f"no answer within {kw['timeout']} seconds")
     try:
         return json.loads(got.stdout), got
     except ValueError:

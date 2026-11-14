@@ -16,6 +16,11 @@ alpha = "v{version}-alpha.{n}"
 [github]
 enabled = false
 
+[integrations.env]
+title = "Environment"
+kind = "checks"
+cmd = "callboard tool envcheck"
+
 [integrations.unit]
 title = "Unit Tests"
 kind = "tests"
@@ -43,22 +48,30 @@ title = "Theme Kit"
 kind = "themekit"
 cmd = "callboard tool themekit check"
 
+[env.push]
+errors = "fail"
+warnings = "warn"
+information = "info"
+
 [unit.push]
 failures = "fail"
 warnings = "info"
 skipped = "info"
+missing = "warn"
 
 [unit.merge]
 github = true
 failures = "fail"
 warnings = "info"
 skipped = "info"
+missing = "warn"
 
 [unit.release]
 github = true
 failures = "fail"
 warnings = "fail"
 skipped = "info"
+missing = "fail"
 
 [types]
 # The standards Code Validation holds the Python to (callboard/standards.toml): the recommended ones

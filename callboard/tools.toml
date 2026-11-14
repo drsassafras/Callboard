@@ -6,6 +6,8 @@
 #   get = "npx"      run through npx at the version (``package``: its npm name)
 #   get = "pip"      installed by pip into a venv of its own in the cache (``package``: its PyPI name; ``binary``: the
 #                    command, if not the package's name; ``module``: a tool written in Python, run as python -m <module>)
+#   get = "npm"      a package Node loads (DHTML's: callboard/webcheck.js), installed by npm into a folder of its own in
+#                    the cache with the packages it's used with ([<id>.with]: each at its pin, moved by hand)
 #   ``config`` names the project file the tool reads its own settings from (shown by the UI).
 #   get = "release"  a release binary for this computer: ``url`` with {version} and {asset} (this platform's entry of
 #                    ``assets``), checked against this platform's ``sha256`` (moved with the version by dev/upkeep.py);
@@ -163,6 +165,65 @@ url = "https://github.com/hadolint/hadolint/releases/download/v{version}/hadolin
 "darwin-x86_64" = "ffe9bb18b23d5ed1eae50237aecdbb523d016e96da0bd4e7aa432040acfc3fde"
 "linux-x86_64" = "c7187db94eeeeca956519a6af171adc31453941a1e777961f6e680f697c8c507"
 "linux-arm64" = "f6198ef8090f404dbb771abfee086eb8c48ac177f30da7fd3510aca35b344b5d"
+
+# DHTML (callboard/webcheck.py): the web's CSS, scripts and pages. A project that names one of these in its own
+# package.json runs its own install of it (and of what goes with it) instead.
+[stylelint]
+name = "Stylelint"
+config = "package.json"
+version = "18.0.0"
+get = "npm"
+package = "stylelint"
+upstream = "npm"
+
+[stylelint.with]
+"stylelint-config-recommended" = "19.0.0"
+"stylelint-no-unsupported-browser-features" = "8.1.2"
+"postcss" = "8.5.33"
+"postcss-preset-env" = "11.6.2"
+
+[eslint]
+name = "ESLint"
+config = "package.json"
+version = "10.15.0"
+get = "npm"
+package = "eslint"
+upstream = "npm"
+
+[eslint.with]
+"@eslint/js" = "10.0.1"
+"eslint-plugin-compat" = "7.0.2"
+"globals" = "17.14.0"
+
+[typescript]
+name = "TypeScript"
+config = "jsconfig.json"
+version = "7.0.2"
+get = "npm"
+package = "typescript"
+upstream = "npm"
+
+[htmlvalidate]
+name = "html-validate"
+config = "package.json"
+version = "11.21.1"
+get = "npm"
+package = "html-validate"
+upstream = "npm"
+
+[htmlvalidate.with]
+"@mdn/browser-compat-data" = "8.1.9"
+"browserslist" = "4.29.5"
+
+[axe]
+name = "axe-core"
+version = "4.14.0"
+get = "npm"
+package = "axe-core"
+upstream = "npm"
+
+[axe.with]
+"playwright" = "1.65.1"
 
 # The dependency check's image scan (dev/cves.py, in callboard's Dependency Versions block): the CVEs in what the published
 # images carry (Debian's packages, the Python and pip of the base image).

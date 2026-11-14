@@ -38,7 +38,9 @@ callboard ui              # the same in your browser
 callboard gate push       # the checks as the push gate holds them (merge, release likewise)
 callboard config show     # every integration's rules as they stand for this code
 callboard config migrate  # a callboard.toml from before the gates (roles and phases), shown in today's form; --write saves it
-callboard tool typecheck  # one of callboard's own tools, in the project you're in (buildcheck, coverage…)
+callboard tool typecheck  # one of callboard's own tools, in the project you're in (buildcheck, webcheck, coverage…)
+callboard setup           # what the Environment block says is missing, put here: .venv with pyproject.toml's
+                          # [dependency-groups] dev, and the tools the last test run needed (i on the board)
 ```
 
 Two files, either of which may say anything the other may:
@@ -84,7 +86,9 @@ anything. (`~/.config/callboard/config` and a project's `.callboard`, KEY=value 
 | `callboard/gate.py` | The gates, and what GitHub runs of them. |
 | `callboard/checks.py`, `tools.toml` | What every check tool shares: each tool at one pinned version (a project's own `dev/tools.toml` wins), fetched once, its findings said one way. |
 | `callboard/typecheck.py`, `buildcheck.py`, `coverage.py` | Code Validation (pyright and Ruff, each on unless set false: `[types] ruff = false`; mypy an option a project ticks: `[types] mypy = true`; go vet on where there's a go.mod, at the project's own Go: `[types] govet`), Build Validation (ShellCheck, actionlint, hadolint), Coverage. |
-| `callboard/unittests.py`, `testfeed.py` | Unit Tests for a project with no test runner of its own: its pytest suite, or unittest's, with the bar every run of tests has. |
+| `callboard/webcheck.py`, `webcheck.js` | DHTML: the web's CSS, scripts and pages — Stylelint (as written, and as the oldest target browsers get it), ESLint, TypeScript where there's a jsconfig, html-validate, and axe-core's accessibility check where it's ticked (`[dhtml] axe = true`: it needs a browser). The targets and each tool's settings are the project's package.json's (`browserslist`, `graceful`, `stylelint`, `eslint`, `htmlvalidate`); a tool that package.json names is the project's own install, else each is fetched at its pin. `[dhtml] folders` says where the web's files are, `[dhtml] plan` a command of the project's that names what else to check (pages as the app draws them, the pages axe-core draws). |
+| `callboard/unittests.py`, `testfeed.py` | Unit Tests for a project with no test runner of its own: its pytest suite, or unittest's, with the bar every run of tests has. A whole run saves its coverage where callboard.toml has a Coverage block. |
+| `callboard/needs.py`, `envcheck.py`, `setup.py` | What a test needs from this computer (`@needs(package="pytest")`, `tool=`, `command=`): where it isn't here the test is held to `[unit] missing`, never a quiet skip. The Environment block (`callboard tool envcheck`) checks the project's Python against the version it supports, its development packages (pyproject.toml's `[dependency-groups] dev`) in its .venv, each integration's commands, and what the last test run was missing; `callboard setup` (i on the board) makes the .venv and installs or fetches it. |
 | `callboard/devui.py`, `devui.html`, `devui.css`, `devpage.py` | The UI, and what the dev tools' pages share (this computer only, the browser that opened it only). |
 | `callboard/notes.py` | Change notes and manual release items: what the Gates page shows and ticks. |
 | `callboard/schemas.py` | The rules of the kinds of check a project brings itself (its tests, its release checks…), for when its tool isn't there to say them. |
