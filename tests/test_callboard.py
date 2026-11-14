@@ -847,6 +847,28 @@ class UITests(unittest.TestCase):
         self.assertIn('data-theme="classic"', _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8").split("\n", 3)[1])
         self.assertEqual(themekit.DEFAULT, {"theme": "classic", "mode": "auto"})
 
+    def test_the_menu_shows_the_logo_not_the_bare_name(self):
+        """The menu's top is the logo: the tab icon's tile (the stage, as icon-128.svg draws it) beside the name on its
+        stage edge with the footlights, the subtitle under them. The name stays text ("callboard", read and copied as
+        that); the tile and the edge are pictures only, hidden from screen readers. The page's CSP takes no style="",
+        so the logo's looks are in devui.css and the tile's size is set by fitLogo, from the font the name is shown in."""
+        page = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
+        css = _read(os.path.join(DEVLIB, "devui.css"), encoding="utf-8")
+        brand = page[page.index('<div class="brand">'):page.index("</aside>")]
+        for want in ('<svg class="mark" id="logotile"', 'aria-hidden="true"', '<span class="name" id="logoname">call<span class="b">board</span></span>',
+                     '<span class="edge" aria-hidden="true">', '<small id="brandsub">'):
+            self.assertIn(want, brand)
+        self.assertNotIn('style="', brand)
+        self.assertNotIn('<div class="brand">callboard<', page)
+        icon = _read(os.path.join(DEVLIB, "icon-128.svg"), encoding="utf-8")
+        for part in re.findall(r'<(?:path|circle|rect) [^>]*/>', icon):
+            if 'id="r"' not in part and 'rx="3"' not in part:
+                self.assertIn(part, brand)   # (the tile is the tab icon, drawn the same)
+        self.assertIn("function fitLogo()", page)
+        self.assertIn("* 1.15", page)   # (the tile: 15% taller than the name and its edge, its bottom on the edge)
+        for want in (".logo{", ".logo .name{", ':root[data-theme="dionysus"] .logo .name{', ".logo .edge{", ".logo .edge .g{"):
+            self.assertIn(want, css)
+
     def test_the_ui_wears_the_theme_kit_as_sync_wrote_it(self):
         """The UI's themes are the theme kit, never edited by hand: every file as its manifest has it, none added or gone
         (callboard tool themekit check). Taking it again (ui/refresh.py) is the one way it changes."""
@@ -2653,6 +2675,10 @@ class UnitTestsToolTests(unittest.TestCase):
             self.assertEqual(json.load(fh)["missing"], [{"what": "no_such_package_here", "kind": "package", "tests": ["T.test_b"]}])
         with open(os.path.join(folder, "callboard.toml"), "w", encoding="utf-8") as fh:
             fh.write(unset)   # (not set: off, as every rule callboard.toml doesn't set — the Environment block still says it)
+        from callboard import unittests
+        held = cast(Any, types.SimpleNamespace(level=lambda k: {"failures": "fail", "missing": "warn"}.get(k, "info")))
+        self.assertEqual(unittests.verdict(held, 0, 0, 0, 2), (4, "2 tests not run: missing what they need"))   # (the note beside the title)
+        self.assertEqual(unittests.verdict(held, 0, 0, 0, 1)[1], "1 test not run: missing what it needs")
         got = subprocess.run([sys.executable, os.path.join(DEVLIB, "unittests.py")], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
 

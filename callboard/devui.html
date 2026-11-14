@@ -15,7 +15,7 @@
   <aside class="side">
     <!-- the name, on the stage: the tab icon's tile (icon-128.svg) beside it, standing as tall as the name and its stage edge
          and a little more (fitLogo); the edge under the name carries the footlights -->
-    <div class="brand"><div class="logo"><svg class="tile" id="logotile" viewBox="0 0 16 16" width="34" height="34" aria-hidden="true" focusable="false"><defs><clipPath id="logoclip"><rect width="16" height="16" rx="3"/></clipPath></defs><g clip-path="url(#logoclip)"><rect width="16" height="16" fill="#f6e7c8"/><g><path d="M0 0h5.4c0 6-1.3 10.5-5.4 13z" fill="#a8232c"/><path d="M1.05 0C1.05 4.0 0.87 7.5 0 10C1.53 7.5 2.15 4.0 2.15 0z" fill="#7a1820"/><path d="M2.98 0C2.98 3.4 2.63 6.4 1.4 9C3.37 6.4 4.22 3.4 4.22 0z" fill="#7a1820"/></g><g transform="matrix(-1 0 0 1 16 0)"><path d="M0 0h5.4c0 6-1.3 10.5-5.4 13z" fill="#a8232c"/><path d="M1.05 0C1.05 4.0 0.87 7.5 0 10C1.53 7.5 2.15 4.0 2.15 0z" fill="#7a1820"/><path d="M2.98 0C2.98 3.4 2.63 6.4 1.4 9C3.37 6.4 4.22 3.4 4.22 0z" fill="#7a1820"/></g><path d="M0 0h16v2.2a2 2 0 0 1-4 0a2 2 0 0 1-4 0a2 2 0 0 1-4 0a2 2 0 0 1-4 0z" fill="#7a1820"/><rect y="13.6" width="16" height="2.4" fill="#8a6a3c"/><circle cx="4.0" cy="13.6" r="1.25" fill="#dc9a8c"/><circle cx="7.5" cy="13.6" r="1.25" fill="#ead795"/><circle cx="11.8" cy="13.4" r="2.0" fill="#3fb060" opacity=".38"/><circle cx="11.8" cy="13.4" r="1.35" fill="#3fb060"/><path d="M6.9 5.5l3 2.65-3 2.65" fill="none" stroke="#2a2620" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></g></svg><span class="stage"><span class="name" id="logoname">call<span class="b">board</span></span><span class="edge" aria-hidden="true"><i class="r"></i><i class="y"></i><i class="g"></i></span></span></div><small id="brandsub">the board, in the browser</small></div>
+    <div class="brand"><div class="logo"><svg class="mark" id="logotile" viewBox="0 0 16 16" width="34" height="34" aria-hidden="true" focusable="false"><defs><clipPath id="logoclip"><rect width="16" height="16" rx="3"/></clipPath></defs><g clip-path="url(#logoclip)"><rect width="16" height="16" fill="#f6e7c8"/><g><path d="M0 0h5.4c0 6-1.3 10.5-5.4 13z" fill="#a8232c"/><path d="M1.05 0C1.05 4.0 0.87 7.5 0 10C1.53 7.5 2.15 4.0 2.15 0z" fill="#7a1820"/><path d="M2.98 0C2.98 3.4 2.63 6.4 1.4 9C3.37 6.4 4.22 3.4 4.22 0z" fill="#7a1820"/></g><g transform="matrix(-1 0 0 1 16 0)"><path d="M0 0h5.4c0 6-1.3 10.5-5.4 13z" fill="#a8232c"/><path d="M1.05 0C1.05 4.0 0.87 7.5 0 10C1.53 7.5 2.15 4.0 2.15 0z" fill="#7a1820"/><path d="M2.98 0C2.98 3.4 2.63 6.4 1.4 9C3.37 6.4 4.22 3.4 4.22 0z" fill="#7a1820"/></g><path d="M0 0h16v2.2a2 2 0 0 1-4 0a2 2 0 0 1-4 0a2 2 0 0 1-4 0a2 2 0 0 1-4 0z" fill="#7a1820"/><rect y="13.6" width="16" height="2.4" fill="#8a6a3c"/><circle cx="4.0" cy="13.6" r="1.25" fill="#dc9a8c"/><circle cx="7.5" cy="13.6" r="1.25" fill="#ead795"/><circle cx="11.8" cy="13.4" r="2.0" fill="#3fb060" opacity=".38"/><circle cx="11.8" cy="13.4" r="1.35" fill="#3fb060"/><path d="M6.9 5.5l3 2.65-3 2.65" fill="none" stroke="#2a2620" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></g></svg><span class="stage"><span class="name" id="logoname">call<span class="b">board</span></span><span class="edge" aria-hidden="true"><i class="r"></i><i class="y"></i><i class="g"></i></span></span></div><small id="brandsub">the board, in the browser</small></div>
     <nav id="nav" aria-label="Pages"></nav>
     <div class="sidepick">
       <div class="seg small" role="tablist" aria-label="Theme" id="themepick"></div>
@@ -292,14 +292,21 @@ function card(b) {
     h("div", {class: "acts"}, h("button", {class: "btn", onclick: () => go(b.id)}, "Open"), runBtn("Run again", () => api("/api/rerun", {id: b.id})),
       h("span", {class: "muted small"}, b.started ? took(b.started, b.ended) : "")));
 }
+// A block that found something this computer is missing: the Environment block (its key, i: callboard setup), or a
+// run of tests with tests not run for want of what they need (its detail's ``missing``). Its page offers the install.
+function missingHere(b) {
+  if (b.state !== "warn" && b.state !== "fail") return false;
+  const d = DETAILS[b.id];
+  return b.key === "i" || !!(d && d.detail && d.detail.missing > 0);
+}
 function block(id) {
   const b = VIEW.blocks.find(x => x.id === id);
   if (!b) return h("div", {class: "card"}, h("p", {}, "No block called " + id + "."), h("button", {class: "btn", onclick: () => go("hub")}, "Back to the hub"));
   const page = h("div", {class: "stack"});
   page.append(h("div", {class: "top"}, h("div", {}, h("h1", {}, lettered(b.title, b.page || b.key)),
     h("div", {class: "sub"}, [b.started ? "took " + took(b.started, b.ended) : "", b.run ? "run " + b.run : ""].filter(Boolean).join(" · "))),
-    h("div", {class: "acts"}, b.key === "i" && (b.state === "warn" || b.state === "fail") ? runBtn("Install what's missing", () => api("/api/setup", {})) : null,
-      runBtn("Run again", () => api("/api/rerun", {id: b.id}), true))));   // (i: the Environment block's, callboard setup — on the board, its key)
+    h("div", {class: "acts"}, missingHere(b) ? runBtn("Install what's missing", () => api("/api/setup", {})) : null,
+      runBtn("Run again", () => api("/api/rerun", {id: b.id}), true))));
   const tone = {pass: "ok", fail: "fail", warn: "warn", stopped: "warn", running: "run", waiting: "wait"}[b.shown || b.state] || "wait";
   page.append(h("div", {class: "banner state bn-" + tone}, h("span", {class: "light l-" + tone}), h("span", {class: "word"}, (b.status || b.state || "").toLowerCase()),
     b.last ? h("span", {class: "says"}, b.last) : null));

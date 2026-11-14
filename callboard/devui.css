@@ -236,7 +236,7 @@ button.addr{cursor:pointer}
 .brand{flex-direction:column;align-items:flex-start;gap:6px}
 .brand small{margin-top:0}
 .logo{display:flex;align-items:flex-end;gap:10px}
-.logo .tile{flex:none;display:block}
+.logo .mark{flex:none;display:block}
 .logo .stage{display:flex;flex-direction:column;gap:3px;width:max-content}
 .logo .name{font-family:var(--head);font-weight:700;font-size:23px;line-height:1.1;letter-spacing:-.2px;color:#E7EAE6;white-space:nowrap;--side-accent:#3FA596}
 :root[data-theme="dionysus"] .logo .name{font-size:22px;letter-spacing:.3px;--side-accent:#B5558A}

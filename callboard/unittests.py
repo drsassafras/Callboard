@@ -131,9 +131,9 @@ def verdict(r: policy.Rules | None, failed: int, warned: int, skipped: int, miss
     worst = policy.worst([lv for lv in levels if lv != "off"])
     note = ""
     if worst in ("warn", "info"):
-        note = " · ".join(counted(n, w) for n, w, lv in ((failed, "failure", held["failures"]), (warned, "warning", held["warnings"]),
-                                                         (skipped, "skipped test", held["skipped"]),
-                                                         (missing, "test missing what it needs", held["missing"])) if n and lv == worst)
+        note = " · ".join(counted(n, w) if w else f"{counted(n, 'test')} not run: missing what {'it needs' if n == 1 else 'they need'}"
+                          for n, w, lv in ((failed, "failure", held["failures"]), (warned, "warning", held["warnings"]),
+                                           (skipped, "skipped test", held["skipped"]), (missing, "", held["missing"])) if n and lv == worst)
     return policy.exit_code(levels), note
 
 
