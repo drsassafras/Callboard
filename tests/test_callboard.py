@@ -2284,6 +2284,129 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.run_in(here, "init", "--everything")[0], 2)
 
 
+class GuestModeTests(unittest.TestCase):
+    """Guest mode (a project with no callboard.toml, run on the defaults callboard finds: callboard/install.py's
+    config_for(guest=True)) runs only what the project itself has set up: its own tests where it has some, and each check
+    tool only where the project keeps that tool's settings. callboard never runs a tool of its own choosing, with rules of
+    its own choosing, against a codebase that isn't set up for it. The one exception is my standard: in a project that
+    isn't mine, what it asks for (its [others] and [everywhere] tables) is laid over the defaults, and holds only at the
+    gate that judges the changes (merge), so only my edits are held to it, never the project's own code."""
+
+    repo = InstallTests.repo
+
+    def runs(self, root: str) -> set[str]:
+        """What a guest-mode run of that project runs: each integration with no tools of its own to tick by its id
+        ("env", "build", "coverage"), and each tool of one that has them as "<id>:<tool>" ("unit:python",
+        "types:ruff", "dhtml:stylelint"): the ones ticked on, where the tool has something to read."""
+        from callboard import install, policy
+        data, _ = install.config_for(root, guest=True)
+        data["config"]["defaults"] = root   # (as write_defaults marks the file it writes)
+        cfg = policy.Config(os.path.join(root, "x.toml"), data, local=False)
+        files = set(install.tracked(root))
+        out: set[str] = set()
+        for spec in cfg.integrations():
+            rules = cfg.rules(spec["id"], policy.Context())
+            tools = [n for n, s in rules.schema.settings.items() if s.kind == "toggle" and n != "changed_only"]
+            if not tools:
+                out.add(spec["id"])
+                continue
+            for name in tools:
+                if name == "typescript" and not files & {"jsconfig.json", "tsconfig.json"}:
+                    continue   # (callboard/webcheck.py runs TypeScript only where the project keeps one of those)
+                if rules.on(name, root):
+                    out.add(f"{spec['id']}:{name}")
+        return out
+
+    def held(self, root: str) -> set[str]:
+        """The standards the project's own settings already hold its code to (callboard/standards.py's found), as the
+        Code Validation tools they turn on: a standard of the project's own is configured, and may run."""
+        from callboard import standards
+        return {f"types:{key}" for key in standards.found(root)}
+
+    # every kind of file callboard has a check for, and none of the settings that would make a check the project's own
+    UNCONFIGURED = {"index.html": "<!doctype html><title>x</title><p>hi\n", "style.css": "p { colr: red }\n", "app.js": "var x = 1\n",
+                    "pyproject.toml": "[project]\nname = 'p'\n", "pkg__a.py": "import os\n", "pkg__b.py": "x = 1\n",
+                    "run.sh": "#!/bin/sh\necho $1\n", ".github__workflows__ci.yml": "on: push\njobs: {}\n", "Dockerfile": "FROM debian\n",
+                    "go.mod": "module x\n", "main.go": "package main\n"}
+
+    def test_a_project_that_configures_nothing_runs_nothing(self):
+        # CSS, HTML, scripts, Python, Go, shell, a workflow, a Dockerfile: code to check, but no tests and no tool's settings
+        # in it. Nothing runs: not Stylelint, ESLint or html-validate with their recommended rules, not pyright or Ruff,
+        # not the PEP standards, not go vet, not ShellCheck, actionlint or hadolint, and no Environment check for them
+        root = self.repo(**self.UNCONFIGURED)
+        self.assertEqual(self.runs(root), set())
+
+    def test_a_project_runs_its_own_tests(self):
+        # tests the project has are its own: run, each language's (and the Environment check that says whether this
+        # computer can run them) — and nothing else the files would let callboard pick
+        for files, tests in (({"pyproject.toml": "[project]\nname = 'p'\n", "tests__test_a.py": "import unittest\n"}, {"env", "unit:python"}),
+                             ({"go.mod": "module x\n", "main.go": "package main\n", "main_test.go": "package main\n"}, {"unit:go"}),
+                             ({"package.json": '{"scripts": {"test": "node --test"}}', "a.js": ""}, {"unit:node"})):
+            with self.subTest(tests=sorted(tests)):
+                root = self.repo(**(self.UNCONFIGURED | files))
+                self.assertEqual(self.runs(root), tests)
+        # a go.mod with no test in it has no tests to run
+        self.assertNotIn("unit:go", self.runs(self.repo(**{"go.mod": "module x\n", "main.go": "package main\n"})))
+
+    def test_each_check_runs_only_where_the_project_keeps_its_settings(self):
+        # a tool's own settings in the project are what make it the project's: that tool runs (with Environment, for a
+        # Python one), and no other check its files would let callboard pick
+        py = {"env"}
+        for files, want in (
+                ({"mypy.ini": "[mypy]\nwarn_unused_ignores = True\n"}, {"types:mypy", *py}),
+                ({"pyproject.toml": "[project]\nname = 'p'\n[tool.mypy]\nwarn_unused_ignores = true\n"}, {"types:mypy", *py}),
+                ({"ruff.toml": "line-length = 100\n"}, {"types:ruff", *py}),
+                ({"pyproject.toml": "[project]\nname = 'p'\n[tool.ruff]\nline-length = 100\n"}, {"types:ruff", *py}),
+                ({"pyrightconfig.json": '{"typeCheckingMode": "basic"}'}, {"types:pyright", *py}),
+                ({"pyproject.toml": "[project]\nname = 'p'\n[tool.pyright]\ntypeCheckingMode = 'basic'\n"}, {"types:pyright", *py}),
+                ({".flake8": "[flake8]\nmax-line-length = 100\n"}, {"types:flake8", *py}),
+                ({".stylelintrc.json": '{"rules": {}}'}, {"dhtml:stylelint"}),
+                ({"package.json": '{"stylelint": {"rules": {}}}'}, {"dhtml:stylelint"}),
+                ({"eslint.config.js": "export default [];\n"}, {"dhtml:eslint"}),
+                ({"package.json": '{"eslintConfig": {"rules": {}}}'}, {"dhtml:eslint"}),
+                ({".htmlvalidate.json": '{"rules": {}}'}, {"dhtml:htmlvalidate"}),
+                ({"package.json": '{"htmlvalidate": {"rules": {}}}'}, {"dhtml:htmlvalidate"}),
+                ({"jsconfig.json": '{"compilerOptions": {"checkJs": true}}'}, {"dhtml:typescript"}),
+                ({".shellcheckrc": "disable=SC2086\n"}, {"build"}),
+                ({".hadolint.yaml": "ignored: []\n"}, {"build"}),
+                ({".github__actionlint.yaml": "self-hosted-runner:\n  labels: []\n"}, {"build"})):
+            with self.subTest(files=sorted(files)):
+                root = self.repo(**(self.UNCONFIGURED | files))
+                got = self.runs(root)
+                self.assertLessEqual(want - py, got, "the project's own tool doesn't run")
+                self.assertEqual(got - want - self.held(root), set(), "a check the project hasn't set up runs")
+
+    def test_my_standard_holds_only_my_edits_in_someone_elses_project(self):
+        # my standard asks for DHTML everywhere I work: in a guest project that isn't mine it's brought, its tools on as
+        # my standard has them, and it judges what I change (the merge gate, diff mode) — never the project's own code
+        # (the push and release gates hold none of it)
+        from callboard import install, policy, standard
+        where = os.path.join(tempfile.mkdtemp(dir=TMP), "standard.toml")
+        rules = {"errors": "fail", "warnings": "warn"}
+        standard.save({"standard": {"owners": ["drsass"]},
+                       "others": {"integrations": {"dhtml": {"title": "DHTML", "kind": "checks", "cmd": "callboard tool webcheck"}},
+                                  "dhtml": {"push": rules, "merge": rules, "release": rules}}}, where)
+        root = self.repo(**self.UNCONFIGURED)
+        subprocess.run(["git", "-C", root, "remote", "add", "origin", "https://github.com/someone/app.git"], check=True)
+        cache = tempfile.mkdtemp(dir=TMP)
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache, "CALLBOARD_STANDARD": where, "CALLBOARD_GATE": "", "GITHUB_ACTIONS": "",
+                                          "CALLBOARD_LOCAL": "", "CALLBOARD_CONFIG": ""}):
+            path, _ = install.write_defaults(root)
+            cfg = policy.Config(path)
+            self.assertFalse(cfg.is_mine)
+            self.assertIn("dhtml", [i["id"] for i in cfg.integrations()])   # (brought by my standard)
+            merge = cfg.rules("dhtml", policy.Context(rules="merge"))
+            self.assertEqual(merge.level("errors"), "fail")
+            self.assertTrue(merge.on("stylelint", root) and merge.on("eslint", root) and merge.on("htmlvalidate", root))   # (my standard's tools, on)
+            self.assertTrue(policy.GATE_DIFF["merge"])   # (the merge gate looks at the changes alone)
+            for gate in policy.GATES:   # (a gate that looks at the whole code, release, holds none of it)
+                ctx = policy.Context(rules=gate)
+                if not policy.GATE_DIFF[gate]:
+                    self.assertFalse(cfg.runs("dhtml", ctx) and cfg.rules("dhtml", ctx).level("errors") == "fail", gate)
+        # without my standard, the same project runs no DHTML at all
+        self.assertNotIn("dhtml", {r.split(":")[0] for r in self.runs(root)})
+
+
 class GateTests(unittest.TestCase):
     """callboard/gate.py: the checks run as a moment in the code's life holds them (push, merge, release), by hand, from the pre-push hook and on GitHub alike, and what GitHub's workflows ask of callboard.toml."""
 
@@ -3915,6 +4038,26 @@ class CatalogTests(unittest.TestCase):
         for gone in ("configTab", "CONFIG.roles", "this role"):
             self.assertNotIn(gone, html)
 
+    def test_a_gate_rule_is_shown_and_opened_to_change(self):
+        """A gate's rules (devui.html's ruleList, shared by every integration's gates and each branch's table under them)
+        are shown as they are — the level's colour, the words, the number — with ✎ beside the × to open one row at a
+        time: its name over one line of level, number, GitHub tick and Cancel, kept when it's left (a click or Tab off
+        it, or Enter), dropped by Esc or Cancel. A level another row of the rule has isn't offered, nor one or a number
+        looser than its floor, nor a failure's bar a warning's would never come before; a new rule opens to change."""
+        html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
+        css = _read(os.path.join(DEVLIB, "devui.css"), encoding="utf-8")
+        body = html[html.index("function ruleList("):html.index("function gateCard(")]
+        for said in ('class: "rx pen"', '"aria-label": "Change: " + ruleWords(r)', 'class: "rule editing", onfocusout: left', 'ev.key === "Escape"', 'ev.key === "Enter"',
+                     '" (set on another row)"', "stricterRow(now, r.floor)", "barsClash(now, m, s.kind)", 'h("div", {class: "ehead"}, words)', 'h("b", {class: "val"}',
+                     "DRAFT._edit = {at: key, row,", "if (!keep()) return;"):
+            self.assertIn(said, body)
+        self.assertNotIn('"Save"', body)   # (kept as it's left: the page's own Save writes the file)
+        for rule in (".racts{", ".rule .val{", ".rule.editing{", ".eline{", ".efoot{", ".cfg .rule select.lv-fail{", ".cfg .rule select.lv-warn{"):
+            self.assertIn(rule, css)
+        clash = html[html.index("function barsClash("):html.index("function ruleList(")]
+        # a threshold's failure bar at or under its warning's, a count's at or over: both read in one order
+        self.assertIn('return kind === "threshold" ? fail.n > warn.n : fail.n < warn.n;', clash)
+
     def test_the_baseline_is_the_floor_and_mine_is_saved_beside_the_projects(self):
         """What the project's own tools hold (callboard/baseline.py: a failing test, coverage's fail_under, pytest's
         warnings as errors) is under the file's rules at every gate; the page shows it, and saves this computer's own
@@ -3994,6 +4137,439 @@ class CatalogTests(unittest.TestCase):
         rc, ran, said = go(set())
         self.assertEqual((rc, ran), (0, []))
         self.assertIn("every tool is turned off", said)
+
+
+class PreviewsTests(unittest.TestCase):
+    """Previews (callboard/previews.py): the project's tests on what comes next — the next Python, the pre-releases it
+    names — in an environment of its own, run by the Unit Tests' runner, held to its integration's rules."""
+
+    TEST = ("import unittest\nimport warnings\n\n\nclass T(unittest.TestCase):\n    def test_fine(self):\n        self.assertEqual(1, 1)\n\n"
+            "    def test_old(self):\n        warnings.warn('going away', DeprecationWarning)\n")
+
+    def project(self, test: str = TEST, settings: str = "", cmd: str = "callboard tool previews", **levels: str) -> str:
+        """A project with a tests/test_x.py and a Previews integration (its settings as given), in a git repository."""
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        os.makedirs(os.path.join(folder, "tests"))
+        with open(os.path.join(folder, "tests", "test_x.py"), "w", encoding="utf-8") as fh:
+            fh.write(test)
+        with open(os.path.join(folder, "callboard.toml"), "w", encoding="utf-8") as fh:
+            fh.write(f'[config]\nversion = 2\n\n[integrations.future]\ntitle = "Previews"\nkind = "previews"\ncmd = "{cmd}"\n\n[future]\n{settings}\n'
+                     "[future.push]\n" + "".join(f'{k} = "{v}"\n' for k, v in {"failures": "fail", "warnings": "info", "skipped": "info", **levels}.items()))
+        subprocess.run(["git", "init", "-q"], cwd=folder, check=True)
+        return folder
+
+    def next_python(self, folder: str) -> tuple[str, str]:
+        """A folder to put first on PATH, with the next Python in it (this one, by the name the next would have): (the
+        folder, that name)."""
+        fake = os.path.join(folder, "fakebin")
+        os.makedirs(fake, exist_ok=True)
+        name = f"python{sys.version_info[0]}.{sys.version_info[1] + 1}"
+        with open(os.path.join(fake, name), "w", encoding="utf-8") as fh:
+            fh.write(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
+        os.chmod(os.path.join(fake, name), 0o755)
+        return fake, name
+
+    def run_tool(self, folder: str, *args: str, path: str = "", feed: bool = False) -> tuple[int, list[str]]:
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CALLBOARD_", "PLEXCACHE_"))}
+        env.update({"CALLBOARD_PROGRESS": "feed"} if feed else {})
+        env["XDG_CACHE_HOME"] = os.path.join(folder, "cache")
+        if path:
+            env["PATH"] = path
+        got = subprocess.run([sys.executable, os.path.join(DEVLIB, "previews.py"), *args], cwd=folder, env=env, capture_output=True, text=True, timeout=300)
+        return got.returncode, (got.stdout + got.stderr).rstrip("\n").split("\n")
+
+    def test_the_tests_run_on_the_next_python_with_deprecations_as_errors(self):
+        """The suite on the next Python, in an environment of its own in the project's cache: a deprecation the code
+        meets is a failed test there (what the next release removes, said first), the result line says what it ran on,
+        and the exit code is its rules'. strict = false lets the warning be a warning. The environment is kept: the next
+        run doesn't make it again (--fresh does)."""
+        folder = self.project()
+        fake, _ = self.next_python(folder)
+        path = fake + os.pathsep + os.environ.get("PATH", "")
+        rc, lines = self.run_tool(folder, path=path)
+        here = ".".join(map(str, sys.version_info[:2]))
+        self.assertEqual(rc, 1, lines)
+        self.assertRegex(lines[-1], rf"^1 passed · 1 failed · 0 warnings · 2 total · Python {re.escape(here)}")
+        self.assertTrue(any("DeprecationWarning: going away" in x for x in lines), lines)
+        made = os.path.join(folder, "cache", "callboard", "previews")
+        (version,) = os.listdir(made)
+        kept = os.path.join(made, version, "callboard-previews.json")
+        stamp = os.path.getmtime(kept)
+        self.assertFalse(os.path.exists(os.path.join(folder, ".venv")))   # (nothing of the project's own made or touched)
+        rc, lines = self.run_tool(folder, path=path)
+        self.assertEqual((rc, os.path.getmtime(kept)), (1, stamp), lines)
+        rc, lines = self.run_tool(folder, "--fresh", path=path)
+        self.assertEqual(rc, 1, lines)
+        self.assertGreater(os.path.getmtime(kept), stamp)
+        with open(os.path.join(folder, "callboard.toml"), encoding="utf-8") as fh:
+            text = fh.read()
+        with open(os.path.join(folder, "callboard.toml"), "w", encoding="utf-8") as fh:
+            fh.write(text.replace("[future]\n", "[future]\nstrict = false\n"))
+        rc, lines = self.run_tool(folder, path=path)
+        self.assertEqual(rc, 0, lines)
+        self.assertRegex(lines[-1], r"^2 passed · 0 failed · \d+ warnings? · 2 total")
+        # on the board: its own bar, the environment's steps then the tests
+        from callboard.progress import FEED, record
+        rc, lines = self.run_tool(folder, "--fresh", path=path, feed=True)
+        bars = [r for r in (record(x) for x in lines if x.startswith(FEED)) if r and "bar" in r]
+        self.assertEqual({b["bar"] for b in bars}, {"future"})
+        self.assertTrue(any("making the environment on Python" in str(b.get("label")) for b in bars), bars)
+        self.assertEqual((bars[-1]["tests"], bars[-1]["total"]), (True, 2))
+
+    def test_an_interpreter_that_isnt_here_is_not_a_failure(self):
+        """No next Python on this computer (and no uv to fetch it): the block isn't run and says what to install, exit 5
+        (nothing known) — never red for the code. interpreter = "current" runs on the project's own; a value that's
+        neither a version nor a word is said."""
+        from callboard import policy
+        folder = self.project(self.TEST.replace("warnings.warn('going away', DeprecationWarning)", "pass"))
+        empty = os.path.join(folder, "empty")
+        os.makedirs(empty)
+        rc, lines = self.run_tool(folder, path=empty)
+        nxt = f"{sys.version_info[0]}.{sys.version_info[1] + 1}"
+        self.assertEqual(rc, policy.NOTRUN, lines)
+        self.assertIn(f"Python {nxt} isn't on this computer", lines[-1])
+        self.assertIn(f"brew install python@{nxt}", lines[-1])
+        for value, want in (("current", 0), ("soon", policy.NOTRUN)):
+            with open(os.path.join(folder, "callboard.toml"), encoding="utf-8") as fh:
+                text = re.sub(r"\[future\]\n(interpreter = .*\n)?", f'[future]\ninterpreter = "{value}"\n', fh.read())
+            with open(os.path.join(folder, "callboard.toml"), "w", encoding="utf-8") as fh:
+                fh.write(text)
+            rc, lines = self.run_tool(folder, path=empty)
+            self.assertEqual(rc, want, lines)
+        self.assertIn("next, current, or a version (3.16)", lines[-1])
+
+    def test_the_environment_is_the_projects_requirements_then_the_prereleases(self):
+        """The environment is made in order — the interpreter's venv, the project's development requirements, then the
+        named packages at their newest pre-release over them — and what each pre-release came to is said with the run.
+        One that can't be made (no build for the next Python yet) is said, taken away, and the block not run."""
+        folder = self.project(settings='prereleases = ["homeassistant", "pytest-homeassistant-custom-component"]\n')
+        with open(os.path.join(folder, "requirements_test.txt"), "w", encoding="utf-8") as fh:
+            fh.write("pytest-homeassistant-custom-component\n")
+        from callboard import previews, progress
+        ran: list[list[str]] = []
+        fail_on = ""
+
+        real = subprocess.run
+
+        def fake(cmd, **kw):
+            if cmd[0] == "git":   # (how the project is read, not the environment's making)
+                return real(cmd, **kw)
+            ran.append(list(cmd))
+            if cmd[1:3] == ["-m", "venv"]:
+                os.makedirs(os.path.join(cmd[-1], "bin"), exist_ok=True)
+                with open(os.path.join(cmd[-1], "bin", "python"), "w", encoding="utf-8") as fh:
+                    fh.write("")
+            if "list" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, json.dumps([{"name": "homeassistant", "version": "2026.12.0b3"},
+                                                                       {"name": "pytest_homeassistant_custom_component", "version": "0.14.0b1"}]), "")
+            bad = bool(fail_on) and fail_on in cmd
+            return subprocess.CompletedProcess(cmd, 1 if bad else 0, "", "ERROR: No matching distribution found for homeassistant\n" if bad else "")
+        bar = progress.Progress(1, tty=False, stream=io.StringIO(), bar="future")
+        with mock.patch.object(previews, "ROOT", folder), mock.patch.object(previews.subprocess, "run", fake), \
+                mock.patch.object(previews.home, "cache", lambda root=None, own=True: os.path.join(folder, "cache")), \
+                mock.patch("callboard.envcheck.dev_requirements", lambda: []):
+            self.assertEqual(previews.requirements(), ["-r", "requirements_test.txt"])
+            python, said, why = previews.environment("/usr/bin/python3.16", "3.16.0a2", ["homeassistant", "pytest-homeassistant-custom-component"], False, bar)
+            where = os.path.join(folder, "cache", "previews", "3.16.0a2")
+            self.assertEqual((python, why), (os.path.join(where, "bin", "python"), ""))
+            self.assertEqual(said, ["homeassistant 2026.12.0b3", "pytest-homeassistant-custom-component 0.14.0b1"])
+            self.assertEqual(ran[0], ["/usr/bin/python3.16", "-m", "venv", "--clear", where])
+            self.assertEqual(ran[1][3:], ["install", "--quiet", "--disable-pip-version-check", "-r", "requirements_test.txt"])
+            self.assertEqual(ran[2][3:], ["install", "--quiet", "--disable-pip-version-check", "--upgrade", "--pre", "homeassistant", "pytest-homeassistant-custom-component"])
+            # kept for the day while nothing it's made from changes: nothing run again; a requirement changed, made again
+            n = len(ran)
+            self.assertEqual(previews.environment("/usr/bin/python3.16", "3.16.0a2", ["homeassistant", "pytest-homeassistant-custom-component"], False, bar)[1], said)
+            self.assertEqual(len(ran), n)
+            with open(os.path.join(folder, "requirements_test.txt"), "a", encoding="utf-8") as fh:
+                fh.write("freezegun\n")
+            previews.environment("/usr/bin/python3.16", "3.16.0a2", ["homeassistant", "pytest-homeassistant-custom-component"], False, bar)
+            self.assertGreater(len(ran), n)
+            # a pre-release with no build for this Python: said as pip says it, the half-made environment taken away
+            fail_on = "--pre"
+            python, said, why = previews.environment("/usr/bin/python3.16", "3.16.0a2", ["homeassistant"], True, bar)
+            self.assertEqual((python, said), ("", []))
+            self.assertIn("installing the pre-releases of homeassistant failed: ERROR: No matching distribution found for homeassistant", why)
+            self.assertFalse(os.path.exists(where))
+
+    def test_a_project_with_a_route_of_its_own_runs_that(self):
+        """callboard tool previews -- <command>: the project's own previews (an image built, say) run as they are, their
+        arguments after them, and their exit code this block's."""
+        folder = self.project(cmd="callboard tool previews -- sh -c 'echo own route $0; exit 4' said")
+        rc, lines = self.run_tool(folder, "--", "sh", "-c", "echo own route $0; exit 4", "said")
+        self.assertEqual((rc, lines), (4, ["own route said"]))
+        rc, lines = self.run_tool(folder, "--")
+        self.assertEqual(rc, 2, lines)
+
+    def test_previews_is_a_kind_of_its_own_in_the_catalogue(self):
+        """Previews is one of the catalogue's integrations, a kind of its own (its schema this tool's: the levels a run of
+        tests has, and its interpreter, pre-releases and strictness), stopped when the Unit Tests fail, its pass kept for
+        the code like any tests'. A setting of another kind's isn't one of its."""
+        from callboard import catalog, plan, policy
+        e = catalog.catalog()["future"]
+        self.assertEqual((e["title"], e["kind"], e["cmd"], e["stop_with"], e["group"]), ("Previews", "previews", "callboard tool previews", ["unit"], "unit"))
+        self.assertIn("previews", plan.RECORDED)
+        self.assertIn("stop_with", catalog.FIELDS)
+        folder = self.project(settings='interpreter = "3.16"\nprereleases = ["homeassistant"]\n')
+        cfg = policy.Config(os.path.join(folder, "callboard.toml"))
+        cfg.check()
+        r = policy.rules("future", cfg=cfg)
+        self.assertEqual((r.schema.kind, r.text("interpreter"), r.items("prereleases"), r.on("strict"), r.level("failures")),
+                         ("previews", "3.16", ["homeassistant"], True, "fail"))
+        own = self.project(cmd="python3 dev/future.py")   # (its own command: the catalogue's Previews all the same, by its id and kind)
+        self.assertEqual(catalog.match(catalog.catalog(), policy.Config(os.path.join(own, "callboard.toml")).integration("future"), "future"), "future")
+        bad = self.project(settings="workers = 4\n")
+        with self.assertRaisesRegex(policy.ConfigError, "workers"):
+            policy.rules("future", cfg=policy.Config(os.path.join(bad, "callboard.toml")))
+
+
+class TourTests(unittest.TestCase):
+    """The Tour's formulas (callboard/tour.py): what a kind of remote system is to the push, as data — a TrueNAS app, a
+    Home Assistant box — each held to a closed format, a project's [tour] held to its formula, and bin/callboard running
+    the steps the formula says, in order."""
+
+    def ha_project(self, **tour: str) -> tuple[str, str, dict[str, str]]:
+        """A Home Assistant integration's project, a folder standing for the box's config, and the environment a push to
+        it runs in: ssh the box (this machine), and ``ha`` there writing what it's asked (HA_BAD: its check fails;
+        the file ``down``: how many times ``ha core info`` says it isn't back yet)."""
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        project, box, fake = (os.path.join(folder, d) for d in ("project", "config", "bin"))
+        os.makedirs(os.path.join(project, "custom_components", "my_thing"))
+        os.makedirs(box)
+        os.makedirs(fake)
+        with open(os.path.join(project, "custom_components", "my_thing", "manifest.json"), "w", encoding="utf-8") as fh:
+            json.dump({"domain": "my_thing", "name": "My Thing"}, fh)
+        with open(os.path.join(project, "custom_components", "my_thing", "__init__.py"), "w", encoding="utf-8") as fh:
+            fh.write("one\n")
+        with open(os.path.join(project, "README.md"), "w", encoding="utf-8") as fh:   # (the project's, not the box's)
+            fh.write("not copied\n")
+        with open(os.path.join(fake, "ssh"), "w", encoding="utf-8") as fh:
+            fh.write('#!/bin/bash\nwhile [ $# -gt 0 ]; do case "$1" in -o|-p|-l) shift 2 ;; -O) exit 0 ;; -*) shift ;; *) break ;; esac; done\n'
+                     'shift; [ $# -eq 0 ] && exit 0; exec bash -c "$*"\n')
+        with open(os.path.join(fake, "ha"), "w", encoding="utf-8") as fh:
+            fh.write(f'#!/bin/bash\necho "$*" >> {folder}/ha-log\n'
+                     '[ "$*" != "core check" ] || [ -z "$HA_BAD" ] || { echo "Invalid config for [my_thing]"; exit 1; }\n'
+                     f'if [ "$*" = "core info" ] && [ -s {folder}/down ]; then n=$(cat {folder}/down); '
+                     f'if [ "$n" -gt 0 ]; then echo $((n - 1)) > {folder}/down; echo "Home Assistant is not running"; exit 1; fi; fi\nexit 0\n')
+        for name in ("ssh", "ha"):
+            os.chmod(os.path.join(fake, name), 0o755)
+        _toml(project, unit="echo 1 test passed")
+        said = {"formula": "home-assistant", "host": "ha.example", "config": box, **tour}
+        with open(os.path.join(project, "callboard.local.toml"), "w", encoding="utf-8") as fh:
+            fh.write("[tour]\n" + "".join(f"{k} = {json.dumps(v)}\n" for k, v in said.items()))
+        env = dict(os.environ, PATH=fake + os.pathsep + os.environ.get("PATH", ""), CALLBOARD_CONFIG=os.path.join(folder, "none"),
+                   XDG_STATE_HOME=os.path.join(folder, "state"), XDG_CONFIG_HOME=os.path.join(folder, "xdg"), TMPDIR=folder, CALLBOARD_TOUR_NAP="0.1")
+        env.pop("PLEXCACHE_PROGRESS", None)
+        return project, folder, env
+
+    def push(self, project: str, env: dict[str, str], *args: str) -> tuple[int, str]:
+        got = subprocess.run([os.path.join(CALLBOARD, "bin", "callboard"), *(args or ("push", "local"))], cwd=project, env=env, capture_output=True,
+                             text=True, timeout=120, stdin=subprocess.DEVNULL)
+        return got.returncode, got.stdout + got.stderr
+
+    def test_the_shipped_formulas_are_well_formed_and_say_what_they_were_run_on(self):
+        """Every formula callboard ships reads clean; a TrueNAS app's is tested and says on what, Home Assistant's says it
+        hasn't been run against a real box yet; and a [tour] with no formula is a TrueNAS app's, as it always was."""
+        from callboard import tour
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": tempfile.mkdtemp(dir=TMP)}):
+            got = tour.formulas()
+        self.assertEqual(sorted(got), ["home-assistant", "truenas-app"])
+        self.assertEqual([f.get("error") for f in got.values()], [None, None])
+        self.assertEqual((got["truenas-app"]["formula"]["status"], got["truenas-app"]["tested"]["on"]), ("tested", ["TrueNAS SCALE"]))
+        self.assertEqual(got["home-assistant"]["formula"]["status"], "untested")
+        t = tour.resolve({"app": "myapp", "dest": "/mnt/tank/apps//myapp/", "host": "nas.example"}, ROOT)
+        self.assertEqual((t["formula"], t["name"], t["dest"], t["paths"], t["settings"]["user"]), ("truenas-app", "myapp", "/mnt/tank/apps/myapp", ["."], "truenas_admin"))
+        self.assertEqual(t["steps"]["activate"]["run"], ["midclt", "call", "-j", "app.redeploy", "myapp"])
+        self.assertEqual(t["steps"]["activate"]["fallback"][:3], ["sudo", "-n", "/usr/bin/midclt"])
+        lines = dict(ln.split("=", 1) for ln in tour.shell_lines(t))
+        self.assertEqual((lines["TN_APP"], lines["TN_PATHS"], lines["TOUR_ACTIVATE"]), ("myapp", ".", "midclt call -j app.redeploy myapp"))
+        # (set up: a formula named, or the app and the folder a TrueNAS Tour needs — from [tour] or the files before it)
+        self.assertEqual([tour.set_up(t_, b) for t_, b in (({}, {}), ({"host": "x"}, {}), ({"formula": "home-assistant"}, {}), ({"app": "a"}, {"dest": "/d"}))],
+                         [False, False, True, True])
+
+    def test_a_home_assistant_tour_is_worked_out_from_the_project(self):
+        """A Home Assistant integration's Tour needs one line: the domain is its manifest.json's, the rest the formula's
+        defaults. Only the integration's own folder is mirrored (never the box's config whole), and what a project gives
+        is held to its type."""
+        from callboard import tour
+        project, _, _ = self.ha_project()
+        t = tour.resolve({"formula": "home-assistant"}, project)
+        self.assertEqual(t["settings"], {"host": "homeassistant.local", "user": "root", "port": "22", "web_port": "8123", "config": "/config", "domain": "my_thing"})
+        self.assertEqual((t["dest"], t["paths"], t["name"], t["whole"]), ("/config", ["custom_components/my_thing"], "Home Assistant", False))
+        self.assertEqual([(k, v["run"], v["login_shell"], v["wait"]) for k, v in t["steps"].items()],
+                         [("check", ["ha", "core", "check"], True, 0), ("activate", ["ha", "core", "restart"], True, 0), ("verify", ["ha", "core", "info"], True, 300)])
+        # (the shared KEY=value file's NAS — its host, its admin — is a TrueNAS Tour's alone: never where a Home Assistant push goes)
+        before = {"host": "nas.example", "user": "truenas_admin", "port": "2222", "dest": "/mnt/tank/app"}
+        self.assertEqual(tour.resolve({"formula": "home-assistant"}, project, before)["settings"], t["settings"])
+        self.assertEqual(tour.resolve({"app": "myapp"}, project, before)["settings"]["host"], "nas.example")
+        self.assertTrue(tour.fits(tour.formula("home-assistant"), project))
+        self.assertFalse(tour.fits(tour.formula("home-assistant"), ROOT))
+        os.makedirs(os.path.join(project, "custom_components", "other"))
+        with open(os.path.join(project, "custom_components", "other", "manifest.json"), "w", encoding="utf-8") as fh:
+            json.dump({"domain": "other"}, fh)
+        with self.assertRaisesRegex(tour.FormulaError, "2 files here match .* so say which"):
+            tour.resolve({"formula": "home-assistant"}, project)
+        self.assertEqual(tour.resolve({"formula": "home-assistant", "domain": "other"}, project)["paths"], ["custom_components/other"])
+        for table, why in (({"formula": "home-assistant", "domain": "../etc"}, "doesn't look like one word"),
+                           ({"formula": "home-assistant", "domain": "x", "host": "-oProxyCommand=evil"}, "doesn't look like a host name"),
+                           ({"formula": "home-assistant", "domain": "x", "config": "//"}, "can't be /"),
+                           ({"formula": "home-assistant", "domain": "x", "config": "/config/../etc"}, "can't have . or .. in it"),
+                           ({"formula": "home-assistant", "domain": "x", "app": "myapp"}, r"\[tour\] app: not a setting of the Tour"),
+                           ({"formula": "nothing-here"}, "no such formula"), ({"formula": "../x"}, "a formula's id")):
+            with self.subTest(table=table), self.assertRaisesRegex(tour.FormulaError, why):
+                tour.resolve(table, project)
+        with self.assertRaisesRegex(tour.FormulaError, "domain isn't set"):   # (no manifest to read it from: said, with where it's read)
+            tour.resolve({"formula": "home-assistant"}, ROOT)
+
+    def test_a_formula_is_data_held_to_a_closed_format(self):
+        """A formula can only say what the engine knows: a key it doesn't is an error, a step's command is a list of plain
+        words (never a shell line, never a word a shell would read as its own), and every {setting} it fills in is one of
+        its own. One of this computer's own is "custom", and can't stand in for a shipped one."""
+        from callboard import tour
+        with open(os.path.join(DEVLIB, "formulas", "home-assistant.toml"), "rb") as fh:
+            good = tomllib.load(fh)
+        self.assertEqual(tour.check(good, "home-assistant"), [])
+        import copy
+
+        def broken(change) -> str:
+            data = copy.deepcopy(good)
+            change(data)
+            return "\n".join(tour.check(data, "home-assistant"))
+        for change, why in ((lambda d: d["steps"]["activate"].update(run="ha core restart"), "a list of words"),
+                            (lambda d: d["steps"]["activate"].update(run=["sh", "-c", "ha core restart; rm -rf /"]), "has a letter a command's word can't"),
+                            (lambda d: d["steps"]["activate"].update(run=["ha", "$(reboot)"]), "has a letter a command's word can't"),
+                            (lambda d: d["steps"]["activate"].update(run=["ha", "{nothing}"]), "isn't one of the formula's settings"),
+                            (lambda d: d["steps"]["activate"].update(shell="ha core restart"), "shell: not a key of this step"),
+                            (lambda d: d["steps"].update(cleanup={"run": ["rm"]}), r"\[steps.cleanup\]: not a step"),
+                            (lambda d: d["steps"].pop("activate"), r"\[steps.activate\]: missing"),
+                            (lambda d: d["steps"]["check"].update(wait=5), "wait: not a key of this step"),
+                            (lambda d: d.update(hooks={"before": "x"}), r"\[hooks\]: not a table of a formula"),
+                            (lambda d: d["settings"]["domain"].update(type="anything"), "needs a type"),
+                            (lambda d: d["settings"].pop("host"), "every formula has one"),
+                            (lambda d: d["copy"].update(dest="{nowhere}"), "isn't one of the formula's settings"),
+                            (lambda d: d["copy"].update(script="x"), "script: not a key of the copy"),
+                            (lambda d: d["formula"].update(status="tested"), "says which systems it was run against"),
+                            (lambda d: d["formula"].update(id="other"), "its file's name"),
+                            (lambda d: d["formula"].update(name='x"; reboot #'), "one line of text")):
+            with self.subTest(why=why):
+                self.assertRegex(broken(change), why)
+        # this computer's own formulas: read from its config folder, "custom" whatever they say, a shipped one's id not theirs to take
+        xdg = tempfile.mkdtemp(dir=TMP)
+        mine = os.path.join(xdg, "callboard", "formulas")
+        os.makedirs(mine)
+        from callboard import policy
+        own = copy.deepcopy(good)
+        own["formula"].update(id="my-box", title="My box", status="tested")
+        own["tested"] = {"on": ["mine"]}
+        own["steps"]["activate"]["run"] = ["systemctl", "restart", "{domain}"]
+        evil = copy.deepcopy(good)
+        evil["steps"]["activate"]["run"] = ["reboot"]
+        for name, data in (("my-box", own), ("home-assistant", evil)):
+            with open(os.path.join(mine, name + ".toml"), "w", encoding="utf-8") as fh:
+                fh.write(policy.dumps(data))
+        with open(os.path.join(mine, "broken.toml"), "w", encoding="utf-8") as fh:
+            fh.write("[formula]\nid = \"broken\"\n")
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": xdg}):
+            got = tour.formulas()
+            self.assertEqual((got["my-box"]["formula"]["status"], got["my-box"]["custom"]), ("custom", True))
+            self.assertEqual((got["home-assistant"]["custom"], got["home-assistant"]["steps"]["activate"]["run"]), (False, ["ha", "core", "restart"]))
+            self.assertIn("[copy]: missing", got["broken"]["error"])
+            project, _, _ = self.ha_project()
+            self.assertEqual(tour.resolve({"formula": "my-box"}, project)["steps"]["activate"]["run"], ["systemctl", "restart", "my_thing"])
+            with self.assertRaisesRegex(tour.FormulaError, "broken.toml"):
+                tour.resolve({"formula": "broken"}, project)
+
+    def test_the_tool_lists_shows_and_checks(self):
+        """callboard tool tour: list (each formula, its status, whether it fits this project), show (this project's Tour
+        as it resolves, every command a push would run, nothing run) and check (a formula's file held to the format)."""
+        project, folder, env = self.ha_project()
+        tool = [sys.executable, os.path.join(DEVLIB, "tour.py")]
+        run = lambda *a: subprocess.run([*tool, *a], cwd=project, env=dict(env, CALLBOARD_PROJECT=project), capture_output=True, text=True, timeout=60)
+        got = run("list")
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertRegex(got.stdout, r"home-assistant\s+untested\s+Home Assistant · fits this project")
+        self.assertRegex(got.stdout, r"truenas-app\s+tested on TrueNAS SCALE\s+TrueNAS app\n")
+        got = run("show")
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertIn("Home Assistant (home-assistant, untested) · root@ha.example port 22", got.stdout)
+        self.assertIn(f"copy    custom_components/my_thing/  to  ha.example:{folder}/config/custom_components/my_thing/", got.stdout)
+        self.assertIn("check   sh -l -c 'ha core check'", got.stdout)
+        self.assertIn("activate sh -l -c 'ha core restart'", got.stdout)
+        self.assertIn("verify  sh -l -c 'ha core info'  (asked for up to 300 s)", got.stdout)
+        self.assertFalse(os.path.exists(os.path.join(folder, "ha-log")))   # (nothing was run)
+        self.assertEqual(run("check", os.path.join(DEVLIB, "formulas", "truenas-app.toml")).stdout.strip(), os.path.join(DEVLIB, "formulas", "truenas-app.toml") + ": ok")
+        bad = os.path.join(folder, "bad.toml")
+        with open(bad, "w", encoding="utf-8") as fh:
+            fh.write('[formula]\nid = "bad"\ntitle = "Bad"\nname = "Bad"\n[settings]\n[copy]\ndest = "/x"\npaths = ["a"]\n[steps.activate]\nrun = "reboot now"\n')
+        got = run("check", bad)
+        self.assertEqual(got.returncode, 2)
+        self.assertIn("[steps.activate] run: a list of words", got.stderr)
+        self.assertIn("[settings] host: every formula has one", got.stderr)
+        os.remove(os.path.join(project, "callboard.local.toml"))
+        self.assertEqual((run("show").returncode, "Tour isn't set up" in run("show").stdout), (5, True))
+
+    @needs(command="rsync")   # (callboard copies with it)
+    @needs(command="bash")
+    def test_a_push_to_home_assistant_copies_checks_restarts_and_waits(self):
+        """A push by the Home Assistant formula: the integration's folder alone mirrored into the box's config, the
+        configuration checked there before anything restarts, Home Assistant restarted, and asked until it's back. A check
+        that fails leaves Home Assistant running what it had (copied, not restarted: the push failed, the restart owed); one that never
+        comes back is said with what to look at. callboard restart restarts and waits, copying nothing."""
+        project, folder, env = self.ha_project()
+        box = os.path.join(folder, "config", "custom_components", "my_thing")
+        asked = lambda: _read(os.path.join(folder, "ha-log"), encoding="utf-8").split("\n")[:-1]
+        with open(os.path.join(folder, "down"), "w", encoding="utf-8") as fh:
+            fh.write("2\n")   # (not back the first two times it's asked)
+        rc, out = self.push(project, env)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Copied 2 files · restarted Home Assistant", out)
+        self.assertEqual(_read(os.path.join(box, "__init__.py"), encoding="utf-8"), "one\n")
+        self.assertEqual(sorted(os.listdir(os.path.join(folder, "config"))), ["custom_components"])   # (the integration's folder, nothing else of the project)
+        self.assertEqual(asked(), ["core check", "core restart", "core info", "core info", "core info"])
+        # callboard status (the UI's Connected to): which formula, what it restarts, and in sync now — nothing run on the box
+        got = subprocess.run([os.path.join(CALLBOARD, "bin", "callboard"), "status", "local"], cwd=project, env=env, capture_output=True, text=True,
+                             timeout=120, stdin=subprocess.DEVNULL)
+        st = json.loads(got.stdout)
+        self.assertEqual((st["formula"], st["title"], st["app"], st["host"], st["web_port"], st["reachable"], st["changes"]["total"]),
+                         ("home-assistant", "Home Assistant", "Home Assistant", "ha.example", 8123, True, 0))
+        self.assertEqual(len(asked()), 5)
+        # a file gone here is removed there (inside the integration's folder), and what's beside it on the box is left alone
+        os.makedirs(os.path.join(folder, "config", "custom_components", "someone_elses"))
+        with open(os.path.join(box, "stale.py"), "w", encoding="utf-8") as fh:
+            fh.write("old\n")
+        with open(os.path.join(project, "custom_components", "my_thing", "__init__.py"), "w", encoding="utf-8") as fh:
+            fh.write("two\n")
+        # the check fails: copied, Home Assistant not restarted, and said
+        os.remove(os.path.join(folder, "ha-log"))
+        rc, out = self.push(project, dict(env, HA_BAD="1"))
+        self.assertEqual(rc, 1, out)   # (the Tour's block failed: the run did)
+        self.assertIn("Invalid config for [my_thing]", out)
+        self.assertIn("the check on ha.example failed (above), so Home Assistant wasn't restarted", out)
+        self.assertEqual(asked(), ["core check"])
+        self.assertEqual(_read(os.path.join(box, "__init__.py"), encoding="utf-8"), "two\n")
+        self.assertFalse(os.path.exists(os.path.join(box, "stale.py")))
+        self.assertTrue(os.path.isdir(os.path.join(folder, "config", "custom_components", "someone_elses")))
+        # callboard restart: the restart owed since that copy, and the wait; nothing copied
+        os.remove(os.path.join(folder, "ha-log"))
+        rc, out = self.push(project, env, "restart")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Nothing copied · restarted Home Assistant", out)
+        self.assertEqual(asked(), ["core restart", "core info"])
+        # restarted, but it never answers: said with what to look at (a warning: the code is on it)
+        os.remove(os.path.join(folder, "ha-log"))
+        with open(os.path.join(folder, "down"), "w", encoding="utf-8") as fh:
+            fh.write("9999\n")
+        short = os.path.join(folder, "xdg", "callboard", "formulas")
+        os.makedirs(short)
+        with open(os.path.join(DEVLIB, "formulas", "home-assistant.toml"), encoding="utf-8") as fh:
+            text = fh.read().replace('id = "home-assistant"', 'id = "ha-short"').replace("wait = 300", "wait = 1")
+        with open(os.path.join(short, "ha-short.toml"), "w", encoding="utf-8") as fh:
+            fh.write(text)
+        with open(os.path.join(project, "callboard.local.toml"), "w", encoding="utf-8") as fh:
+            fh.write(f'[tour]\nformula = "ha-short"\nhost = "ha.example"\nconfig = "{folder}/config"\n')
+        rc, out = self.push(project, env, "restart")
+        self.assertEqual(rc, 4, out)
+        self.assertIn("restarted Home Assistant, but it hasn't come back after 1 s: check that the SSH add-on is running", out)
+        self.assertEqual(asked()[0], "core restart")
 
 
 class PinTests(unittest.TestCase):

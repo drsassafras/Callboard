@@ -188,10 +188,13 @@ class Tally:
             self.progress.draw(name, self.failed, self.warned)
 
 
-def run_python(t: Tally, args: list[str], cover: bool = False, n: int = 1) -> None:
+def run_python(t: Tally, args: list[str], cover: bool = False, n: int = 1, python: str = "", flags: tuple[str, ...] = (), on: str = "") -> None:
     """The Python suite (pytest's, or unittest's), callboard/testfeed.py inside it saying each test as it ends (``cover``:
     what it reached saved, runner()). ``n``: that many processes at once, each a share of the classes (testfeed's
-    shard), their events read as they come into the one bar and their coverage merged."""
+    shard), their events read as they come into the one bar and their coverage merged. ``python``: another interpreter
+    than the one running this (callboard/previews.py's: the next Python), ``flags`` its own options (-W error…) and
+    ``on`` what to say it ran on ("Python 3.16.0a2")."""
+    exe = python or sys.executable
     # (each runner's own output kept, not shown as it comes: its failures are told one by one from the feed, and the
     # rest is said at the end only when the run couldn't go at all)
     # (and the tests see nothing of the board's: no bar, no page, no context — a tool a test runs reads its own rules as it
@@ -212,7 +215,7 @@ def run_python(t: Tally, args: list[str], cover: bool = False, n: int = 1) -> No
             e = dict(env, CALLBOARD_TESTS_FD=str(write_fd), **({"CALLBOARD_TESTS_SHARD": f"{k}/{n}"} if n > 1 else {}))
             out = files.enter_context(tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace"))
             try:
-                proc = subprocess.Popen([sys.executable, *runner(ROOT, cover, os.path.join(parts, f"{k}.json") if cover else ""), *args], cwd=ROOT,
+                proc = subprocess.Popen([exe, *flags, *runner(ROOT, cover, os.path.join(parts, f"{k}.json") if cover else ""), *args], cwd=ROOT,
                                         env=e, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, pass_fds=(write_fd,))
             except OSError as err:
                 os.close(read_fd)
@@ -275,12 +278,12 @@ def run_python(t: Tally, args: list[str], cover: bool = False, n: int = 1) -> No
             coverage.save(coverage.merge(got), "passed" if all(rc == 0 for rc in rcs) else "failed")
         shutil.rmtree(parts, ignore_errors=True)
     runner_name = str(seen["runner"])
-    t.ran += [f"Python {platform.python_version()}", *([runner_name] if runner_name.startswith("pytest") else [])]
+    t.ran += [on or f"Python {platform.python_version()}", *([runner_name] if runner_name.startswith("pytest") else [])]
     bad = [rc for rc in rcs if rc not in (0, 1)]
     if procs and (not seen["started"] or (bad and t.failed == failed_before)):
         # (the runner stopped before or between its tests: not installed, a test file that won't import, nothing found)
         lines = [x for x in output.strip().splitlines() if x.strip()]
-        why = "pytest isn't installed in " + sys.executable if "No module named 'pytest'" in output else (lines[-1] if lines else f"exit {bad[0] if bad else rcs[0]}")
+        why = "pytest isn't installed in " + exe if "No module named 'pytest'" in output else (lines[-1] if lines else f"exit {bad[0] if bad else rcs[0]}")
         print(output.rstrip())
         t.broken.append(f"the Python tests didn't run: {why}")
 
@@ -365,6 +368,13 @@ def main(argv: list[str] | None = None) -> int:
         return policy.BROKEN
     for lang in on:   # (one after another, into the one bar: the run's arguments are the Python runner's own)
         run_python(t, args, cover, n) if lang == "python" else run_go(t, n) if lang == "go" else run_node(t)
+    return conclude(t, held, started, feed, whole=not args)
+
+
+def conclude(t: Tally, held: policy.Rules | None, started: float, feed: bool, whole: bool = False) -> int:
+    """A run of tests, said: the bar cleared, the result line every run of tests has, each failure and what was missing,
+    the page's detail, and the exit code its rules give it (``whole``: every test was asked for, so what they were
+    missing is kept). What callboard/previews.py's run ends with too."""
     progress = t.progress
     if progress:
         progress.clear()
@@ -376,7 +386,7 @@ def main(argv: list[str] | None = None) -> int:
         return policy.BROKEN
     done, failed, warned, skipped = progress.done, t.failed, t.warned, t.skipped
     missing = sum(len(v) for v in t.missing.values())
-    if not args:   # (a whole run: what its tests were missing, kept for the Environment block and callboard setup)
+    if whole:   # (a whole run: what its tests were missing, kept for the Environment block and callboard setup)
         keep_missing(t.missing)
     if not feed and t.failures:
         for f in t.failures:

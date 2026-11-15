@@ -43,8 +43,8 @@ cmd = "python3 tests/run.py --coverage --exclude WebBuildTests --exclude StyleGu
 
 [integrations.future]
 title = "Previews"
-kind = "tests"
-cmd = "python3 dev/future.py --exclude StyleGuideTests"
+kind = "previews"
+cmd = "callboard tool previews"
 stop_with = ["unit"]
 
 [integrations.dhtml]

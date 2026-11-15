@@ -53,6 +53,10 @@ errors = "fail"
 warnings = "warn"
 information = "info"
 
+[unit]
+# (each test makes its own temp folder and project: safe split across one process per CPU core)
+workers = "auto"
+
 [unit.push]
 failures = "fail"
 warnings = "info"

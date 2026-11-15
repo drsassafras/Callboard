@@ -64,7 +64,7 @@ DEFAULTS_HEADER = """# callboard's defaults for {root}: what it found there, hel
 """
 LOCAL_HEADER = """# callboard.local.toml — this computer's own: never committed (it's listed in .git/info/exclude), never read by a gate.
 # {what}
-# Anything callboard.toml may say, this may: more integrations, other rules, a [tour] (the copy to a TrueNAS app).
+# Anything callboard.toml may say, this may: more integrations, other rules, a [tour] (the copy to a remote system: callboard/tour.py's formulas).
 
 """
 

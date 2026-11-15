@@ -49,7 +49,8 @@ that does what callboard did before it):
     [integrations.<id>]   enabled, title, kind, cmd, after (the sections it waits for), needs (files it needs), letter,
                           requires (the commands it runs: one not installed here is said, the block not run),
                           branches (names or globs: only for code on those branches; unset, every branch)
-    [tour]                the copy to a TrueNAS app and its restart, for a project that has one: host, user, port, app,
+    [tour]                the copy to a remote system and its restart, for a project that has one: formula (callboard/tour.py:
+                          a TrueNAS app where none is named) and that formula's settings — host, user, port, app,
                           web_port, dest, paths, exclude
     [<id>]                that integration's settings: its windows of days, toggles, texts and lists (never a rule)
     [<id>.<gate>]         a gate it runs at, and its rules there; ``github = true``: those rules hold on GitHub too
@@ -104,7 +105,7 @@ PHASES = ("alpha", "preview", "freeze")   # (a tag's; "release" is a tag too, bu
 PHASE_RULES = {"alpha": ("merge", ""), "preview": ("release", "warn"), "freeze": ("release", ""), "release": ("release", "")}
 # Where each kind of integration's schema is (its tool's SCHEMA): the project's own tool for that kind when it has one
 # (from its root: tests/run.py, dev/<tool>.py), else the one this install ships (callboard/<tool>.py).
-KIND_FILES = {"tests": "tests/run.py", "checks": "callboard/checks.py", "coverage": "callboard/coverage.py", "audit": "dev/audit.py",
+KIND_FILES = {"tests": "tests/run.py", "previews": "callboard/previews.py", "checks": "callboard/checks.py", "coverage": "callboard/coverage.py", "audit": "dev/audit.py",
               "i18n": "dev/i18n.py", "release": "dev/release.py", "upkeep": "dev/upkeep.py", "style": "dev/style.py",
               "themekit": "callboard/themekit.py", "mystandard": "callboard/standard.py"}
 
@@ -455,42 +456,47 @@ def _load(path: str) -> dict:
             raise ConfigError(f"{path}: {e}") from None
 
 
-# The Tour (the copy to a TrueNAS app, and its restart): a project's choice, its [tour] table in either file. Each
-# setting is bin/callboard's of that name (TN_APP…), which holds it to what it may be.
-TOUR_KEYS = {"host": "TN_HOST", "user": "TN_USER", "port": "TN_PORT", "app": "TN_APP", "web_port": "TN_WEB_PORT",
-             "dest": "TN_DEST", "paths": "TN_PATHS", "exclude": "TN_EXCLUDE"}
+# The Tour (the copy to a remote system, and its restart): a project's choice, its [tour] table in either file. What
+# the remote is — where the files go, each step's command — is its formula's (callboard/tour.py: [tour] formula, a
+# TrueNAS app where none is named), and each setting is held to what that formula says it may be.
+def _tour():
+    """callboard/tour.py, the Tour's formulas (imported when a [tour] is read: most runs of this file have none)."""
+    from callboard import tour
+    return tour
 
 
-def tour_set_up(cfg: Config) -> bool:
-    """Whether the project has a Tour: an app and a folder to copy into, in [tour] (either file) or the KEY=value
-    .callboard from before it (.devtools, .tnsync)."""
-    t = cfg.table("tour")
-    if t.get("app") and t.get("dest"):
-        return True
+def _tour_legacy(root: str) -> dict[str, str]:
+    """The Tour's settings from the KEY=value .callboard from before [tour] (.devtools, .tnsync), by their names now."""
+    tour = _tour()
     for name in (".callboard", ".devtools", ".tnsync"):
         try:
-            with open(os.path.join(cfg.root, name), encoding="utf-8") as fh:
+            with open(os.path.join(root, name), encoding="utf-8") as fh:
                 said = dict(ln.split("#", 1)[0].strip().split("=", 1) for ln in fh if "=" in ln.split("#", 1)[0])
         except OSError:
             continue
         said = {k.strip(): v.strip().strip("\"'") for k, v in said.items()}
-        return bool(said.get("TN_APP") and said.get("TN_DEST"))
-    return False
+        return {k: said[v] for k, v in tour.SHELL.items() if said.get(v)}
+    return {}
+
+
+def tour_set_up(cfg: Config) -> bool:
+    """Whether the project has a Tour: its [tour] (either file) names a formula, or gives — there or in the KEY=value
+    .callboard from before it (.devtools, .tnsync) — the app and the folder a TrueNAS Tour copies into."""
+    return _tour().set_up(cfg.table("tour"), _tour_legacy(cfg.root))
+
+
+def tour_check(table: dict) -> None:
+    """A [tour] table held to its formula (ConfigError: a key that isn't a setting of it, a value it can't be)."""
+    try:
+        _tour().validate(table)
+    except ValueError as e:
+        raise ConfigError(str(e)) from None
 
 
 def modules(cfg: Config) -> list[str]:
     """What this project has of callboard: the integrations on the board (on, and set up), and "tour" when it has a Tour.
     The UI shows what belongs to one of them only where it's here."""
     return [i["id"] for i in cfg.integrations()] + (["tour"] if tour_set_up(cfg) else [])
-
-
-def tour_value(key: str, v: Any) -> str:
-    """A [tour] setting as bin/callboard reads it: text, a number, or a list (paths, exclude) said with spaces."""
-    if isinstance(v, list) and key in ("paths", "exclude") and all(isinstance(x, str) for x in v):
-        v = " ".join(v)
-    if isinstance(v, bool) or not isinstance(v, (str, int)) or any(c in str(v) for c in "\n\r#"):
-        raise ConfigError(f"[tour] {key} = {v!r}: text or a number" + (", or a list of them" if key in ("paths", "exclude") else ""))
-    return str(v)
 
 
 def find_file(start: str | None = None, local: bool | None = None) -> str:
@@ -1484,10 +1490,8 @@ def _check(self: Config) -> list[str]:
         for a in i["after"] + i["stop_with"]:
             if a not in ids and a != "sync":
                 raise ConfigError(f"[integrations.{i['id']}] after = {a!r}: no such integration")
-    for k, v in self.table("tour").items():
-        if k not in TOUR_KEYS:
-            raise ConfigError(f"[tour] {k}: not a setting of the Tour ({', '.join(TOUR_KEYS)})")
-        tour_value(k, v)
+    if self.table("tour"):
+        tour_check(self.table("tour"))
     known = {"config", "branches", "tags", "github", "gates", "integrations", "tour", *ids}
     for k in self.data:
         if k not in known:
@@ -1686,11 +1690,15 @@ def main(argv: list[str] | None = None) -> int:
             print(f"CALLBOARD_HEAD={ctx.head()}")
             print(f"CALLBOARD_COMMIT_REF={ctx.commit}")
             return 0
-        if cmd == "tour":   # (bin/callboard: the [tour] table as its own settings, KEY=value lines)
-            for k, v in cfg.table("tour").items():
-                if k not in TOUR_KEYS:
-                    raise ConfigError(f"[tour] {k}: not a setting of the Tour ({', '.join(TOUR_KEYS)})")
-                print(f"{TOUR_KEYS[k]}={tour_value(k, v)}")
+        if cmd == "tour":   # (bin/callboard: the Tour as its formula resolves it, as its own settings, KEY=value lines)
+            tour = _tour()
+            before = tour.legacy_env()   # (what the KEY=value files gave: bin/callboard read them)
+            if not tour.set_up(cfg.table("tour"), before):
+                return 0   # (no Tour: nothing said, and the checks run alone)
+            try:
+                print("\n".join(tour.shell_lines(tour.resolve(cfg.table("tour"), cfg.root, before))))
+            except ValueError as e:
+                raise ConfigError(str(e)) from None
             return 0
         if cmd == "integrations":
             for i in cfg.integrations():

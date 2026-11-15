@@ -362,14 +362,15 @@ class Data:
                                  stdin=subprocess.DEVNULL, env={k: v for k, v in os.environ.items() if k not in ("CALLBOARD_PROGRESS", "PLEXCACHE_PROGRESS", "CALLBOARD_STEP")})
             st = json.loads(got.stdout or "null")
         except subprocess.TimeoutExpired:   # (a NAS slow to answer: not known yet, rather than a failure)
-            return {"error": "The NAS took more than a minute to answer, so how it stands isn't known yet: refresh to ask again",
+            return {"error": "The remote took more than a minute to answer, so how it stands isn't known yet: refresh to ask again",
                     "slow": True, "mode": mode}
         except (OSError, ValueError) as e:
             return {"error": f"callboard status couldn't be run: {e}", "mode": mode}
         if not isinstance(st, dict):
             said = (got.stderr or "").strip().splitlines()
             return {"error": said[-1] if said else f"callboard status said nothing (exit {got.returncode})", "mode": mode}
-        st["hello"] = hello(str(st.get("host") or ""), st.get("web_port"))
+        if st.get("formula", "truenas-app") == "truenas-app":   # (an app that may be a Dionysus: asked who it is; another kind of remote isn't)
+            st["hello"] = hello(str(st.get("host") or ""), st.get("web_port"))
         return st
 
     def stop(self) -> None:

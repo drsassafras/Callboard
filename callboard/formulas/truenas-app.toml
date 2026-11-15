@@ -1,0 +1,34 @@
+# A TrueNAS app: the project mirrored into the app's folder on the NAS, and the app redeployed. What a [tour] table has
+# always meant (no formula named: this one).
+[formula]
+id = "truenas-app"
+title = "TrueNAS app"
+status = "tested"
+about = "The project copied into a TrueNAS app's folder, and TrueNAS told to redeploy the app."
+name = "{app}"
+help = "check the app name, and that {user} may run midclt (see the callboard README)"
+
+[settings]
+host = {type = "host"}
+user = {type = "user", default = "truenas_admin"}
+port = {type = "port", default = 22}
+app = {type = "app"}
+web_port = {type = "port", default = 8642}
+dest = {type = "path"}
+paths = {type = "paths", default = ["."]}
+exclude = {type = "patterns", default = [".git", ".DS_Store", "__pycache__", "*.pyc"]}
+
+[copy]
+dest = "{dest}"
+paths = "{paths}"
+exclude = "{exclude}"
+whole = true
+
+[steps.activate]
+says = "restarting {app} (TrueNAS redeploys it)"
+run = ["midclt", "call", "-j", "app.redeploy", "{app}"]
+fallback = ["sudo", "-n", "/usr/bin/midclt", "call", "-j", "app.redeploy", "{app}"]
+
+[tested]
+on = ["TrueNAS SCALE"]
+with = "an SSH user who may run midclt"

@@ -77,7 +77,8 @@ def rows(root: str) -> dict[str, list[dict]]:
     where = warnings_are_errors(root)
     if where:
         tests.append({"name": "warnings", "level": "fail", "source": f"{where} · filterwarnings = error"})
-    out: dict[str, list[dict]] = {"tests": tests, "checks": [{"name": "errors", "level": "fail", "source": "the tools, always"}]}
+    out: dict[str, list[dict]] = {"tests": tests, "checks": [{"name": "errors", "level": "fail", "source": "the tools, always"}],
+                                  "previews": [{"name": "failures", "level": "fail", "source": "the test runner, always"}]}
     # (a tool of callboard's: a row for the integrations that run it alone — ``tool``. What the project needs to run its
     # own tests at all, and a test that couldn't run: neither is a pass, the run can't say)
     tests.append({"name": "missing", "level": "warn", "tool": "unittests", "source": "a test that can't run here, always"})

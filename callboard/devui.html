@@ -209,7 +209,7 @@ function connected() {
   const acts = h("div", {class: "acts"}, picker,
     runBtn("Push", () => api("/api/push", {mode: c}), true),
     runBtn("Restart", () => api("/api/restart", {})), tally());
-  if (!st) return h("section", {class: "card conn", module: "tour", "aria-label": "Connected to"}, head, h("p", {class: "hint"}, st === null ? "Asking the NAS…" : ""), acts);
+  if (!st) return h("section", {class: "card conn", module: "tour", "aria-label": "Connected to"}, head, h("p", {class: "hint"}, st === null ? "Asking the remote…" : ""), acts);
   if (st.error && !st.host) return h("section", {class: "card conn", module: "tour", "aria-label": "Connected to"}, head, h("div", {class: "banner bn-" + (st.slow ? "warn" : "fail")}, h("span", {class: "light l-" + (st.slow ? "warn" : "fail")}), st.error), acts);
   const he = st.hello || {}, id = he.identity || {};
   const pic = h("span", {class: "connpic"});
@@ -983,42 +983,111 @@ function putRules(table, sch, rows, inherit) {
 }
 // A table's rules, to change: the rows, then "+ More <integration> <gate> rules" and, asked for, what's left to add.
 // ``base``: the gate's own rows, for a branch's table under it (a rule of the gate's can be switched off there).
+// Each row is shown as it is (its level, its words and number, whether it's on GitHub); ✎ opens it, one row at a time,
+// to change: its level, its number, its GitHub tick, kept aside until Save (Enter) or dropped by Cancel (Esc). A level
+// another row of the rule has is not offered, nor one or a number looser than its floor, nor a failure's bar that a
+// warning's would never be under (a failure below 95% over a warning below 90%).
+// where the pointer went down, and what's to be done once it's up (a row kept on the way out is drawn again after the click)
+const POINTER = {down: false, at: null, after: null};
+document.addEventListener("pointerdown", (ev) => { POINTER.down = true; POINTER.at = ev.target; }, true);
+document.addEventListener("pointerup", () => { POINTER.down = false; const f = POINTER.after; POINTER.after = null; if (f) setTimeout(f, 0); }, true);
+function unitOf(s) { return s.unit === "%" ? "%" : s.unit ? " " + s.unit : ""; }
+function barsClash(w, o, kind) {   // whether bar w (being saved) and o, the same rule's at the other level, say a failure the warning would never come before
+  if (w.n === undefined || o.n === undefined || w.level === o.level || ![w.level, o.level].every(x => x === "fail" || x === "warn")) return false;
+  const fail = w.level === "fail" ? w : o, warn = w.level === "fail" ? o : w;
+  return kind === "threshold" ? fail.n > warn.n : fail.n < warn.n;
+}
 function ruleList(e, i, g, table, sch, key, inherit, base, opts) {
   opts = opts || {};
   const ro = CONFIG.read_only, rows = viewRows(table, sch, inherit, opts.floor), gate = GATE_NAMES[g.id];
   // (a floor's row is the table's once it differs — or, in the project's, once it's the file's own: ticked for GitHub)
   const save = (now) => { putRules(table, sch, now.filter(r => !(atFloor(r) && (r.ghost || opts.noGh))), inherit); if (opts.attach) opts.attach(); };
+  const rid = (r) => key + "|" + r.name + (r.n !== undefined ? ":" + r.level : "");
+  const ed = DRAFT._edit && DRAFT._edit.at === key ? DRAFT._edit : null;
+  const shown = ed && ed.row ? rows.concat([ed.row]) : rows;   // (a new rule's row, until it's saved)
   const out = [];
-  for (const r of rows) {
-    const s = r.s, one = s.kind === "level" || s.kind === "targets";
-    const others = rows.filter(x => x !== r);
-    // (a level rule's level is picked on its row; a number's bars are each their own row: another is added below)
-    const levels = ["fail", "warn", "info"].filter(x => !r.floor || LEVELS.indexOf(x) <= LEVELS.indexOf(r.floor.level));   // (never under its floor)
-    const level = r.level === "off" || !one || ro || levels.length < 2 ? lv(r.level) : h("select", {class: "lv lv-" + r.level, "aria-label": "what it counts as",
-      onchange: (ev) => { r.level = ev.target.value; r.ghost = false; save(rows); render(); }}, ...levels.map(x => h("option", {value: x, selected: r.level === x ? true : null}, LEVEL_NAMES[x])));
-    const num = (value, set, label) => h("input", {type: "number", step: "any", class: "num", value, disabled: ro ? true : null, "aria-label": label,
-      oninput: (ev) => { const n = Number(ev.target.value); if (ev.target.value === "" || Number.isNaN(n)) return; set(n); r.ghost = false; save(rows); },
-      onchange: () => { if (r.floor && r.n !== undefined && !stricterRow(r, r.floor)) { r.n = r.floor.n; save(rows); } render(); }});   // (looser than its floor: back to it)
-    const words = s.label || r.name.replace(/_/g, " ");
-    let line, more = null;
-    if (r.level === "off") line = [level, h("span", {class: "muted"}, words + ": not checked for these pull requests")];
-    else if (s.kind === "level") line = [level, words];
+  const focus = () => setTimeout(() => { const f = document.querySelector(".rule.editing select, .rule.editing input.num"); if (f) f.focus(); }, 0);
+  const keep = () => !DRAFT._edit || !DRAFT._edit.commit || DRAFT._edit.commit(false);   // (the row open elsewhere kept first)
+  const openEdit = (r) => { if (!keep()) return; DRAFT._edit = {at: key, id: rid(r), w: {level: r.level, n: r.n, t: r.t ? Object.assign({}, r.t) : undefined, gh: r.gh}}; render(); focus(); };
+  const shut = () => { delete DRAFT._edit; render(); };
+  for (const r of shown) {
+    const s = r.s, isNew = !!(ed && ed.row === r), editing = !ro && ed && (isNew || ed.id === rid(r));
+    const others = rows.filter(x => x !== r), words = s.label || r.name.replace(/_/g, " "), unit = unitOf(s);
+    const under = r.floor && !atFloor(r) ? h("span", {class: "pv"}, r.floor.from + ":", r.floor.n !== undefined && r.floor.level === r.level ? h("b", {}, r.floor.n + unit) : lv(r.floor.level)) : h("span", {});
+    if (editing) { out.push(editRow(r, isNew)); continue; }
+    let line;
+    if (r.level === "off") line = [lv("off"), h("span", {class: "muted"}, words + ": not checked for these pull requests")];
+    else if (s.kind === "level") line = [lv(r.level), words];
     else if (s.kind === "targets") {
       const named = Object.fromEntries((CONFIG.languages || []).map(l => [l.code, l.name]));
-      const langs = Object.keys(r.t).filter(k => !["level", "github", "*"].includes(k));
+      const parts = Object.entries(r.t).filter(([k]) => k !== "level" && k !== "github").map(([k, v]) => h("b", {class: "val"}, v + "%" + (k === "*" ? "" : " " + (named[k] || k))));
+      line = [lv(r.level), words + " below", ...parts.flatMap((p, n) => n ? [h("span", {class: "muted"}, "·"), p] : [p])];
+    } else line = [lv(r.level), words + (s.kind === "threshold" ? " below" : " above"), h("b", {class: "val"}, r.n + unit)];
+    const gh = r.level === "off" || opts.noGh ? h("span", {}) : r.gh ? h("span", {class: "tag t-info", title: "Shown on GitHub too"}, "On GitHub") : h("span", {});
+    const x = ro ? null : r.floor ? (atFloor(r) ? null : h("button", {class: "linkbtn reset", title: "Back to " + (r.floor.from === "Baseline" ? "the baseline's" : "the project's"), onclick: () => { save(others); render(); }}, "Reset"))
+      : h("button", {class: "rx", title: "Remove this rule", "aria-label": "Remove: " + ruleWords(r), onclick: () => { save(others); render(); }}, "×");
+    const pen = ro || r.level === "off" ? null : h("button", {class: "rx pen", title: "Change this rule", "aria-label": "Change: " + ruleWords(r), onclick: () => openEdit(r)}, "✎");
+    out.push(h("div", {class: "rule"}, h("div", {}, h("div", {class: "lbl"}, ...line), s.doc && r.level !== "off" ? h("div", {class: "gsub"}, s.doc) : null),
+      under, gh, h("span", {class: "racts"}, pen || h("span", {}), x || h("span", {}))));   // (two slots, so every row's ✎ and × line up)
+  }
+  function editRow(r, isNew) {   // the row open to change: what's typed is kept in DRAFT._edit.w until Save
+    const s = r.s, w = ed.w, words = s.label || r.name.replace(/_/g, " "), unit = unitOf(s);
+    const mates = rows.filter(x => x !== r && x.name === r.name && x.level !== "off");
+    const taken = (x) => s.kind !== "level" && s.kind !== "targets" && mates.some(m => m.level === x);
+    const levels = ["fail", "warn", "info"].filter(x => !r.floor || LEVELS.indexOf(x) <= LEVELS.indexOf(r.floor.level));   // (never under its floor)
+    const pick = h("select", {class: "lv lv-" + w.level, "aria-label": "what it counts as", onchange: (ev) => { w.level = ev.target.value; ev.target.className = "lv lv-" + w.level; }},
+      ...levels.map(x => h("option", {value: x, selected: w.level === x ? true : null, disabled: taken(x) && w.level !== x ? true : null}, LEVEL_NAMES[x] + (taken(x) && w.level !== x ? " (set on another row)" : ""))));
+    const num = (value, set, label) => h("input", {type: "number", step: "any", class: "num", value, "aria-label": label,
+      oninput: (ev) => { const n = Number(ev.target.value); set(ev.target.value === "" || Number.isNaN(n) ? undefined : n); }});
+    let line, more = null;
+    if (s.kind === "level") line = [pick];
+    else if (s.kind === "targets") {
+      const named = Object.fromEntries((CONFIG.languages || []).map(l => [l.code, l.name]));
+      const langs = Object.keys(w.t).filter(k => !["level", "github", "*"].includes(k));
       const left = (CONFIG.languages || []).filter(l => !langs.includes(l.code));
-      line = [level, words + " below", num(r.t["*"] === undefined ? "" : r.t["*"], (n) => { r.t = Object.assign({}, r.t, {"*": n}); }, words), h("span", {class: "muted small"}, "% in any language")];
-      more = h("div", {class: "rsub"}, ...langs.map(k => h("span", {class: "lang"}, (named[k] || k) + " below", num(r.t[k], (n) => { r.t = Object.assign({}, r.t, {[k]: n}); }, words + " " + k), h("span", {class: "muted small"}, "%"),
-          ro ? null : h("button", {class: "rx", title: "Remove " + (named[k] || k), "aria-label": "Remove " + (named[k] || k), onclick: () => { r.t = Object.assign({}, r.t); delete r.t[k]; save(rows); render(); }}, "×"))),
-        left.length && !ro ? h("select", {class: "addlang", "aria-label": "A language with its own share", onchange: (ev) => { if (!ev.target.value) return; r.t = Object.assign({}, r.t, {[ev.target.value]: r.t["*"] === undefined ? 100 : r.t["*"]}); save(rows); render(); }},
+      line = [pick, "below", num(w.t["*"] === undefined ? "" : w.t["*"], (n) => { w.t["*"] = n; }, words), h("span", {class: "muted small"}, "% in any language")];
+      more = h("div", {class: "rsub"}, ...langs.map(k => h("span", {class: "lang"}, (named[k] || k) + " below", num(w.t[k], (n) => { w.t[k] = n; }, words + " " + k), h("span", {class: "muted small"}, "%"),
+          h("button", {class: "rx", title: "Remove " + (named[k] || k), "aria-label": "Remove " + (named[k] || k), onclick: () => { delete w.t[k]; render(); focus(); }}, "×"))),
+        left.length ? h("select", {class: "addlang", "aria-label": "A language with its own share", onchange: (ev) => { if (!ev.target.value) return; w.t[ev.target.value] = w.t["*"] === undefined ? 100 : w.t["*"]; render(); }},
           h("option", {value: ""}, "+ A language with its own share…"), ...left.map(l => h("option", {value: l.code}, l.name + " (" + l.code + ")"))) : null);
-    } else line = [level, words + (s.kind === "threshold" ? " below" : " above"), num(r.n, (n) => { r.n = n; }, words + " " + r.level), s.unit ? h("span", {class: "muted small"}, s.unit) : null];
-    const under = r.floor && !atFloor(r) ? h("span", {class: "pv"}, r.floor.from + ":", r.floor.n !== undefined && r.floor.level === r.level ? h("b", {}, r.floor.n + (s.unit === "%" ? "%" : s.unit ? " " + s.unit : "")) : lv(r.floor.level)) : h("span", {});
-    out.push(h("div", {class: "rule"}, h("div", {}, h("div", {class: "lbl"}, ...line), more, s.doc && r.level !== "off" ? h("div", {class: "gsub"}, s.doc) : null),
-      under,
-      r.level === "off" || opts.noGh ? h("span", {}) : h("label", {class: "cbx"}, h("input", {type: "checkbox", checked: r.gh ? true : null, disabled: ro ? true : null, onchange: (ev) => { r.gh = ev.target.checked; r.ghost = false; save(rows); render(); }}), "On GitHub"),
-      ro ? h("span", {}) : r.floor ? (atFloor(r) ? h("span", {}) : h("button", {class: "linkbtn reset", title: "Back to " + (r.floor.from === "Baseline" ? "the baseline's" : "the project's"), onclick: () => { save(others); render(); }}, "Reset"))
-         : h("button", {class: "rx", title: "Remove this rule", "aria-label": "Remove: " + ruleWords(r), onclick: () => { save(others); render(); }}, "×")));
+    } else line = [pick, s.kind === "threshold" ? "below" : "above", num(w.n === undefined ? "" : w.n, (n) => { w.n = n; }, words), s.unit ? h("span", {class: "muted small"}, s.unit) : null];
+    const why = () => {   // what's wrong with it as typed ("" when nothing)
+      if (taken(w.level)) return "There's already a " + LEVEL_NAMES[w.level].toLowerCase() + " row for " + words + ": change that one";
+      if (s.kind === "targets") { if (Object.entries(w.t).some(([k, v]) => k !== "level" && k !== "github" && (typeof v !== "number" || v < 0 || v > 100))) return "Each share is a number from 0 to 100"; return ""; }
+      if (s.kind === "level") return "";
+      if (w.n === undefined) return "A number is needed";
+      const now = {s, level: w.level, n: w.n};
+      if (r.floor && r.floor.level === w.level && !stricterRow(now, r.floor)) return "It can't be looser than the " + (r.floor.from === "Baseline" ? "baseline's" : "project's") + " " + r.floor.n + unit;
+      const clash = mates.find(m => barsClash(now, m, s.kind));
+      if (clash) {
+        const f = w.level === "fail" ? w : clash, wn = w.level === "fail" ? clash : w, dir = s.kind === "threshold" ? "below" : "above";
+        return "A failure " + dir + " " + f.n + unit + " comes before the warning " + dir + " " + wn.n + unit + ", so the warning would never show: set the failure " + (s.kind === "threshold" ? "lower" : "higher") + " or the warning " + (s.kind === "threshold" ? "higher" : "lower");
+      }
+      return "";
+    };
+    const done = (paint) => {   // the row as typed into the draft (false, and why in a toast, when it can't be)
+      if (DRAFT._edit !== ed) return true;
+      const bad = why();
+      if (bad) { toast(bad, true); return false; }
+      r.level = w.level; r.gh = opts.noGh ? false : !!w.gh; r.ghost = false;
+      if (s.kind === "targets") { r.t = Object.assign({}, w.t); } else if (s.kind !== "level") r.n = w.n;
+      delete DRAFT._edit; save(isNew ? rows.concat([r]) : rows); if (paint !== false) render();
+      return true;
+    };
+    ed.commit = done;
+    // clicking or tabbing off the row keeps it: at once, so a click elsewhere (the page's Save, another ✎) sees it,
+    // drawn again once the click is over
+    const left = (ev) => {
+      const row = ev.currentTarget;
+      if (row.contains(ev.relatedTarget) || (POINTER.down && row.contains(POINTER.at)) || !document.hasFocus()) return;
+      if (done(false) && DRAFT._edit === undefined) POINTER.down ? (POINTER.after = render) : setTimeout(render, 0);
+    };
+    const gh = opts.noGh ? h("span", {}) : h("label", {class: "cbx"}, h("input", {type: "checkbox", checked: w.gh ? true : null, onchange: (ev) => { w.gh = ev.target.checked; }}), "On GitHub");
+    return h("div", {class: "rule editing", onfocusout: left, onkeydown: (ev) => { if (ev.key === "Escape") { ev.preventDefault(); shut(); } else if (ev.key === "Enter" && ev.target.tagName !== "BUTTON") { ev.preventDefault(); done(); } }},
+      h("div", {class: "ehead"}, words),   // (the rule's name over one line of what's changed: its level, its number, GitHub, Save)
+      h("div", {class: "eline"}, h("span", {class: "lbl"}, ...line),
+        h("span", {class: "efoot"}, r.floor ? h("span", {class: "pv"}, r.floor.from + ":", r.floor.n !== undefined ? h("b", {}, r.floor.n + unit) : lv(r.floor.level)) : null, gh,
+          h("button", {class: "btn sm", onclick: shut}, "Cancel"))), more);
   }
   if (ro) return out.length ? out : [h("div", {class: "addr muted"}, "No rule set here.")];
   // what's left to add: a level rule not set (as a failure, or as a warning), a number's bar not set; a rule of the whole
@@ -1034,13 +1103,16 @@ function ruleList(e, i, g, table, sch, key, inherit, base, opts) {
     if (base && !mine.length && base.some(r => r.name === name)) offers.push({name, s, level: "off"});
   }
   const open = (DRAFT._pick || "") === key;
-  const add = (o) => {
+  const add = (o) => {   // a new rule's row, open to change (an "Off" over the gate's is saved at once: there's nothing to set)
     const gh = !opts.noGh && o.level !== "off" && (rows.some(r => r.level !== "off") ? rows.filter(r => r.level !== "off").every(r => r.gh) : (table.github === undefined ? !!inherit : table.github === true));
     const like = rows.find(r => r.name === o.name && r.n !== undefined) || (base || []).find(r => r.name === o.name && r.n !== undefined);
     const row = {name: o.name, s: o.s, level: o.level, gh};
     if (o.level !== "off" && o.s.kind === "targets") row.t = {"*": 100};
     else if (o.level !== "off" && o.s.kind !== "level") row.n = like ? like.n : o.s.kind === "threshold" ? (o.level === "fail" ? 90 : 95) : 0;
-    save(rows.concat([row])); render();
+    if (!keep()) return;
+    DRAFT._pick = "";
+    if (o.level === "off") { save(rows.concat([row])); render(); return; }
+    DRAFT._edit = {at: key, row, w: {level: row.level, n: row.n, t: row.t ? Object.assign({}, row.t) : undefined, gh}}; render(); focus();
   };
   out.push(offers.length
     ? h("button", {class: "addr", "aria-expanded": String(open), onclick: () => { DRAFT._pick = open ? "" : key; render(); }},

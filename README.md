@@ -69,9 +69,25 @@ An integration names the commands it runs (`requires = ["go"]`): one that isn't 
 name in its block. `[config]` also names the project's Python package (`package`, for Coverage), its version file and
 its cache folder (`cache`: `~/.cache/<name>`).
 
-**Tour**, the copy to a TrueNAS app and its restart, is a project's choice: a `[tour]` table (`host`, `user`, `port`, `app`,
-`web_port`, `dest`, `paths`, `exclude`) in either file. A project without one runs its checks alone and asks no NAS
-anything. (`~/.config/callboard/config` and a project's `.callboard`, KEY=value files from before, are still read.)
+**Tour**, the copy to a remote system and its restart, is a project's choice: a `[tour]` table in either file. What
+the remote is comes from a **formula** (`callboard/tour.py`): one TOML file for a kind of system, saying which settings a
+project may give, where the files go, and the command for each step after the copy (a check before anything restarts,
+the restart, and what's asked until the remote is back). `[tour] formula = "home-assistant"` is a Home Assistant
+integration's whole Tour where the box answers at `homeassistant.local` (the domain is read from its `manifest.json`;
+`host`, `user`, `port`, `config` say otherwise). No formula named is `truenas-app`, as a `[tour]` always was (`host`,
+`user`, `port`, `app`, `web_port`, `dest`, `paths`, `exclude`).
+
+```sh
+callboard tool tour list         # the formulas here, each tested (and on what), untested or custom
+callboard tool tour show         # this project's Tour as it resolves: every command a push would run, nothing run
+callboard tool tour check FILE   # a formula of your own, held to the format
+```
+
+A formula is data in a closed format: a step's command is a list of plain words, never a shell line, and every setting
+is held to its type, so nothing in one can be read as a second command or reach outside its folder. The ones callboard
+ships are in `callboard/formulas/`; your own go in `~/.config/callboard/formulas/` (shown as custom: a cloned
+repository can't bring one). A project without a Tour runs its checks alone and asks no remote anything.
+(`~/.config/callboard/config` and a project's `.callboard`, KEY=value files from before, are still read.)
 
 ## What's here
 
@@ -87,6 +103,8 @@ anything. (`~/.config/callboard/config` and a project's `.callboard`, KEY=value 
 | `callboard/checks.py`, `tools.toml` | What every check tool shares: each tool at one pinned version (a project's own `dev/tools.toml` wins), fetched once, its findings said one way. |
 | `callboard/typecheck.py`, `buildcheck.py`, `coverage.py` | Code Validation (pyright and Ruff, each on unless set false: `[types] ruff = false`; mypy an option a project ticks: `[types] mypy = true`; go vet on where there's a go.mod, at the project's own Go: `[types] govet`), Build Validation (ShellCheck, actionlint, hadolint), Coverage. |
 | `callboard/webcheck.py`, `webcheck.js` | DHTML: the web's CSS, scripts and pages — Stylelint (as written, and as the oldest target browsers get it), ESLint, TypeScript where there's a jsconfig, html-validate, and axe-core's accessibility check where it's ticked (`[dhtml] axe = true`: it needs a browser). The targets and each tool's settings are the project's package.json's (`browserslist`, `graceful`, `stylelint`, `eslint`, `htmlvalidate`); a tool that package.json names is the project's own install, else each is fetched at its pin. `[dhtml] folders` says where the web's files are, `[dhtml] plan` a command of the project's that names what else to check (pages as the app draws them, the pages axe-core draws). |
+| `callboard/previews.py` | Previews: the project's tests on what comes next — the next Python, and the pre-releases of the packages it names (`[future] interpreter`, `prereleases`), every deprecation an error — in an environment of its own, run by the Unit Tests' runner. A project with a route of its own runs that instead: `callboard tool previews -- <its command>`. |
+| `callboard/tour.py`, `formulas/` | The Tour's formulas: what a kind of remote system is to the push (a TrueNAS app, a Home Assistant box), as data. `bin/callboard` runs the steps a formula says. |
 | `callboard/unittests.py`, `testfeed.py` | Unit Tests for a project with no test runner of its own: its pytest suite, or unittest's, with the bar every run of tests has. A whole run saves its coverage where callboard.toml has a Coverage block. |
 | `callboard/needs.py`, `envcheck.py`, `setup.py` | What a test needs from this computer (`@needs(package="pytest")`, `tool=`, `command=`): where it isn't here the test is held to `[unit] missing`, never a quiet skip. The Environment block (`callboard tool envcheck`) checks the project's Python against the version it supports, its development packages (pyproject.toml's `[dependency-groups] dev`) in its .venv, each integration's commands, and what the last test run was missing; `callboard setup` (i on the board) makes the .venv and installs or fetches it. |
 | `callboard/devui.py`, `devui.html`, `devui.css`, `devpage.py` | The UI, and what the dev tools' pages share (this computer only, the browser that opened it only). |

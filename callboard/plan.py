@@ -38,7 +38,7 @@ from callboard import home  # noqa: E402 — where the install is, and the proje
 ROOT = home.on_path()   # (the project: the folder with the callboard.toml, the code a check reads)
 from callboard import policy  # noqa: E402
 
-RECORDED = ("tests", "checks")   # (the kinds whose pass is kept for the code: not run again while the code stays the same)
+RECORDED = ("tests", "previews", "checks")   # (the kinds whose pass is kept for the code: not run again while the code stays the same)
 
 
 def q(cmd: str) -> str:

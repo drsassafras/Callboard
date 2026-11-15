@@ -1,0 +1,45 @@
+# A Home Assistant custom integration: its folder mirrored into the box's config, the configuration checked, Home
+# Assistant restarted, and asked until it's back. Over SSH (an SSH add-on on Home Assistant OS, with rsync), so nothing
+# is half-written when Home Assistant reads it, and a restart that fails is said here.
+[formula]
+id = "home-assistant"
+title = "Home Assistant"
+status = "untested"
+about = "A custom integration copied into a Home Assistant box's config over SSH, the configuration checked, and Home Assistant restarted."
+name = "Home Assistant"
+help = "check that the SSH add-on is running with your key, and that the ha command answers there (ssh {user}@{host} ha core info)"
+
+[detect]
+files = ["custom_components/*/manifest.json"]
+
+[settings]
+host = {type = "host", default = "homeassistant.local"}
+user = {type = "user", default = "root"}
+port = {type = "port", default = 22}
+web_port = {type = "port", default = 8123}
+config = {type = "path", default = "/config"}
+domain = {type = "name", from = "custom_components/*/manifest.json", key = "domain"}
+
+[copy]
+dest = "{config}"
+paths = ["custom_components/{domain}"]
+exclude = [".DS_Store", "__pycache__", "*.pyc", "._*"]
+
+[steps.check]
+says = "checking Home Assistant's configuration"
+run = ["ha", "core", "check"]
+login_shell = true
+
+[steps.activate]
+says = "restarting Home Assistant"
+run = ["ha", "core", "restart"]
+login_shell = true
+
+[steps.verify]
+says = "waiting for Home Assistant to come back"
+run = ["ha", "core", "info"]
+login_shell = true
+wait = 300
+
+[tested]
+with = "Home Assistant OS with an SSH add-on that has rsync"

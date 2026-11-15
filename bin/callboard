@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# callboard — check a project's code, and push it to a TrueNAS app (copied, and the app restarted).
+# callboard — check a project's code, and push it to a remote system (copied, and what runs it restarted): a TrueNAS
+# app, a Home Assistant box, whatever the project's Tour formula says (callboard/tour.py; "the NAS" below is that remote).
 #
 #   callboard [<code>]         check that code: the tests and checks, and how the NAS stands beside it (in sync, or how
 #                             many files are out). Nothing is copied: p on the board pushes it while the checks run
@@ -237,13 +238,21 @@ case "$GATE" in ""|push|merge|release) ;; *) die "--gate $GATE: not a gate (push
 [ "$CHECKS_ONLY$SYNC_ONLY" != 11 ] || die "--sync-only and --checks-only (or --only) can't go together"
 
 # ----------------------------------------------------------------- config
-TN_HOST=""; TN_USER="truenas_admin"; TN_PORT="22"
-TN_APP=""; TN_WEB_PORT="8642"; TN_DEST=""; TN_PATHS="."; TN_EXCLUDE=".git .DS_Store __pycache__ *.pyc"
+# (each empty until a file sets it: what one isn't given is its formula's default, callboard/tour.py)
+TN_HOST=""; TN_USER=""; TN_PORT=""
+TN_APP=""; TN_WEB_PORT=""; TN_DEST=""; TN_PATHS=""; TN_EXCLUDE=""
+# The Tour's formula, as callboard/tour.py resolves it (never from a file of the project's: only that sets these): what
+# the remote is called, and the command of each step after the copy — a check before anything restarts, the restart
+# (and what to try when it fails), and what's asked until the remote is back.
+TOUR_FORMULA=""; TOUR_TITLE=""; TOUR_HELP=""; TOUR_SAYS=""
+TOUR_CHECK=""; TOUR_CHECK_SAYS=""; TOUR_CHECK_LOGIN=""
+TOUR_ACTIVATE=""; TOUR_FALLBACK=""; TOUR_ACTIVATE_LOGIN=""
+TOUR_VERIFY=""; TOUR_VERIFY_SAYS=""; TOUR_VERIFY_LOGIN=""; TOUR_WAIT="0"
 MOVED_KEYS=""   # (the old check keys met in .callboard: they live in callboard.toml now — move_old_keys takes them out)
 
 # Read KEY=value lines. The file is parsed, never executed.
-load_conf() {
-    local file="$1" line key val n=0
+load_conf() {   # load_conf <file> [formula] — formula: the Tour's resolved formula, which alone may set the TOUR_ keys
+    local file="$1" formula="${2:-}" line key val n=0
     [ -f "$file" ] || return 0
     while IFS= read -r line || [ -n "$line" ]; do
         n=$((n + 1))
@@ -261,6 +270,8 @@ load_conf() {
         esac
         case "$key" in
             TN_HOST|TN_USER|TN_PORT|TN_APP|TN_WEB_PORT|TN_DEST|TN_PATHS|TN_EXCLUDE) printf -v "$key" '%s' "$val" ;;
+            TOUR_FORMULA|TOUR_TITLE|TOUR_HELP|TOUR_SAYS|TOUR_CHECK|TOUR_CHECK_SAYS|TOUR_CHECK_LOGIN|TOUR_ACTIVATE|TOUR_FALLBACK|TOUR_ACTIVATE_LOGIN|TOUR_VERIFY|TOUR_VERIFY_SAYS|TOUR_VERIFY_LOGIN|TOUR_WAIT)
+                if [ -n "$formula" ]; then printf -v "$key" '%s' "$val"; else warn "$file line $n: $key is the Tour's formula's to say, not a setting"; fi ;;
             TN_TEST|TN_VALIDATE|TN_TYPES|TN_BUILD|TN_COVERAGE|TN_I18N|TN_AUDIT|TN_FUTURE|TN_STYLE|TN_RELEASE|TN_UPKEEP) MOVED_KEYS="${MOVED_KEYS:+$MOVED_KEYS }$key" ;;
             *) warn "$file line $n: unknown setting $key" ;;
         esac
@@ -349,29 +360,41 @@ elif [ ! -f "$CONFIG_FILE" ]; then
     CONFIG_FILE="$ROOT/callboard.local.toml"
     [ -z "$GATE" ] || die "--gate $GATE: this project has no callboard.toml (only this computer's callboard.local.toml), so no gate: a gate holds the code to what's committed"
 fi
-# Tour (the copy to a TrueNAS app, and its restart) is a project's choice: its [tour] table in callboard.toml or this
-# computer's callboard.local.toml (host, user, port, app, web_port, dest, paths, exclude), laid over the files above.
-# Without an app and a folder to copy into there's no Tour: the checks run alone, and nothing is asked of any NAS.
+# Tour (the copy to a remote system, and its restart) is a project's choice: its [tour] table in callboard.toml or this
+# computer's callboard.local.toml, laid over the files above. What the remote is — a TrueNAS app, a Home Assistant box —
+# is its formula's (callboard/tour.py: [tour] formula, a TrueNAS app where none is named): the settings a project may
+# give, where the files go, and each step's command. Without a formula named, or an app and a folder to copy into,
+# there's no Tour: the checks run alone, and nothing is asked of any remote.
 TOUR_CONF="$(mktemp "${TMPDIR:-/tmp}/callboard-tour.XXXXXX")" || die "couldn't make a temp file"
-if ! CALLBOARD_PROJECT="$ROOT" python3 "$POLICY" tour --repo "$ROOT" > "$TOUR_CONF" 2>"$TOUR_CONF.err"; then
+if ! CALLBOARD_PROJECT="$ROOT" CALLBOARD_TOUR_HOST="$TN_HOST" CALLBOARD_TOUR_USER="$TN_USER" CALLBOARD_TOUR_PORT="$TN_PORT" CALLBOARD_TOUR_APP="$TN_APP" \
+        CALLBOARD_TOUR_WEB_PORT="$TN_WEB_PORT" CALLBOARD_TOUR_DEST="$TN_DEST" CALLBOARD_TOUR_PATHS="$TN_PATHS" CALLBOARD_TOUR_EXCLUDE="$TN_EXCLUDE" \
+        python3 "$POLICY" tour --repo "$ROOT" > "$TOUR_CONF" 2>"$TOUR_CONF.err"; then
     said="$(cat "$TOUR_CONF.err")"; rm -f "$TOUR_CONF" "$TOUR_CONF.err"; die "$said"
 fi
-load_conf "$TOUR_CONF"
+load_conf "$TOUR_CONF" formula
 rm -f "$TOUR_CONF" "$TOUR_CONF.err"
-if [ -z "$TN_APP" ] && [ -z "$TN_DEST" ]; then
+if [ -z "$TOUR_FORMULA" ]; then
     case "$ACTION" in
-        push|restart|status) die "Tour isn't set up for this project, so there's nothing to $ACTION: give it a [tour] table (app, dest; host if it isn't in $GLOBAL_CONF) in callboard.toml or callboard.local.toml" ;;
+        push|restart|status) die "Tour isn't set up for this project, so there's nothing to $ACTION: give it a [tour] table (formula: callboard tool tour list; a TrueNAS app's needs app, dest, and host if it isn't in $GLOBAL_CONF) in callboard.toml or callboard.local.toml" ;;
     esac
     CHECKS_ONLY=1
-    TN_HOST="${TN_HOST:-none}"; TN_APP="none"; TN_DEST="/none"   # (never used: no step of a checks-only run asks a NAS)
+    TN_HOST="none"; TN_USER="none"; TN_PORT="22"; TN_WEB_PORT="0"; TN_PATHS="."; TN_EXCLUDE=""
+    TN_APP="none"; TN_DEST="/none"   # (never used: no step of a checks-only run asks a remote)
 fi
-[ -n "$TN_HOST" ] || die "TN_HOST isn't set: put it in $GLOBAL_CONF, or [tour] host in callboard.toml or callboard.local.toml"
-[ -n "$TN_APP" ]  || die "the Tour's app isn't set: [tour] app in callboard.toml or callboard.local.toml (or TN_APP in $ROOT/.callboard)"
+[ -n "$TN_HOST" ] || die "the Tour's host isn't set: [tour] host in callboard.toml or callboard.local.toml (or TN_HOST in $GLOBAL_CONF)"
+[ -n "$TN_APP" ]  || die "the Tour's formula says no name for what it restarts"
 [ -n "$TN_DEST" ] || die "the Tour's folder isn't set: [tour] dest in callboard.toml or callboard.local.toml (or TN_DEST in $ROOT/.callboard)"
 # (TN_HOST and TN_USER: plain names, never one ssh would read as an option, -oProxyCommand=… say)
 [[ "$TN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "TN_HOST '$TN_HOST' doesn't look like a host name or address (letters, digits, . _ -)"
 [[ "$TN_USER" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || die "TN_USER '$TN_USER' doesn't look like a user name (letters, digits, . _ -)"
-[[ "$TN_APP" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "TN_APP '$TN_APP' doesn't look like a TrueNAS app name"
+# (what's restarted, as the board says it: the formula's name for it, a TrueNAS app's held to an app's name there. The
+# steps' commands: words the formula wrote and callboard/tour.py held, each to letters no shell reads as its own)
+[[ "$TN_APP" =~ ^[A-Za-z0-9][A-Za-z0-9\ ._-]*$ ]] || die "the Tour's name for what it restarts, '$TN_APP', isn't a plain name"
+for TOUR_WORDS in "$TOUR_CHECK" "$TOUR_ACTIVATE" "$TOUR_FALLBACK" "$TOUR_VERIFY"; do
+    [[ "$TOUR_WORDS" =~ ^[A-Za-z0-9_@%+=:,./\ -]*$ ]] || die "the Tour's formula has a command callboard won't run: '$TOUR_WORDS'"
+done
+[ "$CHECKS_ONLY" = 1 ] || [ -n "$TOUR_ACTIVATE" ] || die "the Tour's formula ($TOUR_FORMULA) has no restart step"
+[[ "$TOUR_WAIT" =~ ^[0-9]+$ ]] || die "the Tour's formula has a wait that isn't a number"
 [[ "$TN_DEST" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "TN_DEST must be an absolute path without spaces: '$TN_DEST'"
 # (rsync --delete works on it: never the NAS's root, however it's written — //, /., /mnt/..)
 TN_DEST="$(printf '%s' "$TN_DEST" | tr -s /)"
@@ -386,7 +409,7 @@ set -f
 for p in $TN_PATHS; do check_path "${p%/}"; done
 set +f
 [[ "$TN_PORT" =~ ^[0-9]+$ ]] || die "TN_PORT must be a number"
-[[ "$TN_WEB_PORT" =~ ^[0-9]+$ ]] || die "TN_WEB_PORT must be a number (the app's web port)"
+[[ "$TN_WEB_PORT" =~ ^[0-9]+$ ]] || die "the Tour's web_port must be a number (the app's web port)"
 
 # ----------------------------------------------------------------- packages
 # The packages the tests use, the dev tools' (dev/package-lock.json): npm ci when there are none yet or the lock has
@@ -734,11 +757,50 @@ last_tests_not_passed() {
 }
 
 # ----------------------------------------------------------------- the copy's connection
-REMOTE_RESTART="a='$TN_APP'
-out=\$(midclt call -j app.redeploy \"\$a\" 2>&1) && exit 0
-out2=\$(sudo -n /usr/bin/midclt call -j app.redeploy \"\$a\" 2>&1) && exit 0
-printf '%s\n%s\n' \"\$out\" \"\$out2\" | tail -n 6 >&2
+# remote_cmd <words> <login> — a step's command as the remote's shell is given it: its words as they are (plain ones,
+# held above), in the remote's login shell where the formula says the tool needs what a login sets (Home Assistant's
+# ha, its token).
+remote_cmd() { if [ -n "$2" ]; then printf "sh -l -c '%s'" "$1"; else printf '%s' "$1"; fi; }
+# The restart: the formula's command, then its fallback (sudo's way, say) when that fails; what they said when both do.
+REMOTE_RESTART="out=\$($(remote_cmd "$TOUR_ACTIVATE" "$TOUR_ACTIVATE_LOGIN") 2>&1) && exit 0"
+if [ -n "$TOUR_FALLBACK" ]; then
+    REMOTE_RESTART="$REMOTE_RESTART
+out2=\$($(remote_cmd "$TOUR_FALLBACK" "$TOUR_ACTIVATE_LOGIN") 2>&1) && exit 0"
+fi
+REMOTE_RESTART="$REMOTE_RESTART
+printf '%s\n%s\n' \"\$out\" \"\${out2:-}\" | tail -n 6 >&2
 exit 1"
+TOUR_SAYS="${TOUR_SAYS:-restarting $TN_APP}"
+# tour_check — the formula's check on the remote, after the copy and before anything restarts (none: passed). What it
+# said is shown when it fails, and the restart isn't asked for: the remote keeps running what it had loaded.
+tour_check() {
+    [ -n "$TOUR_CHECK" ] || return 0
+    local out
+    say "${TOUR_CHECK_SAYS:-Checking on $TN_HOST}…"
+    if out="$(ssh_run "$(remote_cmd "$TOUR_CHECK" "$TOUR_CHECK_LOGIN")" 2>&1 < /dev/null)"; then return 0; fi
+    printf '%s\n' "$out" | tail -n 20
+    return 1
+}
+# tour_verify — after the restart, the formula's question asked until the remote answers it (TOUR_WAIT seconds at most;
+# none: taken as back). 1 when it never did.
+tour_verify() {
+    [ -n "$TOUR_VERIFY" ] || return 0
+    local until=$(( $(date +%s) + TOUR_WAIT )) out
+    say "${TOUR_VERIFY_SAYS:-Waiting for $TN_APP}…"
+    while :; do
+        if out="$(ssh_run "$(remote_cmd "$TOUR_VERIFY" "$TOUR_VERIFY_LOGIN")" 2>&1 < /dev/null)"; then return 0; fi
+        [ "$(date +%s)" -lt "$until" ] || break
+        sleep "${CALLBOARD_TOUR_NAP:-5}"
+    done
+    printf '%s\n' "$out" | tail -n 6
+    return 1
+}
+# restart_now — the restart and, where the formula asks, the wait for the remote to be back. 0 done, 1 the restart
+# failed, 2 restarted but it never answered.
+restart_now() {
+    ssh_run "$REMOTE_RESTART" 2>&1 || return 1
+    tour_verify || return 2
+}
 [ "$CHECKS_ONLY" = 1 ] || command -v rsync >/dev/null 2>&1 || die "rsync isn't installed (on a Mac: it normally is; try 'brew install rsync')"
 
 set -f   # keep exclude patterns like *.pyc from expanding here
@@ -805,7 +867,7 @@ sync_step() {
         p="${p%/}"
         resolve_path "$p"
         if [ "$DRY_RUN" != 1 ] && ! ssh_run "mkdir -p -- $(printf '%q' "$parent")" 2>&1; then
-            say "Can't create $parent on TrueNAS (does $TN_USER own it?)"
+            say "Can't create $parent on $TN_HOST (may $TN_USER write there?)"
             sync_detail "failed: can't create $parent on $TN_HOST" "$list" "$changed" false
             rm -f "$counts" "$list"; return 1
         fi
@@ -847,16 +909,32 @@ sync_step() {
         feed "$n" "$n" "files · rsync to $TN_APP"; say "Copied $(files_n "$changed") · $TN_APP not restarted · to restart it too: callboard $MODE -y"
         sync_detail "copied" "$list" "$changed" false; rm -f "$list"; return 0
     fi
-    feed "$n" "$((n + 1))" "restarting $TN_APP (TrueNAS redeploys it)" ticking
+    if [ -n "$TOUR_CHECK" ]; then
+        feed "$n" "$((n + 1))" "${TOUR_CHECK_SAYS:-checking on $TN_HOST}" ticking
+        if ! tour_check; then
+            owe_restart
+            say "Copied $(files_n "$changed") · the check on $TN_HOST failed (above), so $TN_APP wasn't restarted: it still runs the code from before"
+            sync_detail "copied, but the check on $TN_HOST failed: $TN_APP not restarted" "$list" "$changed" false; rm -f "$list"
+            return 4
+        fi
+    fi
+    feed "$n" "$((n + 1))" "$TOUR_SAYS" ticking
     say "Restarting $TN_APP…"
-    if ssh_run "$REMOTE_RESTART" 2>&1; then
+    rc=0; restart_now || rc=$?
+    if [ "$rc" = 0 ]; then
         paid_restart; nas_note pushed
         feed "$((n + 1))" "$((n + 1))" "steps · rsync to $TN_APP, restart"
         say "Copied $(files_n "$changed") · restarted $TN_APP"
         sync_detail "copied and restarted" "$list" "$changed" true; rm -f "$list"; return 0
     fi
+    if [ "$rc" = 2 ]; then   # (restarted, the new code on it: but it hasn't answered since)
+        paid_restart; nas_note pushed
+        say "Copied $(files_n "$changed") · restarted $TN_APP, but it hasn't come back after $TOUR_WAIT s: $TOUR_HELP"
+        sync_detail "copied and restarted, but $TN_APP hasn't come back" "$list" "$changed" true; rm -f "$list"
+        return 4
+    fi
     owe_restart
-    say "Copied $(files_n "$changed") · $TN_APP couldn't be restarted: check the app name, and that $TN_USER may run midclt (see the callboard README)"
+    say "Copied $(files_n "$changed") · $TN_APP couldn't be restarted: $TOUR_HELP"
     sync_detail "copied, but $TN_APP couldn't be restarted" "$list" "$changed" false; rm -f "$list"
     return 4
 }
@@ -867,17 +945,25 @@ restart_step() {
     local since lead="${CALLBOARD_LEAD:-Nothing copied · $TN_HOST already has these files}"
     since="$(owed_restart)"
     [ "$ACTION" != "restart" ] || lead="Nothing copied"   # (callboard restart: the code wasn't looked at)
-    feed 0 1 "restarting $TN_APP (TrueNAS redeploys it)" ticking
+    local rc=0
+    feed 0 1 "$TOUR_SAYS" ticking
     [ -z "$since" ] || say "$TN_APP hasn't been restarted since the copy ($since)"
     say "Restarting $TN_APP…"
-    if ssh_run "$REMOTE_RESTART" 2>&1; then
+    restart_now || rc=$?
+    if [ "$rc" != 1 ]; then
         paid_restart
         if [ "$ACTION" = "restart" ]; then nas_note restarted; else nas_note pushed; fi
+    fi
+    if [ "$rc" = 0 ]; then
         feed 1 1 "steps · restart"
         say "$lead · restarted $TN_APP"
         return 0
     fi
-    say "$lead · $TN_APP couldn't be restarted: check the app name, and that $TN_USER may run midclt (see the callboard README)"
+    if [ "$rc" = 2 ]; then
+        say "$lead · restarted $TN_APP, but it hasn't come back after $TOUR_WAIT s: $TOUR_HELP"
+        return 4
+    fi
+    say "$lead · $TN_APP couldn't be restarted: $TOUR_HELP"
     return 4
 }
 if [ "${CALLBOARD_STEP:-}" = "sync" ]; then
@@ -893,7 +979,7 @@ fi
 UNREACHABLE=""
 if [ "$CHECKS_ONLY" = 1 ]; then
     :   # (the checks alone: the NAS isn't asked)
-elif ! UNREACHABLE="$(ssh_run "true" 2>&1)"; then
+elif ! UNREACHABLE="$(ssh_run "command -v rsync >/dev/null 2>&1 || { echo 'rsync is not installed there, and the Tour copies with it'; exit 9; }" 2>&1)"; then
     UNREACHABLE="${UNREACHABLE:-ssh said nothing}"
 else
     UNREACHABLE=""
@@ -1107,7 +1193,7 @@ finish_board() {
 
 # ----------------------------------------------------------------- callboard status
 # How the NAS stands beside this code, as JSON on stdout (the callboard UI's Connected to, callboard/devui.py): where callboard
-# pushes (the host, its SSH user, the app, its web port, the folder), whether it answered, how many files are out (changed,
+# pushes (the Tour's formula, the host, its SSH user, the app, its web port, the folder), whether it answered, how many files are out (changed,
 # new, to delete; known false when it can't be compared), whether the app owes a restart since a copy, and callboard's last
 # push and restart there. Nothing is copied or run.
 status_json() {
@@ -1119,8 +1205,8 @@ status_json() {
         if [ "$CHANGES" = "?" ]; then known=false; else changes_said "$CHANGES"; fi
     fi
     since="$(owed_restart)"
-    printf '{"host": %s, "user": %s, "app": %s, "web_port": %s, "dest": %s, "mode": %s, "label": %s, "commit": %s, "head": %s, "reachable": %s, "error": %s, ' \
-        "$(json_str "$TN_HOST")" "$(json_str "$TN_USER")" "$(json_str "$TN_APP")" "$TN_WEB_PORT" "$(json_str "$TN_DEST")" "$(json_str "$MODE")" \
+    printf '{"formula": %s, "title": %s, "host": %s, "user": %s, "app": %s, "web_port": %s, "dest": %s, "mode": %s, "label": %s, "commit": %s, "head": %s, "reachable": %s, "error": %s, ' \
+        "$(json_str "$TOUR_FORMULA")" "$(json_str "$TOUR_TITLE")" "$(json_str "$TN_HOST")" "$(json_str "$TN_USER")" "$(json_str "$TN_APP")" "$TN_WEB_PORT" "$(json_str "$TN_DEST")" "$(json_str "$MODE")" \
         "$(json_str "$SRC_LABEL")" "$(json_str "$SRC_COMMIT")" "$(json_str "$CONTEXT_HEAD")" "$reach" "$(json_str "$err")"
     printf '"changes": {"known": %s, "total": %s, "changed": %s, "new": %s, "deleted": %s}, "owed": %s, ' \
         "$known" "$CHANGES_N" "$CHANGES_CHANGED" "$CHANGES_NEW" "$CHANGES_GONE" "$(json_str "$since")"
@@ -1141,7 +1227,7 @@ if [ "$CHECKS_ONLY" = 1 ]; then   # (the checks alone, in a record of their own:
 fi
 if [ -n "$UNREACHABLE" ]; then
     told_sync "can't connect: nothing copied" 1 \
-        "Check: you're online, on the NAS's network; TrueNAS: System > Services > SSH is running; your key is added to $TN_USER" \
+        "Check: you're online, on $TN_HOST's network; SSH is running there ($TOUR_TITLE); your key is added to $TN_USER" \
         "$(printf '%s' "$UNREACHABLE" | tail -n 1)"
     run_board unreachable
     rc=0; finish_board unreachable || rc=$?
