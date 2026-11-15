@@ -74,14 +74,40 @@ def on_path(root: str | None = None) -> str:
     return root
 
 
+def settings_file(root: str | None = None) -> str:
+    """The file [config] is read from: CALLBOARD_CONFIG when it names one (and no ``root`` is asked for), else the
+    project's callboard.toml, else its callboard.local.toml; in defaults mode (neither), CALLBOARD_CONFIG still, where
+    it's the defaults callboard wrote for that project ([config] defaults: the folder it's for). "" when there's none."""
+    import tomllib
+    named = os.environ.get("CALLBOARD_CONFIG", "")
+    named = named if named.endswith(".toml") and os.path.isfile(named) else ""
+    if named and root is None:
+        return named
+    folder = root or project()
+    for name in (FILE, LOCAL):
+        if os.path.isfile(os.path.join(folder, name)):
+            return os.path.join(folder, name)
+    if named:
+        try:
+            with open(named, "rb") as fh:
+                said = tomllib.load(fh).get("config", {}).get("defaults", "")
+        except (OSError, tomllib.TOMLDecodeError):
+            said = ""
+        if said and os.path.realpath(said) == os.path.realpath(folder):
+            return named
+    # (no file named: the defaults callboard wrote for it in this computer's cache, if any)
+    from callboard import policy
+
+    made = policy.defaults_file(folder)
+    return made if os.path.isfile(made) else ""
+
+
 def setting(name: str, root: str | None = None) -> str:
     """callboard.toml's [config] ``name`` as text ("" when it isn't set, or there's no file to read)."""
     import tomllib
-    path = os.environ.get("CALLBOARD_CONFIG", "")
-    if not (path.endswith(".toml") and os.path.isfile(path)) or root is not None:
-        path = os.path.join(root or project(), FILE)
-        if not os.path.isfile(path):   # (a project set up on this computer alone)
-            path = os.path.join(os.path.dirname(path), LOCAL)
+    path = settings_file(root)
+    if not path:
+        return ""
     try:
         with open(path, "rb") as fh:
             got = tomllib.load(fh).get("config", {}).get(name, "")
@@ -90,12 +116,15 @@ def setting(name: str, root: str | None = None) -> str:
     return got if isinstance(got, str) else ""
 
 
-def cache(root: str | None = None) -> str:
+def cache(root: str | None = None, own: bool = True) -> str:
     """The project's cache folder: $CALLBOARD_CACHE, else the one its settings name ("callboard"
-    by default), under the user's cache."""
+    by default), under the user's cache. In defaults mode, the folder of the defaults callboard wrote for it, so two
+    projects never share a saved result; ``own`` False: the one they'd share (the tools callboard fetches, kept once)."""
     named = os.environ.get("CALLBOARD_CACHE", "")
     if named:
         return named
+    if own and setting("defaults", root):   # (defaults mode: beside the defaults callboard wrote for it, that project's alone)
+        return os.path.dirname(settings_file(root))
     name = setting("cache", root)
     if not name or os.sep in name or name.startswith("."):
         name = "callboard"

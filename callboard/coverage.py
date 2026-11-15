@@ -44,13 +44,15 @@ if HOME not in sys.path:
 from callboard import home  # noqa: E402 — where the install is, and the project being checked
 
 ROOT = home.on_path()   # (the project: the folder with the callboard.toml, the code a check reads)
-from callboard import checks, policy  # noqa: E402 — the check tools' shared code, and the rules (callboard.toml)
+from callboard import checks, policy, unedited  # noqa: E402 — the check tools' shared code, the rules (callboard.toml), the unedited code's shares
 from callboard.checks import Check, Finding, Outcome  # noqa: E402
 
 # The code measured: the project's package, the folder callboard.toml's [config] package names ("src" when it doesn't say).
-PKG_NAME = home.setting("package", ROOT) or "src"
+# (a run of the tests is told it, as they run with none of callboard's settings: callboard/unittests.py)
+PKG_NAME = os.environ.pop("CALLBOARD_COVERAGE_PACKAGE", "") or home.setting("package", ROOT) or "src"
 PKG = os.path.join(ROOT, PKG_NAME)
 SAVED = os.path.join(home.cache(ROOT), "coverage.json")
+UNEDITED = unedited.path(ROOT)   # (the code before any edit: its shares, by commit — callboard/unedited.py)
 DAY = 24 * 3600
 # The rules (callboard.toml's [coverage], read through callboard/policy.py: nothing here decides a number or a level).
 SCHEMA = policy.Schema("coverage", "Coverage", {
@@ -60,6 +62,10 @@ SCHEMA = policy.Schema("coverage", "Coverage", {
     "every_line": policy.Setting("threshold", "the share of every line the tests must run", full_only=True, unit="%", label="Every line covered"),
     "each_file": policy.Setting("threshold", "the share of each file's lines the tests must run", full_only=True, unit="%", label="Each file covered"),
     "changed": policy.Setting("threshold", "the share of the changed lines the tests must run (diff mode)", unit="%", label="Changed lines covered"),
+    "unedited_every_line": policy.Setting("level", "edited code whose tests run a smaller share of every line than the unedited code's did",
+                                          label="Every line (as found)"),
+    "unedited_each_file": policy.Setting("level", "a file whose tests run a smaller share of it than they did before the edits (a new file: than the unedited code's lowest)",
+                                         label="Lowest per file (as found)"),
     "not_measured": policy.Setting("level", "the tests saved no coverage (not run yet, or a runner of the project's own run without --coverage)", label="No coverage was measured"),
 }, "What of the code the tests reach, from the coverage the last test run saved.")
 TOOL = sys.monitoring.COVERAGE_ID
@@ -361,6 +367,141 @@ def fresh_check(files: list[File], level: str = "warn") -> Outcome:
     return Outcome("Fresh code", "", found, facts=facts)
 
 
+def shares(files: list[File]) -> Outcome:
+    """What the tests ran, with no bar to hold it to (none set: a project with no callboard.toml that sets no
+    fail_under of its own is never held to callboard's): every line's share and the settled lines', as facts alone."""
+    total, ran = sum(len(f.code) for f in files), sum(len(f.ran) for f in files)
+    settled, settled_ran = sum(len(f.settled) for f in files), sum(len(f.settled & f.ran) for f in files)
+    facts = [f"every line {_pct(ran, total):.1f}%"] + ([f"settled {_pct(settled_ran, settled):.1f}%"] if settled else []) + ["no bar set"]
+    return Outcome("Coverage", "", [], facts=facts)
+
+
+# ---------------------------------------------------------------- the unedited code's shares
+# A project that sets no bar has still shown what it keeps to: the shares its own tests reached before anyone edited it.
+# Each run on unedited code (no .py file changed from its commit) keeps them, by commit; a run on edited code is held to
+# the newest kept for a commit it's built on (``unedited`` rule): every line's share no lower, and each file's no lower
+# than it was (a new file: no lower than the unedited code's lowest file). A clean run on a later commit of your own
+# doesn't move the bar: only the branch's base (its upstream, else the default branch), or a first run, keeps a new one.
+def _shares(files: list[File]) -> dict:
+    total, ran = sum(len(f.code) for f in files), sum(len(f.ran) for f in files)
+    return {"every_line": round(_pct(ran, total), 1), "files": {f.rel: round(_pct(len(f.ran), len(f.code)), 1) for f in files if f.code}}
+
+
+def unedited_commit() -> str:
+    """The commit this code is, when no Python file differs from it; "" when it's edited (callboard/unedited.py)."""
+    return unedited.clean(ROOT)
+
+
+def keep_unedited(files: list[File], base: str = "") -> None:
+    """This code's shares kept as the unedited code's, when it is unedited and it's where the work begins: the first kept
+    for its history, or the branch's base (``base``) itself."""
+    head = unedited_commit()
+    if not head:
+        return
+    kept = unedited.kept(UNEDITED)
+    at_base = bool(base) and policy.git(["rev-parse", base], ROOT) == head
+    if head in kept and not at_base:
+        return
+    if not at_base and any(unedited.built_on(ROOT, c, head) for c in kept):
+        return
+    keep_measured(head, {"at": time.time(), **_shares(files)})
+
+
+def unedited_before() -> tuple[str, dict] | None:
+    """The unedited code's shares this code is held to (the newest kept for a commit it's built on), with that commit;
+    None when this is that code itself, or none is kept."""
+    got = unedited.newest(ROOT, UNEDITED)
+    if not got or (got[0] == unedited.head(ROOT) and unedited_commit()):
+        return None
+    return got
+
+
+def measure_unedited(commit: str) -> dict | None:
+    """The unedited code's shares, measured now (none kept: the tests weren't run on it before the edits): ``commit``'s
+    files copied out of git (git archive: the project's folder and its .git untouched) into a temporary folder, its
+    tests run there once with the tracer, the copy gone after. None when that can't be done."""
+    import shutil
+    import tarfile
+    import tempfile
+    # (the system's temporary folder: nowhere under a callboard.toml — the cache holds defaults mode's — that the copy's
+    # tests would take for their project's)
+    work = os.path.realpath(tempfile.mkdtemp(prefix="callboard-unedited-"))
+    try:
+        src, cache = os.path.join(work, "src"), os.path.join(work, "cache")
+        os.makedirs(src)
+        archive = subprocess.run(["git", "archive", "--format=tar", commit], cwd=ROOT, capture_output=True, timeout=300)
+        if archive.returncode != 0:
+            return None
+        import io
+        with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
+            tar.extractall(src, filter="data")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("CALLBOARD_") or k == "CALLBOARD_HOME"}
+        env.update(CALLBOARD_PROJECT=src, CALLBOARD_CACHE=cache, CALLBOARD_COVERAGE_PACKAGE=PKG_NAME)
+        subprocess.run([sys.executable, os.path.join(HOME, "callboard", "unittests.py"), "--coverage"], cwd=src, env=env,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3600)
+        try:
+            with open(os.path.join(cache, "coverage.json"), encoding="utf-8") as fh:
+                hit = json.load(fh)["hit"]
+        except (OSError, ValueError, KeyError):
+            return None
+        files = []
+        for dirpath, dirs, names in os.walk(os.path.join(src, PKG_NAME)):
+            dirs[:] = [d for d in dirs if d != "__pycache__"]
+            for n in names:
+                if n.endswith(".py"):
+                    path = os.path.join(dirpath, n)
+                    rel = os.path.relpath(path, src)
+                    code = code_lines(path)
+                    files.append(File(rel, code, code & set(hit.get(rel, []))))
+        return {"at": time.time(), **_shares(files)} if files else None
+    except (OSError, subprocess.TimeoutExpired, tarfile.TarError):
+        return None
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def unedited_base(base: str) -> str:
+    """The commit the edits began from: where HEAD meets the branch's base (``base``), else HEAD itself."""
+    return (policy.git(["merge-base", "HEAD", base], ROOT) if base else "") or policy.git(["rev-parse", "HEAD"], ROOT)
+
+
+def keep_measured(commit: str, got: dict) -> None:
+    """``got`` (measure_unedited's) kept as ``commit``'s unedited shares."""
+    unedited.keep(UNEDITED, commit, got)
+
+
+def unedited_every_line(files: list[File], commit: str, before: dict, level: str = "warn") -> Outcome:
+    """Edited code against the unedited code's (``before``, kept at ``commit``): every line's share, before → after."""
+    now = _shares(files)
+    found = []
+    if now["every_line"] < before.get("every_line", 0):
+        found.append(Finding("Coverage", "", 0, 0, "warning",
+                             f"every line {now['every_line']:.1f}%: the unedited code's was {before['every_line']:.1f}%", "unedited_every_line", level=level))
+    return Outcome("Unedited: every line", "", found,
+                   facts=[f"every line {before.get('every_line', 0):.1f}% → {now['every_line']:.1f}% (before: {commit[:7]})"])
+
+
+def unedited_each_file(files: list[File], commit: str, before: dict, level: str = "warn") -> Outcome:
+    """Edited code against the unedited code's (``before``, kept at ``commit``): each file's share no lower than it was
+    (a new file: than the unedited code's lowest), the lowest before → after."""
+    now = _shares(files)
+    found = []
+    was = before.get("files") or {}
+    lowest = min(was.values()) if was else 0.0
+    for f in sorted(files, key=lambda f: f.rel):
+        pct = now["files"].get(f.rel)
+        bar = was.get(f.rel, lowest)
+        if pct is not None and pct < bar:
+            missing = sorted(f.code - f.ran)
+            whose = "it had" if f.rel in was else "the unedited code's lowest file had"
+            found.append(Finding("Coverage", f.rel, missing[0] if missing else 0, 0, "warning",
+                                 f"{pct:.1f}% of its lines run: {whose} {bar:.1f}% (not run: {_ranges(missing)})", "unedited_each_file", level=level))
+    low_now = min(now["files"].values()) if now["files"] else 0.0
+    from callboard.progress import counted
+    facts = [f"lowest file {lowest:.1f}% → {low_now:.1f}%"] + ([f"{counted(len(found), 'file')} under {'its' if len(found) == 1 else 'their'} own"] if found else [])
+    return Outcome("Unedited: each file", "", found, facts=facts)
+
+
 def _missed(pct: float, bar: float | None, level: str, judge) -> str:
     """What that share is against a bar: the rule's own word (``judge``: a failure's bar and a warning's), else
     ``level`` when it's under ``bar``; "off" when it's met."""
@@ -405,8 +546,9 @@ def release_check(files: list[File], every_line: float | None, each_file: float 
     return Outcome("Bar", "", found, facts=[f"overall {pct:.1f}% (bar: {', '.join(b for b in bars if b)})" if any(bars) else f"overall {pct:.1f}%"])
 
 
-def changed_check(files: list[File], base: str, changed: float, level: str = "warn", judge=None) -> Outcome:
-    """Diff mode: ``changed`` % of the lines changed since ``base`` run by the tests."""
+def changed_check(files: list[File], base: str, changed: float | None, level: str = "warn", judge=None) -> Outcome:
+    """Diff mode: ``changed`` % of the lines changed since ``base`` run by the tests (None: no bar set, the lines no test
+    runs told as information: what an edit added that the tests don't reach, against where the work began)."""
     lines = policy.changed_lines(base, ROOT)
     total = ran = 0
     found = []
@@ -421,6 +563,10 @@ def changed_check(files: list[File], base: str, changed: float, level: str = "wa
             found.append(Finding("Coverage", f.rel, missing[0], 0, "warning",
                                  f"{len(missing)} changed lines no test runs: {_ranges(missing)}", "changed", level=level))
     pct = _pct(ran, total) if total else 100.0
+    if changed is None:
+        from callboard.progress import counted
+        return Outcome("Changed code", "", [replace(f, level="info") for f in found],
+                       facts=[f"changed {pct:.1f}% (of {counted(total, 'line')} since {base})"])
     missed = _missed(pct, changed, level, judge)
     found = [] if missed == "off" else [replace(f, level=missed) for f in found]
     return Outcome("Changed code", "", found, facts=[f"changed {pct:.1f}% (of {changed:g}%, {total} lines since {base})"])
@@ -475,10 +621,39 @@ def main(argv: list[str] | None = None) -> int:
                                                        judge_every=lambda pct: r.judge("every_line", pct), judge_each=lambda pct: r.judge("each_file", pct))))
     if r.value("changed") is not None and r.ctx.base:
         rules.append(Check("Changed code", lambda: changed_check(files, r.ctx.base, r.value("changed") or 0, judge=lambda pct: r.judge("changed", pct))))
+    elif r.ctx.diff and r.ctx.base:   # (diff mode with no bar: what the change's lines the tests run, as information)
+        rules.append(Check("Changed code", lambda: changed_check(files, r.ctx.base, None)))
     if note:
         print(f"  ({note})")
-    if not rules:
-        rules.append(Check("Coverage", lambda: Outcome("Coverage", "", [], facts=["no coverage rule set at this gate"])))
+    try:
+        base = r.ctx.base or checks.changed_base()
+    except (policy.ConfigError, OSError):
+        base = ""
+    keep_unedited(files, base)
+    lines_level, files_level = r.level("unedited_every_line"), r.level("unedited_each_file")
+    if lines_level != "off" or files_level != "off":
+        before = unedited_before()
+        if not before and not unedited_commit():   # (edited, and nothing kept from before: the unedited code measured once now)
+            # (where the branch began, else the last commit: one the tests couldn't run on — none yet — gives way to it)
+            head = policy.git(["rev-parse", "HEAD"], ROOT)
+            for commit in dict.fromkeys(c for c in (unedited_base(base), head) if c):
+                print(f"  (no coverage kept of the code before the edits: its tests run once on a copy of {commit[:7]})", flush=True)
+                got = measure_unedited(commit)
+                if got:
+                    keep_measured(commit, got)
+                    before = commit, got
+                    break
+        if before:   # (an edit compared: each its own check, the numbers before and after, in place of the shares alone)
+            if lines_level != "off":
+                rules.append(Check("Unedited: every line", lambda: unedited_every_line(files, before[0], before[1], lines_level)))
+            if files_level != "off":
+                rules.append(Check("Unedited: each file", lambda: unedited_each_file(files, before[0], before[1], files_level)))
+        elif not unedited_commit():
+            rules.append(Check("Unedited code", lambda: Outcome("Unedited code", "", [], facts=["the code before the edits couldn't be measured"])))
+    else:
+        before = None
+    if r.value("settled") is None and r.value("every_line") is None and not before:   # (no bar: the shares told, as information only)
+        rules.insert(1 if rules and rules[0].name == "Fresh code" else 0, Check("Coverage", lambda: shares(files)))
     shown = {n: r.value(n) for n in ("fresh_days", "settled", "every_line", "each_file", "changed")}
     return checks.run(rules, bar="coverage", rules=r, notes={"warn": "tests to add", "fail": "under the bar"},
                       more=page(files, note, shown, saved.get("tests", "")))

@@ -46,6 +46,8 @@ os.symlink(os.path.join(_TMP_BASE, "real"), os.path.join(_TMP_BASE, "link"))
 TMP = os.path.join(_TMP_BASE, "link")
 tempfile.tempdir = TMP
 os.environ["TMPDIR"] = TMP
+os.environ["CALLBOARD_STANDARD"] = os.path.join(TMP, "no-standard.toml")   # (never the person's own standard: a test sets its own)
+os.environ["CALLBOARD_MYSTANDARDS"] = ""   # (nor their MyStandards checkout's templates)
 
 
 def tearDownModule():
@@ -1610,6 +1612,12 @@ class PolicyTests(unittest.TestCase):
         with self.assertRaises(policy.ConfigError):
             cfg.integrations()
 
+    def test_a_block_that_waits_sits_under_what_it_waits_for(self):
+        from callboard import plan
+        ints = [{"id": "a"}, {"id": "b"}, {"id": "c", "after": ["a"]}, {"id": "d", "after": ["a", "b"]}, {"id": "e", "after": ["c"]},
+                {"id": "f", "after": ["gone"]}, {"id": "x", "after": ["y"]}, {"id": "y", "after": ["x"]}]
+        self.assertEqual([i["id"] for i in plan.beneath(ints)], ["a", "c", "e", "b", "d", "f", "x", "y"])
+
     def test_the_plan_is_the_board(self):
         from callboard import plan, policy
         folder = tempfile.mkdtemp(dir=TMP)
@@ -1620,14 +1628,15 @@ class PolicyTests(unittest.TestCase):
                "env": _policy_env(CALLBOARD_CONFIG=path), "tty": True, "label": "Local Copy", "commit": "abc", "action": "check",
                "sync": {"id": "sync", "title": "Sync to nas", "cmd": "echo synced", "after": "__AFTER__", "page": "s"}}
         got, ids = plan.build(req, cfg)
-        self.assertEqual(ids, ["unit", "future", "types", "coverage", "i18n"])   # (the checks whose result the run's is: not the dependencies, nor the looks)
-        self.assertEqual([s["id"] for s in got["sections"]], ["sync", "unit", "future", "types", "coverage", "i18n", "upkeep", "style"])
+        self.assertEqual(ids, ["unit", "coverage", "future", "types", "i18n"])   # (the checks whose result the run's is: not the dependencies, nor the looks)
+        # (a block that waits for another, Coverage for the Unit Tests, sits directly under it: the file has it after Code Validation)
+        self.assertEqual([s["id"] for s in got["sections"]], ["sync", "unit", "coverage", "future", "types", "i18n", "upkeep", "style"])
         self.assertEqual((got["header"], got["rules"], got["kind"], got["hub_key"], got["letters"]), (["Local Copy"], "", "run", "h",
                          {"unit": "u", "future": "e", "types": "v", "coverage": "c", "i18n": "t", "upkeep": "d", "style": "w"}))
         unit = got["sections"][1]
         self.assertEqual((unit["cmd"], unit["cwd"], unit["env"]["CALLBOARD_INTEGRATION"], unit["env"]["CALLBOARD_RULES"], unit["warn"], unit["tell"], unit["not_run_rc"], unit["page"]),
                          ("echo 3 tests passed", folder, "unit", "", {"rc": 4}, {"rc": 3}, 5, "u"))
-        self.assertEqual((got["sections"][2]["stop_with"], got["sections"][4]["after"], got["sections"][0]["after"]), (["unit"], ["unit"], []))
+        self.assertEqual((got["sections"][3]["stop_with"], got["sections"][2]["after"], got["sections"][0]["after"]), (["unit"], ["unit"], []))
         upkeep = got["sections"][6]
         self.assertEqual((upkeep["cmd"], upkeep["then"]["after"], upkeep["env"]["CALLBOARD_COPY"]), ("export CALLBOARD_UPKEEP=look; echo current", ids, folder))
         self.assertEqual((got["sections"][7]["key"]["key"], got["sections"][7]["then"]["cmd"], got["sections"][7]["finale"]["cmd"]),
@@ -1638,9 +1647,9 @@ class PolicyTests(unittest.TestCase):
         got, ids = plan.build(req | {"want": "passed", "passed": {"when": "just now", "last": {"unit": "3 tests passed"}}, "future_passed": True}, cfg)
         self.assertEqual(ids, ["coverage", "i18n"])
         self.assertEqual([(s["id"], s.get("info", "")) for s in got["sections"]],
-                         [("sync", ""), ("unit", "already passed"), ("future", "already passed"), ("types", "already passed"), ("coverage", ""), ("i18n", ""), ("upkeep", ""), ("style", "")])
+                         [("sync", ""), ("unit", "already passed"), ("coverage", ""), ("future", "already passed"), ("types", "already passed"), ("i18n", ""), ("upkeep", ""), ("style", "")])
         self.assertEqual(got["sections"][1]["cmd"], "printf '%s\\n' 'Passed just now · 3 tests passed'")
-        self.assertEqual(got["sections"][4]["after"], [])   # (coverage: from what the tests saved, quick)
+        self.assertEqual(got["sections"][2]["after"], [])   # (coverage: from what the tests saved, quick)
         got, ids = plan.build(req | {"want": "passed", "passed": {"when": "just now", "last": {}}, "future_passed": False}, cfg)
         self.assertNotIn("future", [s["id"] for s in got["sections"]])   # (the future tests didn't pass: run again)
         # --only one block, --skip-tests, --skip-future, --no-sample, a release's code, a gate in diff mode
@@ -1649,7 +1658,7 @@ class PolicyTests(unittest.TestCase):
         got, ids = plan.build(req | {"skip_tests": True, "sync": None}, cfg)
         self.assertEqual(([s["id"] for s in got["sections"]], ids), (["checks", "upkeep"], []))
         got, ids = plan.build(req | {"skip_future": True, "no_sample": True, "sync": None}, cfg)
-        self.assertEqual((got["sections"][1]["info"], ids, got["sections"][-1]["env"]["CALLBOARD_SAMPLE"], "then" in got["sections"][-1]), ("skipped", ["unit", "types", "coverage", "i18n"], "0", False))
+        self.assertEqual((got["sections"][2]["info"], ids, got["sections"][-1]["env"]["CALLBOARD_SAMPLE"], "then" in got["sections"][-1]), ("skipped", ["unit", "coverage", "types", "i18n"], "0", False))
         got, _ = plan.build(req | {"env": _policy_env("", CALLBOARD_CONFIG=path, CALLBOARD_PHASE="freeze", CALLBOARD_TAG="v1.0.0-rc.1"), "sync": None}, cfg)
         self.assertEqual(got["header"], ["Local Copy · freeze (v1.0.0-rc.1)"])
         got, _ = plan.build(req | {"env": _policy_env("push", diff=True, gate="push", base="origin/dev", CALLBOARD_CONFIG=path), "sync": None, "checks_only": True}, cfg)
@@ -1658,11 +1667,11 @@ class PolicyTests(unittest.TestCase):
         _, ids = plan.build(req | {"env": _policy_env("push", diff=True, gate="push", base="origin/dev", CALLBOARD_CONFIG=path), "sync": None, "checks_only": True}, cfg)
         self.assertEqual(ids, ["unit", "future", "types"])
         _, ids = plan.build(req | {"env": _policy_env("merge", diff=True, gate="merge", base="origin/dev", CALLBOARD_CONFIG=path), "sync": None, "checks_only": True}, cfg)
-        self.assertEqual(ids, ["unit", "future", "types", "coverage", "i18n"])
+        self.assertEqual(ids, ["unit", "coverage", "future", "types", "i18n"])
         _, ids = plan.build(req | {"env": _policy_env("push", diff=True, gate="push", base="origin/dev", CALLBOARD_CONFIG=path, CALLBOARD_GITHUB="1"), "sync": None, "checks_only": True}, cfg)
         self.assertEqual(ids, [])   # (the starter ticks nothing of the push gate for GitHub)
         got, ids = plan.build(req | {"env": _policy_env("release", gate="release", CALLBOARD_CONFIG=path, CALLBOARD_CAP="warn", CALLBOARD_PHASE="preview", CALLBOARD_TAG="v1.0.0-beta.1", CALLBOARD_GITHUB="1"), "sync": None, "checks_only": True}, cfg)
-        self.assertEqual((ids, got["header"], got["cap"]), (["unit", "types", "coverage", "i18n"], ["Local Copy · preview (v1.0.0-beta.1) · release gate, warnings only · Checks only"], "warn"))
+        self.assertEqual((ids, got["header"], got["cap"]), (["unit", "coverage", "types", "i18n"], ["Local Copy · preview (v1.0.0-beta.1) · release gate, warnings only · Checks only"], "warn"))
 
     def test_the_file_is_written_as_it_is_read(self):
         """dumps (the UI's save) writes a file tomllib reads back the same: tables for the top level, each integration,
@@ -1920,6 +1929,167 @@ class ModeTests(unittest.TestCase):
         self.assertNotIn("running on the defaults", out)
 
 
+class MyStandardTests(unittest.TestCase):
+    """My standard (callboard/standard.py): the person's own rules, in their home folder; [everywhere] in any project,
+    [mine] only in the projects that are theirs (a git remote under one of [standard] owners, or marked so), [others] only
+    in the rest. In one that isn't theirs it's laid over the project's add only, a bump on what judges the changes (the
+    merge gate's); in their own it changes nothing, and the My standard block warns where the project falls short."""
+
+    def _project(self, remote: str) -> str:
+        folder = tempfile.mkdtemp(dir=TMP)
+        _toml(folder, unit="echo 1 test passed", coverage="echo 90%")
+        subprocess.run(["git", "init", "-q", folder], check=True)
+        if remote:
+            subprocess.run(["git", "-C", folder, "remote", "add", "origin", remote], check=True)
+        return folder
+
+    def _standard(self, data: dict) -> str:
+        from callboard import standard
+        where = os.path.join(tempfile.mkdtemp(dir=TMP), "standard.toml")
+        standard.save(data, where)
+        return where
+
+    def test_whose_project_it_is(self):
+        from callboard import standard
+        std = {"standard": {"owners": ["DrSass", "gitlab.com/team"]}}
+        for remote, want in (("git@github.com:drsass/app.git", True), ("https://github.com/DrSass/app", True),
+                             ("https://gitlab.com/team/x.git", True), ("https://github.com/someone/app.git", False), ("", False)):
+            got, why = standard.mine(self._project(remote), std)
+            self.assertEqual(got, want, (remote, why))
+        theirs = self._project("https://github.com/someone/app.git")
+        self.assertIn("not under drsass, gitlab.com/team", standard.mine(theirs, std)[1])
+        self.assertEqual(standard.mine(theirs, {})[1], "no owners are set in your standard yet")
+        where = self._standard(std)
+        standard.set_mine(theirs, True, where)   # (marked: wins over the remote)
+        self.assertEqual(standard.mine(theirs, standard.load(where)), (True, "you marked it yours"))
+        standard.set_mine(theirs, None, where)
+        self.assertFalse(standard.mine(theirs, standard.load(where))[0])
+
+    def test_it_holds_by_whose_project_it_is(self):
+        from callboard import policy
+        where = self._standard({
+            "standard": {"owners": ["drsass"]},
+            "everywhere": {"coverage": {"merge": {"changed": {"fail": 98}}, "release": {"changed": {"fail": 98}}}},
+            "mine": {"unit": {"push": {"warnings": "fail"}}},
+            "others": {"unit": {"merge": {"skipped": "fail"}, "push": {"skipped": "fail"}}},
+        })
+        with open(where, encoding="utf-8") as fh:
+            self.assertIn("[everywhere.coverage.merge]", fh.read())
+        merge, push = policy.Context(rules="merge"), policy.Context(rules="push")
+        with mock.patch.dict(os.environ, {"CALLBOARD_STANDARD": where, "CALLBOARD_GATE": "", "GITHUB_ACTIONS": "", "CALLBOARD_LOCAL": ""}):
+            own = policy.Config(os.path.join(self._project("git@github.com:drsass/app.git"), "callboard.toml"))
+            other = policy.Config(os.path.join(self._project("git@github.com:someone/app.git"), "callboard.toml"))
+            gated = policy.Config(own.path, local=False)
+        self.assertEqual(own.rules("coverage", merge).bars("changed"), {"fail": 90})     # (their own: nothing changed…)
+        self.assertEqual(own.rules("unit", push).level("warnings"), "info")
+        self.assertEqual(own.short, ["[coverage.merge.changed] fail: the project says 90, your standard asks 98",   # (…it's checked)
+                                     "[coverage.release.changed] fail: the project doesn't set it, your standard asks 98",
+                                     "[unit.push] warnings: the project says info, your standard asks fail"])
+        self.assertTrue(own.is_local("mystandard") and not other.is_local("mystandard"))   # (the My standard block, theirs alone)
+        self.assertEqual(other.rules("coverage", merge).bars("changed"), {"fail": 98})   # (everywhere: what judges the changes)
+        self.assertEqual(other.rules("unit", push).level("warnings"), "info")            # (not theirs: [mine] doesn't hold)
+        self.assertNotIn("release", other.standard.get("coverage", {}))                  # (nor what judges the whole code)
+        self.assertEqual((other.standard["unit"], own.standard.get("unit")), ({"merge": {"skipped": "fail"}}, {"push": {"warnings": "fail"}}))   # (others': theirs alone, and only the changes)
+        self.assertEqual(gated.rules("coverage", merge).bars("changed"), {"fail": 90})  # (a gate reads what's committed alone)
+
+    def test_the_board_warns_where_my_project_falls_short(self):
+        where = self._standard({"standard": {"owners": ["drsass"]}, "mine": {"unit": {"push": {"warnings": "fail"}},
+                                "integrations": {"pages": {"title": "Page checks", "kind": "checks", "cmd": "callboard tool webcheck pages"}}}})
+        folder = self._project("git@github.com:drsass/app.git")
+        env = {**os.environ, "CALLBOARD_STANDARD": where, "CALLBOARD_GATE": "", "GITHUB_ACTIONS": "", "CALLBOARD_LOCAL": ""}
+        got = subprocess.run([sys.executable, os.path.join(ROOT, "callboard", "standard.py")], cwd=folder, env=env, capture_output=True, text=True)
+        self.assertEqual(got.returncode, 4, got.stdout + got.stderr)   # (a warning: never a failure, never a change)
+        self.assertIn("Page checks (pages): your standard asks for it, and the project hasn't got it", got.stdout)
+        self.assertIn("[unit.push] warnings: the project says info, your standard asks fail", got.stdout)
+        with open(os.path.join(folder, "callboard.toml"), "a", encoding="utf-8") as fh:   # (set in the project: met)
+            fh.write('\n[integrations.pages]\ntitle = "Page checks"\nkind = "checks"\ncmd = "callboard tool webcheck pages"\n')
+        with open(os.path.join(folder, "callboard.toml"), encoding="utf-8") as fh:
+            text = fh.read().replace('warnings = "info"', 'warnings = "fail"')
+        with open(os.path.join(folder, "callboard.toml"), "w", encoding="utf-8") as fh:
+            fh.write(text)
+        got = subprocess.run([sys.executable, os.path.join(ROOT, "callboard", "standard.py")], cwd=folder, env=env, capture_output=True, text=True)
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        self.assertIn("meet your standard", got.stdout)
+
+    def test_it_never_loosens_the_project(self):
+        from callboard import policy
+        where = self._standard({"everywhere": {"coverage": {"merge": {"changed": {"fail": 50}}}}})
+        with mock.patch.dict(os.environ, {"CALLBOARD_STANDARD": where, "CALLBOARD_GATE": "", "GITHUB_ACTIONS": "", "CALLBOARD_LOCAL": ""}):
+            cfg = policy.Config(os.path.join(self._project(""), "callboard.toml"))
+        self.assertEqual(cfg.rules("coverage", policy.Context(rules="merge")).bars("changed"), {"fail": 90})
+        self.assertEqual(cfg.notes, [])   # (a project already above my standard: met, nothing to say)
+
+    def test_it_comes_last_and_only_pushes_up(self):
+        from callboard import policy
+        where = self._standard({"everywhere": {"coverage": {"merge": {"changed": {"fail": 95}}}}})
+        folder = self._project("")
+        merge = policy.Context(rules="merge")
+        env = {"CALLBOARD_STANDARD": where, "CALLBOARD_GATE": "", "GITHUB_ACTIONS": "", "CALLBOARD_LOCAL": ""}
+        for mine, want in ((92, 95), (99, 99)):   # (mine under my standard: pushed up to it; over it: mine holds)
+            with open(os.path.join(folder, policy.LOCAL), "w", encoding="utf-8") as fh:
+                fh.write(f"[coverage.merge]\nchanged = {{fail = {mine}}}\n")
+            with mock.patch.dict(os.environ, env):
+                cfg = policy.Config(os.path.join(folder, "callboard.toml"))
+            self.assertEqual(cfg.rules("coverage", merge).bars("changed"), {"fail": want}, cfg.notes)
+
+
+class TemplateTests(unittest.TestCase):
+    """The test templates (callboard/templates.py): a copy of one written into a project, as the theme kits are
+    (callboard/copies.py), and said as it stands: missing, edited by hand, behind the template, or current. The template
+    is the person's own in their MyStandards checkout where they keep one, else callboard's."""
+
+    def test_a_copy_is_written_and_kept_in_step(self):
+        from callboard import templates
+        root = tempfile.mkdtemp(dir=TMP)
+        self.assertEqual(templates.state(root, "pagechecks")["state"], "missing")
+        changed = templates.sync(root, "pagechecks")
+        self.assertIn("tests/pagechecks.json", changed)   # (the project's own settings, made where it has none)
+        self.assertEqual(templates.state(root, "pagechecks")["state"], "current")
+        copy = os.path.join(root, "tests", "callboard_pagechecks")
+        self.assertEqual(sorted(os.listdir(copy)), ["__init__.py", "manifest.json", "pagechecks.js", "test_pagechecks.py"])
+        with open(os.path.join(copy, "pagechecks.js"), "a", encoding="utf-8") as fh:
+            fh.write("// mine\n")
+        st = templates.state(root, "pagechecks")
+        self.assertEqual((st["state"], st["lines"]), ("edited", ["tests/callboard_pagechecks/pagechecks.js: changed"]))
+        with open(os.path.join(root, "tests", "pagechecks.json"), "w", encoding="utf-8") as fh:
+            fh.write('{"pages": [{"url": "x"}]}')
+        templates.sync(root, "pagechecks")   # (written back as the template has it; the project's settings stay its own)
+        self.assertEqual(templates.state(root, "pagechecks")["state"], "current")
+        with open(os.path.join(root, "tests", "pagechecks.json"), encoding="utf-8") as fh:
+            self.assertIn('"x"', fh.read())
+
+    def test_the_persons_own_template_and_a_copy_behind_it(self):
+        from callboard import templates
+        mine = tempfile.mkdtemp(dir=TMP)
+        shutil.copytree(os.path.join(templates.SHIPPED, "pagechecks"), os.path.join(mine, "templates", "pagechecks"))
+        root = tempfile.mkdtemp(dir=TMP)
+        with mock.patch.dict(os.environ, {"CALLBOARD_MYSTANDARDS": mine}):
+            self.assertEqual(templates.source("pagechecks")[1]["repo"], "MyStandards")
+            templates.sync(root, "pagechecks")
+            with open(os.path.join(mine, "templates", "pagechecks", "pagechecks.js"), "a", encoding="utf-8") as fh:
+                fh.write("// a new check\n")
+            st = templates.state(root, "pagechecks")
+        self.assertEqual((st["state"], st["lines"]), ("behind", ["tests/callboard_pagechecks/pagechecks.js: your MyStandards has moved on"]))
+
+    def test_a_theme_kits_manifest_isnt_a_templates(self):
+        from callboard import templates, themekit
+        root = tempfile.mkdtemp(dir=TMP)
+        templates.sync(root, "pagechecks")
+        self.assertEqual(themekit.kits(root), [])   # (each kind of copy finds its own)
+
+    def test_the_page_checks_say_the_copy_as_it_stands(self):
+        from callboard import templates, webcheck
+        root = tempfile.mkdtemp(dir=TMP)
+        missing = templates.state(root, "pagechecks")
+        self.assertEqual(webcheck.page_copy(missing, False).findings, [])   # (not theirs: run here instead)
+        self.assertEqual([f.severity for f in webcheck.page_copy(missing, True).findings or []], ["warning"])
+        templates.sync(root, "pagechecks")
+        with open(os.path.join(root, "tests", "callboard_pagechecks", "test_pagechecks.py"), "a", encoding="utf-8") as fh:
+            fh.write("# x\n")
+        got = webcheck.page_copy(templates.state(root, "pagechecks"), True).findings or []
+        self.assertEqual([(f.severity, f.path) for f in got], [("error", "tests/callboard_pagechecks/test_pagechecks.py")])
+
+
 class InstallTests(unittest.TestCase):
     """callboard in a project (callboard/install.py): set up only where someone runs callboard init — to ship (callboard.toml,
     the hook), on this computer alone (callboard.local.toml, nothing in git, no hook), in a project that came with it
@@ -1941,6 +2111,97 @@ class InstallTests(unittest.TestCase):
         got = subprocess.run([os.path.join(CALLBOARD, "bin", "callboard"), *args], cwd=folder, capture_output=True, text=True, timeout=60,
                              stdin=subprocess.DEVNULL)
         return got.returncode, got.stdout + got.stderr
+
+    def test_guest_mode_holds_a_project_to_its_own_requirements_alone(self):
+        # no callboard.toml: callboard never sets a bar of its own — what the project's tools hold stays (a failing test,
+        # a check tool's error, coverage's fail_under, pytest's filterwarnings = error), the rest is information, and
+        # Coverage is there, with the package it reads, where the Python tests run one package's code
+        from callboard import install, policy
+        def inits(root: str, *packages: str) -> str:
+            for p in packages:
+                os.makedirs(os.path.join(root, p), exist_ok=True)
+                open(os.path.join(root, p, "__init__.py"), "w", encoding="utf-8").close()
+            return root
+        root = inits(self.repo(**{"pyproject.toml": "[project]\nname = 'pkg'\n", "pkg__a.py": "", "tests__test_a.py": "", "run.sh": "#!/bin/sh\n"}), "pkg")
+        self.assertEqual(install.python_package(root), "pkg")
+        data, found = install.config_for(root, guest=True)
+        self.assertEqual([i["id"] for i in found], ["env", "unit", "types", "build", "coverage"])
+        self.assertEqual((data["config"]["package"], data["integrations"]["coverage"]["after"]), ("pkg", ["unit"]))
+        tables = [(i, g, data[i][g]) for i in data["integrations"] for g in policy.GATES if g in data.get(i, {})]
+        self.assertTrue(tables)
+        for i, g, table in tables:
+            self.assertFalse([k for k, v in table.items() if isinstance(v, dict)], (i, g))   # (no number of callboard's)
+        self.assertEqual(data["types"]["push"]["warnings"], "info")
+        self.assertEqual(data["types"]["push"]["errors"], "fail")
+        self.assertEqual((data["unit"]["release"]["failures"], data["unit"]["release"]["warnings"]), ("fail", "info"))
+        self.assertEqual(data["env"]["push"], {"errors": "fail", "warnings": "warn", "information": "info"})   # (can this computer run them)
+        self.assertEqual({k: v for k, v in data["coverage"]["merge"].items() if k != "github"},
+                         {"fresh": "info", "not_measured": "info", "unedited_every_line": "warn", "unedited_each_file": "warn"})   # (edits held to the unedited code's shares: the project's own)
+        # the project's own: pytest's filterwarnings = error holds warnings; fail_under is the floor under no rule of ours
+        with open(os.path.join(root, "pyproject.toml"), "a", encoding="utf-8") as fh:
+            fh.write("[tool.pytest.ini_options]\nfilterwarnings = ['error']\n[tool.coverage.report]\nfail_under = 80\n")
+        data, _ = install.config_for(root, guest=True)
+        self.assertEqual(data["unit"]["release"]["warnings"], "fail")
+        self.assertNotIn("every_line", data["coverage"]["release"])
+        cfg = policy.Config(os.path.join(root, "x.toml"), data, local=False)
+        self.assertEqual(cfg.baseline("coverage"), {"every_line": {"fail": 80.0}})   # (a project's own file: its coverage rules are the bar)
+        data["config"]["defaults"] = root
+        self.assertEqual(policy.Config(os.path.join(root, "x.toml"), data, local=False).baseline("coverage"), {"unedited_every_line": "warn", "unedited_each_file": "warn", "every_line": {"fail": 80.0}})
+        # init's own file still starts from the starter's rules, its bars with it
+        data, found = install.config_for(root)
+        self.assertIn("coverage", [i["id"] for i in found])   # (Coverage by default wherever there are Python tests of one package)
+        self.assertEqual(data["types"]["push"]["warnings"], "fail")
+        self.assertEqual(data["coverage"]["merge"]["settled"], {"warn": 98})
+        # where the package can't be told (none, or two), no Coverage
+        self.assertEqual(install.python_package(self.repo(**{"a.py": ""})), "")
+        self.assertEqual(install.python_package(inits(self.repo(), "a", "b")), "")
+        self.assertEqual(install.python_package(inits(self.repo(), "a", "tests")), "a")
+        self.assertEqual(install.python_package(self.repo(**{"src__x__m.py": ""})), "src")
+        self.assertEqual(install.python_package(inits(self.repo(), "custom_components/thing", "custom_components/thing/sub", "tests")),
+                         "custom_components/thing")   # (a Home Assistant integration's)
+
+    def test_the_ui_shows_a_project_with_no_setup_and_sets_it_up_when_asked(self):
+        # no file at all: the page reads the defaults callboard finds (the baseline, guest mode's rules); the first change
+        # is saved as this computer's own (callboard.local.toml, the whole setup); the project's file only when asked
+        from callboard import devui, policy
+        root = self.repo(**{"pyproject.toml": "[project]\nname = 'p'\n", "tests__test_a.py": ""})
+        cache = tempfile.mkdtemp(dir=TMP)
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache, "CALLBOARD_CONFIG": "", "CALLBOARD_LOCAL": "", "CALLBOARD_GATE": ""}):
+            page = devui.Data(runs=tempfile.mkdtemp(dir=TMP), root=root)
+            got = page.config({})
+            self.assertEqual((got["defaults"], got["local_only"], got["has_project"]), (True, True, False))
+            self.assertEqual([r["name"] for r in got["baseline"]["unit"]], ["failures", "missing"])
+            self.assertEqual(sorted(os.listdir(root)), [".git", "pyproject.toml", "tests"])   # (nothing written in the project)
+            data = got["data"]
+            data["unit"]["push"]["skipped"] = "warn"
+            saved = page.save_config({"data": data})
+            self.assertEqual(saved["path"], os.path.join(root, policy.LOCAL))
+            self.assertNotIn("defaults =", _read(saved["path"], encoding="utf-8"))
+            got = page.config({})
+            self.assertEqual((got["defaults"], got["local_only"], got["data"]["unit"]["push"]["skipped"]), (False, True, "warn"))
+            made = page.make_project({})
+            self.assertEqual(made["path"], os.path.join(root, policy.FILE))
+            got = page.config({})
+            self.assertEqual((got["local_only"], got["has_project"], got["data"]["unit"]["push"]["skipped"]), (False, True, "warn"))
+            with self.assertRaises(ValueError):
+                page.make_project({})   # (never over one that's there)
+        html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
+        for said in ("async function makeProject(", '"/api/project-file"', "everyone who clones the project gets these checks"):
+            self.assertIn(said, html)
+
+    def test_defaults_mode_keeps_its_settings_and_saved_results_beside_its_defaults(self):
+        from callboard import home
+        root = self.repo(**{"tests__test_a.py": ""})
+        cache = tempfile.mkdtemp(dir=TMP)
+        made = os.path.join(cache, "callboard", "defaults", "p-1", "callboard.toml")
+        os.makedirs(os.path.dirname(made))
+        with open(made, "w", encoding="utf-8") as fh:
+            fh.write(f'[config]\npackage = "pkg"\ndefaults = "{root}"\n')
+        with mock.patch.dict(os.environ, {"CALLBOARD_CONFIG": made, "CALLBOARD_CACHE": "", "XDG_CACHE_HOME": cache}):
+            self.assertEqual((home.setting("package", root), home.cache(root)), ("pkg", os.path.dirname(made)))
+            self.assertEqual(home.cache(root, own=False), os.path.join(cache, "callboard"))   # (the tools: fetched once)
+            other = self.repo(**{"tests__test_b.py": ""})
+            self.assertEqual((home.setting("package", other), home.cache(other)), ("", os.path.join(cache, "callboard")))   # (another project's)
 
     def test_what_a_project_has_is_found(self):
         from callboard import install
@@ -2098,7 +2359,7 @@ class GateTests(unittest.TestCase):
         self.assertIn("::warning title=callboard merge gate: Code Validation::Code Validation warned at the merge gate", got.stdout)   # (a warning: shown on the pull request, never blocking)
         self.assertIn("::error title=callboard merge gate: Build Validation::Build Validation failed at the merge gate", got.stdout)
         self.assertEqual(_read(summary, encoding="utf-8").splitlines()[:7], ["### callboard: the merge gate", "", "| Check | Result |", "|---|---|", "| Unit Tests | passed |",
-                                                                              "| Code Validation | warning |", "| Build Validation | FAILED |"])
+                                                                              "| Coverage | passed |", "| Code Validation | warning |"])   # (Coverage under the tests it reads)
         with open(os.path.join(folder, "callboard.toml"), "w", encoding="utf-8") as fh:   # (Build Validation's merge rules no longer GitHub's: not run there, the gate passes)
             fh.write(toml.replace("enabled = false", "enabled = true").replace("[build.merge]\ngithub = true", "[build.merge]\ngithub = false"))
         got = run("merge", "--ci")
@@ -2119,7 +2380,7 @@ class GateTests(unittest.TestCase):
         with open(os.path.join(folder, "state", "callboard", "runs", records[-1], "plan.json"), encoding="utf-8") as fh:
             plan = json.load(fh)
         self.assertEqual((plan["gate"], plan["rules"], plan["cap"], plan["diff"], plan["phase"], plan["tag"], [s["id"] for s in plan["sections"]]),
-                         ("release", "release", "warn", False, "preview", "v1.0.0-beta.1", ["unit", "types", "build", "coverage"]))
+                         ("release", "release", "warn", False, "preview", "v1.0.0-beta.1", ["unit", "coverage", "types", "build"]))
 
 
     def test_a_board_taller_than_the_terminal_still_draws_over_itself(self):
@@ -2443,6 +2704,67 @@ class CoverageTests(unittest.TestCase):
         from callboard import coverage
         return coverage.File("plexcache/m.py", set(code), set(ran), set(fresh), list(units))
 
+    def test_with_no_bar_the_shares_are_information(self):
+        # a project that sets no bar of its own is never held to one: the shares told, nothing failed or warned
+        from callboard import coverage
+        files = [self.file({1, 2, 3, 4}, {1, 2}, fresh={3, 4})]
+        got = coverage.shares(files)
+        self.assertEqual((got.findings, got.facts), ([], ["every line 50.0%", "settled 100.0%", "no bar set"]))
+        with mock.patch.object(coverage.policy, "changed_lines", return_value={"plexcache/m.py": {3, 4}}):
+            got = coverage.changed_check(files, "main", None)
+        self.assertEqual([f.level for f in got.findings or []], ["info"])
+        self.assertEqual(got.facts, ["changed 0.0% (of 2 lines since main)"])
+
+    def test_edits_are_held_to_what_the_unedited_code_reached(self):
+        # with no bar of the project's own, the code before the edits is the bar: every line's share, and each file's
+        # (a new file: the unedited code's lowest), a warning under either
+        from callboard import coverage
+        before = {"every_line": 80.0, "files": {"plexcache/m.py": 75.0, "plexcache/b.py": 90.0}}
+        kept = [self.file({1, 2, 3, 4}, {1, 2, 3}), coverage.File("plexcache/b.py", set(range(10)), set(range(9)))]
+        same = (coverage.unedited_every_line(kept, "abcdef123", {**before, "every_line": 85.7}), coverage.unedited_each_file(kept, "abcdef123", before))
+        self.assertEqual([(o.findings, o.facts) for o in same], [([], ["every line 85.7% → 85.7% (before: abcdef1)"]), ([], ["lowest file 75.0% → 75.0%"])])
+        # two checks, each its own rule and level: every line's share, and each file's
+        edited = [self.file({1, 2, 3, 4}, {1, 2}), coverage.File("plexcache/new.py", {1, 2}, {1})]
+        lines, each = coverage.unedited_every_line(edited, "abcdef123", before, "warn"), coverage.unedited_each_file(edited, "abcdef123", before, "fail")
+        self.assertEqual([(f.path, f.line, f.level, f.code, f.message) for f in lines.findings or []],
+                         [("", 0, "warn", "unedited_every_line", "every line 50.0%: the unedited code's was 80.0%")])
+        self.assertEqual([(f.path, f.line, f.level, f.code, f.message) for f in each.findings or []], [
+            ("plexcache/m.py", 3, "fail", "unedited_each_file", "50.0% of its lines run: it had 75.0% (not run: 3-4)"),
+            ("plexcache/new.py", 2, "fail", "unedited_each_file", "50.0% of its lines run: the unedited code's lowest file had 75.0% (not run: 2)")])
+        self.assertEqual((lines.facts, each.facts), (["every line 80.0% → 50.0% (before: abcdef1)"], ["lowest file 75.0% → 50.0%", "2 files under their own"]))
+
+    def test_the_unedited_code_is_kept_once_and_found_from_the_edits(self):
+        import subprocess
+
+        from callboard import coverage
+        root = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+
+        def git(*args):
+            return subprocess.run(["git", "-C", root, "-c", "user.name=t", "-c", "user.email=t@x", *args], check=True, capture_output=True, text=True).stdout.strip()
+        git("init", "-q", "-b", "main")
+        with open(os.path.join(root, "a.py"), "w", encoding="utf-8") as fh:
+            fh.write("x = 1\n")
+        git("add", "-A")
+        git("commit", "-qm", "one")
+        first = git("rev-parse", "HEAD")
+        files = [self.file({1, 2}, {1, 2})]
+        with mock.patch.object(coverage, "ROOT", root), mock.patch.object(coverage, "UNEDITED", os.path.join(root, "..", os.path.basename(root) + "-unedited.json")):
+            self.assertEqual(coverage.unedited_commit(), first)
+            coverage.keep_unedited(files)
+            self.assertIsNone(coverage.unedited_before())   # (this is the unedited code)
+            from callboard import baseline, unedited
+            with mock.patch.object(unedited, "path", return_value=coverage.UNEDITED):   # (the Baseline page says the numbers held)
+                self.assertEqual(baseline.unedited_said(root), ("100.0%", "100.0%"))
+            with open(os.path.join(root, "a.py"), "a", encoding="utf-8") as fh:
+                fh.write("y = 2\n")
+            self.assertEqual(coverage.unedited_commit(), "")
+            self.assertEqual(coverage.unedited_before(), (first, mock.ANY))   # (edited: held to it)
+            git("commit", "-qam", "two")   # (the edits committed and run clean: the bar doesn't move up to them)
+            coverage.keep_unedited([self.file({1, 2}, {1})])
+            commit, got = coverage.unedited_before() or ("", {})
+            self.assertEqual((commit, got["every_line"]), (first, 100.0))
+            self.assertEqual(coverage.unedited_base(""), git("rev-parse", "HEAD"))
+
     def test_fresh_code_needs_a_test_to_reach_each_function_and_route(self):
         from callboard import coverage
         units = [coverage.Unit("function", "one", 5, {8}), coverage.Unit("function", "two", 10, {11, 12}),
@@ -2674,13 +2996,13 @@ class UnitTestsToolTests(unittest.TestCase):
         with open(os.path.join(cache, "callboard", "needs.json"), encoding="utf-8") as fh:
             self.assertEqual(json.load(fh)["missing"], [{"what": "no_such_package_here", "kind": "package", "tests": ["T.test_b"]}])
         with open(os.path.join(folder, "callboard.toml"), "w", encoding="utf-8") as fh:
-            fh.write(unset)   # (not set: off, as every rule callboard.toml doesn't set — the Environment block still says it)
+            fh.write(unset)   # (not set: the baseline still holds it — a test that can't run here isn't a pass)
         from callboard import unittests
         held = cast(Any, types.SimpleNamespace(level=lambda k: {"failures": "fail", "missing": "warn"}.get(k, "info")))
         self.assertEqual(unittests.verdict(held, 0, 0, 0, 2), (4, "2 tests not run: missing what they need"))   # (the note beside the title)
         self.assertEqual(unittests.verdict(held, 0, 0, 0, 1)[1], "1 test not run: missing what it needs")
         got = subprocess.run([sys.executable, os.path.join(DEVLIB, "unittests.py")], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
-        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        self.assertEqual(got.returncode, 4, got.stdout + got.stderr)
 
     def test_workers_split_the_suite_by_class(self):
         """--workers (or [unit] workers): that many processes, each a share of the classes, into the one bar; every test
@@ -3377,9 +3699,9 @@ class CatalogTests(unittest.TestCase):
             fh.write("{}")
         self.assertTrue(catalog.tool_pins(repo)["stylelint"]["fetched"])
         entry = next(e for e in catalog.entries(policy.Config(os.path.join(repo, "callboard.toml"), local=False), repo) if e["catalog"] == "dhtml")
-        self.assertEqual([t["id"] for t in entry["tools"]], ["stylelint", "eslint", "typescript", "htmlvalidate", "axe"])
+        self.assertEqual([t["id"] for t in entry["tools"]], ["stylelint", "eslint", "typescript", "htmlvalidate", "axe", "pages"])
         self.assertEqual({t["id"]: (t["option"], t["default"]) for t in entry["tools"]},
-                         {"stylelint": ("stylelint", True), "eslint": ("eslint", True), "typescript": ("typescript", True), "htmlvalidate": ("htmlvalidate", True), "axe": ("axe", False)})
+                         {"stylelint": ("stylelint", True), "eslint": ("eslint", True), "typescript": ("typescript", True), "htmlvalidate": ("htmlvalidate", True), "axe": ("axe", False), "pages": ("pages", False)})
 
     def test_one_list_of_the_catalogue_and_the_projects_own(self):
         from callboard import catalog, policy
@@ -3572,7 +3894,7 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(([(x["level"], x["github"]) for x in row["gates"]["push"]], [(x["level"], x["github"]) for x in row["gates"]["merge"]], row["gates"]["release"]),
                          ([("fail", False), ("warn", False)], [("fail", False), ("fail", True)], None))   # (the baseline's own first: a failing test, on GitHub as the gate is)
         self.assertEqual(row["gates"]["push"][1]["text"], kind.settings[rule].label)
-        self.assertEqual([x["level"] for x in next(r for r in page.gates({"layer": "baseline"})["grid"] if r["id"] == first)["gates"]["push"]], ["fail"])
+        self.assertEqual([x["level"] for x in next(r for r in page.gates({"layer": "baseline"})["grid"] if r["id"] == first)["gates"]["push"]], ["fail", "warn"])   # (a failing test; a test that can't run)
         self.assertEqual(devui.rule_rows(policy.Config(os.path.join(repo, "callboard.toml"), local=False), first, "merge")[0]["level"], "fail")
         self.assertEqual((got["hook"], got["workflow"]), ("none", False))
         self.assertEqual(page.hook({"on": True})["hook"], "callboard")
@@ -3604,10 +3926,11 @@ class CatalogTests(unittest.TestCase):
         with open(os.path.join(repo, "pytest.ini"), "w", encoding="utf-8") as fh:
             fh.write("[pytest]\nfilterwarnings =\n    error\n    ignore::DeprecationWarning\n")
         found = baseline.rows(repo)
-        self.assertEqual([(r["name"], r["level"]) for r in found["tests"]], [("failures", "fail"), ("warnings", "fail")])
-        self.assertEqual((found["coverage"][0]["n"], found["coverage"][0]["source"]), (80.0, ".coveragerc · fail_under = 80"))
-        self.assertEqual(baseline.table(found["coverage"]), {"every_line": {"fail": 80.0}})
-        self.assertNotIn("coverage", baseline.rows(tempfile.mkdtemp(dir=TMP)))
+        self.assertEqual([(r["name"], r["level"], r.get("tool")) for r in found["tests"]],
+                         [("failures", "fail", None), ("warnings", "fail", None), ("missing", "warn", "unittests")])   # (that tool's alone)
+        self.assertEqual((found["coverage"][2]["n"], found["coverage"][2]["source"]), (80.0, ".coveragerc · fail_under = 80"))
+        self.assertEqual(baseline.table(found["coverage"]), {"unedited_every_line": "warn", "unedited_each_file": "warn", "every_line": {"fail": 80.0}})
+        self.assertEqual(baseline.table(baseline.rows(tempfile.mkdtemp(dir=TMP))["coverage"]), {"unedited_every_line": "warn", "unedited_each_file": "warn"})   # (its own tests, before the edits)
         with open(os.path.join(repo, "callboard.toml"), "rb") as fh:
             data = tomllib.load(fh)
         data["integrations"]["unit"] = {"kind": "tests", "cmd": "true"}
@@ -3624,6 +3947,11 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(cfg.rules("cov", policy.Context(rules="merge")).bars("every_line"), {"fail": 80.0})   # (a gate that doesn't say it: the baseline's)
         got = page.config({})
         self.assertEqual(([r["name"] for r in got["baseline"]["unit"]], got["baseline"]["cov"][0]["n"], got["local_only"]), (["failures", "warnings"], 80.0, False))
+        # what the page shows is what every run is held to: the same rows, by the same code, for every integration
+        for i in cfg.integrations(all_=True):
+            self.assertEqual(baseline.table(got["baseline"][i["id"]]), cfg.baseline(i["id"]), i["id"])
+        # (unedited: a project with no callboard.toml's alone — one that has it holds coverage to its own rules)
+        self.assertEqual([r["name"] for r in got["baseline"]["cov"]], ["every_line"])
         # mine: stricter is saved beside the project's and holds here; looser is refused, the file as it was
         saved = page.save_config({"data": {"cov": {"merge": {"changed": {"fail": 96}}}}, "file": "local"})
         self.assertEqual(os.path.basename(saved["path"]), "callboard.local.toml")

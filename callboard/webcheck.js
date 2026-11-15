@@ -2,7 +2,7 @@
 // DHTML's checks, the part of them Node runs (callboard/webcheck.py runs this, one tool a run, and says what it found
 // through callboard/checks.py like every other check tool):
 //
-//     node webcheck.js <stylelint|eslint|typescript|htmlvalidate|axe> <job.json>
+//     node webcheck.js <stylelint|eslint|typescript|htmlvalidate|axe|pages> <job.json>
 //
 // The job (a JSON file callboard/webcheck.py writes): "packages" (the folder whose node_modules has the tool: the
 // project's own, or the one callboard fetched at its pin), "files" (each {"path", "as"}: the file, and what it's called
@@ -17,7 +17,8 @@
 // for them: a newer feature it rewrites for them is one the CSS can use). ESLint reads the scripts (its recommended
 // checks; no feature a target lacks: eslint-plugin-compat). html-validate reads the pages (its standard checks; no
 // element, attribute or input type a target lacks: MDN's data). TypeScript checks the scripts the project's jsconfig or
-// tsconfig names. axe-core (its standard rules, none turned off) reads each page drawn in Chromium by Playwright.
+// tsconfig names. axe-core (its standard rules, none turned off) reads each page drawn in Chromium by Playwright, and
+// the page checks (pages) use each page as a person would, there too.
 "use strict";
 
 const fs = require("fs");
@@ -266,24 +267,8 @@ async function htmlvalidate() {
 // rule, the element and the pages it's on (the same element on forty pages is one finding, not forty).
 const IMPACT = { critical: "error", serious: "error", moderate: "warning", minor: "warning" };
 
-async function startServer(name, spec) {
-  const net = require("net"), { spawn } = require("child_process");
-  const port = await new Promise((ok) => { const srv = net.createServer().listen(0, "127.0.0.1", () => { const p = srv.address().port; srv.close(() => ok(p)); }); });
-  const cmd = spec.cmd.map((a) => String(a).replace("{port}", String(port)));
-  const proc = spawn(cmd[0], cmd.slice(1), { cwd: JOB.root, env: { ...process.env, ...(spec.env || {}) }, stdio: "ignore" });
-  const url = `http://127.0.0.1:${port}`;
-  const stop = () => { try { proc.kill(); } catch { /* gone */ } };
-  for (let i = 0; i < 120; i++) {
-    if (proc.exitCode !== null) break;
-    const up = await new Promise((ok) => {
-      require("http").get(url + (spec.ready || "/"), (res) => { res.resume(); ok(res.statusCode < 500); }).on("error", () => ok(false));
-    });
-    if (up) return { url, stop };
-    await new Promise((ok) => setTimeout(ok, 500));
-  }
-  stop();
-  throw new Error(`the ${name} server didn't start within a minute (to see why: ${spec.cmd.join(" ")})`);
-}
+// (the template's: one way to start a page's server, for the page checks and axe-core alike)
+const startServer = (name, spec) => require(path.join(__dirname, "templates", "pagechecks", "pagechecks.js")).startServer(name, spec, JOB.root);
 
 async function axe() {
   const plan = JOB.a11y || {};
@@ -340,7 +325,17 @@ async function axe() {
   }) };
 }
 
-const TOOLS = { stylelint, eslint, typescript, htmlvalidate, axe };
+// ---------------------------------------------------------------- the page checks
+// The page checks' template (the job's "template": the person's own, in their MyStandards, else callboard/templates/
+// pagechecks/pagechecks.js): what a project keeps a copy of (its own tests run it), run here on the
+// job's "a11y" pages too, for a project that has no copy (someone else's: what a person's standard holds them to there)
+async function probes() {
+  const { run } = require(JOB.template || path.join(__dirname, "templates", "pagechecks", "pagechecks.js"));
+  const got = await run(JOB.a11y || {}, { root: JOB.root, probes: JOB.probes, chromium: JOB.chromium, playwright: need("playwright") });
+  return got.error ? got : { version: versionOf("playwright"), pages: got.pages, findings: got.findings.map((f) => ({ path: "", line: 0, col: 0, ...f })) };
+}
+
+const TOOLS = { stylelint, eslint, typescript, htmlvalidate, axe, pages: probes };
 
 async function main() {
   if (!TOOLS[TOOL] || !JOB_FILE) {

@@ -48,7 +48,7 @@ from callboard import home  # noqa: E402 — where the install is, and the proje
 ROOT = home.on_path()   # (the project: the folder with the callboard.toml, the code a check reads)
 MODULE_OF = {"sync": "tour"}   # (a block's module, where it isn't the integration of its id: the Tour's copy and restart)
 
-from callboard import baseline, catalog, devpage, gate, install, notes, pins, policy  # noqa: E402
+from callboard import catalog, devpage, gate, install, notes, pins, plan, policy, standard  # noqa: E402
 
 SCRIPT = home.SCRIPT
 PAGE = os.path.join(home.LIB, "devui.html")
@@ -383,9 +383,12 @@ class Data:
 
     # ------------------------------------------------------------- callboard.toml: the Integrations page, the Config tabs, the Gates page
     def _cfg(self) -> policy.Config:
+        """The project's setup: its callboard.toml (with this computer's laid over), its callboard.local.toml alone, or —
+        neither — the defaults callboard finds in it (defaults mode: written again now, in this computer's cache), so the
+        baseline and the rules are there to see with no file in the project at all."""
         path = policy.find_file(self.root)
         if not path:
-            raise ValueError(f"no {policy.FILE} in {self.root} (callboard init writes one)")
+            path, _ = install.write_defaults(self.root)
         try:
             cfg = policy.Config(path)
             cfg.check()
@@ -433,14 +436,12 @@ class Data:
         self.broken(listed)
         # (``data``: the file at ``path`` as it is, what the tabs edit and save; ``local``: this computer's callboard.local.toml,
         # laid over it for everything shown, never saved into it)
-        found = baseline.rows(cfg.root)
-        floors = {}
-        for i in cfg.integrations(all_=True):   # (the baseline: what the project's own tools hold already, by integration)
-            names = cfg.baseline(i["id"])
-            floors[i["id"]] = [r for r in found.get(i["kind"], []) if r["name"] in names]
+        # (the baseline: what the project's own tools hold already, by integration — the rows every run lays under its rules)
+        floors = {i["id"]: cfg.baseline_rows(i["id"]) for i in cfg.integrations(all_=True)}
         return {"path": cfg.path, "read_only": cfg.read_only, "data": cfg.own, "local": cfg.local, "local_path": cfg.local_path,
-                "local_only": cfg.local_only, "local_name": policy.LOCAL, "baseline": floors, "notes": cfg.notes,
-                "integrations": cfg.integrations(all_=True),
+                "local_only": alone(cfg), "defaults": cfg.defaults, "has_project": os.path.isfile(os.path.join(self.root, policy.FILE)),
+                "local_name": policy.LOCAL, "baseline": floors, "notes": cfg.notes, "standard": self._standard(),
+                "integrations": plan.beneath(cfg.integrations(all_=True)),   # (the board's order: a block under what it waits for)
                 "gates": [dict(cfg.gate(g), id=g) for g in policy.GATES], "rule_kinds": list(policy.RULE_KINDS),
                 "hub_key": policy.letters(["Hub"])[0], "said": said,
                 "kinds": list(policy.KIND_FILES), "tools": tools, "catalog": listed,
@@ -449,6 +450,54 @@ class Data:
                                 "settings": {n: dict(st.__dict__) for n, st in policy.schema(k).settings.items()}}
                             for k in {i["kind"] for i in cfg.integrations(all_=True)} | {e["kind"] for e in listed if e["kind"]}}}
 
+    def _standard(self) -> dict:
+        """My standard as the page shows it (callboard/standard.py): the file as it is (``data``: [standard], [everywhere],
+        [mine]), where it is, and whether this project counts as mine and why."""
+        where = standard.path()
+        try:
+            got = standard.load(where)
+        except policy.ConfigError as e:
+            return {"path": where, "error": str(e), "data": {}, "mine": False, "why": ""}
+        mine, why = standard.mine(self.root, got)
+        marked = ((got.get("standard") or {}).get("projects") or {}).get(os.path.realpath(self.root))
+        short, missing = standard.shortfalls(self._under(), standard.overlay(self.root, got)) if mine else ([], [])
+        return {"path": where, "data": got, "mine": mine, "why": why, "marked": marked, "owners": (got.get("standard") or {}).get("owners") or [],
+                "short": short, "missing": missing}
+
+    def _under(self) -> dict:
+        """The project's settings with the local file's, as my standard is checked against them (never with it laid over)."""
+        try:
+            cfg = self._cfg()
+        except policy.ConfigError:
+            return {}
+        return policy.stricter(cfg.own, cfg.local)[0] if cfg.local and not cfg.local_only else cfg.own
+
+    def save_standard(self, data: dict) -> dict:
+        """My standard written whole, read first as this project would lay it (its rules have to make sense here)."""
+        cfg = self._cfg()
+        under = self._under()   # (the project and mine, without the standard as it was)
+        policy.Config(cfg.path, policy.stricter(under, standard.overlay(self.root, data))[0]).check()
+        where = standard.path()
+        return {"ok": True, "path": where, "text": standard.save(data, where)}
+
+    def template(self, q: dict) -> dict:
+        """A test template's copy written into the project (callboard/templates.py: made, or brought back in step), and
+        its settings file where it has none. Nothing is committed: the change is in the folder, to look at and commit."""
+        from callboard import templates
+        name = str(q.get("name") or "")
+        if name not in templates.TEMPLATES:
+            raise ValueError(f"no template {name!r}")
+        changed = templates.sync(self.root, name)
+        return {"ok": True, "changed": changed, **templates.state(self.root, name)}
+
+    def mark_mine(self, q: dict) -> dict:
+        """This project marked mine (true), not mine (false), or left to its git remote (null), in my standard."""
+        value = q.get("mine")
+        if value not in (True, False, None):
+            raise ValueError("mine: true, false or null")
+        standard.set_mine(self.root, value)
+        return {"ok": True, **self._standard()}
+
     def save_config(self, q: dict) -> dict:
         """The file written again from the page's tables (policy.save: checked first; refused when [config] read_only).
         Nothing is committed: the change is in the folder, to look at and commit as any other."""
@@ -456,6 +505,13 @@ class Data:
         data = q.get("data")
         if not isinstance(data, dict):
             raise ValueError("no data to save")
+        if q.get("file") == "standard":   # (my standard: in my home folder, every project's, never a project's file)
+            try:
+                return self.save_standard(data)
+            except policy.ConfigError as e:
+                raise ValueError(f"my standard: {e}") from None
+        if cfg.defaults:   # (the defaults callboard found, changed: the first change makes them this computer's own setup)
+            return self._alone(data)
         if q.get("file") == "local":   # (this computer's own: callboard.local.toml, laid over the project's add only, never committed)
             try:
                 path, text = policy.save_local(cfg, data)
@@ -476,11 +532,59 @@ class Data:
         key = str(q.get("key") or "")
         if not key:
             raise ValueError("no integration")
+        if q.get("file") == "standard":   # (one my standard brings, in every project: added whole to a tree, or taken out of both)
+            try:
+                return self.switch_standard(cfg, key, bool(q.get("on")), str(q.get("scope") or "everywhere"))
+            except policy.ConfigError as e:
+                raise ValueError(f"my standard: {e}") from None
         try:
-            text = policy.save(cfg, catalog.switch(cfg, cfg.own, key, bool(q.get("on"))))
+            data = catalog.switch(cfg, cfg.own, key, bool(q.get("on")))
+            if cfg.defaults:
+                return self._alone(data)
+            text = policy.save(cfg, data)
         except policy.ConfigError as e:
             raise ValueError(f"{policy.FILE}: {e}") from None
         return {"ok": True, "path": cfg.path, "text": text}
+
+    def switch_standard(self, cfg: policy.Config, key: str, on: bool, scope: str) -> dict:
+        """An integration my standard brings ticked on (a catalogue entry, added whole to [everywhere] or [mine] with its
+        starter rules) or off (taken out of both)."""
+        if scope not in standard.TREES:
+            raise ValueError("scope: everywhere or mine")
+        std = standard.load()
+        if on:
+            std[scope] = catalog.switch(cfg, std.get(scope) or {}, key, True)
+        else:
+            id_ = key.removeprefix("catalog:")
+            for tree in standard.TREES:
+                t = std.get(tree) or {}
+                (t.get("integrations") or {}).pop(id_, None)
+                t.pop(id_, None)
+        return self.save_standard(std)
+
+    def _alone(self, data: dict) -> dict:
+        """Defaults mode's setup, changed, written as this computer's own (callboard.local.toml, the whole setup): from
+        now on the project's set up here, and never committed."""
+        try:
+            path, text = install.write_alone(self.root, data)
+        except policy.ConfigError as e:
+            raise ValueError(f"{policy.LOCAL}: {e}") from None
+        return {"ok": True, "path": path, "text": text}
+
+    def make_project(self, q: dict) -> dict:
+        """callboard.toml made for a project that has none, from the setup in view (defaults mode's, or this computer's
+        callboard.local.toml): written, never committed. The page says first what that takes on."""
+        cfg = self._cfg()
+        if not alone(cfg):
+            raise ValueError(f"{policy.FILE} is here already")
+        try:
+            path, text = install.write_project(self.root, cfg.own)
+        except policy.ConfigError as e:
+            raise ValueError(f"{policy.FILE}: {e}") from None
+        if cfg.local_only:   # (the local file was the whole setup: now it's the same setup again, laid over; emptied)
+            with open(cfg.path, "w", encoding="utf-8") as fh:
+                fh.write(install.LOCAL_HEADER.format(what=f"Laid over {policy.FILE} table by table: what's set here wins, on this computer's board and UI."))
+        return {"ok": True, "path": path, "text": text}
 
     def pins(self, q: dict) -> dict:
         """The check tools' pins beside their newest releases (callboard/pins.py: asked once an hour, or now with fresh)."""
@@ -526,11 +630,11 @@ class Data:
         gh = gate.github_config(cfg)
         shared = policy.Config(cfg.path, local=False) if cfg.local_path and not cfg.local_only else cfg   # (a gate reads callboard.toml alone)
         layer = str(q.get("layer") or "project")   # (whose picture: the baseline's alone, the project's (what a gate holds), or this computer's with its own laid over)
-        if layer == "mine":
+        if layer in ("mine", "standard"):   # (with Local and my standard laid over: what holds here, by hand)
             shared = cfg
 
         grid = []
-        for i in shared.integrations():
+        for i in plan.beneath(shared.integrations()):
             row: dict = {"id": i["id"], "title": i["title"], "kind": i["kind"], "branches": i["branches"], "gates": {}}
             for g in policy.GATES:
                 row["gates"][g] = rule_rows(shared, i["id"], g) if g in i["gates"] else None
@@ -539,7 +643,7 @@ class Data:
 
             grid.append(row)
         return {"github": gh, "workflow": os.path.isfile(os.path.join(self.root, WORKFLOW)), "workflow_path": WORKFLOW,
-                "hook": install.hook_state(self.root), "local_only": cfg.local_only, "local_name": policy.LOCAL, "read_only": cfg.read_only,
+                "hook": install.hook_state(self.root), "local_only": alone(cfg), "defaults": cfg.defaults, "local_name": policy.LOCAL, "read_only": cfg.read_only,
                 "gates": [dict(shared.gate(g), id=g) for g in policy.GATES], "grid": grid,
                 "tags": cfg.table("tags"), "branches": {"release": cfg.release_branch(), "development": cfg.development_branch(),
                                                         "default": policy.default_branch(self.root).removeprefix("origin/")},
@@ -549,7 +653,7 @@ class Data:
     def hook(self, q: dict) -> dict:
         """The pre-push hook in this checkout, installed or taken out (callboard/install.py: a hook of the project's own
         is never written over): what was done, said."""
-        if self._cfg().local_only:
+        if alone(self._cfg()):
             raise ValueError(f"this project is set up here only ({policy.LOCAL}): no gate reads it, so there's no hook to run")
         said = install.install_hook(self.root) if q.get("on", True) else install.remove_hook(self.root)
         return {"ok": True, "said": said or "no hook of callboard's here", "hook": install.hook_state(self.root)}
@@ -613,6 +717,12 @@ def rule_rows(cfg: policy.Config, id_: str, g: str) -> list[dict]:
             for level, n in r.bars(name).items():
                 rows.append({"level": level, "text": f"{words} {'below' if s.kind == 'threshold' else 'above'} {n:g}{unit}", "github": level in on})
     return sorted(rows, key=lambda x: policy.LEVELS.index(x["level"]))
+
+
+def alone(cfg: policy.Config) -> bool:
+    """A project with no callboard.toml: set up on this computer alone (callboard.local.toml), or not set up (defaults
+    mode) — the page's Baseline and Mine, no Project, no gate."""
+    return cfg.local_only or cfg.defaults
 
 
 def baseline_rows(cfg: policy.Config, id_: str) -> list[dict]:
@@ -724,7 +834,8 @@ def serve(data: Data, open_browser: bool = True, port: int = 0, ready=None, firs
                   "/api/config": data.config, "/api/pins": data.pins, "/api/gates": data.gates}
     routes_post = {"/api/scan": data.scan, "/api/rerun": data.rerun, "/api/push": data.push, "/api/restart": data.restart, "/api/setup": data.setup,
                    "/api/config": data.save_config, "/api/integration": data.switch, "/api/pins": data.move_pin, "/api/tick": data.tick,
-                   "/api/hook": data.hook, "/api/github": data.github}
+                   "/api/hook": data.hook, "/api/github": data.github, "/api/project-file": data.make_project, "/api/mine": data.mark_mine,
+                   "/api/template": data.template}
     devpage.serve("callboard", served, routes_get, routes_post, files=files(), gone=(3.0, 30.0), busy=data.busy,
                   idle=(idle, "callboard ui"), port=port, open_browser=open_browser, ready=ready,
                   note="Ctrl-C to stop; it stops by itself once the page is closed and nothing is running")

@@ -50,6 +50,7 @@ from callboard import home  # noqa: E402 — where the install is, and the proje
 ROOT = home.on_path()   # (the project: the folder with the callboard.toml, the code a check reads)
 from callboard import checks  # noqa: E402 — the check tools' shared code
 from callboard.checks import Check, Finding, Outcome  # noqa: E402
+from callboard.policy import ConfigError  # noqa: E402
 
 HARNESS = os.path.join(home.LIB, "webcheck.js")
 # Each tool: its key (callboard/tools.toml's, and its toggle), its name, the npm package it is, and what it reads.
@@ -57,7 +58,8 @@ TOOLS = {"stylelint": ("Stylelint", "stylelint", (".css",)),
          "eslint": ("ESLint", "eslint", (".js", ".mjs", ".cjs")),
          "typescript": ("TypeScript", "typescript", (".js", ".mjs", ".cjs", ".ts")),
          "htmlvalidate": ("html-validate", "html-validate", (".html", ".htm")),
-         "axe": ("axe-core", "axe-core", (".html", ".htm"))}
+         "axe": ("axe-core", "axe-core", (".html", ".htm")),
+         "pages": ("Page checks", "playwright", (".html", ".htm"))}
 SCRIPTS = (".js", ".mjs", ".cjs")
 PAGES = (".css", ".html", ".htm")
 PLAN_TIMEOUT = 600    # the project's plan: its pages drawn
@@ -208,6 +210,22 @@ def axe(job: dict) -> Outcome:
     return tool_run("axe", job, lambda: checks.packages("axe"))
 
 
+def page_checks(job: dict) -> Outcome:
+    """The page checks (the template: callboard/templates.py) run here on each page, for a project that keeps no copy."""
+    return tool_run("pages", job, lambda: checks.packages("pages"))
+
+
+def page_copy(st: dict, mine: bool) -> Outcome:
+    """The project's copy of the page checks' template, as callboard/templates.py finds it: its own tests run it, so
+    here it's only said whether it's there, as written and current. One that isn't there is a finding only in a project
+    of the person's own (elsewhere it's run here instead: ``pages``)."""
+    if st["state"] == "missing":
+        return Outcome("Page checks", "", [Finding("Page checks", "", 0, 0, "warning", f"not in this project: add {st['folder']} (the Integrations page, DHTML's tools), and say its pages in {st['settings']}", "template")] if mine else [])
+    severity = {"edited": "error", "behind": "warning"}.get(st["state"], "")
+    said = {"edited": "edited by hand: put it back as the template has it (the Integrations page: Update the copy)", "behind": "behind callboard's template: Update the copy"}
+    return Outcome("Page checks", "", [Finding("Page checks", line.split(":")[0], 0, 0, severity, f"{line}: {said[st['state']]}", "template") for line in st["lines"]] if severity else [])
+
+
 def main() -> int:
     """``callboard tool webcheck``: each tool the project has ticked and has files for, run, and the result said."""
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
@@ -243,13 +261,25 @@ def main() -> int:
         # (the tools the project has on, each only where it has something to read: a project with no page has no
         # html-validate to run, one with no jsconfig no TypeScript; the accessibility check where it's ticked)
         on = {"stylelint": checks.ticked(rules, "stylelint"), "eslint": checks.ticked(rules, "eslint"), "typescript": checks.ticked(rules, "typescript"),
-              "htmlvalidate": checks.ticked(rules, "htmlvalidate"), "axe": checks.ticked(rules, "axe")}
+              "htmlvalidate": checks.ticked(rules, "htmlvalidate"), "axe": checks.ticked(rules, "axe"), "pages": checks.ticked(rules, "pages")}
         on = {key: ticked and (not args.only or key in args.only) and key not in args.skip for key, ticked in on.items()}   # (by hand: fewer of them)
         ran = [*([Check("Stylelint", lambda: stylelint(job), lambda: reads("stylelint"))] if on["stylelint"] and any_of("stylelint") else []),
                *([Check("ESLint", lambda: eslint(job), lambda: reads("eslint"))] if on["eslint"] and any_of("eslint") else []),
                *([Check("TypeScript", lambda: typescript(job), lambda: reads("typescript"))] if on["typescript"] and ts else []),
                *([Check("html-validate", lambda: htmlvalidate(job), lambda: reads("htmlvalidate"))] if on["htmlvalidate"] and any_of("htmlvalidate") else []),
                *([Check("axe-core", lambda: axe(job), lambda: reads("axe"))] if on["axe"] and a11y.get("pages") else [])]
+        if on["pages"]:   # (a copy in the project: its own tests run it, said here as it stands; none, in someone else's: run here)
+            from callboard import standard, templates
+            st = templates.state(ROOT, "pagechecks")
+            try:
+                mine = standard.mine(ROOT, standard.load())[0]
+            except ConfigError:
+                mine = False
+            if st["state"] != "missing" or mine:
+                ran.append(Check("Page checks", lambda: page_copy(st, mine), lambda: []))
+            elif a11y.get("pages"):
+                job["template"] = os.path.join(templates.source("pagechecks")[0], "pagechecks.js")   # (the person's own, where they keep one)
+                ran.append(Check("Page checks", lambda: page_checks(job), lambda: reads("pages")))
         if plan_why:   # (the plan that couldn't say: said as a check that couldn't run, never passed over)
             ran.insert(0, Check("Plan", lambda: Outcome("The plan", "", None, plan_why), lambda: []))
         return checks.run(ran, bar="dhtml", rules=rules, facts=None if ran else ["no CSS, script or page to check"])

@@ -6,7 +6,8 @@ under callboard.toml's rules (callboard/policy.py lays them under every gate an 
 callboard.toml's are the floor under callboard.local.toml's. Nothing here is set in callboard: a row goes when its
 tool, or the tool's setting, goes from the project.
 
-    rows(root)   {kind: [{"name", "level", "n"?, "source"}]}: by kind of integration, a row per rule the tools hold
+    rows(root)   {kind: [{"name", "level", "n"?, "source", "tool"?}]}: by kind of integration, a row per rule the tools hold
+    held(...)    the rows one integration is held to: the one list the page, the runs and guest mode all read
     table(rows)  the rows as a gate's table would say them ({"failures": "fail", "every_line": {"fail": 80}})
 """
 
@@ -77,10 +78,42 @@ def rows(root: str) -> dict[str, list[dict]]:
     if where:
         tests.append({"name": "warnings", "level": "fail", "source": f"{where} · filterwarnings = error"})
     out: dict[str, list[dict]] = {"tests": tests, "checks": [{"name": "errors", "level": "fail", "source": "the tools, always"}]}
+    # (a tool of callboard's: a row for the integrations that run it alone — ``tool``. What the project needs to run its
+    # own tests at all, and a test that couldn't run: neither is a pass, the run can't say)
+    tests.append({"name": "missing", "level": "warn", "tool": "unittests", "source": "a test that can't run here, always"})
+    out["checks"].append({"name": "warnings", "level": "warn", "tool": "envcheck", "source": "the project's own requirements, always"})
+    # coverage: the project's own bar where it sets one; and, for a project with no callboard.toml (``unset``: one that
+    # has it holds coverage to that file's rules, so its bar doesn't creep up with each run), edits never under what its
+    # own tests reached before them (callboard/coverage.py's unedited: every line's share, and each file's)
+    lines, each = unedited_said(root)
+    out["coverage"] = [{"name": "unedited_every_line", "level": "warn", "source": lines, "unset": True},
+                       {"name": "unedited_each_file", "level": "warn", "source": each, "unset": True}]
     bar = fail_under(root)
     if bar:
-        out["coverage"] = [{"name": "every_line", "level": "fail", "n": bar[0], "source": f"{bar[1]} · fail_under = {bar[0]:g}"}]
+        out["coverage"].append({"name": "every_line", "level": "fail", "n": bar[0], "source": f"{bar[1]} · fail_under = {bar[0]:g}"})
     return out
+
+
+def unedited_said(root: str) -> tuple[str, str]:
+    """The unedited floors' numbers (callboard/unedited.py's, the same the Coverage block holds edits to): every line's
+    share, and the lowest file's (each file is held to its own; a new one to the lowest)."""
+    from callboard import unedited
+    got = unedited.newest(root, unedited.path(root))
+    if not got:
+        said = "measured on the first run"
+        return said, said
+    files = got[1].get("files") or {}
+    return f"{got[1].get('every_line', 0):.1f}%", (f"{min(files.values()):.1f}%" if files else "no files")
+
+
+def held(found: dict[str, list[dict]], kind: str, cmd: str, settings: dict, configured: bool = False) -> list[dict]:
+    """The rows that hold for one integration (of ``kind``, run by ``cmd``, its schema's ``settings``): its kind's, the
+    ones for a tool only where it runs that tool, only rules its schema has, and those for a project with no
+    callboard.toml (``unset``) only where it has none (``configured`` False: defaults mode, or the local file alone). What the Rules page's Baseline shows and
+    what every run lays under the file's rules (callboard/policy.py), and guest mode's (callboard/install.py): one list."""
+    from callboard import policy
+    return [r for r in found.get(kind, []) if (not r.get("tool") or policy.runs_tool(cmd, r["tool"])) and not (configured and r.get("unset"))
+            and r["name"] in settings and settings[r["name"]].kind in policy.RULE_KINDS]
 
 
 def table(found: list[dict]) -> dict:

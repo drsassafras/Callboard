@@ -109,8 +109,11 @@
 .t-info{background:var(--run-bg);color:var(--run)}
 .t-bad{background:var(--bad-bg);color:var(--bad)}
 .chev{color:var(--muted);font-size:22px;line-height:1;margin-top:1px;transition:transform .15s;justify-self:end}
+/* A row that opens has its arrow first, on the left, as a folded section does */
+.catrow:has(>.chev){grid-template-columns:14px 28px 1fr}
+.catrow>.chev{order:-1;justify-self:start}
 .catrow.open .chev{transform:rotate(90deg)}
-.catdetail{background:var(--guide-bg);border-top:1px solid var(--guide-line);padding:4px 24px 20px 66px;display:grid;grid-template-columns:1fr 1fr;gap:4px 32px}
+.catdetail{background:var(--guide-bg);border-top:1px solid var(--guide-line);padding:6px 24px 20px 52px;display:grid;grid-template-columns:1fr 1fr;gap:4px 32px}
 .catdetail.one{grid-template-columns:1fr}
 .catsec{min-width:0}
 .catsec h3{font-size:14px;margin:16px 0 4px}
@@ -147,6 +150,16 @@
 /* An integration's Gates section (its panel on the Integrations page) and the Gates page: a card per gate, a row per
    rule with its level, its "On GitHub" tick and its ×; what's left to add, hidden until asked for */
 .gatesec{grid-column:1/-1}
+/* An integration's panel: its gates first, then each other section folded under its title and a line of what's in it */
+.fold{grid-column:1/-1;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:0 16px;margin-top:10px}
+.fold>summary{list-style:none;cursor:pointer;display:flex;align-items:baseline;gap:10px;padding:12px 0;min-width:0}
+.fold>summary::-webkit-details-marker{display:none}
+.fold>summary h3{font-size:15px;margin:0;white-space:nowrap}
+.fold>summary .why{font-size:13.5px;font-weight:400;color:var(--muted);white-space:nowrap}
+.fold>summary .now{font-size:13px;font-weight:400;margin-left:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fold>summary::before{content:"›";flex:none;width:12px;text-align:center;color:var(--muted);font-size:20px;line-height:1;transition:transform .15s}
+.fold[open]>summary::before{transform:rotate(90deg)}
+.fold>.catsec{padding-bottom:8px}
 .gatesec h3 .muted{font-weight:400;font-size:13px}
 .gate{background:var(--panel);border:1px solid var(--line);border-radius:12px;margin:12px 0;overflow:hidden}
 .ghead{display:flex;gap:12px;align-items:baseline;padding:12px 16px;border-bottom:1px solid var(--line2)}
@@ -155,7 +168,7 @@
 .gsub{font-size:12.5px;color:var(--muted);margin-top:2px}
 .ghead .gsub{flex:1;margin-top:0}
 .gclosed{display:flex;gap:8px 10px;align-items:center;flex-wrap:wrap;padding:12px 16px}
-.gclosed .chev{margin-left:auto}
+.gclosed .chev{order:-1}
 .gclosed:focus-visible,.ghead .gname:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .rule{display:grid;grid-template-columns:1fr auto auto minmax(28px,auto);gap:12px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--line2)}
 .rule .lbl{display:flex;gap:8px 10px;align-items:center;flex-wrap:wrap;font-size:14.5px}
@@ -223,7 +236,20 @@ button.addr{cursor:pointer}
 .pseg button.on.baseline,.stripe.baseline{background:#5B3B86}
 .pseg button.on.project,.stripe.project{background:var(--accent)}
 .pseg button.on.mine,.stripe.mine{background:#2C4A7C}
-.pick .say{font-size:13px;color:var(--muted);flex:1;min-width:240px}
+.pseg button.on.standard,.stripe.standard{background:#8A5A12}
+/* My standard: whether this project counts as mine (and why), my owners; in a panel, where it applies */
+.whose{display:flex;flex-direction:column;gap:8px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin:0 0 10px}
+.whose ul.short{margin:2px 0 0 18px;padding:0;font-size:13px;color:var(--ink);font-family:var(--mono,ui-monospace,monospace)}
+.whose ul.short li{margin:2px 0}
+.whoseline{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:13.5px}
+.whoseline .muted{flex:1;min-width:220px}
+.whoseline .owners{flex:1;min-width:200px;max-width:420px}
+.tmpl{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:6px}
+.tmpl .linkbtn{padding:0}
+.scope{grid-column:1/-1;display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:10px}
+.scope .seg{margin:0}
+.scope .muted{flex:1;min-width:220px}
+.pick .say{font-size:13px;color:var(--muted);flex:1 1 100%;min-width:0}
 .stripe{height:4px;border-radius:4px;margin-bottom:14px}
 .pv{font-size:12.5px;color:var(--muted);display:inline-flex;gap:6px;align-items:center;white-space:nowrap}
 .pv b{color:var(--soft);font-weight:600}

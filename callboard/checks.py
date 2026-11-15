@@ -70,6 +70,8 @@ SCHEMA = policy.Schema("checks", "Checks", {
     "typescript": policy.Setting("toggle", "TypeScript's check of the scripts, where the project keeps a jsconfig.json or tsconfig.json for them", tool="webcheck", on=True),
     "htmlvalidate": policy.Setting("toggle", "html-validate on the pages: its standard checks (or the project's own htmlvalidate settings), and no element, attribute or input type a target browser lacks (MDN's data)", tool="webcheck", on=True),
     "axe": policy.Setting("toggle", "axe-core's accessibility check of each page, drawn in Chromium by Playwright (a browser of some 150 MB the first time; the pages: the project's plan, else each .html file)", tool="webcheck"),
+    "pages": policy.Setting("toggle", "the page checks: each page used as a person would (what's clicked stays put, what's open stays open, nothing typed or selected is lost, a reload keeps your place, every setting has an info and a revert button). "
+                            "In a project of yours, its own tests run them from a copy of the template (your MyStandards', else callboard's); elsewhere, they're run here on the pages", tool="webcheck"),
     "folders": policy.Setting("list", "the folders the web's files are in (their .css, .html and .js); not set: every .css and .html the project has, and the scripts beside them", tool="webcheck"),
     "package": policy.Setting("text", "the folder of the package.json the web checks read: their settings (browserslist, graceful, stylelint, eslint, htmlvalidate) and, where it names a tool, the project's own install of it; not set: the project's root, else dev", tool="webcheck"),
     "plan": policy.Setting("text", "a command of the project's that says what else to check, as JSON: files it makes (a page as the app draws it) and the pages the accessibility check draws", tool="webcheck"),
@@ -84,7 +86,7 @@ SCHEMA = policy.Schema("checks", "Checks", {
 # moves), else the ones this install ships (callboard/tools.toml).
 PROJECT_TOOLS = os.path.join(ROOT, "dev", "tools.toml")
 TOOLS = PROJECT_TOOLS if os.path.isfile(PROJECT_TOOLS) else os.path.join(home.LIB, "tools.toml")
-CACHE = os.path.join(home.cache(ROOT), "tools")
+CACHE = os.path.join(home.cache(ROOT, own=False), "tools")
 ON_GITHUB = os.environ.get("GITHUB_ACTIONS") == "true"
 TIMEOUT = 300   # a download or an install
 

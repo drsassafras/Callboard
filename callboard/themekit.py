@@ -34,7 +34,6 @@ project, a kit edited by hand fails it and one behind Dionysus is a warning. Exi
 rules' worst level says (1 fail, 4 warn, 3 info), 2 it couldn't be checked.
 """
 
-import hashlib
 import importlib
 import io
 import json
@@ -48,7 +47,7 @@ import tempfile
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # (the callboard install: its ``callboard`` package is this folder)
 if HOME not in sys.path:
     sys.path.insert(0, HOME)
-from callboard import policy  # noqa: E402 — the rules (callboard.toml): what a kit edited by hand or behind is held to
+from callboard import copies, policy  # noqa: E402 — a copy kept as written (callboard/copies.py); the rules (callboard.toml)
 from callboard.progress import counted, result, said, status  # noqa: E402 — the result line every dev tool says, and its counts
 
 # The rules (callboard.toml's [themekit.push] and the other gates): what a kit not as sync wrote it, and one behind
@@ -60,7 +59,7 @@ SCHEMA = policy.Schema("themekit", "Theme Kit", {
 UNRULED = {"edited": "fail", "behind": "warn"}   # (a check run outside a project: no callboard.toml to say)
 
 FORMAT = 1
-MANIFEST = "manifest.json"
+MANIFEST = copies.MANIFEST
 MODES = ("auto", "light", "dark")
 DEFAULT = {"theme": "classic", "mode": "auto"}   # (the dev apps' own: the app's is Dionysus, light)
 ASSETS = re.compile(r'ASSETS=\{"decor\.js":\[[^\]]*\]\}')   # (what theme.js loads to draw the decorations)
@@ -157,25 +156,14 @@ def build(src: str, rev: str = "HEAD", theme: str = DEFAULT["theme"], mode: str 
     manifest = {"about": "Dionysus's themes, as the dev apps wear them: written by callboard tool themekit sync. Never edit "
                          "this folder by hand: run sync again.",
                 "format": FORMAT, "from": {"repo": CHECKOUT, "commit": commit}, "default": {"theme": theme, "mode": mode}, "decorations": decor,
-                "files": {k: hashlib.sha256(v).hexdigest() for k, v in sorted(out.items())}}
+                "files": copies.digest(out)}
     out[MANIFEST] = (json.dumps(manifest, indent=1) + "\n").encode()
     return out, manifest
 
 
 def present(folder: str) -> dict[str, str]:
     """The kit as it is in ``folder``: {its path in the kit: its SHA-256}, manifest.json left out."""
-    out = {}
-    for dirpath, dirs, names in os.walk(folder):
-        dirs.sort()
-        for n in sorted(names):
-            if n == ".DS_Store":
-                continue
-            full = os.path.join(dirpath, n)
-            rel = os.path.relpath(full, folder).replace(os.sep, "/")
-            if rel != MANIFEST:
-                with open(full, "rb") as fh:
-                    out[rel] = hashlib.sha256(fh.read()).hexdigest()
-    return out
+    return copies.present(folder)
 
 
 def manifest(folder: str) -> dict:
@@ -185,35 +173,20 @@ def manifest(folder: str) -> dict:
             got = json.load(fh)
     except (OSError, ValueError) as e:
         raise KitError(f"no kit in {folder} ({MANIFEST}: {e})") from e
-    if not isinstance(got, dict) or got.get("format") != FORMAT or not isinstance(got.get("files"), dict):
+    if not isinstance(got, dict) or got.get("format") != FORMAT or not isinstance(got.get("files"), dict) or got.get("kind", "themekit") != "themekit":
         raise KitError(f"{os.path.join(folder, MANIFEST)} isn't a theme kit's manifest")
     return got
 
 
 def edited(folder: str) -> list[str]:
     """What in the kit in ``folder`` isn't as sync wrote it (each said as "<path>: changed | added | gone"); [] when it is."""
-    want, have = manifest(folder)["files"], present(folder)
-    return ([f"{k}: changed" for k in sorted(want) if k in have and have[k] != want[k]]
-            + [f"{k}: added" for k in sorted(have) if k not in want] + [f"{k}: gone" for k in sorted(want) if k not in have])
+    return copies.edited(folder, manifest(folder)["files"])
 
 
 def sync(folder: str, src: str, rev: str = "HEAD", theme: str = DEFAULT["theme"], mode: str = DEFAULT["mode"], decor: bool = True) -> list[str]:
     """The kit written into ``folder`` (what was there taken away first, so nothing stale stays); what changed in it."""
     files, _ = build(src, rev, theme, mode, decor)
-    before = present(folder) if os.path.isfile(os.path.join(folder, MANIFEST)) else {}
-    for rel in before:
-        if rel not in files:
-            os.remove(os.path.join(folder, rel))
-    for rel, data in files.items():
-        path = os.path.join(folder, rel)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "wb") as fh:
-            fh.write(data)
-    for dirpath, dirs, names in sorted(os.walk(folder), key=lambda w: -len(w[0])):
-        if dirpath != folder and not dirs and not names:
-            os.rmdir(dirpath)
-    after = {k: hashlib.sha256(v).hexdigest() for k, v in files.items() if k != MANIFEST}
-    return sorted(k for k in after if before.get(k) != after[k]) + sorted(k for k in before if k not in after)
+    return copies.write(folder, files)
 
 
 def behind(folder: str, src: str) -> list[str]:

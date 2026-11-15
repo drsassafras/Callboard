@@ -57,7 +57,7 @@ HEADER = """# callboard.toml — what this project's checks are, and what each f
 # laid over this file and never committed.
 
 """
-DEFAULTS_HEADER = """# callboard's defaults for {root}: what it found there, and the starter's rules. That project has no
+DEFAULTS_HEADER = """# callboard's defaults for {root}: what it found there, held to what the project itself holds. That project has no
 # callboard.toml, so callboard writes this again each run (defaults mode): change nothing here. callboard init makes it the
 # project's (callboard.toml), callboard init --local yours alone (callboard.local.toml).
 
@@ -230,6 +230,12 @@ def detect(root: str) -> list[dict]:
                       "rules": "dhtml", "catalog": "dhtml"})
     if ev.get("build"):
         found.append({"id": "build", "title": "Build Validation", "kind": "checks", "cmd": "callboard tool buildcheck", "requires": [], "rules": "build", "catalog": "build"})
+    # Coverage: where there are Python tests and the code they test is in one package (python_package), what of it they
+    # ran — read from what the Unit Tests save as they run, so after them
+    pkg = python_package(root) if any(x.get("what") == "Python" for x in ev.get("unit") or []) else ""
+    if pkg:
+        found.append({"id": "coverage", "title": "Coverage", "kind": "coverage", "cmd": "callboard tool coverage --callboard", "requires": [],
+                      "after": ["unit"], "rules": "coverage", "catalog": "coverage", "package": pkg})
     return found
 
 
@@ -249,9 +255,46 @@ def starter() -> dict:
         return tomllib.load(fh)
 
 
-def config_for(root: str) -> tuple[dict, list[dict]]:
+def python_package(root: str, files: list[str] | None = None) -> str:
+    """The folder the project's Python code is in, as Coverage reads it ([config] package): src/ in a src layout, else
+    the one outermost package (a folder with an __init__.py whose parent has none: pkg/, or a Home Assistant
+    integration's custom_components/<name>/) that isn't its tests'; "" when there's none, or several."""
+    files = tracked(root) if files is None else files
+    if any(f.startswith("src/") and f.endswith(".py") for f in files):
+        return "src"
+    skip = {"tests", "test", "testing", "docs", "doc", "examples", "scripts", "tools", "dev", "build", "dist"}
+    inits = {f.rsplit("/", 1)[0] for f in files if f.endswith("/__init__.py")}
+    tops = {d for d in inits if (d.rsplit("/", 1)[0] if "/" in d else "") not in inits and not set(d.split("/")) & skip and not d.startswith(".")}
+    return tops.pop() if len(tops) == 1 else ""
+
+
+# Guest mode (a project with no callboard.toml): callboard holds it to what the project itself holds, never to a bar of
+# its own. What the project holds is callboard/baseline.py's rows (a failing test, a tool's error, coverage's fail_under,
+# pytest's filterwarnings = error, what it needs to run its tests, its own coverage before the edits) — the same rows the
+# Rules page's Baseline shows and every run lays under its rules, read through the same code (baseline.held). Every other
+# rule the starter would set is shown as information, and a number it would set (coverage's 98%) isn't set at all.
+def guest_rules(rules: dict, held: set[str]) -> dict:
+    """The starter's rules for one integration as guest mode holds them: the ``held`` ones (its baseline's) as they are,
+    the rest information, no number of the starter's."""
+    out: dict = {}
+    for key, table in rules.items():
+        if key not in policy.GATES or not isinstance(table, dict):
+            out[key] = table
+            continue
+        kept: dict = {}
+        for name, v in table.items():
+            if isinstance(v, dict):   # (a number: the project's own, where it has one, is its floor)
+                continue
+            kept[name] = v if name == "github" or name in held or v in ("off", "info") or not isinstance(v, str) else "info"
+        out[key] = kept
+    return out
+
+
+def config_for(root: str, guest: bool = False) -> tuple[dict, list[dict]]:
     """A callboard.toml for the project as it is: its branches, the starter's tags, the integrations found here and
-    the starter's rules for each at each gate (a project's file is only ever written from the starter here, at init)."""
+    the starter's rules for each at each gate (a project's file is only ever written from the starter here, at init).
+    ``guest``: for defaults mode (write_defaults) — the project's own requirements alone (guest_rules): Coverage's
+    shares as information, unless the project sets coverage's fail_under."""
     base = starter()
     found = detect(root)
     data: dict = {"config": {"version": 2, "read_only": False}, "branches": branches(root)}
@@ -262,9 +305,19 @@ def config_for(root: str) -> tuple[dict, list[dict]]:
         spec = {"title": i["title"], **({"letter": i["letter"]} if i.get("letter") else {}), "kind": i["kind"], "cmd": i["cmd"]}
         if i["requires"]:
             spec["requires"] = i["requires"]
+        if i.get("after"):
+            spec["after"] = i["after"]
+        if i.get("package"):
+            data["config"]["package"] = i["package"]
         data["integrations"][i["id"]] = spec
+    from callboard import baseline
+    own = baseline.rows(root) if guest else {}
     for i in found:
-        data[i["id"]] = policy.starting_rules(copy.deepcopy(base.get(i["rules"], {})), i["cmd"]) | i.get("options", {})
+        rules = policy.starting_rules(copy.deepcopy(base.get(i["rules"], {})), i["cmd"])
+        if guest:
+            settings = policy.options_for(policy.schema(i["kind"]), i["cmd"]).settings
+            rules = guest_rules(rules, {r["name"] for r in baseline.held(own, i["kind"], i["cmd"], settings)})
+        data[i["id"]] = rules | i.get("options", {})
     return data, found
 
 
@@ -358,6 +411,43 @@ def said_found(found: list[dict]) -> None:
         print("  no tests or checks found: add them under [integrations] (callboard's README: Use it in a project)")
 
 
+def as_setup(data: dict) -> dict:
+    """A setup's tables as a file of the project's own holds them: defaults mode's mark ([config] defaults, the project
+    the cache's file is for) taken out."""
+    out = copy.deepcopy(data)
+    if isinstance(out.get("config"), dict):
+        out["config"].pop("defaults", None)
+    return out
+
+
+def write_alone(root: str, data: dict) -> tuple[str, str]:
+    """callboard.local.toml written whole, for a project with no callboard.toml: this computer's setup alone (callboard
+    init --local, or the first change made in callboard ui to the defaults it found), listed in .git/info/exclude."""
+    own = os.path.join(root, policy.LOCAL)
+    data = as_setup(data)
+    policy.Config(own, data).check()
+    text = LOCAL_HEADER.format(what="This project has no callboard.toml: this file is the whole setup, here only, with no gate.") + policy.dumps(data)
+    with open(own + ".tmp", "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.replace(own + ".tmp", own)
+    exclude(root, True)
+    return own, text
+
+
+def write_project(root: str, data: dict) -> tuple[str, str]:
+    """callboard.toml written for the project (callboard init, or callboard ui's Make the project's config): never over
+    one that's there."""
+    shared = os.path.join(root, policy.FILE)
+    if os.path.exists(shared):
+        raise ValueError(f"{shared} is here already")
+    data = as_setup(data)
+    policy.Config(shared, data).check()
+    text = HEADER + policy.dumps(data)
+    with open(shared, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    return shared, text
+
+
 def init(root: str, local: bool, yes: bool) -> int:
     """``callboard init``: callboard.toml written from what's found (or, ``local``, callboard.local.toml), and the
     pre-push hook offered."""
@@ -371,9 +461,7 @@ def init(root: str, local: bool, yes: bool) -> int:
             print(f"wrote {own}: empty, for what's different on this computer (laid over {policy.FILE})")
         else:
             data, found = config_for(root)
-            policy.Config(own, data).check()
-            with open(own, "w", encoding="utf-8") as fh:
-                fh.write(LOCAL_HEADER.format(what="This project has no callboard.toml: this file is the whole setup, here only, with no gate.") + policy.dumps(data))
+            write_alone(root, data)
             print(f"wrote {own}: this computer's alone, nothing of it in git, no hook")
             said_found(found)
         if exclude(root, True):
@@ -384,9 +472,7 @@ def init(root: str, local: bool, yes: bool) -> int:
         print(f"{shared} is here already: this project comes with callboard")
     else:
         data, found = config_for(root)
-        policy.Config(shared, data).check()
-        with open(shared, "w", encoding="utf-8") as fh:
-            fh.write(HEADER + policy.dumps(data))
+        write_project(root, data)
         print(f"wrote {shared}: commit it, and everyone who clones the project has these checks")
         said_found(found)
     if not hook_path(root):
@@ -401,7 +487,7 @@ def init(root: str, local: bool, yes: bool) -> int:
 def write_defaults(root: str) -> tuple[str, list[dict]]:
     """Defaults mode: what's found here as a callboard.toml in this computer's cache (policy.defaults_file), for a project
     with neither file — written again each run, so it's the project as it is now. Nothing is written in the project."""
-    data, found = config_for(root)
+    data, found = config_for(root, guest=True)
     data["config"]["defaults"] = os.path.realpath(root)   # (the project it's for: the file isn't in it)
     path = policy.defaults_file(root)
     policy.Config(path, data, local=False).check()

@@ -192,6 +192,8 @@ fresh_days = 14
 [coverage.merge]
 github = true
 fresh = "warn"
+unedited_every_line = "warn"
+unedited_each_file = "warn"
 settled = {warn = 98}
 not_measured = "warn"
 changed = {fail = 90}
@@ -199,6 +201,8 @@ changed = {fail = 90}
 [coverage.release]
 github = true
 fresh = "warn"
+unedited_every_line = "warn"
+unedited_each_file = "warn"
 settled = {warn = 98}
 not_measured = "warn"
 every_line = {fail = 98}

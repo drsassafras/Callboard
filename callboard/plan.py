@@ -82,6 +82,32 @@ def venv_broken(where: str) -> str:
             f"Make it again: python3 -m venv --clear {name}, then install the project's packages into it")
 
 
+def beneath(ints: list[dict]) -> list[dict]:
+    """The integrations in the board's order: the file's, except that one that waits for others (``after``: Coverage for
+    the Unit Tests) sits directly under the last of them, so what it reads is just above it. Several under one keep the
+    file's order among them."""
+    at = {i["id"]: n for n, i in enumerate(ints)}
+    under: dict[str, list[dict]] = {}
+    top: list[dict] = []
+    for i in ints:
+        waits = [a for a in i.get("after") or [] if a in at and a != i["id"]]
+        if waits:
+            under.setdefault(max(waits, key=at.__getitem__), []).append(i)
+        else:
+            top.append(i)
+    out: list[dict] = []
+
+    def put(i: dict, seen: frozenset):
+        out.append(i)
+        for j in under.get(i["id"], []):
+            if j["id"] not in seen:
+                put(j, seen | {j["id"]})
+    for i in top:
+        put(i, frozenset({i["id"]}))
+    out += [i for i in ints if i not in out]   # (a loop of afters: where the file has them)
+    return out
+
+
 def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]:
     """The plan and the check ids, from the request."""
     # (a gate's run, CALLBOARD_GATE in the request's context, reads callboard.toml alone: never the local file)
@@ -99,7 +125,7 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
     # the code's context (the gate and whose rules, the branch): an integration that isn't for this branch, or isn't
     # this gate's (or, on GitHub, has no rule ticked for it there), isn't part of the run
     ctx = policy.context(env=env, cfg=cfg) if env.get("CALLBOARD_CONTEXT") else policy.Context()
-    ints = [i for i in cfg.integrations() if cfg.runs(i["id"], ctx)]
+    ints = beneath([i for i in cfg.integrations() if cfg.runs(i["id"], ctx)])
     by = {i["id"]: i for i in ints}
     sections: list[dict] = []
     ids: list[str] = []

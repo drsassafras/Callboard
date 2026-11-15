@@ -106,7 +106,7 @@ PHASE_RULES = {"alpha": ("merge", ""), "preview": ("release", "warn"), "freeze":
 # (from its root: tests/run.py, dev/<tool>.py), else the one this install ships (callboard/<tool>.py).
 KIND_FILES = {"tests": "tests/run.py", "checks": "callboard/checks.py", "coverage": "callboard/coverage.py", "audit": "dev/audit.py",
               "i18n": "dev/i18n.py", "release": "dev/release.py", "upkeep": "dev/upkeep.py", "style": "dev/style.py",
-              "themekit": "callboard/themekit.py"}
+              "themekit": "callboard/themekit.py", "mystandard": "callboard/standard.py"}
 
 
 def kind_file(kind: str) -> tuple[str, str, str]:
@@ -551,6 +551,9 @@ class Config:
         self.path = path
         self.local: dict = {}
         self.local_path = ""
+        self.standard: dict = {}   # (what of my standard holds here: callboard/standard.py's overlay)
+        self.standard_path = ""
+        read = data is None
         if data is None:
             if not path:
                 raise ConfigError(f"no {FILE} here or above (in your project, run: callboard init)")
@@ -562,19 +565,47 @@ class Config:
             if legacy(d):
                 raise ConfigError(f"{p or FILE} is from before the gates held the rules (it has roles): callboard config migrate shows it as it is now, --write saves it")
         self.own: dict = data
-        self.notes: list[str] = []   # (what of the local file was left out: it may only add to the project's)
+        self.notes: list[str] = []   # (what of the local file and my standard was left out: they may only add to the project's)
         self.data: dict = data
-        if self.local:
-            self.data, self.notes = stricter(data, self.local)
         self.root = os.path.dirname(os.path.realpath(path)) if path else ROOT
         made = (data.get("config") or {}).get("defaults") if isinstance(data.get("config"), dict) else None
         self.defaults = isinstance(made, str) and bool(made)   # (defaults mode: the file callboard wrote, for the project it names)
         if self.defaults:
             self.root = os.path.realpath(str(made))
+        if self.local:
+            self.data, notes = stricter(self.data, self.local)
+            self.notes += notes
+        # my standard, last (callboard/standard.py): read where the local file would be, laid over everything under it
+        # add only, so each layer only pushes a rule up — the stricter of the project's, mine and my standard holds
+        # my standard, last (callboard/standard.py), read where the local file would be. In a project that isn't mine it's
+        # laid over everything under it add only, a bump: the stricter of the project's, mine and my standard holds. In
+        # mine it changes nothing (my projects carry their own settings): it's checked against them instead, the My
+        # standard block (``short``, ``missing``; callboard tool standard), brought as the local file brings one
+        self.is_mine = False
+        self.short: list[str] = []
+        self.missing: list[str] = []
+        self.brought: dict = {}
+        if read and (use_local() if local is None else local):
+            from callboard import standard
+            self.standard_path = standard.path()
+            std = standard.load(self.standard_path)
+            self.standard = standard.overlay(self.root, std)
+            self.is_mine = bool(std) and standard.mine(self.root, std)[0]
+            if self.is_mine:
+                self.short, self.missing = standard.shortfalls(self.data, self.standard)
+                if standard.CHECK_ID not in self.table("integrations"):
+                    self.brought = {standard.CHECK_ID: dict(standard.CHECK)}
+                    self.data = laid(self.data, {"integrations": self.brought, standard.CHECK_ID: standard.CHECK_RULES})
+            elif self.standard:
+                self.brought = self.standard.get("integrations") or {}
+                self.data, notes = stricter(self.data, self.standard)
+                # (a rule of mine a project already holds higher isn't news: it's met; the rest is said)
+                self.notes += [n.replace(LOCAL, "my standard").replace(f"the project's ({FILE})", "what's under it") for n in notes if ": looser than " not in n]
 
-    def baseline(self, id_: str) -> dict:
-        """What the project's own tools already hold of that integration's rules, as a gate's table says them
-        (callboard/baseline.py: the floor under the file's rules at every gate it runs at). Read once."""
+    def baseline_rows(self, id_: str) -> list[dict]:
+        """What the project's own tools already hold of that integration's rules, a row each with where it's said
+        (callboard/baseline.py's held: the floor under the file's rules at every gate it runs at, and what the Rules
+        page's Baseline shows — the same rows). Read once."""
         from callboard import baseline
         if not hasattr(self, "_baseline"):
             self._baseline = baseline.rows(self.root)
@@ -582,8 +613,13 @@ class Config:
             spec = self.integration(id_)
             sch = options_for(schema(spec["kind"]), spec["cmd"])
         except ConfigError:
-            return {}
-        return baseline.table([r for r in self._baseline.get(spec["kind"], []) if r["name"] in sch.settings and sch.settings[r["name"]].kind in RULE_KINDS])
+            return []
+        return baseline.held(self._baseline, spec["kind"], spec["cmd"], sch.settings, configured=not (self.defaults or self.local_only))
+
+    def baseline(self, id_: str) -> dict:
+        """baseline_rows, as a gate's table says them."""
+        from callboard import baseline
+        return baseline.table(self.baseline_rows(id_))
 
     @property
     def local_only(self) -> bool:
@@ -592,7 +628,8 @@ class Config:
 
     def is_local(self, id_: str) -> bool:
         """An integration this computer's local file brings (not one callboard.toml has): never part of a gate."""
-        return self.local_only or (id_ in self.local.get("integrations", {}) and id_ not in self.own.get("integrations", {}))
+        brought = {**self.brought, **(self.local.get("integrations") or {})}
+        return self.local_only or (id_ in brought and id_ not in self.own.get("integrations", {}))
 
     def check(self) -> list[str]:
         """Everything the file says, read: every integration, role, gate and rule as its schema has it (ConfigError on the

@@ -72,8 +72,8 @@ group = "analysis"
 cmd = "callboard tool webcheck"
 requires = ["node", "npm"]
 langs = ["CSS", "JavaScript", "HTML"]
-tools = ["stylelint", "eslint", "typescript", "htmlvalidate", "axe"]
-about = "Reads the web's files without shipping them: Stylelint on the CSS, ESLint on the pages' scripts, TypeScript where there's a jsconfig for them, html-validate on the pages, and axe-core's accessibility check if you tick it. Each also holds the code to the browsers you target. One bar for all of them."
+tools = ["stylelint", "eslint", "typescript", "htmlvalidate", "axe", "pages"]
+about = "Reads the web's files without shipping them: Stylelint on the CSS, ESLint on the pages' scripts, TypeScript where there's a jsconfig for them, html-validate on the pages, axe-core's accessibility check and the page checks (how each page behaves for the person using it) if you tick them. Each also holds the code to the browsers you target. One bar for all of them."
 why = "A page that breaks in an older browser, or for someone using a screen reader, looks fine on your own: this says so before it ships."
 
 [build]

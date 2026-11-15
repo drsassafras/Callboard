@@ -226,6 +226,14 @@ upstream = "npm"
 [axe.with]
 "playwright" = "1.65.1"
 
+# The page checks (callboard/templates/pagechecks/, run here where a project keeps no copy of it): Playwright alone
+[pages]
+name = "Page checks (Playwright)"
+version = "1.65.1"
+get = "npm"
+package = "playwright"
+upstream = "npm"
+
 # The dependency check's image scan (dev/cves.py, in callboard's Dependency Versions block): the CVEs in what the published
 # images carry (Debian's packages, the Python and pip of the base image).
 [trivy]

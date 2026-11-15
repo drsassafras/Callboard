@@ -67,7 +67,7 @@ def tool_pins(root: str) -> dict[str, dict]:
             got = tomllib.load(fh)
     except OSError:
         return {}
-    cache = os.path.join(home.cache(root), "tools")
+    cache = os.path.join(home.cache(root, own=False), "tools")
     out = {k: {"id": k, "name": str(t.get("name") or k), "version": str(t.get("version") or ""), "get": str(t.get("get") or ""),
                "package": str(t.get("package") or ""), "config": str(t.get("config") or ""), "upstream": str(t.get("upstream") or ""),
                "major": int(t.get("major") or 1), "fetched": checks.fetched(k, t, cache)}
@@ -111,6 +111,13 @@ def evidence(root: str) -> dict[str, list[dict]]:
 def found(root: str) -> set[str]:
     """The catalogue entries callboard init would add here (callboard/install.py's detect), and theirs found with them."""
     return set(evidence(root))
+
+
+def _template(root: str, tool: str) -> dict | None:
+    """A tool that's a test template's (callboard/templates.py: the page checks), its copy in the project as it stands."""
+    from callboard import templates
+    name = next((n for n, t in templates.TEMPLATES.items() if t.get("tool") == tool), "")
+    return templates.state(root, name) if name else None
 
 
 def entries(cfg: policy.Config, root: str) -> list[dict]:
@@ -168,7 +175,8 @@ def _entry(e: dict, cid: str, i: dict | None, here: dict[str, list[dict]], pins:
         need = pin.get("requires") or ""
         tools.append(dict(pin, option=t if s is not None and s.kind == "toggle" else "",
                           default=policy.toggle_default(s, root) if s is not None and s.kind == "toggle" else True,
-                          doc=s.doc if s else "", missing=need if need and shutil.which(need) is None else ""))
+                          doc=s.doc if s else "", missing=need if need and shutil.which(need) is None else "",
+                          template=_template(root, t)))
     # what was found here: each part, and how it stands — off (the integration, or that part's toggle), or the command
     # it runs isn't installed
     on = {t["option"]: (rules.on(t["option"], root) if rules is not None and t["option"] in rules.schema.settings else t["default"]) for t in tools if t["option"]}

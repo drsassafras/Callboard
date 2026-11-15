@@ -197,6 +197,9 @@ def run_python(t: Tally, args: list[str], cover: bool = False, n: int = 1) -> No
     # (and the tests see nothing of the board's: no bar, no page, no context — a tool a test runs reads its own rules as it
     # would by hand, so the suite comes out the same wherever it's run; the install's whereabouts stay)
     env = {k: v for k, v in os.environ.items() if not (k.startswith("CALLBOARD_") and k != "CALLBOARD_HOME") and k != "PLEXCACHE_PROGRESS"}
+    if cover:   # (the tests run with none of callboard's settings: the package the tracer counts, told on its own)
+        from callboard import coverage
+        env["CALLBOARD_COVERAGE_PACKAGE"] = coverage.PKG_NAME
     parts = tempfile.mkdtemp(prefix="callboard-coverage-") if cover else ""
     seen = {"started": False, "runner": ""}
     failed_before = t.failed
