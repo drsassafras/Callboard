@@ -11,7 +11,10 @@ tool says (callboard/progress.py: "0 errors · 0 warnings · 0 Ruff findings"): 
 are given. On callboard's board (CALLBOARD_PROGRESS=feed) the bar is the files checked (what each check says it reads:
 ``files``, from project_files; a file counted once every check that reads it is done), each check named as it ends.
 
-The exit code: 0 clean, 1 something found, 2 a tool couldn't run (not installed, no network for its download…).
+The exit code: 0 clean, 1 something found, 2 a tool couldn't run (not installed, no network for its download…). In
+guest mode (a project with neither callboard.toml nor callboard.local.toml: nothing of the project's asks for the tool) a
+tool that couldn't run is a notice instead (``unchecked``): that part of the project's status isn't known, and how to fix
+that — never a failure. Where either file is there, it fails as before.
 """
 
 import errno
@@ -41,7 +44,7 @@ if HOME not in sys.path:
 from callboard import home  # noqa: E402 — where the install is, and the project being checked
 
 ROOT = home.on_path()   # (the project: the folder with the callboard.toml, the code a check reads)
-from callboard import policy, standards  # noqa: E402 — what each finding is held to (callboard.toml), and the PEPs the Python is held to (standards.toml)
+from callboard import policy, settingcheck, standards, toolsettings  # noqa: E402 — what each finding is held to (callboard.toml), each tool's saved settings held up against it (a setting it doesn't take said, never a crash), and the PEPs the Python is held to (standards.toml)
 from callboard.progress import Progress, counted, detail, feeding, result, said, status, tell  # noqa: E402 — the dev tools' bar and result line
 
 # The checks (DHTML, Python Validation, Build Validation: callboard/typecheck.py, callboard/buildcheck.py…): what a finding of each
@@ -55,7 +58,18 @@ SCHEMA = policy.Schema("checks", "Checks", {
     "pyright": policy.Setting("toggle", "pyright's type check: wrong types, missing attributes, bad calls (its settings: pyrightconfig.json)", tool="typecheck", on=True),
     "ruff": policy.Setting("toggle", "Ruff's lint: unused code, likely bugs, risky patterns, the import order (its settings: ruff.toml)", tool="typecheck", on=True),
     "mypy": policy.Setting("toggle", "mypy's type check too, a second type checker beside pyright (its settings: mypy.ini, or pyproject.toml's [tool.mypy])", tool="typecheck"),
-    "govet": policy.Setting("toggle", "go vet's checks of the Go code: suspicious calls, bad format strings, unreachable code (it comes with Go)", tool="typecheck", lang="go"),
+    "govet": policy.Setting("toggle", "go vet's checks of the Go code: suspicious calls, bad format strings, unreachable code (it comes with Go)", tool="typecheck", lang="gomod"),
+    # each other language's linter (callboard/languages.toml's validation): on where the project has that language's tests set up
+    "clippy": policy.Setting("toggle", "Clippy's lints of the Rust: likely bugs, needless work, unidiomatic code (it comes with Rust; its settings: clippy.toml, Cargo.toml's [lints])", tool="typecheck", lang="rust"),
+    "dotnetformat": policy.Setting("toggle", "dotnet format's check of the C#: its layout and the analyzers' rules the project's .editorconfig turns on, checked, never written (it comes with the .NET SDK)", tool="typecheck", lang="dotnet"),
+    "phplint": policy.Setting("toggle", "php -l on every PHP file: each one parses (it comes with PHP)", tool="typecheck", lang="php"),
+    "perlwarn": policy.Setting("toggle", "perl -cw on every Perl file: each one compiles, with Perl's warnings on (it comes with Perl)", tool="typecheck", lang="perl"),
+    "swiftformat": policy.Setting("toggle", "swift-format's lint of the Swift, never written (it comes with Swift 6; its settings: .swift-format)", tool="typecheck", lang="swift"),
+    "rubocop": policy.Setting("toggle", "RuboCop's lint and style checks of the Ruby, never corrected (its settings: .rubocop.yml)", tool="typecheck", lang="ruby"),
+    "luacheck": policy.Setting("toggle", "luacheck's lint of the Lua: unused and undefined variables, shadowing, unreachable code (its settings: .luacheckrc)", tool="typecheck", lang="lua"),
+    "clangtidy": policy.Setting("toggle", "clang-tidy's checks of the C and C++, as they're built: the static analyzer's and bugprone's, or the project's own .clang-tidy", tool="typecheck", lang="c"),
+    "ktlint": policy.Setting("toggle", "ktlint's lint of the Kotlin, never formatted (its settings: .editorconfig)", tool="typecheck", lang="jvm"),
+    "pmd": policy.Setting("toggle", "PMD's checks of the Java: its quickstart rules, or the project's own ruleset (pmd.xml)", tool="typecheck", lang="jvm"),
     # the linters a project may keep beside Ruff, each run as it is, with the project's own settings: on where it keeps
     # them (callboard/standards.py's found), so its conventions hold here as they do in its own runs
     "flake8": policy.Setting("toggle", "flake8's lint with the project's settings and plugins (on where it keeps them: .flake8, setup.cfg, tox.ini, a pre-commit hook)", tool="typecheck", found="flake8"),
@@ -73,7 +87,12 @@ SCHEMA = policy.Schema("checks", "Checks", {
     "pages": policy.Setting("toggle", "the page checks: each page used as a person would (what's clicked stays put, what's open stays open, nothing typed or selected is lost, a reload keeps your place, every setting has an info and a revert button). "
                             "In a project of yours, its own tests run them from a copy of the template (your MyStandards', else callboard's); elsewhere, they're run here on the pages", tool="webcheck"),
     "folders": policy.Setting("list", "the folders the web's files are in (their .css, .html and .js); not set: every .css and .html the project has, and the scripts beside them", tool="webcheck"),
+    "browsers": policy.Setting("list", "the browsers the web's code must work in, as Browserslist queries (\"defaults\", \"not op_mini all\"), added to the ones the project's package.json names: "
+                               "every layer's count together, so one can add a browser and never drop another's; not set anywhere: Browserslist's defaults", tool="webcheck", grade="union"),
     "package": policy.Setting("text", "the folder of the package.json the web checks read: their settings (browserslist, graceful, stylelint, eslint, htmlvalidate) and, where it names a tool, the project's own install of it; not set: the project's root, else dev", tool="webcheck"),
+    # (each outside tool's own settings, as callboard/toolsettings.py has them: shown under the tool, read layer by layer)
+    **{o["name"]: policy.Setting("list" if o["kind"] == "list" else "text", o["label"] + ": " + o["sub"], tool=toolsettings.RUNNER[t], grade="union", of=t)
+       for t, options in toolsettings.OPTIONS.items() if toolsettings.RUNNER[t] != "unittests" for o in options},   # (the test runners': the tests' schema's)
     "plan": policy.Setting("text", "a command of the project's that says what else to check, as JSON: files it makes (a page as the app draws it) and the pages the accessibility check draws", tool="webcheck"),
     # the standards (callboard/standards.toml): the PEPs the Python is held to, the recommended ones on
     **standards.settings(),
@@ -94,13 +113,34 @@ TIMEOUT = 300   # a download or an install
 # The check tools that come with a language's own toolchain (go vet, with Go): no pin in tools.toml, since their version
 # is the project's toolchain, but run, said and counted through this same code as every pinned one (command, version).
 TOOLCHAIN = {"govet": {"name": "go vet", "requires": "go", "cmd": ["go", "vet"], "version": ["go", "env", "GOVERSION"],
-                       "how": "comes with Go: the project's own Go runs it, at its version"}}
+                       "how": "comes with Go: the project's own Go runs it, at its version"},
+             "clippy": {"name": "Clippy", "requires": "cargo", "cmd": ["cargo", "clippy"], "version": ["cargo", "clippy", "--version"],
+                        "how": "comes with Rust (rustup's clippy): the project's own cargo runs it, at its version"},
+             "dotnetformat": {"name": "dotnet format", "requires": "dotnet", "cmd": ["dotnet", "format"], "version": ["dotnet", "--version"],
+                              "how": "comes with the .NET SDK: the project's own dotnet runs it, at its version"},
+             "phplint": {"name": "php -l", "requires": "php", "cmd": ["php", "-l"], "version": ["php", "-r", "echo PHP_VERSION;"],
+                         "how": "comes with PHP: the project's own php runs it, at its version"},
+             "perlwarn": {"name": "perl -cw", "requires": "perl", "cmd": ["perl", "-cw"], "version": ["perl", "-e", "print substr($^V, 1)"],
+                          "how": "comes with Perl: the project's own perl runs it, at its version"},
+             "swiftformat": {"name": "swift-format", "requires": "swift", "cmd": ["swift", "format", "lint"], "version": ["swift", "format", "--version"],
+                             "how": "comes with Swift 6: the project's own swift runs it, at its version"}}
+
+
+def beside(pins: dict[str, dict]) -> dict[str, dict]:
+    """The pins with each package that's installed beside other tools (get = "beside": the browser data, caniuse-lite)
+    put among those tools' own (``with``), at its version: one pin, every tool that reads it at the same one."""
+    for t in list(pins.values()):
+        if isinstance(t, dict) and t.get("get") == "beside" and t.get("package") and t.get("version"):
+            for key in t.get("beside") or []:
+                if isinstance(pins.get(key), dict) and pins[key].get("get") == "npm":
+                    pins[key] = dict(pins[key], **{"with": dict(pins[key].get("with") or {}, **{str(t["package"]): str(t["version"])})})
+    return pins
 
 
 def tools() -> dict[str, dict]:
     """dev/tools.toml: each check tool by its key."""
     with open(TOOLS, "rb") as fh:
-        return tomllib.load(fh)
+        return beside(tomllib.load(fh))
 
 
 def version(key: str) -> str:
@@ -159,7 +199,7 @@ def _venv(key: str, tool: dict, cache: str) -> tuple[str, str]:
     python -m, since the scripts pip writes name the folder the venv was built in, and it's moved into place whole once
     it's ready.) A venv of its own for each version and set of plugins (``with``: the packages installed beside it)."""
     venv = os.path.join(cache, f"{key}-{tool['version']}" + "".join(f"+{p}" for p in tool.get("with") or []))
-    return venv, os.path.join(venv, "bin", "python" if tool.get("module") else tool.get("binary") or tool["package"])
+    return venv, os.path.join(venv, "bin", "python" if tool.get("module") or tool.get("entry") else tool.get("binary") or tool["package"])
 
 
 def _binary(key: str, tool: dict, cache: str, plat: str) -> tuple[str, str, str]:
@@ -194,6 +234,12 @@ def fetched(key: str, tool: dict, cache: str | None = None) -> bool:
         return os.path.exists(_venv(key, tool, cache)[1])
     if get == "npm":
         return os.path.exists(_npm_folder(key, tool, cache)[1])
+    if get == "gem":
+        return os.path.exists(_gem_folder(key, tool, cache)[1])
+    if get == "luarocks":
+        return os.path.exists(_rocks_folder(key, tool, cache)[2])
+    if get == "maven":   # (a tool's classpath; a plugin the build tool puts on: in its own cache at the pin)
+        return os.path.exists(_jars_folder(key, tool, cache)[1]) if tool.get("main") else _build_cached(tool)
     if get == "release":
         plat = platform()
         return plat in tool.get("assets", {}) and os.path.exists(_binary(key, tool, cache, plat)[2])
@@ -202,7 +248,8 @@ def fetched(key: str, tool: dict, cache: str | None = None) -> bool:
 
 def _pip(key: str, tool: dict) -> tuple[list[str] | None, str]:
     venv, exe = _venv(key, tool, CACHE)
-    run = [exe, "-m", tool["module"]] if tool.get("module") else [exe]
+    module, _, func = str(tool.get("entry") or "").partition(":")   # (a package with no python -m: its entry point called)
+    run = [exe, "-m", tool["module"]] if tool.get("module") else [exe, "-c", f"import sys; from {module} import {func}; sys.exit({func}())"] if func else [exe]
     if os.path.exists(exe):
         return run, ""
     tmp = ""
@@ -222,6 +269,138 @@ def _pip(key: str, tool: dict) -> tuple[list[str] | None, str]:
         if tmp:
             shutil.rmtree(tmp, ignore_errors=True)
     return run, ""
+
+
+def _failed(tool: dict, e: Exception) -> str:
+    """Why an install of a tool's failed: its installer's last line."""
+    lines = (getattr(e, "stderr", "") or getattr(e, "stdout", "") or "").strip().splitlines()
+    return f"{tool['name']} {tool['version']} couldn't be installed: {lines[-1] if lines else e}"
+
+
+def _gem_folder(key: str, tool: dict, cache: str) -> tuple[str, str]:
+    """A gem tool's folder in ``cache`` (its own GEM_HOME) and its command there."""
+    folder = os.path.join(cache, f"{key}-{tool['version']}")
+    return folder, os.path.join(folder, "bin", tool.get("binary") or tool["package"])
+
+
+def _gem(key: str, tool: dict) -> tuple[list[str] | None, str]:
+    """A Ruby tool (get = "gem"): installed by the project's own gem into a folder of its own, run with that folder as
+    its gems' home (nothing goes into the Ruby's own)."""
+    folder, exe = _gem_folder(key, tool, CACHE)
+    run = ["env", f"GEM_HOME={folder}", f"GEM_PATH={folder}", exe]
+    if os.path.exists(exe):
+        return run, ""
+    if not shutil.which("gem"):
+        return None, f"{tool['name']} needs gem (Ruby), which isn't installed"
+    tmp = ""
+    _fetching(tool)
+    try:
+        tmp = _scratch(folder)
+        subprocess.run(["gem", "install", "--install-dir", tmp, "--bindir", os.path.join(tmp, "bin"), "--no-document", tool["package"], "-v", tool["version"]],
+                       check=True, capture_output=True, text=True, timeout=TIMEOUT)
+        _whole(tmp, folder, exe)
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+        return None, _failed(tool, e)
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+    return run, ""
+
+
+def _rocks_folder(key: str, tool: dict, cache: str) -> tuple[str, str, str]:
+    """A LuaRocks tool's tree in ``cache``, its command there, and the mark its whole install leaves."""
+    folder = os.path.join(cache, f"{key}-{tool['version']}")
+    return folder, os.path.join(folder, "bin", tool.get("binary") or tool["package"]), os.path.join(folder, ".installed")
+
+
+def _rocks(key: str, tool: dict) -> tuple[list[str] | None, str]:
+    """A Lua tool (get = "luarocks"): installed by luarocks into a tree of its own, in place (its commands name the tree
+    they're in, so it can't be moved there whole: the mark says it's whole, and a tree without one is begun again)."""
+    folder, exe, mark = _rocks_folder(key, tool, CACHE)
+    if os.path.exists(mark):
+        return [exe], ""
+    if not shutil.which("luarocks"):
+        return None, f"{tool['name']} needs luarocks (Lua), which isn't installed"
+    _fetching(tool)
+    shutil.rmtree(folder, ignore_errors=True)
+    try:
+        os.makedirs(folder)
+        subprocess.run(["luarocks", "--tree", folder, "install", tool["package"], tool["version"]], check=True, capture_output=True, text=True, timeout=TIMEOUT)
+        with open(mark, "w", encoding="utf-8") as fh:
+            fh.write(tool["version"] + "\n")
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+        shutil.rmtree(folder, ignore_errors=True)
+        return None, _failed(tool, e)
+    return [exe], ""
+
+
+def _build_cached(tool: dict) -> bool:
+    """Whether Maven's local repository or Gradle's cache has a plugin's artifact at its pin (``package``: group:artifact)."""
+    group, _, artifact = str(tool.get("package") or "").partition(":")
+    version = str(tool.get("version") or "")
+    m2 = os.path.join(os.path.expanduser("~"), ".m2", "repository", *group.split("."), artifact, version)
+    gradle = os.path.join(os.path.expanduser("~"), ".gradle", "caches", "modules-2", "files-2.1", group, artifact, version)
+    return bool(group and artifact and version) and (os.path.isdir(m2) or os.path.isdir(gradle))
+
+
+def _jars_folder(key: str, tool: dict, cache: str) -> tuple[str, str]:
+    """A JVM tool's folder in ``cache`` and the classpath file in it (its jars, where the build tool keeps them)."""
+    folder = os.path.join(cache, f"{key}-{tool['version']}")
+    return folder, os.path.join(folder, "classpath.txt")
+
+
+def _jars(key: str, tool: dict) -> tuple[list[str] | None, str]:
+    """A JVM tool (get = "maven" with a ``main``): its jars at the pin (``package`` and each of ``with``, group:artifact)
+    fetched from Maven Central by the project's own build tool — Maven (its ``resolver`` plugin, at its pin), else Gradle
+    — and run by java with them as its classpath. A tool with no ``main`` is put on by the build tool itself (JaCoCo)."""
+    if not tool.get("main"):
+        return None, f"{tool['name']} is put on by the project's own build tool (Maven or Gradle), not run alone"
+    if not shutil.which("java"):
+        return None, f"{tool['name']} needs java, which isn't installed"
+    folder, there = _jars_folder(key, tool, CACHE)
+    try:
+        with open(there, encoding="utf-8") as fh:
+            cp = fh.read().strip()
+        if cp and all(os.path.exists(p) for p in cp.split(os.pathsep)):
+            return ["java", "-cp", cp, tool["main"]], ""
+    except OSError:
+        pass
+    shutil.rmtree(folder, ignore_errors=True)   # (its jars gone from the build tool's cache: fetched again)
+    coords = [f"{c}:{tool['version']}" for c in [tool["package"], *(tool.get("with") or [])]]
+    mvn = shutil.which("mvn") or next((p for p in [os.path.join(ROOT, "mvnw")] if os.access(p, os.X_OK)), "")
+    gradle = shutil.which("gradle") or next((p for p in [os.path.join(ROOT, "gradlew")] if os.access(p, os.X_OK)), "")
+    if not (mvn or gradle):
+        return None, f"{tool['name']} needs Maven or Gradle to fetch it, and neither is installed"
+    tmp = ""
+    _fetching(tool)
+    try:
+        tmp = _scratch(folder)
+        out = os.path.join(tmp, "classpath.txt")
+        if mvn:
+            deps = "".join(f"<dependency><groupId>{g}</groupId><artifactId>{a}</artifactId><version>{v}</version></dependency>" for g, a, v in (c.split(":") for c in coords))
+            with open(os.path.join(tmp, "pom.xml"), "w", encoding="utf-8") as fh:
+                fh.write('<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>callboard</groupId>'
+                         f'<artifactId>{key}</artifactId><version>0</version><dependencies>{deps}</dependencies></project>\n')
+            cmd = [mvn, "-B", "-q", "-f", os.path.join(tmp, "pom.xml"), f"{tool['resolver']}:build-classpath", f"-Dmdep.outputFile={out}"]
+        else:
+            with open(os.path.join(tmp, "settings.gradle"), "w", encoding="utf-8") as fh:
+                fh.write(f"rootProject.name = 'callboard-{key}'\n")
+            with open(os.path.join(tmp, "build.gradle"), "w", encoding="utf-8") as fh:
+                fh.write("repositories { mavenCentral() }\nconfigurations { tool }\ndependencies {\n" + "".join(f"    tool '{c}'\n" for c in coords)
+                         + "}\ntasks.register('classpath') { doLast { file('classpath.txt').text = configurations.tool.files.join(File.pathSeparator) } }\n")
+            cmd = [gradle, "-q", "--no-daemon", "-p", tmp, "classpath"]
+        subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=TIMEOUT, stdin=subprocess.DEVNULL)
+        with open(out, encoding="utf-8") as fh:
+            cp = fh.read().strip()
+        if not cp:
+            raise OSError("the build tool said no jars")
+        _whole(tmp, folder, there)
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+        return None, _failed(tool, e)
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+    return ["java", "-cp", cp, tool["main"]], ""
 
 
 def _npm_folder(key: str, tool: dict, cache: str) -> tuple[str, str]:
@@ -357,6 +536,12 @@ def command(key: str, version: str = "", plugins: tuple[str, ...] = ()) -> tuple
     with _one_fetch(key):   # (two checks wanting one tool: the second waits for the first's fetch, then finds it there)
         if tool["get"] == "pip":
             return _pip(key, tool)
+        if tool["get"] == "gem":
+            return _gem(key, tool)
+        if tool["get"] == "luarocks":
+            return _rocks(key, tool)
+        if tool["get"] == "maven":
+            return _jars(key, tool)
         return _release(key, tool)
 
 
@@ -431,11 +616,14 @@ class Outcome:
     # held as fail): "2 errors · 1 warning" — never its tool's own count by severity, which says "0 errors · 11 warnings"
     # over eleven lines that each say error when the rules fail a warning. ``facts`` follow it.
     by_level: bool = False
+    fix: str = ""   # (guest mode's notice for a tool that couldn't run: how to fix it — ``unchecked``)
 
     def said(self) -> list[str]:
         """Its part of the result line: what it found, by level where it counts them so, or that it didn't run."""
         if self.findings is None:
             return [f"{self.tool} didn't run"]
+        if self.fix:
+            return [f"{self.tool} not checked"]
         if self.by_level:
             def n(level: str) -> int:
                 return sum(1 for f in self.findings or [] if f.level == level)
@@ -555,6 +743,15 @@ def held(f: Finding, rules: policy.Rules | None) -> str:
     return {"error": "fail", "warning": "warn"}.get(f.severity, "info")
 
 
+def unchecked(o: Outcome) -> Outcome:
+    """Guest mode's notice for a check tool that couldn't run: the project hasn't asked for the tool (no callboard.toml,
+    no callboard.local.toml), so not knowing that part of its status is said, with how to fix it (policy.fix_for) —
+    information, never a failure."""
+    fix = policy.fix_for(o.why)
+    said = f"not checked: {o.why}, so this part of the project's status isn't known. To check it: {fix}"
+    return Outcome(o.tool, o.version, [Finding(o.tool, "", 0, 0, "information", said, "not-checked", level="info")], why=o.why, fix=fix)
+
+
 def changed_base() -> str:
     """What a change is against, run by hand with changed_only on: the push gate's base (the branch's upstream, else the
     default branch), as the gate's diff mode has it."""
@@ -574,6 +771,10 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
     facts, in place of each check's own (each requirement's own line is its finding)."""
     stream = stream or sys.stdout
     rules = levels(rules=rules)
+    only = [k for k in os.environ.get("CALLBOARD_ONLY_TOOL", "").split(",") if k]   # (one tool's checks alone: a new pin's trial run, callboard/pins.py)
+    if only:
+        checks = [c for c in checks if tool_key(c.name) in only]
+    held_up = settingcheck.context(rules)   # (the tools' saved settings, held up against each tool: said with what it found)
     changed = None   # (diff mode, for the checks: the lines changed since the gate's base, per file)
     if rules is not None and rules.ctx.diff and rules.ctx.base and rules.schema.kind == "checks":
         changed = policy.changed_lines(rules.ctx.base, ROOT)
@@ -607,6 +808,9 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
             got = c.run()
         except Exception as e:   # noqa: BLE001 — one tool falling over is said as that, the others still report
             got = Outcome(c.name, "", None, f"{c.name} fell over: {e!r}")
+        got = settingcheck.review(got, held_up)   # (a setting it doesn't take: said as that setting and its fix)
+        if got.findings is None and rules is not None and getattr(rules, "guest", False):
+            got = unchecked(got)   # (guest mode: nothing of the project's asks for the tool — a notice, never a failure)
         if got.findings is not None:   # (each finding held at its level; one held off isn't a finding)
             for f in got.findings:
                 f.level = held(f, rules)
@@ -658,6 +862,8 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
     rc = policy.exit_code([f.level for f in findings], broken=any(o.findings is None for o in done))
     worst = policy.worst([f.level for f in findings])
     note = (notes or {}).get(worst, "")
+    if not note and worst == "info" and any(o.fix for o in done) and all(o.fix for o in done if o.findings):
+        note = counted(sum(1 for o in done if o.fix), "tool") + " not checked"   # (guest mode: what's missing here, not a finding)
     if not note and worst in ("warn", "info"):
         note = counted(sum(1 for f in findings if f.level == worst), "warning" if worst == "warn" else "note")
     if note:
@@ -667,7 +873,8 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
             "context": _context(rules),
             "rules": rules.said() if rules is not None else [], "skipped": list(rules.skipped_rules) if rules is not None else [],
             "tools": [
-        {"name": checks[i].name, "tool": o.tool, "version": o.version, "ran": o.findings is not None, "why": o.why, "facts": [f for f in o.said() if f.strip()],
+        {"name": checks[i].name, "tool": o.tool, "version": o.version, "ran": o.findings is not None and not o.fix, "why": o.why, "fix": o.fix,
+         "facts": [f for f in o.said() if f.strip()],
          "failed": o.bad(), "level": o.level(), "findings": [asdict(f) for f in o.findings or []]}
         for i, o in enumerate(outcomes) if o is not None], **(more or {})})
     return rc
@@ -712,6 +919,25 @@ def json_out(cmd: list[str], **kw) -> tuple[object | None, subprocess.CompletedP
 
 
 def last_line(got: subprocess.CompletedProcess) -> str:
-    """The last line a command said (its errors first, else its output), or its exit code where it said nothing."""
-    lines = (got.stderr or got.stdout or "").strip().splitlines()
-    return lines[-1] if lines else f"exit {got.returncode}"
+    """The last line a command said (its errors first, else its output), or its exit code where it said nothing; where
+    a line says its settings stopped it (settingcheck.told), that line: the reason, not the usage text after it."""
+    text = (got.stderr or got.stdout or "").strip()
+    lines = text.splitlines()
+    return settingcheck.told(text) or (lines[-1] if lines else f"exit {got.returncode}")
+
+
+def tool_key(name: str) -> str:
+    """A check's tool id, from the name it's run as ("Ruff", "go vet", "Page checks"): as settingcheck names the tools
+    with settings, else as the pins file names it. "" for a check that isn't one tool's (Standards)."""
+    got = settingcheck.tool_of(name)
+    if got:
+        return got
+    lower = name.strip().lower()
+    got = next((k for k, t in TOOLCHAIN.items() if t["name"].lower() == lower), "")
+    if got:   # (a toolchain's own: Clippy, php -l)
+        return got
+    try:
+        pinned = tools()
+    except (OSError, ValueError):
+        return ""
+    return next((k for k, t in pinned.items() if isinstance(t, dict) and (k == lower or str(t.get("name") or "").lower().split(" (")[0] == lower)), "")

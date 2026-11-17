@@ -242,7 +242,8 @@ def main(argv: list[str] | None = None) -> int:
     if why:
         return not_run(why)
     t = unittests.Tally()
-    unittests.run_python(t, args, False, n, python=python, flags=WARN if strict else (), on=f"Python {version}")
+    with unittests.linked_tmp():   # (its temp folders reached through a symlink, as Unit Tests' are)
+        unittests.run_python(t, args, False, n, python=python, flags=WARN if strict else (), on=f"Python {version}")
     t.ran += said_pre
     return unittests.conclude(t, held, started, feed)
 

@@ -87,7 +87,7 @@ def pytest_runtest_logreport(report) -> None:
         # (a skip's longrepr: (file, line, "Skipped: <reason>"))
         why = str(report.longrepr[2]) if report.skipped and isinstance(report.longrepr, tuple) and len(report.longrepr) == 3 else ""
         say(done=name, id=report.nodeid, failed=report.failed, skipped=report.skipped, text=report.longreprtext if report.failed else "",
-            missing=_missing(why))
+            missing=_missing(why), **({"why": why.removeprefix("Skipped: ")} if why else {}))
     elif report.when == "teardown" and report.failed:
         say(failed_after=name, id=report.nodeid, text=report.longreprtext)
 
@@ -109,7 +109,7 @@ class FeedResult(unittest.TestResult):
     """unittest's result that says each test as it ends, as pytest's hooks do."""
     def _ended(self, test, failed: bool = False, skipped: bool = False, text: str = "", why: str = "") -> None:
         say(done=f"{type(test).__name__}.{getattr(test, '_testMethodName', '')}", id=test.id(), failed=failed, skipped=skipped, text=text,
-            missing=_missing(why))
+            missing=_missing(why), **({"why": why} if why else {}))
 
     def addSuccess(self, test):  # noqa: N802 — unittest's name
         """A test passed: said."""

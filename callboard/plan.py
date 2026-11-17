@@ -154,6 +154,12 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
         if broken and (re.search(r"\b(python3?|pytest|mypy|pip3?)\b", i["cmd"]) or "python3" in i["requires"]):
             sec["cmd"] = f"printf '%s\\n' {shlex.quote(broken)}; exit {policy.BROKEN}"   # (its Python would be the wrong one, or none)
             sec.pop("key", None)
+        elif i["missing"] and cfg.defaults:   # (guest mode: nothing of the project's asks for it — a notice of what's missing, never a failure)
+            names = " and ".join(i["missing"])
+            said = (f"{i['title']} not checked: it needs {names}, which {'is' if len(i['missing']) == 1 else 'are'}n't installed on this computer, "
+                    f"so this part of the project's status isn't known. To check it: {policy.fix_for('needs ' + i['missing'][0])}")
+            sec["cmd"] = f"printf '%s\\n' {shlex.quote(said)}; exit {policy.INFO}"
+            sec.pop("key", None)
         elif i["missing"]:   # (a command it runs isn't on this computer: said, the block not run — it couldn't have)
             names = " and ".join(i["missing"])
             said = f"{i['title']} needs {names}, which {'is' if len(i['missing']) == 1 else 'are'}n't installed on this computer (callboard.toml: [integrations.{i['id']}] requires)"

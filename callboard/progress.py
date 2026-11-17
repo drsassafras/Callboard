@@ -159,6 +159,21 @@ def record(line: str) -> dict | None:
     return got if isinstance(got, dict) else None
 
 
+def relay(line: str, bar: str, stream=None) -> bool:
+    """On callboard's board, a bar another tool fed (a line of its output, CALLBOARD_PROGRESS=feed) passed on as this
+    tool's ``bar``: drawn in this tool's section with the same code, its counts and label as that tool said them
+    (callboard/coverage.py: the tests run on a copy of the unedited code, on Coverage's own bar). Only its bars: what else
+    it said (a failure told, its result line) is that tool's, not this one's. Returns whether the line was one."""
+    rec = record(line)
+    if not feeding() or rec is None or not any(k in rec for k in ("done", "total", "label")):
+        return False
+    stream = stream or sys.stdout
+    # (its counts of what failed or warned are that tool's own, not this one's: the bar passed on without them)
+    stream.write(FEED + json.dumps({**{k: v for k, v in rec.items() if k not in ("bad", "warned")}, "bar": bar}) + "\n")
+    stream.flush()
+    return True
+
+
 def said(text: str, stream=None):
     """On callboard's board, the line under a section's bar: what came of it, short (dev/upkeep.py: what moved, from and to).
     Sent only when feeding; elsewhere the tool says it its own way."""

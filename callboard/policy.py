@@ -139,8 +139,12 @@ class Setting:
     tool: str = ""            # an option of one tool (callboard tool <tool>): only an integration that runs it has it
     on: bool = False          # a toggle's state where the file doesn't set it (a tool a check runs unless told not to)
     lang: str = ""            # a toggle on where the file doesn't set it only if the project has code (tests) in that
-                              # language: python, go or node (callboard/install.py's test_languages; Unit Tests' runners, go vet)
+                              # language: a Unit Tests runner's (python, go, node, jvm…: callboard/install.py's test_languages,
+                              # where the project has those tests set up), or gomod (a go.mod: go vet's)
     label: str = ""           # a rule's few words, as a gate's row says it ("Changed lines covered": "… below 90%")
+    grade: str = ""           # how a setting two layers both say is taken: "" the project's stands; "union" each layer's
+                              # counts together (the target browsers: read layer by layer, callboard/browsers.py)
+    of: str = ""              # a setting of an outside tool's own (callboard/toolsettings.py): shown under that tool
     found: str = ""           # a toggle on where the file doesn't set it if the project's own settings say it keeps that
                               # (callboard/standards.py's uses: a standard its linters hold it to, a linter it keeps)
 
@@ -378,6 +382,8 @@ def _stricter_setting(sch: Schema, key: str, shared: Any, local: Any, where: str
         return local
     if s.kind == "toggle" and local is True:
         return True
+    if s.grade == "union":   # (each layer's is read by itself and counted with the others': nothing to stand over)
+        return shared
     notes.append(f"{where} {key}: the project's ({FILE}) stands: {LOCAL} can't change a project's setting")
     return shared
 
@@ -588,6 +594,7 @@ class Config:
         # mine it changes nothing (my projects carry their own settings): it's checked against them instead, the My
         # standard block (``short``, ``missing``; callboard tool standard), brought as the local file brings one
         self.is_mine = False
+        self.unset_up = False   # (a project they call theirs that has no callboard.toml: callboard/standard.py's unset)
         self.short: list[str] = []
         self.missing: list[str] = []
         self.brought: dict = {}
@@ -601,12 +608,23 @@ class Config:
                 self.short, self.missing = standard.shortfalls(self.data, self.standard)
                 if standard.CHECK_ID not in self.table("integrations"):
                     self.brought = {standard.CHECK_ID: dict(standard.CHECK)}
-                    self.data = laid(self.data, {"integrations": self.brought, standard.CHECK_ID: standard.CHECK_RULES})
+                    # (how hard it's held: as my standard says, its [mine.mystandard] or [everywhere.mystandard]; a warning where it doesn't)
+                    said = self.standard.get(standard.CHECK_ID)
+                    said = {g: t for g, t in said.items() if g in GATES and isinstance(t, dict)} if isinstance(said, dict) else {}
+                    self.data = laid(self.data, {"integrations": self.brought, standard.CHECK_ID: said or standard.CHECK_RULES})
             elif self.standard:
-                self.brought = self.standard.get("integrations") or {}
+                self.brought = dict(self.standard.get("integrations") or {})
                 self.data, notes = stricter(self.data, self.standard)
                 # (a rule of mine a project already holds higher isn't news: it's met; the rest is said)
                 self.notes += [n.replace(LOCAL, "my standard").replace(f"the project's ({FILE})", "what's under it") for n in notes if ": looser than " not in n]
+            # a project they call theirs with no callboard.toml: held as anyone's (above), and the My standard check
+            # says the file is missing — a failure, unless my standard holds it otherwise ([mine.mystandard.<gate>] unset)
+            self.unset_up = bool(std) and standard.unset(self.root, std)
+            if self.unset_up and standard.CHECK_ID not in self.table("integrations"):
+                self.brought = {**self.brought, standard.CHECK_ID: dict(standard.CHECK)}
+                said = laid((std.get("everywhere") or {}).get(standard.CHECK_ID) or {}, (std.get("mine") or {}).get(standard.CHECK_ID) or {})
+                said = {g: {"unset": "fail", **t} for g, t in said.items() if g in GATES and isinstance(t, dict)}
+                self.data = laid(self.data, {"integrations": {standard.CHECK_ID: dict(standard.CHECK)}, standard.CHECK_ID: said or standard.CHECK_RULES})
 
     def baseline_rows(self, id_: str) -> list[dict]:
         """What the project's own tools already hold of that integration's rules, a row each with where it's said
@@ -631,6 +649,11 @@ class Config:
     def local_only(self) -> bool:
         """A project with the local file alone: set up on this computer, nothing of callboard's committed, no gate."""
         return os.path.basename(self.path) == LOCAL
+
+    def from_standard(self, id_: str) -> bool:
+        """An integration my standard brings here (its [everywhere], [mine] or [others]), not one of the project's files."""
+        own = {**(self.own.get("integrations") or {}), **(self.local.get("integrations") or {})}
+        return id_ in ((getattr(self, "standard", None) or {}).get("integrations") or {}) and id_ not in own
 
     def is_local(self, id_: str) -> bool:
         """An integration this computer's local file brings (not one callboard.toml has): never part of a gate."""
@@ -707,7 +730,7 @@ class Config:
             out.append({"id": id_, "title": str(spec.get("title") or id_.title()), "kind": kind, "cmd": cmd,
                         "after": list(after), "stop_with": list(stop_with), "needs": list(needs), "enabled": enabled, "ready": ready,
                         "letter": str(spec.get("letter") or "")[:1].lower(), "doc": str(spec.get("doc") or ""),
-                        "local": self.is_local(id_), "requires": list(requires), "branches": list(only), "gates": self.gates_of(id_),
+                        "local": self.is_local(id_), "standard": self.from_standard(id_), "requires": list(requires), "branches": list(only), "gates": self.gates_of(id_),
                         "missing": [n for n in requires if shutil.which(n) is None]})
         shown = [i for i in out if i["enabled"] and i["ready"]]
         for i, letter in zip(shown, letters(["Hub", "Sync"] + [i["title"] for i in shown], ["", ""] + [i["letter"] for i in shown])[2:], strict=True):
@@ -861,7 +884,7 @@ class Config:
                 floor = _rule(sch.settings[k], v, f"the baseline's {k}", on)
                 if floor:
                     held[k] = _floored(sch.settings[k], floor, held.get(k))
-        return Rules(id_, sch, settings, ctx, ctx.cap, held, gate, bool(gate) and bool(self.table(id_, gate).get("github")))
+        return Rules(id_, sch, settings, ctx, ctx.cap, held, gate, bool(gate) and bool(self.table(id_, gate).get("github")), guest=self.defaults)
 
 
 def _rule(s: Setting, v: Any, where: str, github: bool) -> dict | None:
@@ -1175,10 +1198,12 @@ class Rules:
     ``text(name)``, ``items(name)``. ``skipped(name)`` when the mode leaves a rule out; ``held``: the rules that are set."""
 
     def __init__(self, id_: str, sch: Schema, settings: dict[str, Any], ctx: Context, cap: str = "", held: dict[str, dict] | None = None,
-                 gate: str = "", on_github: bool = False):
+                 gate: str = "", on_github: bool = False, guest: bool = False):
         """An integration's rules (``held``: each rule as its gate says it) and settings, in the context ``ctx``: capped
-        at ``cap``, only GitHub's where GitHub runs it."""
+        at ``cap``, only GitHub's where GitHub runs it. ``guest``: guest mode's (defaults mode: a project with neither
+        callboard.toml nor callboard.local.toml), where a check tool that can't run is a notice, never a failure."""
         self.id, self.schema, self.ctx, self.cap, self.gate = id_, sch, ctx, cap, gate
+        self.guest = guest
         self.on_github = on_github          # (its gate's table says github = true)
         self.any_held = bool(held)          # (whether the gate sets any rule at all, on GitHub or not)
         self._v = settings
@@ -1345,7 +1370,10 @@ class Rules:
             elif s.kind == "toggle":
                 out.append(f"{name}: {'on' if self.on(name) else 'off'}")
             elif s.kind == "list":
-                out.append(f"{name}: " + (", ".join(self.items(name)) or "off"))
+                try:
+                    out.append(f"{name}: " + (", ".join(self.items(name)) or "off"))
+                except ConfigError:   # (a tool's setting saved as the wrong kind: left out of its run, and said so there)
+                    out.append(f"{name}: not a list, left out")
             elif s.kind == "targets":
                 t = self.targets(name)
                 out.append(f"{name}: off" if not t else f"{name}: " + ", ".join(f"{k} {v:g}%" for k, v in t.items()) + f" ({self.targets_level(name)})")
@@ -1361,6 +1389,22 @@ def rules(id_: str, ctx: Context | None = None, cfg: Config | None = None) -> Ru
 def worst(levels: list[str]) -> str:
     """The worst of those levels ("off" of none)."""
     return min(levels, key=LEVELS.index) if levels else "off"
+
+
+# Guest mode (a project with neither callboard.toml nor callboard.local.toml): a check that can't run here is a notice,
+# never a failure — nothing of the project's asks for it. What only this computer can install (no fetch of callboard's
+# puts it there), as a "why not" names it: the command, and its package where that's another name.
+NEEDS_INSTALL = {"node": "node", "npx": "node", "npm": "node", "go": "go"}
+
+
+def fix_for(why: str) -> str:
+    """How to fix a check that couldn't run here, from why it couldn't: a command only this computer can install (Node,
+    Go…) said with its install line, else fetching the tool again (a run of the checks does, as callboard setup does)."""
+    m = re.search(r"needs (\w+)", why)
+    cmd = m.group(1).lower() if m else ""
+    if cmd in NEEDS_INSTALL:
+        return f"install {cmd} on this computer (macOS: brew install {NEEDS_INSTALL[cmd]}), then run the checks again"
+    return "check this computer can reach the internet, then run the checks again (the tool is fetched at its pin)"
 
 
 def exit_code(levels: list[str], broken: bool = False) -> int:

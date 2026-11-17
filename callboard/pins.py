@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The check tools' versions, kept current: each tool's pin (the project's dev/tools.toml, else the install's
-callboard/tools.toml) beside the newest release where it comes from (its ``upstream``: npm, pypi or github:<owner>/<repo>),
+callboard/tools.toml) beside the newest release where it comes from (its ``upstream``: npm, pypi, github:<owner>/<repo> or maven:<group>/<artifact>),
 and a pin moved to it. The tools are the Integrations page's (callboard/catalog.py's tool_pins), every one: a package Node
 loads that the project pins in its own package.json (DHTML's, its own install) is asked of npm like the rest, and moved
 there with npm (npm install --save-exact in that folder), so its lock and node_modules move with it.
@@ -8,6 +8,10 @@ there with npm (npm install --save-exact in that folder), so its lock and node_m
     callboard tool pins               each tool: its pin, the newest release, and how big the step is (patch, minor, major)
     callboard tool pins --move        the patch and minor steps moved (a major is a breaking release: named, not moved)
     callboard tool pins --move <id>   that one moved, a major too (read its changes first)
+
+Before a pin is moved, the new version is tried: on a scratch copy of the project, with every setting saved for it (its
+own files, callboard.toml, callboard.local.toml, my standard), run by the check tool that runs it. Only a version that
+starts cleanly is taken; one that doesn't is left, and the setting it didn't take said with its fix (try_pin).
 
 A step's size follows the tool's ``major``: how many leading numbers make a major release (1, the default: 2.x to 3.x;
 Ruff's 2, its 0.x minors being its breaking ones). Moving a pin writes its ``version`` (and, for a release binary, each
@@ -86,7 +90,14 @@ def newest(tool: dict) -> str:
     if up.startswith("github:"):
         tag = str(_json(f"https://api.github.com/repos/{up[len('github:'):]}/releases/latest").get("tag_name") or "")
         return tag[1:] if tag[:1] == "v" else tag
-    raise ValueError(f"no upstream to ask (upstream = {up!r}: npm, pypi or github:<owner>/<repo>)")
+    if up.startswith("maven:"):   # (Maven Central's metadata of the artifact: its <release>)
+        import re
+        group, _, artifact = up[len("maven:"):].partition("/")
+        url = f"https://repo.maven.apache.org/maven2/{group.replace('.', '/')}/{artifact}/maven-metadata.xml"
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "callboard"}), timeout=ASK) as r:
+            m = re.search(r"<release>([^<]+)</release>", r.read(1 << 20).decode("utf-8", "replace"))
+        return m.group(1) if m else ""
+    raise ValueError(f"no upstream to ask (upstream = {up!r}: npm, pypi, github:<owner>/<repo> or maven:<group>/<artifact>)")
 
 
 def look(root: str, only: str = "") -> list[dict]:
@@ -108,17 +119,22 @@ def look(root: str, only: str = "") -> list[dict]:
     return out
 
 
-def move(root: str, key: str, version: str, fetch=None, run=None) -> str:
+def move(root: str, key: str, version: str, fetch=None, run=None, trial=None) -> str:
     """The pin of tool ``key`` moved to ``version`` in its file, in place (the file's comments and order kept): its
     ``version``, and for a release binary each platform's ``sha256`` of that version's download (fetched now and hashed,
     so the first run of it checks against what was seen here). A package the project pins in its own package.json is
-    moved there with npm (_npm_move). The file's path."""
+    moved there with npm (_npm_move). Only once the new version has been tried with the project's saved settings
+    (``trial``: try_pin's) and started cleanly; else a ValueError saying why, and the pin left as it was. The file's path."""
     fetch = fetch or checks.fetch
+    trial = trial or try_pin
     if not parse(version):
         raise ValueError(f"{version!r} isn't a release's version")
     from callboard import catalog
     own = catalog.tool_pins(root).get(key) or {}
     if own.get("own"):
+        why = trial(root, key, version, lambda scratch: _npm_move(scratch, own, version, run or subprocess.run))
+        if why:
+            raise ValueError(f"tried first with the project's settings, it didn't start: {why}")
         return _npm_move(root, own, version, run or subprocess.run)
     file = path(root)
     with open(file, encoding="utf-8") as fh:
@@ -132,10 +148,167 @@ def move(root: str, key: str, version: str, fetch=None, run=None) -> str:
     text = _set(text, key, "version", version)
     for plat, got in sums.items():
         text = _set(text, f"{key}.sha256", f'"{plat}"', got)
+
+    def pinned(scratch: str) -> None:   # (the trial's copy: the new pin in its own dev/tools.toml, which its checks read first)
+        os.makedirs(os.path.join(scratch, "dev"), exist_ok=True)
+        with open(os.path.join(scratch, "dev", "tools.toml"), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    why = trial(root, key, version, pinned)
+    if why:
+        raise ValueError(f"tried first with the project's settings, it didn't start: {why}")
     with open(file + ".tmp", "w", encoding="utf-8") as fh:
         fh.write(text)
     os.replace(file + ".tmp", file)
     return file
+
+
+TRIAL_WAIT = 900   # seconds a trial run may take (the tool fetched at its new version, then run over the project)
+# Which of callboard's check tools runs each tool (its settings' runner, callboard/toolsettings.py's RUNNER; the web's
+# tools that have none of their own settings, here): a tool none of them runs (Trivy, dev/cves.py's) isn't tried.
+RUNS = {"typescript": "webcheck", "axe": "webcheck", "pages": "webcheck", "caniuse": "webcheck",
+        **{k: "typecheck" for k in ("rubocop", "luacheck", "clangtidy", "ktlint", "pmd")}}   # (each language's linter: Code Validation's)
+
+
+def _copy(root: str, scratch: str) -> None:
+    """The project's files (what git keeps or would, and callboard.local.toml: my settings) copied to ``scratch``."""
+    try:
+        got = subprocess.run(["git", "-C", root, "ls-files", "-z", "-co", "--exclude-standard"], capture_output=True, timeout=60)
+        listed = [p for p in got.stdout.decode("utf-8", "replace").split("\0") if p] if got.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired):
+        listed = None
+    if listed is None:
+        listed = []
+        for dirpath, dirs, names in os.walk(root):
+            dirs[:] = [d for d in dirs if d not in (".git", "node_modules", "__pycache__", ".venv")]
+            listed += [os.path.relpath(os.path.join(dirpath, n), root) for n in names]
+    for rel in {*listed, "callboard.local.toml"}:
+        src = os.path.join(root, rel)
+        if os.path.isfile(src) and not os.path.islink(src):
+            os.makedirs(os.path.dirname(os.path.join(scratch, rel)) or scratch, exist_ok=True)
+            shutil.copy2(src, os.path.join(scratch, rel))
+
+
+def try_pin(root: str, key: str, version: str, pinned) -> str:
+    """Tool ``key`` tried at ``version`` before its pin is moved: on a scratch copy of the project with its saved settings
+    (the tool's own files, callboard.toml, callboard.local.toml, my standard), ``pinned`` puts the new pin there, then
+    the check tool that runs it runs it alone (CALLBOARD_ONLY_TOOL), as the project's integration would. Where nothing of
+    the project's runs it (no check of callboard's does, the project's integrations don't, or it has nothing for it to
+    read), it's still fetched at the new version and started (_start): no pin is ever moved untried. "" when it started
+    cleanly (what it found doesn't matter: only that it ran); else why not — a setting it doesn't take said as that
+    setting and its fix (callboard/settingcheck.py)."""
+    import tempfile
+
+    from callboard import policy, toolsettings
+    runner = toolsettings.RUNNER.get(key) or RUNS.get(key)
+    if not runner:
+        return _start(key, pinned)
+    found = policy.find_file(root)
+    found = found if found and os.path.dirname(os.path.realpath(found)) == os.path.realpath(root) else ""
+    id_ = ""
+    if found:
+        try:
+            id_ = next((i["id"] for i in policy.Config(found).integrations(all_=True) if policy.runs_tool(i["cmd"], runner)), "")
+        except policy.ConfigError as e:
+            return f"callboard.toml couldn't be read to try it: {e}"
+        if not id_:
+            return _start(key, pinned)   # (nothing of the project's runs it: no settings of its to try, so started alone)
+    else:   # (no callboard.toml: run as anyone's project is, where it keeps settings of the tool's own to try)
+        from callboard import browsers
+        own = toolsettings.files(root, browsers.package_of(root, None, "")).get(key) if key in toolsettings.OPTIONS else None
+        if not (own and own[0]):
+            return _start(key, pinned)
+    with tempfile.TemporaryDirectory(prefix="callboard-trial-") as scratch:
+        _copy(root, scratch)
+        try:
+            pinned(scratch)
+        except (OSError, ValueError) as e:
+            return f"it couldn't be put in place to try: {e}"
+        detail = os.path.join(scratch, ".callboard-trial.json")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("CALLBOARD_") or k in ("CALLBOARD_HOME", "CALLBOARD_STANDARD", "CALLBOARD_CACHE", "CALLBOARD_CHROMIUM")}
+        try:   # (a package installed beside other tools, the browser data: tried in theirs)
+            beside = [str(b) for b in (checks.tools().get(key) or {}).get("beside") or []]
+        except (OSError, ValueError):
+            beside = []
+        env.update(home.env(), CALLBOARD_ONLY_TOOL=",".join([key, *beside]), CALLBOARD_DETAIL=detail, CALLBOARD_PROGRESS="", CALLBOARD_INTEGRATION=id_, CALLBOARD_PROJECT=scratch)
+        if found:
+            env["CALLBOARD_CONFIG"] = os.path.join(scratch, os.path.basename(found))
+        try:
+            got = subprocess.run([sys.executable, os.path.join(home.LIB, runner + ".py")], cwd=scratch, env=env,
+                                 capture_output=True, text=True, timeout=TRIAL_WAIT)
+        except subprocess.TimeoutExpired:
+            return f"its trial run took longer than {TRIAL_WAIT // 60} minutes"
+        try:
+            with open(detail, encoding="utf-8") as fh:
+                ran = json.load(fh).get("tools") or []
+        except (OSError, ValueError):
+            return f"its trial run stopped before it said anything: {checks.last_line(got)}"
+        for t in ran:   # (each check of the tool's: one that didn't start, for whatever reason, is the pin's to answer for)
+            if not t.get("ran"):
+                return str(t.get("why") or "it didn't start")
+    return "" if ran else _start(key, pinned)   # (the project has nothing for it to read: started alone)
+
+
+def _start(key: str, pinned) -> str:
+    """Tool ``key`` at its new pin, started alone (no project's settings to try it with): ``pinned`` puts the pin in a
+    scratch folder, where it's fetched as every run fetches it (its sha256 checked) and asked its version. "" when it
+    starts; else why not."""
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="callboard-start-") as scratch:
+        try:
+            pinned(scratch)
+        except (OSError, ValueError) as e:
+            return f"it couldn't be put in place to try: {e}"
+        env = {k: v for k, v in os.environ.items() if not k.startswith("CALLBOARD_") or k in ("CALLBOARD_HOME", "CALLBOARD_CACHE")}
+        env.update(home.env(), CALLBOARD_PROJECT=scratch)
+        try:
+            got = subprocess.run([sys.executable, os.path.abspath(__file__), "--start", key], cwd=scratch, env=env,
+                                 capture_output=True, text=True, timeout=TRIAL_WAIT)
+        except subprocess.TimeoutExpired:
+            return f"it took longer than {TRIAL_WAIT // 60} minutes to start"
+        return "" if got.returncode == 0 else f"it didn't start: {checks.last_line(got)}"
+
+
+def started(key: str) -> int:
+    """``pins.py --start <key>``, in a folder whose dev/tools.toml has the new pin (_start's): the tool fetched there as a
+    run fetches it, and asked its version (a package Node loads: installed, with what goes with it; a project's own,
+    moved by npm into the folder already). 0 when it starts, else 1 and why."""
+    from callboard import catalog
+    if (catalog.tool_pins(os.getcwd()).get(key) or {}).get("own"):
+        return 0   # (moved by npm into the folder already: _npm_move, which stops on a version npm can't install)
+    tool = checks.tools().get(key)
+    if not isinstance(tool, dict):
+        print(f"no [{key}] in the pins")
+        return 1
+    if tool.get("get") in ("npm", "beside"):   # (a package Node loads, or one installed beside such: their install)
+        for k in [key] if tool.get("get") == "npm" else [str(b) for b in tool.get("beside") or []]:
+            where, why = checks.packages(k)
+            if not where:
+                print(why)
+                return 1
+        return 0
+    if tool.get("get") == "maven" and not tool.get("main"):   # (a plugin the project's own build tool fetches: in its cache, else there on Maven Central at the pin)
+        if checks.fetched(key, tool):
+            return 0
+        group, _, artifact = str(tool.get("package") or "").partition(":")
+        url = f"https://repo.maven.apache.org/maven2/{group.replace('.', '/')}/{artifact}/{tool.get('version')}/{artifact}-{tool.get('version')}.pom"
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "callboard"}), timeout=ASK):
+                return 0
+        except OSError as e:
+            print(f"{tool.get('package')} {tool.get('version')} isn't on Maven Central: {e}")
+            return 1
+    cmd, why = checks.command(key)
+    if not cmd:
+        print(why)
+        return 1
+    try:
+        got = subprocess.run([*cmd, "--version"], capture_output=True, text=True, timeout=TRIAL_WAIT)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(e)
+        return 1
+    if got.returncode != 0:
+        print(checks.last_line(got))
+    return got.returncode
 
 
 def _npm_move(root: str, tool: dict, version: str, run) -> str:
@@ -202,7 +375,11 @@ def main(args: list[str]) -> int:
         said = r["error"] and f"couldn't ask: {r['error']}" or (f"{r['newest']} out ({r['step']})" if r["step"] else "current")
         print(f"  {r['name']:<12} {r['version']:<10} {said}")
         if args[:1] == ["--move"] and r["step"] and (only or r["step"] != "major"):
-            file = move(root, r["id"], r["newest"])
+            try:
+                file = move(root, r["id"], r["newest"])
+            except (OSError, ValueError) as e:   # (a new version that doesn't start with the project's settings: left, and why said)
+                print(f"    not moved to {r['newest']}: {e}")
+                continue
             print(f"    moved to {r['newest']} in {os.path.relpath(file, root)}")
             moved += 1
     if args[:1] == ["--move"]:
@@ -211,4 +388,4 @@ def main(args: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(started(sys.argv[2]) if sys.argv[1:2] == ["--start"] and len(sys.argv) == 3 else main(sys.argv[1:]))

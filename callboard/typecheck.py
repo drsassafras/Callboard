@@ -10,7 +10,11 @@ checkboxes): pyright and Ruff are on unless set false. mypy is one a project tic
 beside the two, at its version, installed as Ruff is, and run with the project's Python (the packages it imports). It
 reads its own settings (mypy.ini, .mypy.ini, setup.cfg's [mypy] or pyproject.toml's [tool.mypy]); its errors are errors,
 its notes information. go vet ([types] govet) is on where the project has a go.mod: it comes with Go, so it runs at
-the project's Go version (checks.TOOLCHAIN: no pin), and each line it reports is an error.
+the project's Go version (checks.TOOLCHAIN: no pin), and each line it reports is an error. Every other language callboard
+runs tests for has its linter here too (callboard/languages.toml's validation), on where that language's tests are set
+up: Clippy (Rust), dotnet format (C#), php -l, perl -cw and swift-format, each its toolchain's own; RuboCop (Ruby),
+luacheck (Lua), clang-tidy (C/C++), ktlint (Kotlin) and PMD (Java), each at its pin. Each reads the project's own
+settings for it where it keeps them, and checks, never writes.
 
 pyright (pyrightconfig.json, --warnings: a warning fails it, as an error does) runs through npx. Ruff (ruff.toml: unused
 imports and variables, likely bugs, what Python 3.15 says more simply, the import order, the security rules; kept at
@@ -35,6 +39,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import sysconfig
@@ -46,7 +51,7 @@ if HOME not in sys.path:
 from callboard import home  # noqa: E402 — where the install is, and the project being checked
 
 ROOT = home.on_path()   # (the project: the folder with the callboard.toml, the code a check reads)
-from callboard import checks, policy, standards  # noqa: E402 — the check tools' shared code; the project's version and tags; the PEPs the Python is held to
+from callboard import checks, policy, standards, toolsettings  # noqa: E402 — the check tools' shared code; the project's version and tags; the PEPs the Python is held to; the tools' own settings layer by layer
 from callboard.checks import Check, Finding, Outcome  # noqa: E402
 
 
@@ -60,8 +65,38 @@ def pyright_findings(got: dict) -> list[Finding]:
     return out
 
 
-def pyright() -> Outcome:
-    """pyright run over the project, told the Python it imports from."""
+# What callboard's layers (mine, my standard's, callboard.toml's own) say of each linter, as that linter's own flags:
+# laid over its settings file for this run (main fills it in: toolsettings.flags)
+LAID: dict[str, list[str]] = {}
+LINTERS = ("mypy", "flake8", "pylint", "black", "isort", "pydocstyle", "bandit")
+
+
+def own_layers(rules) -> list[dict]:
+    """The layers that set Ruff's and pyright's own settings (callboard/toolsettings.py): the project's files for them,
+    my standard's and this computer's. [] with no rules (a run outside a project)."""
+    if not isinstance(rules, policy.Rules) or not policy.find_file():
+        return []
+    try:
+        return toolsettings.layers(policy.Config(policy.find_file()), rules.id, toolsettings.files(ROOT))
+    except policy.ConfigError:
+        return []
+
+
+def pyright_over(over: dict) -> str:
+    """A settings file for one run of pyright: the project's own (pyrightconfig.json, else pyproject.toml's
+    [tool.pyright]) with ``over`` laid over it (pyright's "extends"). It's at the project's root, beside the file it
+    extends, so every path either says is read as the project means it; the run takes it away after."""
+    import tempfile
+    base = next((n for n in ("pyrightconfig.json", "pyproject.toml") if os.path.isfile(os.path.join(ROOT, n)) and (n.endswith(".json") or _pyproject("pyright"))), "")
+    fd, path = tempfile.mkstemp(prefix=".callboard-pyright-", suffix=".json", dir=ROOT)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump({**({"extends": "./" + base} if base else {}), **over}, fh)
+    return path
+
+
+def pyright(over: dict | None = None) -> Outcome:
+    """pyright run over the project, told the Python it imports from; ``over``: its settings callboard's layers set
+    (mine, my standard's), laid over the project's own for this run."""
     version = checks.version("pyright")
     cmd, why = checks.command("pyright")
     if not cmd:
@@ -73,7 +108,12 @@ def pyright() -> Outcome:
     # project's own settings name one, venv or pythonPath)
     config = pyright_config()
     python = [] if config.get("venv") or config.get("pythonPath") else ["--pythonpath", sys.executable]
-    got, run = checks.json_out([*cmd, "--warnings", "--outputjson", *python], env=dict(os.environ, PYTHONPATH=path))
+    laid = pyright_over(over) if over else ""
+    try:
+        got, run = checks.json_out([*cmd, "--warnings", "--outputjson", *python, *(["--project", laid] if laid else [])], env=dict(os.environ, PYTHONPATH=path))
+    finally:
+        if laid:
+            os.unlink(laid)
     if not isinstance(got, dict):   # (it didn't run: npx or node missing, no network for the download…)
         return Outcome("pyright", version, None, f"pyright didn't run: {checks.last_line(run)}")
     return Outcome("pyright", str(got.get("version") or version), pyright_findings(got), by_level=True,
@@ -210,7 +250,7 @@ def flake8() -> Outcome:
     files = _py_files()
     if not files:
         return Outcome("flake8", version, [])
-    run = checks.call([*cmd, "--exit-zero", "--format=%(path)s:%(row)d:%(col)d:%(code)s:%(text)s", *files], cwd=ROOT,
+    run = checks.call([*cmd, "--exit-zero", "--format=%(path)s:%(row)d:%(col)d:%(code)s:%(text)s", *LAID.get("flake8", []), *files], cwd=ROOT,
                       capture_output=True, text=True, timeout=checks.TIMEOUT, stdin=subprocess.DEVNULL)
     if run.returncode != 0:
         return Outcome("flake8", version, None, f"flake8 didn't run: {checks.last_line(run)}")
@@ -248,7 +288,7 @@ def pylint() -> Outcome:
     # (the project's Python's packages on its path, as mypy's are: what the code imports is found)
     paths = sysconfig.get_paths()
     path = os.pathsep.join(dict.fromkeys(p for p in (ROOT, paths.get("purelib", ""), paths.get("platlib", ""), os.environ.get("PYTHONPATH", "")) if p))
-    got, run = checks.json_out([*cmd, "--output-format=json2", "--exit-zero", *files], env=dict(os.environ, PYTHONPATH=path))
+    got, run = checks.json_out([*cmd, "--output-format=json2", "--exit-zero", *LAID.get("pylint", []), *files], env=dict(os.environ, PYTHONPATH=path))
     if not isinstance(got, dict):
         return Outcome("pylint", version, None, f"pylint didn't run: {checks.last_line(run)}")
     return Outcome("pylint", version, pylint_findings(got))
@@ -277,7 +317,7 @@ def black() -> Outcome:
     cmd, why = checks.command("black", *theirs("black"))
     if not cmd:
         return Outcome("black", version, None, why)
-    run = checks.call([*cmd, "--check", "--diff", "--quiet", "."], cwd=ROOT, capture_output=True, text=True, timeout=checks.TIMEOUT, stdin=subprocess.DEVNULL)
+    run = checks.call([*cmd, "--check", "--diff", "--quiet", *LAID.get("black", []), "."], cwd=ROOT, capture_output=True, text=True, timeout=checks.TIMEOUT, stdin=subprocess.DEVNULL)
     if run.returncode not in (0, 1):
         return Outcome("black", version, None, f"black didn't run: {checks.last_line(run)}")
     return Outcome("black", version, diff_findings(run.stdout, "black"))
@@ -289,7 +329,7 @@ def isort() -> Outcome:
     cmd, why = checks.command("isort", *theirs("isort"))
     if not cmd:
         return Outcome("isort", version, None, why)
-    run = checks.call([*cmd, "--check-only", "--diff", "--quiet", "."], cwd=ROOT, capture_output=True, text=True, timeout=checks.TIMEOUT, stdin=subprocess.DEVNULL)
+    run = checks.call([*cmd, "--check-only", "--diff", "--quiet", *LAID.get("isort", []), "."], cwd=ROOT, capture_output=True, text=True, timeout=checks.TIMEOUT, stdin=subprocess.DEVNULL)
     if run.returncode not in (0, 1):
         return Outcome("isort", version, None, f"isort didn't run: {checks.last_line(run)}")
     return Outcome("isort", version, diff_findings(run.stdout, "isort", ":after"))
@@ -323,7 +363,7 @@ def pydocstyle() -> Outcome:
     files = _py_files()
     if not files:
         return Outcome("pydocstyle", version, [])
-    run = checks.call([*cmd, *files], cwd=ROOT, capture_output=True, text=True, timeout=checks.TIMEOUT, stdin=subprocess.DEVNULL)
+    run = checks.call([*cmd, *LAID.get("pydocstyle", []), *files], cwd=ROOT, capture_output=True, text=True, timeout=checks.TIMEOUT, stdin=subprocess.DEVNULL)
     if run.returncode not in (0, 1):
         return Outcome("pydocstyle", version, None, f"pydocstyle didn't run: {checks.last_line(run)}")
     return Outcome("pydocstyle", version, pydocstyle_findings(run.stdout))
@@ -350,7 +390,7 @@ def bandit() -> Outcome:
         return Outcome("bandit", version, [])
     where = standards.linter_setting(ROOT, "bandit")
     config = ["-c", "pyproject.toml"] if where.startswith("pyproject.toml") else ["--ini", ".bandit"] if where == ".bandit" else []
-    got, run = checks.json_out([*cmd, "-f", "json", "-q", *config, *files])
+    got, run = checks.json_out([*cmd, "-f", "json", "-q", *config, *LAID.get("bandit", []), *files])
     if not isinstance(got, dict) or run.returncode not in (0, 1):
         return Outcome("bandit", version, None, f"bandit didn't run: {checks.last_line(run)}")
     return Outcome("bandit", version, bandit_findings(got))
@@ -373,13 +413,16 @@ def govet_findings(out: str) -> list[Finding]:
     return found
 
 
-def govet() -> Outcome:
-    """go vet run over the project's Go packages."""
+def govet(over: dict | None = None) -> Outcome:
+    """go vet run over the project's Go packages; ``over``: its settings from callboard's files (it has no file of its
+    own), as its flags: the build tags, and each analyzer left out."""
     version = checks.version("govet")
     cmd, why = checks.command("govet")
     if not cmd:
         return Outcome("go vet", version, None, why)
-    run = checks.call([*cmd, "./..."], cwd=ROOT, capture_output=True, text=True, timeout=checks.TIMEOUT, stdin=subprocess.DEVNULL)
+    over = over or {}
+    flags = [*([f"-tags={','.join(over['tags'])}"] if over.get("tags") else []), *(f"-{name}=false" for name in over.get("skip") or [] if re.fullmatch(r"[a-z][a-z0-9]*", name))]
+    run = checks.call([*cmd, *flags, "./..."], cwd=ROOT, capture_output=True, text=True, timeout=checks.TIMEOUT, stdin=subprocess.DEVNULL)
     found = govet_findings((run.stderr or "") + "\n" + (run.stdout or ""))
     if run.returncode != 0 and not found:
         return Outcome("go vet", version, None, f"go vet didn't run: {checks.last_line(run)}")
@@ -389,6 +432,387 @@ def govet() -> Outcome:
 def govet_files() -> list[str]:
     """What go vet reads: the project's Go."""
     return checks.project_files("*.go")
+
+
+# ---------------------------------------------------------------- each language's own linter
+# (callboard/languages.toml's validation: one for every language callboard runs tests for. Each is a toggle of [types],
+# on where the project has that language's tests set up, run through checks.command as every tool here is: a
+# toolchain's own at the project's version (checks.TOOLCHAIN), the rest at their pins in tools.toml.)
+
+def _here(path: str) -> str:
+    """A path a tool said, from the project's root; "" where it's outside the project (a dependency's, the system's)."""
+    full = os.path.realpath(path if os.path.isabs(path) else os.path.join(ROOT, path))
+    root = os.path.realpath(ROOT)
+    return os.path.relpath(full, root) if full.startswith(root + os.sep) else ""
+
+
+def _once(found: list[Finding]) -> list[Finding]:
+    """Each finding once (a tool that checks a file for two targets says it twice), in the order said."""
+    seen, out = set(), []
+    for f in found:
+        k = (f.path, f.line, f.col, f.message)
+        if k not in seen:
+            seen.add(k)
+            out.append(f)
+    return out
+
+
+def _lint_run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
+    """A linter's run in the project (its own settings found there), within the tools' timeout."""
+    try:
+        return checks.call(cmd, cwd=ROOT, capture_output=True, text=True, timeout=kw.pop("timeout", checks.TIMEOUT), stdin=subprocess.DEVNULL, **kw)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(cmd, 124, "", f"no answer within {checks.TIMEOUT} seconds")
+
+
+def _vendored(rel: str) -> bool:
+    return rel.split("/", 1)[0] in ("vendor", "node_modules", "target", "build", ".build", "bin", "obj", "lua_modules", "local")
+
+
+def clippy_findings(out: str) -> list[Finding]:
+    """cargo clippy's JSON messages (--message-format=json: one a line) as findings, at each one's primary span: the
+    project's own files only, each once (a file of two targets is linted twice)."""
+    found = []
+    for line in out.splitlines():
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        msg = d.get("message") if isinstance(d, dict) and d.get("reason") == "compiler-message" else None
+        if not isinstance(msg, dict) or msg.get("level") not in ("error", "warning"):
+            continue
+        span = next((s for s in msg.get("spans") or [] if isinstance(s, dict) and s.get("is_primary")), None)
+        path = _here(str(span.get("file_name") or "")) if span else ""
+        if span is None or not path:
+            continue
+        code = str((msg.get("code") or {}).get("code") or "") if isinstance(msg.get("code"), dict) else ""
+        found.append(Finding("Clippy", path, int(span.get("line_start") or 0), int(span.get("column_start") or 0), msg["level"], str(msg.get("message") or ""), code))
+    return _once(found)
+
+
+def clippy() -> Outcome:
+    """cargo clippy over the project's crates, its tests too (its settings: clippy.toml, Cargo.toml's [lints])."""
+    version = checks.version("clippy")
+    cmd, why = checks.command("clippy")
+    if not cmd:
+        return Outcome("Clippy", version, None, why)
+    run = _lint_run([*cmd, "--quiet", "--all-targets", "--message-format=json"])
+    found = clippy_findings(run.stdout or "")
+    if run.returncode != 0 and not found:
+        return Outcome("Clippy", version, None, f"cargo clippy didn't run: {checks.last_line(run)}")
+    return Outcome("Clippy", version, found)
+
+
+DOTNET_LINE = re.compile(r"^(?P<path>.+?)\((?P<line>\d+),(?P<col>\d+)\): (?P<sev>error|warning|info) (?P<code>[A-Za-z]+\d*): (?P<msg>.*?)(?: \[[^\]]*\])?$")
+DOTNET_LAYOUT = {"WHITESPACE", "FINALNEWLINE", "CHARSET", "ENDOFLINE", "IMPORTS"}   # (its layout's: a warning, as black's are)
+
+
+def dotnetformat_findings(out: str) -> list[Finding]:
+    """dotnet format's lines (path(line,col): severity CODE: message [project]) as findings: its layout's warnings, an
+    analyzer's at its own severity."""
+    found = []
+    for line in out.splitlines():
+        m = DOTNET_LINE.match(line.strip())
+        path = _here(m.group("path")) if m else ""
+        if not m or not path:
+            continue
+        sev = "warning" if m.group("code") in DOTNET_LAYOUT else {"info": "information"}.get(m.group("sev"), m.group("sev"))
+        found.append(Finding("dotnet format", path, int(m.group("line")), int(m.group("col")), sev, m.group("msg"), m.group("code")))
+    return _once(found)
+
+
+def dotnetformat() -> Outcome:
+    """dotnet format --verify-no-changes over the project's solution (the one at its root, else the one dotnet finds):
+    checked, never written."""
+    version = checks.version("dotnetformat")
+    cmd, why = checks.command("dotnetformat")
+    if not cmd:
+        return Outcome("dotnet format", version, None, why)
+    sln = sorted(f for f in os.listdir(ROOT) if f.endswith((".sln", ".slnx")))
+    run = _lint_run([*cmd, *sln[:1], "--verify-no-changes", "--verbosity", "quiet"])
+    found = dotnetformat_findings((run.stdout or "") + "\n" + (run.stderr or ""))
+    if run.returncode not in (0, 2) or (run.returncode == 2 and not found):
+        return Outcome("dotnet format", version, None, f"dotnet format didn't run: {checks.last_line(run)}")
+    return Outcome("dotnet format", version, found)
+
+
+PHP_LINE = re.compile(r"^(?:PHP )?(?P<kind>Parse error|Fatal error|Warning|Deprecated|Notice):\s+(?P<msg>.+?) in (?P<path>.+?) on line (?P<line>\d+)$")
+
+
+def phplint_findings(out: str) -> list[Finding]:
+    """php -l's lines (PHP Parse error: … in file on line N) as findings: a parse or fatal error an error, the rest warnings."""
+    found = []
+    for line in out.splitlines():
+        m = PHP_LINE.match(line.strip())
+        path = _here(m.group("path")) if m else ""
+        if m and path:
+            sev = "error" if m.group("kind").endswith("error") else "warning"
+            found.append(Finding("php -l", path, int(m.group("line")), 1, sev, m.group("msg"), m.group("kind").replace(" ", "")))
+    return _once(found)
+
+
+def phplint_files() -> list[str]:
+    """The PHP php -l reads: the project's own, not what it vendors."""
+    return [f for f in checks.project_files("*.php") if not _vendored(f)]
+
+
+def phplint() -> Outcome:
+    """php -l on each of the project's PHP files: each one parses."""
+    version = checks.version("phplint")
+    cmd, why = checks.command("phplint")
+    if not cmd:
+        return Outcome("php -l", version, None, why)
+    found: list[Finding] = []
+    for f in phplint_files():
+        run = _lint_run([*cmd, "-d", "display_errors=stderr", "-d", "log_errors=0", f])
+        got = phplint_findings((run.stdout or "") + "\n" + (run.stderr or ""))
+        if run.returncode != 0 and not got:
+            return Outcome("php -l", version, None, f"php -l didn't run on {f}: {checks.last_line(run)}")
+        found += got
+    return Outcome("php -l", version, found)
+
+
+PERL_LINE = re.compile(r"^(?P<msg>.+?) at (?P<path>\S+) line (?P<line>\d+)(?:, (?:near|at) .*)?\.?$")
+PERL_ERROR = re.compile(r"syntax error|Global symbol|Can't locate|BEGIN failed|Missing right|Unmatched|Bareword .* not allowed|compilation (?:error|aborted)")
+
+
+def perlwarn_findings(out: str) -> list[Finding]:
+    """perl -cw's lines (message at file line N.) as findings: what stops it compiling an error, a warning a warning."""
+    found = []
+    for line in out.splitlines():
+        m = PERL_LINE.match(line.strip())
+        path = _here(m.group("path")) if m else ""
+        if m and path:
+            found.append(Finding("perl -cw", path, int(m.group("line")), 1, "error" if PERL_ERROR.search(m.group("msg")) else "warning", m.group("msg")))
+    return _once(found)
+
+
+def perlwarn_files() -> list[str]:
+    """The Perl perl -cw reads: its scripts, modules and tests."""
+    return [f for f in checks.project_files("*.pl", "*.pm", "*.t") if not _vendored(f)]
+
+
+def perlwarn() -> Outcome:
+    """perl -cw on each of the project's Perl files: each compiles, with Perl's warnings on (its lib and local/lib on
+    the path, as prove has them)."""
+    version = checks.version("perlwarn")
+    cmd, why = checks.command("perlwarn")
+    if not cmd:
+        return Outcome("perl -cw", version, None, why)
+    inc = [f"-I{d}" for d in ("lib", os.path.join("local", "lib", "perl5")) if os.path.isdir(os.path.join(ROOT, d))]
+    found: list[Finding] = []
+    for f in perlwarn_files():
+        run = _lint_run([*cmd, *inc, f])
+        got = perlwarn_findings(run.stderr or "")
+        if run.returncode != 0 and not got:
+            return Outcome("perl -cw", version, None, f"perl -cw didn't run on {f}: {checks.last_line(run)}")
+        found += got
+    return Outcome("perl -cw", version, found)
+
+
+LINT_LINE = re.compile(r"^(?P<path>[^:\s][^:]*?):(?P<line>\d+):(?P<col>\d+): (?:(?P<sev>error|warning|note|info)(?:\[[^\]]*\])?: )?(?:\[(?P<rule>[\w-]+)\] )?(?P<msg>.+?)(?: \[(?P<check>[\w.,-]+)\]| \((?P<paren>[\w:.-]+)\))?$")
+
+
+def line_findings(tool: str, out: str, severity: str = "warning") -> list[Finding]:
+    """A linter's path:line:col: lines (swift-format's, clang-tidy's, ktlint's) as findings, the project's own only: its
+    severity where it says one (a note left out: it's the finding above it, said more), else ``severity``; its rule
+    where it says one, in brackets or parentheses."""
+    found = []
+    for line in out.splitlines():
+        m = LINT_LINE.match(line.rstrip())
+        path = _here(m.group("path")) if m else ""
+        if not m or not path or m.group("sev") == "note":
+            continue
+        sev = {"info": "information"}.get(m.group("sev") or "", m.group("sev") or severity)
+        found.append(Finding(tool, path, int(m.group("line")), int(m.group("col")), sev, m.group("msg"), m.group("rule") or m.group("check") or m.group("paren") or ""))
+    return _once(found)
+
+
+def swiftformat_files() -> list[str]:
+    """The Swift swift-format reads: the project's own, not what's built."""
+    return [f for f in checks.project_files("*.swift") if not _vendored(f)]
+
+
+def swiftformat() -> Outcome:
+    """swift-format's lint of the project's Swift (swift format lint; its settings: .swift-format), never written."""
+    version = checks.version("swiftformat")
+    cmd, why = checks.command("swiftformat")
+    if not cmd:
+        return Outcome("swift-format", version, None, why)
+    files = swiftformat_files()
+    run = _lint_run([*cmd, "--parallel", *files])
+    found = line_findings("swift-format", (run.stderr or "") + "\n" + (run.stdout or ""))
+    if run.returncode != 0 and not found:
+        return Outcome("swift-format", version, None, f"swift-format didn't run: {checks.last_line(run)}")
+    return Outcome("swift-format", version, found)
+
+
+RUBOCOP_SEVERITY = {"fatal": "error", "error": "error", "warning": "warning", "convention": "warning", "refactor": "warning", "info": "information"}
+
+
+def rubocop_findings(got: object) -> list[Finding]:
+    """RuboCop's JSON (--format json) as findings: each file's offenses, at their severity (a convention's or refactor's
+    a warning); one it can correct said so."""
+    found = []
+    for f in (got.get("files") or []) if isinstance(got, dict) else []:
+        path = _here(str(f.get("path") or ""))
+        for o in f.get("offenses") or [] if path else []:
+            loc = o.get("location") or {}
+            found.append(Finding("RuboCop", path, int(loc.get("start_line") or loc.get("line") or 0), int(loc.get("start_column") or loc.get("column") or 0),
+                                 RUBOCOP_SEVERITY.get(str(o.get("severity")), "warning"), str(o.get("message") or ""), str(o.get("cop_name") or ""), fixable=bool(o.get("correctable"))))
+    return found
+
+
+def rubocop() -> Outcome:
+    """RuboCop over the project's Ruby, as it finds it (its settings: .rubocop.yml), never correcting."""
+    version = checks.version("rubocop")
+    cmd, why = checks.command("rubocop")
+    if not cmd:
+        return Outcome("RuboCop", version, None, why)
+    got, run = checks.json_out([*cmd, "--format", "json", "--no-color", "--cache", "false"])
+    if not isinstance(got, dict) or run.returncode not in (0, 1):
+        return Outcome("RuboCop", version, None, f"RuboCop didn't run: {checks.last_line(run)}")
+    return Outcome("RuboCop", version, rubocop_findings(got))
+
+
+def rubocop_files() -> list[str]:
+    """The Ruby RuboCop reads, as it finds it: the project's own, its Gemfile and Rakefile too."""
+    return [f for f in checks.project_files("*.rb", "*.rake", "Gemfile", "Rakefile", "*.gemspec") if not _vendored(f)]
+
+
+LUACHECK_LINE = re.compile(r"^(?P<path>.+?):(?P<line>\d+):(?P<col>\d+): \((?P<code>[EW]\d+)\) (?P<msg>.+)$")
+
+
+def luacheck_findings(out: str) -> list[Finding]:
+    """luacheck's plain lines (path:line:col: (W211) message) as findings: an E code an error, a W a warning."""
+    found = []
+    for line in out.splitlines():
+        m = LUACHECK_LINE.match(line.strip())
+        path = _here(m.group("path")) if m else ""
+        if m and path:
+            found.append(Finding("luacheck", path, int(m.group("line")), int(m.group("col")), "error" if m.group("code")[0] == "E" else "warning", m.group("msg"), m.group("code")))
+    return found
+
+
+def luacheck_files() -> list[str]:
+    """The Lua luacheck reads (and its rockspecs, for the bar)."""
+    return [f for f in checks.project_files("*.lua", "*.rockspec") if not _vendored(f)]
+
+
+def luacheck() -> Outcome:
+    """luacheck over the project's Lua (its settings: .luacheckrc)."""
+    version = checks.version("luacheck")
+    cmd, why = checks.command("luacheck")
+    if not cmd:
+        return Outcome("luacheck", version, None, why)
+    files = [f for f in luacheck_files() if f.endswith(".lua")]
+    run = _lint_run([*cmd, "--formatter", "plain", "--codes", "--no-color", *files])
+    found = luacheck_findings(run.stdout or "")
+    if run.returncode not in (0, 1, 2) or (run.returncode and not found):
+        return Outcome("luacheck", version, None, f"luacheck didn't run: {checks.last_line(run)}")
+    return Outcome("luacheck", version, found)
+
+
+C_SOURCES = ("*.c", "*.cc", "*.cpp", "*.cxx")
+CLANG_TIDY_CHECKS = "-*,clang-analyzer-*,bugprone-*"   # (where the project keeps no .clang-tidy: the analyzer's and bugprone's)
+
+
+def clangtidy_files() -> list[str]:
+    """The C and C++ sources clang-tidy reads (their headers through them)."""
+    return [f for f in checks.project_files(*C_SOURCES) if not _vendored(f)]
+
+
+def compile_db() -> str:
+    """The folder of the project's compile_commands.json (its own, at its root or in build/; else CMake's, made in the
+    cache by configuring it there), "" where there's none: clang-tidy is then told the files alone."""
+    for d in ("", "build"):
+        if os.path.isfile(os.path.join(ROOT, d, "compile_commands.json")):
+            return os.path.join(ROOT, d)
+    if not os.path.isfile(os.path.join(ROOT, "CMakeLists.txt")) or not shutil.which("cmake"):
+        return ""
+    folder = os.path.join(home.cache(ROOT), "clang-tidy")
+    run = _lint_run(["cmake", "-S", ROOT, "-B", folder, "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"])
+    return folder if run.returncode == 0 and os.path.isfile(os.path.join(folder, "compile_commands.json")) else ""
+
+
+def clangtidy() -> Outcome:
+    """clang-tidy on the project's C and C++ sources, as they're built (compile_db), with the project's .clang-tidy or
+    the analyzer's and bugprone's checks."""
+    version = checks.version("clangtidy")
+    cmd, why = checks.command("clangtidy")
+    if not cmd:
+        return Outcome("clang-tidy", version, None, why)
+    files = clangtidy_files()
+    db = compile_db()
+    own = any(os.path.isfile(os.path.join(ROOT, n)) for n in (".clang-tidy", "_clang-tidy"))
+    run = _lint_run([*cmd, "--quiet", *([] if own else [f"--checks={CLANG_TIDY_CHECKS}"]), *(["-p", db] if db else []), *files, *([] if db else ["--"])])
+    found = line_findings("clang-tidy", run.stdout or "")
+    if run.returncode != 0 and not found:
+        return Outcome("clang-tidy", version, None, f"clang-tidy didn't run: {checks.last_line(run)}")
+    return Outcome("clang-tidy", version, found)
+
+
+def ktlint_files() -> list[str]:
+    """The Kotlin ktlint reads, its build scripts too."""
+    return [f for f in checks.project_files("*.kt", "*.kts") if not _vendored(f)]
+
+
+def ktlint() -> Outcome:
+    """ktlint over the project's Kotlin (its settings: .editorconfig), never formatting."""
+    version = checks.version("ktlint")
+    cmd, why = checks.command("ktlint")
+    if not cmd:
+        return Outcome("ktlint", version, None, why)
+    run = _lint_run([*cmd, "--relative", "--reporter=plain", *ktlint_files()])
+    found = line_findings("ktlint", run.stdout or "")
+    if run.returncode not in (0, 1) or (run.returncode and not found):
+        return Outcome("ktlint", version, None, f"ktlint didn't run: {checks.last_line(run)}")
+    return Outcome("ktlint", version, found)
+
+
+PMD_RULESETS = ("pmd.xml", "pmd-ruleset.xml", "ruleset.xml", "config/pmd/pmd.xml", "config/pmd/ruleset.xml")   # (the project's own, where it keeps one)
+PMD_DEFAULT = "rulesets/java/quickstart.xml"   # (PMD's own: the rules it recommends to start with)
+
+
+def pmd_findings(got: object) -> list[Finding]:
+    """PMD's JSON report (-f json) as findings: each file's violations, by priority (1 an error, 2 and 3 warnings, the
+    rest information); a file it couldn't read an error."""
+    found = []
+    if not isinstance(got, dict):
+        return found
+    for f in got.get("files") or []:
+        path = _here(str(f.get("filename") or ""))
+        for v in f.get("violations") or [] if path else []:
+            p = int(v.get("priority") or 3)
+            found.append(Finding("PMD", path, int(v.get("beginline") or 0), int(v.get("begincolumn") or 0), "error" if p == 1 else "warning" if p <= 3 else "information",
+                                 str(v.get("description") or "").strip(), str(v.get("rule") or "")))
+    for e in got.get("processingErrors") or []:
+        path = _here(str(e.get("filename") or ""))
+        if path:
+            found.append(Finding("PMD", path, 1, 1, "error", str(e.get("message") or "PMD couldn't read it").splitlines()[0]))
+    return found
+
+
+def pmd_files() -> list[str]:
+    """The Java PMD reads."""
+    return [f for f in checks.project_files("*.java") if not _vendored(f)]
+
+
+def pmd() -> Outcome:
+    """PMD's check of the project's Java (its own ruleset, else PMD's quickstart rules)."""
+    import tempfile
+    version = checks.version("pmd")
+    cmd, why = checks.command("pmd")
+    if not cmd:
+        return Outcome("PMD", version, None, why)
+    rules = next((r for r in PMD_RULESETS if os.path.isfile(os.path.join(ROOT, r))), PMD_DEFAULT)
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", encoding="utf-8") as listed:
+        listed.write(",".join(os.path.join(ROOT, f) for f in pmd_files()))
+        listed.flush()
+        got, run = checks.json_out([*cmd, "check", "--no-progress", "--no-cache", "-f", "json", "-R", rules, "--file-list", listed.name])
+    if not isinstance(got, dict) or run.returncode not in (0, 4, 5):
+        return Outcome("PMD", version, None, f"PMD didn't run: {checks.last_line(run)}")
+    return Outcome("PMD", version, pmd_findings(got))
 
 
 def mypy_findings(out: str) -> list[Finding]:
@@ -450,7 +874,7 @@ def mypy() -> Outcome:
     # (the project's Python: the packages its code imports are the ones it checks against; the install's ``callboard``
     # package on its path, as pyright's is, for a project whose code imports it)
     path = os.pathsep.join(p for p in (home.HOME, os.environ.get("MYPYPATH", "")) if p)
-    run = checks.call([*cmd, "-O", "json", "--python-executable", sys.executable, *([] if mypy_targets() else ["."])],
+    run = checks.call([*cmd, "-O", "json", "--python-executable", sys.executable, *LAID.get("mypy", []), *([] if mypy_targets() else ["."])],
                       cwd=ROOT, capture_output=True, text=True, timeout=checks.TIMEOUT, env=dict(os.environ, MYPYPATH=path))
     found = mypy_findings(run.stdout)
     if run.returncode not in (0, 1) or (run.returncode == 1 and not found):   # (2: it couldn't run — its settings, a crash)
@@ -498,6 +922,15 @@ def ruff_files() -> list[str]:
     return checks.project_files("*.py", skip=tuple(config.get("extend-exclude") or ()))
 
 
+# Each language's linter as main runs it: its toggle, its name on the board, its run, and the files it reads.
+LANG_LINTERS = (("clippy", "Clippy", clippy, lambda: checks.project_files("*.rs")),
+                ("dotnetformat", "dotnet format", dotnetformat, lambda: checks.project_files("*.cs")),
+                ("phplint", "php -l", phplint, phplint_files), ("perlwarn", "perl -cw", perlwarn, perlwarn_files),
+                ("swiftformat", "swift-format", swiftformat, swiftformat_files), ("rubocop", "RuboCop", rubocop, rubocop_files),
+                ("luacheck", "luacheck", luacheck, luacheck_files), ("clangtidy", "clang-tidy", clangtidy, clangtidy_files),
+                ("ktlint", "ktlint", ktlint, ktlint_files), ("pmd", "PMD", pmd, pmd_files))
+
+
 def main() -> int:
     """``callboard tool typecheck``: the tools and standards the project has on, run, and the result said."""
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
@@ -510,15 +943,28 @@ def main() -> int:
     on = {"pyright": checks.ticked(rules, "pyright"), "ruff": checks.ticked(rules, "ruff"), "mypy": checks.ticked(rules, "mypy"),
           "govet": checks.ticked(rules, "govet"), "flake8": checks.ticked(rules, "flake8"), "pylint": checks.ticked(rules, "pylint"),
           "black": checks.ticked(rules, "black"), "isort": checks.ticked(rules, "isort"), "pydocstyle": checks.ticked(rules, "pydocstyle"),
-          "bandit": checks.ticked(rules, "bandit")}
+          "bandit": checks.ticked(rules, "bandit"),
+          # each other language's linter: on where its tests are set up, run where it has files to read
+          "clippy": checks.ticked(rules, "clippy"), "dotnetformat": checks.ticked(rules, "dotnetformat"), "phplint": checks.ticked(rules, "phplint"),
+          "perlwarn": checks.ticked(rules, "perlwarn"), "swiftformat": checks.ticked(rules, "swiftformat"), "rubocop": checks.ticked(rules, "rubocop"),
+          "luacheck": checks.ticked(rules, "luacheck"), "clangtidy": checks.ticked(rules, "clangtidy"), "ktlint": checks.ticked(rules, "ktlint"),
+          "pmd": checks.ticked(rules, "pmd")}
     # (the standards on: those Ruff has rules for, in Ruff's run — in place of its own lint where that's turned off — and
     # the rest the Standards check's, PEP 561 pyright's)
     held = standards_on(rules)
     extra = standards.ruff_args(held, ROOT, only=not on["ruff"])
+    # (the tools' own settings mine and my standard's set, over the project's files for them: Ruff's as --config, its
+    # rules only where its own lint is on; pyright's in a settings file of the run's)
+    tool_layers = own_layers(rules)
+    extra = extra + [a for k, v in toolsettings.overrides("ruff", tool_layers).items() if on["ruff"] or k != "lint.select" for a in ("--config", f"{k} = {toolsettings.toml_value(v)}")]
+    pyright_over_ = toolsettings.overrides("pyright", tool_layers)
+    govet_over = toolsettings.overrides("govet", tool_layers)
+    LAID.clear()
+    LAID.update({t: toolsettings.flags(t, tool_layers) for t in LINTERS})
     lint = on["ruff"] or bool(extra)
     fixed = ruff(True, extra) if args.fix and lint else None
     by_check = [c for c in held if standards.catalog()[c].get("check") and c != "pep561"]
-    ran = [*([Check("pyright", pyright, pyright_files)] if on["pyright"] else []),
+    ran = [*([Check("pyright", (lambda: pyright(pyright_over_)) if pyright_over_ else pyright, pyright_files)] if on["pyright"] else []),
            *([Check("Ruff", (lambda: fixed) if fixed is not None else (lambda: ruff(False, extra)), ruff_files)] if lint else []),
            *([Check("mypy", mypy, mypy_files)] if on["mypy"] else []),
            *([Check("Standards", lambda: standards_check(held), standards_files)] if by_check else []),
@@ -529,9 +975,10 @@ def main() -> int:
            *([Check("isort", isort, _py_files)] if on["isort"] else []),
            *([Check("pydocstyle", pydocstyle, _py_files)] if on["pydocstyle"] else []),
            *([Check("bandit", bandit, _py_files)] if on["bandit"] else []),
-           *([Check("go vet", govet, govet_files)] if on["govet"] else [])]
+           *([Check("go vet", (lambda: govet(govet_over)) if govet_over else govet, govet_files)] if on["govet"] else []),
+           *[Check(name, run, files) for key, name, run, files in LANG_LINTERS if on[key] and files()]]
     if not ran:
-        print("Validation: every tool is turned off ([types] pyright, ruff, mypy, govet, the linters and the standards): nothing to check")
+        print("Validation: every tool is turned off, or has nothing here to read ([types] pyright, ruff, mypy, govet, each language's linter, the Python linters and the standards): nothing to check")
         return 0
     return checks.run(ran, bar="types", rules=rules)
 

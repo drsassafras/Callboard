@@ -5,11 +5,17 @@
 #
 #   get = "npx"      run through npx at the version (``package``: its npm name)
 #   get = "pip"      installed by pip into a venv of its own in the cache (``package``: its PyPI name; ``binary``: the
-#                    command, if not the package's name; ``module``: a tool written in Python, run as python -m <module>)
+#                    command, if not the package's name; ``module``: a tool written in Python, run as python -m <module>;
+#                    ``entry``: module:function, a package with no python -m, its entry point called: clang-tidy)
 #   get = "npm"      a package Node loads (DHTML's: callboard/webcheck.js), installed by npm into a folder of its own in
 #                    the cache with the packages it's used with ([<id>.with]: each at its pin, moved by hand); one the
 #                    project pins in its own package.json runs its own install, asked of npm and moved there (with npm)
 #   ``config`` names the project file the tool reads its own settings from (shown by the UI).
+#   get = "maven"    from Maven Central at the version, by the project's own build tool: a plugin it puts on (JaCoCo),
+#                    or, with ``main``, a tool whose jars (``package`` and each of ``with``, group:artifact) it fetches —
+#                    Maven with its ``resolver`` plugin, else Gradle — run by java as ``main`` (PMD, ktlint)
+#   get = "gem"      installed by gem into a folder of its own in the cache, its gems' home (``package``: its gem)
+#   get = "luarocks" installed by luarocks into a tree of its own in the cache (``package``: its rock)
 #   get = "release"  a release binary for this computer: ``url`` with {version} and {asset} (this platform's entry of
 #                    ``assets``), checked against this platform's ``sha256`` (moved with the version by dev/upkeep.py);
 #                    ``binary`` is the file in an archive ({version} filled in), or nothing when the download is it
@@ -106,6 +112,80 @@ package = "bandit"
 module = "bandit"
 upstream = "pypi"
 
+# The coverage tools Unit Tests runs each language's tests with, for the Coverage block (callboard/unittests.py; the rest
+# come with the language's own toolchain, or are the project's: callboard/languages.toml's coverage). get = "maven": put
+# on for the run by the project's own build tool (Maven or Gradle), which fetches it at this version.
+[c8]
+name = "c8"
+version = "12.0.0"
+get = "npx"
+package = "c8"
+upstream = "npm"
+
+[gcovr]
+name = "gcovr"
+version = "8.8"
+get = "pip"
+package = "gcovr"
+module = "gcovr"
+upstream = "pypi"
+
+[jacoco]
+name = "JaCoCo"
+version = "0.8.16"
+get = "maven"
+package = "org.jacoco:jacoco-maven-plugin"
+upstream = "maven:org.jacoco/org.jacoco.agent"
+
+# Each language's linter in Code Validation (callboard/typecheck.py; the rest come with the language's own toolchain:
+# checks.TOOLCHAIN). Each reads the project's own settings for it where it keeps them.
+[rubocop]
+name = "RuboCop"
+config = ".rubocop.yml"
+version = "1.92.2"
+get = "gem"
+package = "rubocop"
+upstream = "github:rubocop/rubocop"
+
+[luacheck]
+name = "luacheck"
+config = ".luacheckrc"
+version = "1.2.0"
+get = "luarocks"
+package = "luacheck"
+upstream = "github:lunarmodules/luacheck"
+
+[clangtidy]
+name = "clang-tidy"
+config = ".clang-tidy"
+version = "23.1.4"
+get = "pip"
+package = "clang-tidy"
+entry = "clang_tidy:clang_tidy"
+upstream = "pypi"
+major = 1
+
+[ktlint]
+name = "ktlint"
+config = ".editorconfig"
+version = "1.8.0"
+get = "maven"
+package = "com.pinterest.ktlint:ktlint-cli"
+main = "com.pinterest.ktlint.Main"
+resolver = "org.apache.maven.plugins:maven-dependency-plugin:3.8.1"
+upstream = "maven:com.pinterest.ktlint/ktlint-cli"
+
+[pmd]
+name = "PMD"
+config = "pmd.xml"
+version = "7.29.0"
+get = "maven"
+package = "net.sourceforge.pmd:pmd-java"
+with = ["net.sourceforge.pmd:pmd-cli"]
+main = "net.sourceforge.pmd.cli.PmdCli"
+resolver = "org.apache.maven.plugins:maven-dependency-plugin:3.8.1"
+upstream = "maven:net.sourceforge.pmd/pmd-java"
+
 # Build Validation (callboard/buildcheck.py): the shell script, the workflows and the Dockerfile.
 [shellcheck]
 name = "ShellCheck"
@@ -179,6 +259,7 @@ upstream = "npm"
 
 [stylelint.with]
 "stylelint-config-recommended" = "19.0.0"
+"stylelint-config-standard" = "41.0.0"
 "stylelint-no-unsupported-browser-features" = "8.1.2"
 "postcss" = "8.5.33"
 "postcss-preset-env" = "11.6.2"
@@ -216,9 +297,21 @@ upstream = "npm"
 "@mdn/browser-compat-data" = "8.1.9"
 "browserslist" = "4.29.5"
 
+# The browser data DHTML's tools read (caniuse-lite: which browsers have a feature, and how many people use each, the
+# share the UI's Browser targets shows). Not a tool of its own: installed beside each tool named in ``beside``, at this
+# version, so all of them read the same data and it moves with this pin (callboard tool pins, the UI's Update).
+[caniuse]
+name = "Browser data"
+version = "1.0.30001826"
+get = "beside"
+package = "caniuse-lite"
+upstream = "npm"
+beside = ["stylelint", "eslint", "htmlvalidate"]
+how = "caniuse's data: which browsers have a feature, and how many people use each"
+
 [axe]
 name = "axe-core"
-version = "4.14.0"
+version = "4.14.1"
 get = "npm"
 package = "axe-core"
 upstream = "npm"

@@ -12,6 +12,7 @@ callboard init (callboard/install.py's detect) names the entries it finds here b
 from __future__ import annotations
 
 import copy
+import glob
 import json
 import os
 import shutil
@@ -21,7 +22,7 @@ from callboard import home, policy
 
 CATALOG = os.path.join(home.LIB, "catalog.toml")
 # (the page's groups, by what each checks, in its order: "own", the project's own commands, last)
-GROUPS = ("unit", "integration", "analysis", "build", "coverage", "security", "care", "own")
+GROUPS = ("setup", "unit", "integration", "analysis", "build", "coverage", "security", "care", "own")
 FIELDS = ("title", "letter", "kind", "cmd", "requires", "after", "stop_with")   # (what of an entry goes into [integrations.<id>])
 
 
@@ -51,6 +52,21 @@ def _own_packages(root: str) -> dict[str, tuple[str, str]]:
     return got
 
 
+# The tools of an entry that read a part found here (callboard/install.py's evidence, by what it's called) without a
+# tick box of that part's own: which of an entry's pinned tools have something to run on in this project.
+READS = {"types": {"Python": ("pyright", "ruff", "mypy")},
+         "dhtml": {"JavaScript": ("typescript",), "HTML": ("axe", "pages")},
+         "build": {"shell": ("shellcheck",), "workflows": ("actionlint",), "Docker": ("hadolint",)}}
+
+# What each tool can be applied to, by the part found here it checks (its language, its kind of file): a tool whose part
+# the project hasn't got is unavailable — it'd find nothing to check. (Still the person's to add: the page says why not.)
+APPLIES = {"types": {"Python": ("pyright", "ruff", "mypy", "flake8", "pylint", "black", "isort", "pydocstyle", "bandit"), "Go": ("govet",),
+                     "Java": ("pmd",), "Kotlin": ("ktlint",), "C#": ("dotnetformat",), "Ruby": ("rubocop",), "PHP": ("phplint",), "Rust": ("clippy",),
+                     "Swift": ("swiftformat",), "C/C++": ("clangtidy",), "Perl": ("perlwarn",), "Lua": ("luacheck",)},   # (install.LINTED's, by what each reads)
+           "dhtml": {"CSS": ("stylelint",), "JavaScript": ("eslint", "typescript"), "HTML": ("htmlvalidate", "axe", "pages")},
+           "build": {"shell": ("shellcheck",), "workflows": ("actionlint",), "Docker": ("hadolint",)}}
+
+
 def tool_pins(root: str) -> dict[str, dict]:
     """The check tools' pins (the project's dev/tools.toml, else the install's callboard/tools.toml), by id: name,
     version, how it's fetched, the config file it reads, where upkeep asks for its newest release, and whether it's on
@@ -64,14 +80,17 @@ def tool_pins(root: str) -> dict[str, dict]:
         with open(os.path.join(home.LIB, "tools.toml"), "rb") as fh:
             ours = tomllib.load(fh)
         with open(own if os.path.isfile(own) else os.path.join(home.LIB, "tools.toml"), "rb") as fh:
-            got = tomllib.load(fh)
+            got = checks.beside(tomllib.load(fh))
     except OSError:
         return {}
     cache = os.path.join(home.cache(root, own=False), "tools")
     out = {k: {"id": k, "name": str(t.get("name") or k), "version": str(t.get("version") or ""), "get": str(t.get("get") or ""),
                "package": str(t.get("package") or ""), "config": str(t.get("config") or ""), "upstream": str(t.get("upstream") or ""),
-               "major": int(t.get("major") or 1), "fetched": checks.fetched(k, t, cache)}
+               "major": int(t.get("major") or 1), "how": str(t.get("how") or ""), "beside": list(t.get("beside") or []), "fetched": checks.fetched(k, t, cache)}
            for k, t in got.items() if isinstance(t, dict)}
+    for k, t in got.items():   # (a package installed beside other tools, the browser data: here once each of them is)
+        if isinstance(t, dict) and t.get("get") == "beside":
+            out[k]["fetched"] = all(out[b]["fetched"] for b in t.get("beside") or [] if b in out)
     theirs = _own_packages(root)
     for k, t in ours.items():   # (the project's own install of a package Node loads: its package.json's pin)
         if isinstance(t, dict) and t.get("get") == "npm" and str(t.get("package")) in theirs:
@@ -147,7 +166,15 @@ def entries(cfg: policy.Config, root: str) -> list[dict]:
             out.append(_entry(e, cid, None, here, pins, root, False))
     order = {g: n for n, g in enumerate(GROUPS)}
     keys = list(cat)
-    return sorted(out, key=lambda x: (order[x["group"]], keys.index(x["catalog"]) if x["catalog"] else 0))
+    listed = sorted(out, key=lambda x: (order[x["group"]], keys.index(x["catalog"]) if x["catalog"] else 0))
+    # the board's order (callboard/plan.py's beneath): one that waits for another (Coverage for the Unit Tests) sits
+    # directly under it here too, in that one's group, so the page's list and the board read the same way down
+    from callboard import plan
+    listed = plan.beneath(listed)
+    for n, e in enumerate(listed):
+        if n and any(a in {x["id"] for x in listed[:n]} for a in e["after"]):
+            e["group"] = listed[n - 1]["group"]
+    return listed
 
 
 def _entry(e: dict, cid: str, i: dict | None, here: dict[str, list[dict]], pins: dict[str, dict], root: str, shared: bool, rules=None) -> dict:
@@ -184,16 +211,51 @@ def _entry(e: dict, cid: str, i: dict | None, here: dict[str, list[dict]], pins:
                   off=not (i and i["enabled"]) or not on.get(x.get("option") or "", True)) for x in here.get(cid, [])]
     # the pinned tools it will run that aren't on this computer yet: fetched the first time it runs (that run asks the
     # internet, and waits on the download), said until then
-    to_fetch = [t["name"] for t in tools if t["get"] and not t["fetched"] and (on.get(t["option"], True) if t["option"] else True)]
-    local = bool(i and i.get("local"))
-    why_not = ("it's this computer's own (callboard.local.toml): change it there" if local and not shared
+    # — only a tool that has something here to run on (READS: the part found here it reads), so one that's pinned but
+    # never run in this project (hadolint with no Dockerfile) isn't said to be waiting
+    reads = READS.get(cid)
+    parts = {x["what"] for x in found} | {x.get("option") for x in found}
+    used = {t["id"] for t in tools if reads is None or t["id"] in parts or any(t["id"] in ids for what, ids in reads.items() if what in parts)}
+    if "typescript" in used and not glob.glob(os.path.join(root, "[jt]sconfig.json")) + glob.glob(os.path.join(root, "*", "[jt]sconfig.json")):
+        used.discard("typescript")   # (run where the project keeps a jsconfig.json or tsconfig.json)
+    used |= {t["id"] for t in tools if t["get"] == "beside" and used & set(t.get("beside") or [])}   # (the browser data: with the tools that read it)
+    waiting = [t for t in tools if t["get"] and not t["fetched"] and t["id"] in used and (on.get(t["option"], True) if t["option"] else True)]
+    to_fetch = [t["name"] for t in waiting]
+    from callboard import baseline
+    for t in tools:
+        t["used"] = t["id"] in used
+        t["on"] = bool(i and i["enabled"]) and (on.get(t["option"], True) if t["option"] else True)   # (ticked: it runs, so it's fetched)
+        # available (something here for it to check) or not, and why not: the parts it checks, none of them here
+        wants = [what for what, ids in (APPLIES.get(cid) or {}).items() if t["id"] in ids]
+        if cid == "unit":
+            wants = [t["name"]] if t["id"] not in parts else []
+            t["applies"], t["why_not"] = t["id"] in parts, "" if t["id"] in parts else f"no {t['name']} tests here: it would have nothing to run"
+        elif t["id"] == "typescript" and "typescript" not in used:
+            t["applies"], t["why_not"] = False, "needs a jsconfig.json or tsconfig.json: this project has neither, so it would find nothing to check"
+        else:
+            t["applies"] = not wants or any(w in parts for w in wants)
+            t["why_not"] = "" if t["applies"] else f"for {' and '.join(wants)}: this project has none, so it would find nothing to check"
+        # the project's own (Baseline lists these alone): a settings file of its own for the tool, its own copy of a
+        # template's, or — a language's tests — tests set up in it
+        t["own"] = bool(baseline.own_settings(root, t["id"], t.get("config") or "") if t.get("get") else False) \
+            or (t.get("template") or {}).get("state", "missing") != "missing" or (not t.get("get") and t["id"] in parts and reads is None and cid == "unit")
+        # what runs here (In effect lists these alone): the integration on, the tool's own toggle on, and something here
+        # for it to run on — a tool with a toggle of its own and no READS entry (a language's tests) by what was found
+        has = t["id"] in used and (reads is not None or not t["option"] or t["option"] in parts or t["id"] in parts)
+        t["runs"] = bool(i and i["enabled"]) and has and (on.get(t["option"], True) if t["option"] else True)
+    mine_std = bool(i and i.get("standard"))   # (my standard's: changed on its tab, never "this computer's own")
+    from callboard import standard
+    mycheck = bool(i) and i["id"] == standard.CHECK_ID and i.get("cmd") == standard.CHECK["cmd"] and bool(i.get("local"))   # (the My standard check: callboard's, added in my own projects — no file's)
+    local = bool(i and i.get("local")) and not mine_std and not mycheck
+    why_not = ("callboard adds it in your own projects: how hard it's held is set on the My standard tab" if mycheck
+               else "it's this computer's own (callboard.local.toml): change it there" if local and not shared
                else f"it needs {needs}, a tool of the project's own" if needs and not i else "")
     return {"key": i["id"] if i else "catalog:" + cid, "id": i["id"] if i else cid, "catalog": cid,
             "group": e.get("group") or "own", "title": (i or {}).get("title") or e.get("title") or cid, "kind": kind, "cmd": cmd,
             "about": str((i or {}).get("doc") or e.get("about") or ""), "why": str(e.get("why") or ""), "langs": list(e.get("langs") or []),
             "in_file": i is not None, "enabled": bool(i and i["enabled"]), "ready": bool(i and i["ready"]),
             "letter": (i or {}).get("letter", ""), "after": list((i or {}).get("after") or e.get("after") or []),
-            "local": local, "found": bool(found), "evidence": found, "missing": [n for n in requires if shutil.which(n) is None],
+            "local": local, "standard": mine_std, "mycheck": mycheck, "found": bool(found), "evidence": found, "to_fetch_ids": [t["id"] for t in waiting], "missing": [n for n in requires if shutil.which(n) is None],
             "needs": needs, "tools": tools, "to_fetch": to_fetch, "slow": bool(e.get("slow")), "network": bool(e.get("network")),
             "can": not why_not, "why_not": why_not}
 

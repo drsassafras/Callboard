@@ -61,10 +61,13 @@ OTHER_GATES = ("push", "release")
 SCHEMA = policy.Schema("mystandard", "My standard", {
     "short": policy.Setting("level", "a rule the project sets lower than your standard asks", label="A rule falls short of my standard"),
     "missing": policy.Setting("level", "an integration your standard asks for that the project hasn't got", label="An integration my standard asks for is missing"),
+    "unset": policy.Setting("level", "a project of yours with no callboard.toml: it has no settings of its own to hold to your standard", label="A project of mine has no callboard.toml"),
 }, "Your own projects' settings, checked against your standard: they carry it themselves.")
+UNSET = ("this project is yours and has no callboard.toml: your standard holds only on the lines you change until it has one "
+         "(the Integrations page: Start Project Config)")
 CHECK_ID = "mystandard"
 CHECK = {"title": "My standard", "kind": "mystandard", "cmd": "callboard tool standard"}
-CHECK_RULES = {"push": {"short": "warn", "missing": "warn"}}   # (a warning: it says, it never changes how anything runs)
+CHECK_RULES = {"push": {"short": "warn", "missing": "warn", "unset": "fail"}}   # (a warning: it says, it never changes how anything runs)
 
 
 def checkout() -> str:
@@ -139,7 +142,22 @@ def _key(root: str) -> str:
 
 
 def mine(root: str, std: dict) -> tuple[bool, str]:
-    """Whether the project at ``root`` is the person's own, and why (said on its page)."""
+    """Whether the project at ``root`` is held as the person's own, and why (said on its page): one they claim (their
+    mark, or its remote: ``claimed``) that has a callboard.toml. Without one it carries no settings to check against
+    the standard, so it's held as anyone's is: the standard on the lines they change (and the check says it's missing)."""
+    ok, why = claimed(root, std)
+    if ok and not os.path.isfile(os.path.join(root, policy.FILE)):
+        return False, f"{why}, and it has no {policy.FILE} yet: until it has, your standard holds on the lines you change"
+    return ok, why
+
+
+def unset(root: str, std: dict) -> bool:
+    """A project they claim that has no callboard.toml: what the My standard check says is missing."""
+    return claimed(root, std)[0] and not os.path.isfile(os.path.join(root, policy.FILE))
+
+
+def claimed(root: str, std: dict) -> tuple[bool, str]:
+    """Whether the project at ``root`` is one the person calls theirs (marked, or its remote under an owner), and why."""
     marked = ((std.get("standard") or {}).get("projects") or {})
     if isinstance(marked, dict) and _key(root) in marked:
         return bool(marked[_key(root)]), "you marked it " + ("yours" if marked[_key(root)] else "not yours")
@@ -177,6 +195,27 @@ def overlay(root: str, std: dict) -> dict:
     return _changes_only(laid(copy.deepcopy(tree("everywhere")), tree("others")))
 
 
+def check_rules(std: dict) -> None:
+    """How hard the My standard check is held, as the standard says it ([mine.mystandard.<gate>], [everywhere…]): its own
+    two rules, each a level, at callboard's gates. ConfigError where it says anything else."""
+    for tree in TREES:
+        said = (std.get(tree) or {}).get(CHECK_ID) if isinstance(std.get(tree), dict) else None
+        if said is None:
+            continue
+        if tree == "others":
+            raise policy.ConfigError(f"[others.{CHECK_ID}]: the My standard check is only in your own projects")
+        if not isinstance(said, dict):
+            raise policy.ConfigError(f"[{tree}.{CHECK_ID}]: a table of gates is wanted")
+        for gate, table in said.items():
+            if gate not in policy.GATES or not isinstance(table, dict):
+                raise policy.ConfigError(f"[{tree}.{CHECK_ID}.{gate}]: a gate is one of {', '.join(policy.GATES)}")
+            for name, level in table.items():
+                if name == "github":
+                    continue
+                if name not in SCHEMA.settings or level not in policy.LEVELS:
+                    raise policy.ConfigError(f"[{tree}.{CHECK_ID}.{gate}] {name} = {level!r}: {' or '.join(SCHEMA.settings)}, each one of {', '.join(policy.LEVELS)}")
+
+
 def _said(value: object) -> str:
     """A rule's value as the check says it: a level as it is, a threshold's bars as "warn 98, fail 90"."""
     if isinstance(value, dict):
@@ -210,10 +249,22 @@ def shortfalls(data: dict, tables: dict) -> tuple[list[str], list[str]]:
             said = "doesn't set it" if was is None else f"says {_said(was)}"
             short.append(f"[{where.rsplit('.', 1)[0]}] {where.rsplit('.', 1)[-1]}: the project {said}, your standard asks {_said(now)}")
     for k, v in tables.items():
-        if k in ("integrations", "tour") or k not in have or not isinstance(v, dict):
+        if k in ("integrations", "tour", CHECK_ID) or k not in have or not isinstance(v, dict):   # (the check's own rules: how it's held, nothing the project is held to)
             continue   # (rules of an integration the project hasn't got: that it's missing is said)
         walk(k, data.get(k), {key: raised.get(k, {}).get(key) for key in v})
     return short, missing
+
+
+def applying(cfg, root: str, short: list[str]) -> list[str]:
+    """Those shortfalls, without the tools this project has nothing for: a tool my standard turns on (TypeScript) where
+    there's nothing here for it to check (no jsconfig.json) isn't asked of the project, nor that tool's own settings."""
+    from callboard import catalog, toolsettings
+    skip = []
+    for e in catalog.entries(cfg, root):
+        for t in e["tools"]:
+            if t.get("applies") is False:
+                skip += [f"[{e['id']}] {name}: " for name in [t.get("option"), *(o["name"] for o in toolsettings.OPTIONS.get(t["id"], []))] if name]
+    return [line for line in short if not line.startswith(tuple(skip))] if skip else short
 
 
 def set_mine(root: str, value: bool | None, where: str = "") -> dict:
@@ -252,9 +303,22 @@ def check() -> int:
     from callboard.progress import counted, result, said, status
     found = policy.find_file()
     if not found:
+        if unset(policy.ROOT, load(path())):   # (run by hand in a project of theirs with no file at all)
+            print(result(UNSET))
+            return policy.FAIL
         print(result("no callboard.toml here or above: nothing to check against your standard"))
         return policy.PASS
     cfg = policy.Config(found)
+    if cfg.unset_up:
+        rules = checks.levels(CHECK_ID)
+        level = rules.level("unset") if rules else "fail"
+        line = result(UNSET)
+        print(line)
+        said(line)
+        rc = policy.exit_code([level])
+        if rc != policy.PASS:
+            status("no callboard.toml")
+        return rc
     if not cfg.standard_path or not os.path.isfile(cfg.standard_path):
         print(result("you have no standard yet", cfg.standard_path or path()))
         return policy.PASS
@@ -264,20 +328,21 @@ def check() -> int:
         said(line)
         return policy.PASS
     rules = checks.levels(CHECK_ID)
-    level = {k: rules.level(k) if rules else CHECK_RULES["push"][k] for k in CHECK_RULES["push"]}
-    for line in cfg.missing + cfg.short:
+    level = {k: rules.level(k) if rules else CHECK_RULES["push"][k] for k in ("short", "missing")}
+    short = applying(cfg, cfg.root, cfg.short)   # (never a tool the project has nothing for)
+    for line in cfg.missing + short:
         print(f"  {line}")
     facts = []
     if cfg.missing:
         facts.append(counted(len(cfg.missing), "integration") + " missing")
-    if cfg.short:
-        facts.append(counted(len(cfg.short), "rule") + " short of it")
+    if short:
+        facts.append(counted(len(short), "rule") + " short of it")
     if facts:
         facts.append("set them in callboard.toml (the project's settings), where everyone gets them")
     line = result(*(facts or ["the project's settings meet your standard"]))
     print(line)
     said(line)
-    rc = policy.exit_code(([level["missing"]] if cfg.missing else []) + ([level["short"]] if cfg.short else []))
+    rc = policy.exit_code(([level["missing"]] if cfg.missing else []) + ([level["short"]] if short else []))
     if rc != policy.PASS:
         status("short of my standard")
     return rc

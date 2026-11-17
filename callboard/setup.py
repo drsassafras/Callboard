@@ -13,7 +13,8 @@
   it belongs in the group.
 * Tools: the pinned check tools the tests were missing (callboard/tools.toml), fetched as a check run fetches them
   (callboard/checks.py).
-* Commands: what no install here can put on the computer (node, go…): said, with the integration or test that needs it.
+* Commands: on a Mac with Homebrew, installed with it (docker as Colima, docker and Compose: a Docker that runs with no
+  app to install, and starts from the command line); elsewhere, said, with the integration or test that needs it.
 
 Then the Environment check again, as the board shows it. Exit 0 when nothing's left missing, 1 when something is.
 """
@@ -54,6 +55,34 @@ def make_venv(dry: bool) -> tuple[str, bool]:
         print(f"  {name} couldn't be made: {checks.last_line(got)}")
         return "", False
     return os.path.join(where, "bin", "python"), True
+
+
+BREW = {"docker": ["colima", "docker", "docker-compose"]}   # (a command Homebrew installs as more than its own name: Docker with Colima to run it, and Compose)
+
+
+def brew_install(cmd: str, system: str = sys.platform, brew: str | None = None) -> list[str] | None:
+    """How Homebrew installs command ``cmd`` here (brew install …), or None where it can't: not a Mac, or no Homebrew."""
+    import shutil
+    brew = brew if brew is not None else shutil.which("brew") or ""
+    if system != "darwin" or not brew:
+        return None
+    return [brew, "install", *BREW.get(cmd, [cmd])]
+
+
+def install_command(cmd: str, who: str, dry: bool, left: list[str]) -> None:
+    """A command the tests or an integration need, put on the computer with Homebrew where it can be, else said."""
+    how = brew_install(cmd)
+    if how is None:
+        print(f"  {cmd} isn't on this computer, and {who} needs it: install it (macOS: brew install {' '.join(BREW.get(cmd, [cmd]))})")
+        left.append(cmd)
+        return
+    step(f"{cmd} isn't on this computer, and {who} needs it: installing it with Homebrew (brew install {' '.join(how[2:])})")
+    if dry:
+        return
+    got = subprocess.run(how, capture_output=True, text=True, timeout=TIMEOUT * 2, env=dict(os.environ, HOMEBREW_NO_AUTO_UPDATE="1"))
+    if got.returncode != 0:
+        print(f"  brew couldn't install it: {checks.last_line(got)}")
+        left.append(cmd)
 
 
 def wanted_packages() -> tuple[list[str], list[str]]:
@@ -108,15 +137,13 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  {why}")
                 left.append(what)
         elif kind == "command" and not envcheck.here_now(what, kind):
-            print(f"  {what} isn't on this computer, and a test needs it: install it (macOS: brew install {what})")
-            left.append(what)
+            install_command(what, "a test", dry, left)
     path = policy.find_file()
     if path:
         try:
             for i in policy.Config(path).integrations():
                 for cmd in i.get("missing") or []:
-                    print(f"  {cmd} isn't on this computer, and {i['title']} needs it: install it (macOS: brew install {cmd})")
-                    left.append(cmd)
+                    install_command(cmd, i["title"], dry, left)
         except policy.ConfigError as e:
             print(f"  callboard.toml: {e}")
     if dry:

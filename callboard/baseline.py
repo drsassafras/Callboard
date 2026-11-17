@@ -71,18 +71,80 @@ def warnings_are_errors(root: str) -> str:
     return ""
 
 
+# The files that say a project keeps a check tool's settings of its own (beside tools.toml's ``config``, and a
+# [tool.<id>] table in pyproject.toml or a key of that name in package.json): with one, the tool is the project's, and
+# what it calls an error fails. A tool callboard brings on its own account holds nothing until a config says so.
+OWN = {"ruff": (".ruff.toml",), "mypy": ("mypy.ini", ".mypy.ini"), "pyright": (), "flake8": ("tox.ini", "setup.cfg"),
+       "eslint": ("eslint.config.js", "eslint.config.mjs", "eslint.config.cjs", ".eslintrc", ".eslintrc.json", ".eslintrc.js", ".eslintrc.cjs", ".eslintrc.yml"),
+       "stylelint": (".stylelintrc", ".stylelintrc.json", ".stylelintrc.js", ".stylelintrc.cjs", ".stylelintrc.yml", "stylelint.config.js", "stylelint.config.mjs", "stylelint.config.cjs"),
+       "htmlvalidate": (".htmlvalidate.json", ".htmlvalidate.js", ".htmlvalidate.cjs"), "typescript": ("tsconfig.json",),
+       "shellcheck": (".shellcheckrc",), "actionlint": (".github/actionlint.yaml", ".github/actionlint.yml")}
+PACKAGE_KEYS = {"eslint": "eslintConfig", "stylelint": "stylelint", "htmlvalidate": "html-validate"}
+SECTIONS = {"flake8": "flake8"}   # (in tox.ini or setup.cfg: only with its section)
+REQUIRES = ("pyproject.toml", "requirements.txt", "requirements-dev.txt", "setup.cfg", "setup.py", "package.json", "go.mod")
+
+
+def own_settings(root: str, tool: str, config: str = "") -> str:
+    """The project file that holds that check tool's settings ("" where the project keeps none of its own)."""
+    import json
+    for name in dict.fromkeys([config, *OWN.get(tool, ())]):
+        if not name or not os.path.isfile(os.path.join(root, name)):
+            continue
+        if name == "pyproject.toml":
+            continue
+        if name == "package.json":
+            try:
+                with open(os.path.join(root, name), encoding="utf-8") as fh:
+                    data = json.load(fh)
+            except (OSError, ValueError):
+                data = {}
+            if isinstance(data, dict) and PACKAGE_KEYS.get(tool, tool) in data:
+                return name
+            continue
+        if name in ("tox.ini", "setup.cfg"):
+            if _ini(root, name).has_section(SECTIONS.get(tool, tool)):
+                return name
+            continue
+        return name
+    return "pyproject.toml" if _table(_toml(root, "pyproject.toml"), "tool", tool) else ""
+
+
+def tools_held(root: str) -> dict[str, str]:
+    """{a tool of callboard's that runs checks: the project files that hold its checkers' settings}: only those with any."""
+    from callboard import catalog, checks
+    pins, out = checks.tools(), {}
+    for e in catalog.catalog().values():
+        m = e.get("kind") == "checks" and __import__("re").search(r"callboard tool (\w+)", e.get("cmd") or "")
+        if not m:
+            continue
+        said = [f"{w} ({(pins.get(t) or {}).get('name') or t})" for t in e.get("tools") or [] for w in [own_settings(root, t, (pins.get(t) or {}).get("config") or "")] if w]
+        if said:
+            out[m.group(1)] = " · ".join(said)
+    return out
+
+
 def rows(root: str) -> dict[str, list[dict]]:
-    """What the project's tools hold, by kind of integration: a row per rule ({"name", "level", "n" (a number's), "source"})."""
-    tests: list[dict] = [{"name": "failures", "level": "fail", "source": "the test runner, always"}]
+    """What the project itself holds, by kind of integration: a row per rule ({"name", "level", "n" (a number's),
+    "source"}). Every row is read from the project (its tests, a tool's settings it keeps, a file of its requirements) or
+    measured from it (``unset``); nothing holds on callboard's own say."""
+    from callboard import install
+    tests: list[dict] = []
+    out: dict[str, list[dict]] = {"tests": tests, "checks": [], "previews": []}
+    suites = install.unit_found(root)
+    if suites:   # (tests the project set up are its own rule: they have to pass)
+        said = "the project's tests · " + ", ".join(x["what"] for x in suites.values())
+        tests.append({"name": "failures", "level": "fail", "source": said})
+        out["previews"].append({"name": "failures", "level": "fail", "source": said})
     where = warnings_are_errors(root)
     if where:
         tests.append({"name": "warnings", "level": "fail", "source": f"{where} · filterwarnings = error"})
-    out: dict[str, list[dict]] = {"tests": tests, "checks": [{"name": "errors", "level": "fail", "source": "the tools, always"}],
-                                  "previews": [{"name": "failures", "level": "fail", "source": "the test runner, always"}]}
-    # (a tool of callboard's: a row for the integrations that run it alone — ``tool``. What the project needs to run its
-    # own tests at all, and a test that couldn't run: neither is a pass, the run can't say)
-    tests.append({"name": "missing", "level": "warn", "tool": "unittests", "source": "a test that can't run here, always"})
-    out["checks"].append({"name": "warnings", "level": "warn", "tool": "envcheck", "source": "the project's own requirements, always"})
+    # (a tool of callboard's: a row for the integrations that run it alone — ``tool``)
+    for tool, said in tools_held(root).items():
+        out["checks"].append({"name": "errors", "level": "fail", "tool": tool, "source": said})
+    needs = [n for n in REQUIRES if os.path.isfile(os.path.join(root, n))]
+    if needs:   # (what the project says it needs to run: this computer without it is the project's own finding)
+        out["checks"].append({"name": "errors", "level": "fail", "tool": "envcheck", "source": " · ".join(needs)})
+        out["checks"].append({"name": "warnings", "level": "warn", "tool": "envcheck", "source": " · ".join(needs)})
     # coverage: the project's own bar where it sets one; and, for a project with no callboard.toml (``unset``: one that
     # has it holds coverage to that file's rules, so its bar doesn't creep up with each run), edits never under what its
     # own tests reached before them (callboard/coverage.py's unedited: every line's share, and each file's)

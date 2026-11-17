@@ -7,8 +7,15 @@ import shutil
 import subprocess
 import unittest
 
+try:   # (run by callboard's Unit Tests: its pinned Playwright, and a need not met said as missing, not skipped)
+    from callboard import checks
+    from callboard.needs import needs
+except ImportError:
+    checks = needs = None
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 SETTINGS = os.path.join(os.path.dirname(HERE), "pagechecks.json")
+ROOT = os.path.dirname(os.path.dirname(HERE))
 
 
 class PageChecks(unittest.TestCase):
@@ -18,9 +25,23 @@ class PageChecks(unittest.TestCase):
         """Each page pagechecks.json names, used as a person would: nothing found that's an error."""
         if not os.path.isfile(SETTINGS):
             self.skipTest(f"no {os.path.relpath(SETTINGS)}: it names the pages to check")
-        if not shutil.which("node"):
+        env = dict(os.environ)
+        if needs is not None and checks is not None:
+            needs(command="node")()
+            try:
+                with open(SETTINGS, encoding="utf-8") as fh:
+                    pages = json.load(fh).get("pages")
+            except (ValueError, AttributeError):
+                pages = None   # (pagechecks.js says what's wrong with it)
+            if pages and not os.path.isfile(os.path.join(ROOT, "node_modules", "playwright", "package.json")):   # (none of the project's own: callboard's, at its pin)
+                needs(tool="pages")()
+                folder, why = checks.packages("pages")
+                if folder is None:
+                    self.fail(f"the page checks didn't run: {why}")
+                env["NODE_PATH"] = os.pathsep.join(p for p in (os.path.join(folder, "node_modules"), env.get("NODE_PATH", "")) if p)
+        elif not shutil.which("node"):
             self.skipTest("the page checks need Node")
-        got = subprocess.run(["node", os.path.join(HERE, "pagechecks.js"), SETTINGS, "--json"], capture_output=True, text=True, timeout=1800)
+        got = subprocess.run(["node", os.path.join(HERE, "pagechecks.js"), SETTINGS, "--json"], capture_output=True, text=True, timeout=1800, env=env)
         try:
             said = json.loads(got.stdout)
         except ValueError:

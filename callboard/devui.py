@@ -439,9 +439,35 @@ class Data:
         # laid over it for everything shown, never saved into it)
         # (the baseline: what the project's own tools hold already, by integration — the rows every run lays under its rules)
         floors = {i["id"]: cfg.baseline_rows(i["id"]) for i in cfg.integrations(all_=True)}
+        # (and of what's found here that isn't on the board — Coverage where its package isn't plain: what would hold it)
+        from callboard import baseline
+        held = baseline.rows(self.root)
+        for e in listed:
+            if not e["in_file"] and e["found"] and e["kind"] and e["id"] not in floors:
+                try:
+                    sch = policy.options_for(policy.schema(e["kind"]), e["cmd"])
+                except policy.ConfigError:
+                    continue
+                floors[e["id"]] = baseline.held(held, e["kind"], e["cmd"], sch.settings, configured=not (cfg.defaults or cfg.local_only))
+        # (each tool's own settings, callboard/toolsettings.py's: what the project's file says, and what holds with the layers)
+        from callboard import browsers, toolsettings
+        for e in listed:
+            if not any(t["id"] in toolsettings.OPTIONS for t in e["tools"]):
+                continue
+            web = any(t["id"] in toolsettings.PACKAGE_KEY for t in e["tools"])   # (the DHTML tools': in the package.json the web checks read)
+            own_files = toolsettings.files(self.root, browsers.package_of(self.root, cfg, e["id"]) if web else None)
+            found = toolsettings.layers(cfg, e["id"], own_files)
+            own, eff = next((x["values"] for x in found if x["layer"] == "baseline"), {}), toolsettings.in_effect(found)
+            for t in e["tools"]:
+                opts = toolsettings.OPTIONS.get(t["id"], []) if toolsettings.RUNNER.get(t["id"]) != "unittests" or (e["kind"] == "tests" and (t["id"] != "python" or install.uses_pytest(self.root))) else []
+                t["settings"] = [dict(o, project=own.get(o["name"]), effect=eff.get(o["name"])) for o in opts]   # (a test runner's: Unit Tests' alone, pytest's where the tests are pytest's)
+                if t["settings"]:
+                    t["settings_file"] = own_files[t["id"]][1]
+                    t["settings_held"] = t["id"] in toolsettings.HELD   # (no file of its own: callboard's files hold its settings, the Project tab's in callboard.toml)
+                    t["settings_of"] = toolsettings.NAMED.get(t["id"], t["name"])
         return {"path": cfg.path, "read_only": cfg.read_only, "data": cfg.own, "local": cfg.local, "local_path": cfg.local_path,
                 "local_only": alone(cfg), "defaults": cfg.defaults, "has_project": os.path.isfile(os.path.join(self.root, policy.FILE)),
-                "local_name": policy.LOCAL, "baseline": floors, "notes": cfg.notes, "standard": self._standard(),
+                "local_name": policy.LOCAL, "baseline": floors, "hook": install.hook_state(self.root), "notes": cfg.notes, "standard": self._standard(),
                 "integrations": plan.beneath(cfg.integrations(all_=True)),   # (the board's order: a block under what it waits for)
                 "gates": [dict(cfg.gate(g), id=g) for g in policy.GATES], "rule_kinds": list(policy.RULE_KINDS),
                 "hub_key": policy.letters(["Hub"])[0], "said": said,
@@ -458,11 +484,12 @@ class Data:
         try:
             got = standard.load(where)
         except policy.ConfigError as e:
-            return {"path": where, "error": str(e), "data": {}, "mine": False, "why": ""}
+            return {"path": where, "exists": True, "error": str(e), "data": {}, "mine": False, "why": ""}
         mine, why = standard.mine(self.root, got)
         marked = ((got.get("standard") or {}).get("projects") or {}).get(os.path.realpath(self.root))
         short, missing = standard.shortfalls(self._under(), standard.overlay(self.root, got)) if mine else ([], [])
-        return {"path": where, "data": got, "mine": mine, "why": why, "marked": marked, "owners": (got.get("standard") or {}).get("owners") or [],
+        short = standard.applying(self._cfg(), self.root, short) if short else short
+        return {"path": where, "exists": os.path.isfile(where), "data": got, "mine": mine, "why": why, "marked": marked, "unset": standard.unset(self.root, got), "owners": (got.get("standard") or {}).get("owners") or [],
                 "short": short, "missing": missing}
 
     def _under(self) -> dict:
@@ -477,9 +504,25 @@ class Data:
         """My standard written whole, read first as this project would lay it (its rules have to make sense here)."""
         cfg = self._cfg()
         under = self._under()   # (the project and mine, without the standard as it was)
-        policy.Config(cfg.path, policy.stricter(under, standard.overlay(self.root, data))[0]).check()
+        standard.check_rules(data)   # (how hard the My standard check is held: its own two rules, at the gates)
+        over = {k: v for k, v in standard.overlay(self.root, data).items() if k != standard.CHECK_ID}
+        policy.Config(cfg.path, policy.stricter(under, over)[0]).check()
         where = standard.path()
         return {"ok": True, "path": where, "text": standard.save(data, where)}
+
+    def tool_setting(self, q: dict) -> dict:
+        """One of a tool's own settings, written into the project's file for it (callboard/toolsettings.py's write: the
+        package.json the web checks read, Ruff's and pyright's own). Nothing is committed: the change is in the folder, to look at and commit."""
+        from callboard import browsers, toolsettings
+        cfg, id_ = self._cfg(), str(q.get("id") or "")
+        if cfg.read_only:
+            raise ValueError("this project is read only here")
+        if id_ not in {i["id"] for i in cfg.integrations(all_=True)}:
+            raise ValueError(f"no integration {id_!r}")
+        name = str(q.get("name") or "")
+        web = toolsettings.BY_NAME.get(name, ("",))[0] in (*toolsettings.PACKAGE_KEY, "typescript")
+        folder = browsers.package_of(self.root, cfg, id_)[0] if web else ""
+        return {"ok": True, "path": toolsettings.write(self.root, folder, name, q.get("value"))}
 
     def template(self, q: dict) -> dict:
         """A test template's copy written into the project (callboard/templates.py: made, or brought back in step), and
@@ -578,18 +621,82 @@ class Data:
         cfg = self._cfg()
         if not alone(cfg):
             raise ValueError(f"{policy.FILE} is here already")
+        data = cfg.own
+        if q.get("fill"):   # (filled from my standard: what it asks of my own projects, laid over the setup in view — add only)
+            import copy
+            std = standard.load(standard.path())
+            over = policy.laid(copy.deepcopy(std.get("everywhere") or {}), std.get("mine") or {})
+            data = policy.stricter(data, {k: v for k, v in over.items() if k != standard.CHECK_ID})[0]
+            # (only what applies here: a tool my standard turns on that this project has nothing for — TypeScript with
+            # no jsconfig.json — isn't taken on, nor that tool's own settings; what the setup in view said already stays)
+            from callboard import toolsettings
+            for e in catalog.entries(cfg, self.root):
+                table = data.get(e["id"])
+                if not isinstance(table, dict):
+                    continue
+                for t in e["tools"]:
+                    if t.get("applies") is False:
+                        for name in [t.get("option"), *(o["name"] for o in toolsettings.OPTIONS.get(t["id"], []))]:
+                            if name and name in table and name not in (cfg.own.get(e["id"]) or {}):
+                                del table[name]
+                if not table and e["id"] not in cfg.own:
+                    del data[e["id"]]
         try:
-            path, text = install.write_project(self.root, cfg.own)
+            path, text = install.write_project(self.root, data)
         except policy.ConfigError as e:
             raise ValueError(f"{policy.FILE}: {e}") from None
+        made = []
+        if q.get("fill"):   # (and the test templates that have something here to test: copies its own tests run)
+            from callboard import templates
+            for name in templates.TEMPLATES:
+                if templates.applies(self.root, name) and templates.sync(self.root, name):
+                    made.append(templates.TEMPLATES[name]["title"])
         if cfg.local_only:   # (the local file was the whole setup: now it's the same setup again, laid over; emptied)
             with open(cfg.path, "w", encoding="utf-8") as fh:
                 fh.write(install.LOCAL_HEADER.format(what=f"Laid over {policy.FILE} table by table: what's set here wins, on this computer's board and UI."))
-        return {"ok": True, "path": path, "text": text}
+        return {"ok": True, "path": path, "text": text, "templates": made}
 
     def pins(self, q: dict) -> dict:
         """The check tools' pins beside their newest releases (callboard/pins.py: asked once an hour, or now with fresh)."""
         return {"pins": pins.cached(self.root, fresh=bool(q.get("fresh")))}
+
+    def fetch_tools(self, q: dict) -> dict:
+        """The pinned tools an integration is waiting on (callboard/catalog.py's to_fetch: on, with something here to run
+        on, not on this computer yet) fetched now, as its first run would: asked from its row's Install now."""
+        from callboard import checks
+        cfg, id_ = self._cfg(), str(q.get("id") or "")
+        entry = next((e for e in catalog.entries(cfg, self.root) if e["id"] == id_), None)
+        if entry is None:
+            raise ValueError(f"no integration {id_!r}")
+        known, done, failed = checks.tools(), [], []
+        for key in entry["to_fetch_ids"]:
+            tool = known.get(key) or {}
+            if tool.get("get") == "beside":   # (comes with the tools it's installed beside)
+                continue
+            got, why = checks.packages(key) if tool.get("get") == "npm" else checks.command(key)
+            (done if got else failed).append(str(tool.get("name") or key) if got else why)
+        return {"ok": not failed, "fetched": done, "failed": failed}
+
+    def browsers(self, q: dict) -> dict:
+        """The target browsers of an integration that runs the web checks (callboard/browsers.py): each layer's and the
+        ones in effect, how many people each covers (the world's, each continent's), and what the newest run found a
+        target lacks with what would clear it. ``layer`` and ``queries``: that layer as it would be, not saved yet."""
+        from callboard import browsers
+        cfg, id_ = self._cfg(), str(q.get("id") or "")
+        if id_ not in {i["id"] for i in cfg.integrations(all_=True)}:
+            raise ValueError(f"no integration {id_!r}")
+        folder, package = browsers.package_of(self.root, cfg, id_)
+        trial = {"layer": str(q["layer"]), "queries": [str(x) for x in q.get("queries") or []]} if q.get("layer") and isinstance(q.get("queries"), list) else None
+        got = browsers.report(self.root, cfg, id_, package, folder, trial)
+        try:
+            text = self.log({"id": id_})["text"]
+        except ValueError:
+            text = ""
+        groups = browsers.misses(text)
+        found = [{"layer": x["layer"], "queries": x["queries"]} for x in got["layers"]]
+        where = browsers.packages(self.root, folder)
+        got["misses"] = browsers.passes(found, got["layers"], groups, where) if groups and got["ready"] else groups
+        return got
 
     def move_pin(self, q: dict) -> dict:
         """A tool's pin moved to its newest release (callboard/pins.py's move: the file written in place, never committed)."""
@@ -631,7 +738,7 @@ class Data:
         gh = gate.github_config(cfg)
         shared = policy.Config(cfg.path, local=False) if cfg.local_path and not cfg.local_only else cfg   # (a gate reads callboard.toml alone)
         layer = str(q.get("layer") or "project")   # (whose picture: the baseline's alone, the project's (what a gate holds), or this computer's with its own laid over)
-        if layer in ("mine", "standard"):   # (with Local and my standard laid over: what holds here, by hand)
+        if layer in ("mine", "standard", "effect"):   # (with Local and my standard laid over: what holds here, by hand; In effect, all of it)
             shared = cfg
 
         grid = []
@@ -832,11 +939,12 @@ def serve(data: Data, open_browser: bool = True, port: int = 0, ready=None, firs
     def served(token: str) -> str:
         return html.replace("__TOKEN__", token, 1).replace("/*BEAT*/", devpage.beat(token, 5), 1)
     routes_get = {"/api/run": lambda q: data.view(), "/api/log": data.log, "/api/detail": data.detail, "/api/status": data.status,
-                  "/api/config": data.config, "/api/pins": data.pins, "/api/gates": data.gates}
+                  "/api/config": data.config, "/api/pins": data.pins, "/api/gates": data.gates, "/api/browsers": data.browsers}
     routes_post = {"/api/scan": data.scan, "/api/rerun": data.rerun, "/api/push": data.push, "/api/restart": data.restart, "/api/setup": data.setup,
                    "/api/config": data.save_config, "/api/integration": data.switch, "/api/pins": data.move_pin, "/api/tick": data.tick,
                    "/api/hook": data.hook, "/api/github": data.github, "/api/project-file": data.make_project, "/api/mine": data.mark_mine,
-                   "/api/template": data.template}
+                   "/api/template": data.template, "/api/browsers": data.browsers, "/api/fetch-tools": data.fetch_tools,
+                   "/api/tool-setting": data.tool_setting}
     devpage.serve("callboard", served, routes_get, routes_post, files=files(), gone=(3.0, 30.0), busy=data.busy,
                   idle=(idle, "callboard ui"), port=port, open_browser=open_browser, ready=ready,
                   note="Ctrl-C to stop; it stops by itself once the page is closed and nothing is running")

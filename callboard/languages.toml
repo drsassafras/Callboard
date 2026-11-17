@@ -1,0 +1,128 @@
+# The languages callboard supports, and what of callboard each one has: the one list every block reads (callboard/languages.py).
+# A language's Unit Tests runner is [unit.runners.<id>] in catalog.toml; each aspect here is the tool that does it for that
+# language, or a gap said as one ({gap = "why"}): tests/test_callboard.py's LanguageTests hold every language to a tool or a
+# gap for each aspect, and every tool named to what callboard runs, so nothing is supported only in part without saying so.
+#
+#   files        the language's code, as globs (an edit to one is an edit: Coverage's unedited code, callboard/unedited.py)
+#   tests        its Unit Tests runner (catalog.toml's [unit.runners.<id>])
+#   coverage     what measures which lines its tests ran (its run of the tests saves it: callboard/unittests.py; read by
+#                callboard/covreport.py into one shape for callboard/coverage.py)
+#   functions    the line a function starts on, as a regular expression (its first group that matched: the name): the
+#                units a fresh line needs a test to reach (Python's and Go's are read from their own syntax)
+#   validation   the tools that read its code without running it: types and lint (Code Validation, DHTML, Build Validation)
+#   environment  the command it needs on this computer (the Environment block checks it; callboard setup says how)
+
+[python]
+name = "Python"
+files = ["*.py"]
+tests = "python"
+coverage = "sys.monitoring"
+validation = ["pyright", "ruff"]
+environment = "python3"
+
+[go]
+name = "Go"
+files = ["*.go"]
+tests = "go"
+coverage = "go test -coverprofile"
+validation = ["govet"]
+environment = "go"
+
+[node]
+name = "JavaScript & TypeScript"
+files = ["*.js", "*.mjs", "*.cjs", "*.ts"]
+tests = "node"
+coverage = "c8"
+functions = '^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*(\w+)|^\s*(?:export\s+)?(?:const|let|var)\s+(\w+)\s*=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>|\w+\s*=>)|^\s+(?:static\s+)?(?:async\s+)?(?:get\s+|set\s+)?(\w+)\s*\([^)]*\)\s*\{\s*$'
+validation = ["eslint", "typescript"]
+environment = "npm"
+
+[jvm]
+name = "Java & Kotlin"
+files = ["*.java", "*.kt"]
+tests = "jvm"
+coverage = "JaCoCo"
+functions = '^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|private|protected|internal|static|final|abstract|synchronized|override|open|suspend|inline|operator|default)\s+)*(?:fun\s+(?:<[^>]*>\s*)?(?:[\w.]+\.)?(\w+)\s*\(|(?:<[^>]*>\s*)?[\w<>\[\],.?]+\s+(\w+)\s*\([^;]*$)'
+validation = ["pmd", "ktlint"]
+environment = "java"
+
+[dotnet]
+name = "C#"
+files = ["*.cs"]
+tests = "dotnet"
+coverage = "coverlet"
+functions = '^\s*(?:\[[^\]]*\]\s*)*(?:(?:public|private|protected|internal|static|virtual|override|abstract|sealed|async|extern|unsafe|partial|new)\s+)+(?:<[^>]*>\s*)?[\w<>\[\],.?]+\s+(\w+)\s*(?:<[^>]*>)?\s*\([^;]*$'
+validation = ["dotnetformat"]
+environment = "dotnet"
+
+[ruby]
+name = "Ruby"
+files = ["*.rb"]
+tests = "ruby"
+coverage = "Coverage"
+functions = '^\s*def\s+(?:self\.)?([\w?!=\[\]<>+\-*/%]+)'
+validation = ["rubocop"]
+environment = "ruby"
+
+[php]
+name = "PHP"
+files = ["*.php"]
+tests = "php"
+coverage = "PHPUnit"
+functions = '^\s*(?:(?:public|private|protected|static|final|abstract)\s+)*function\s+&?\s*(\w+)\s*\('
+validation = ["phplint"]
+environment = "php"
+
+[rust]
+name = "Rust"
+files = ["*.rs"]
+tests = "rust"
+coverage = "cargo llvm-cov"
+functions = '^\s*(?:pub(?:\([^)]*\))?\s+)?(?:(?:const|async|unsafe|extern\s+"[^"]*")\s+)*fn\s+(\w+)'
+validation = ["clippy"]
+environment = "cargo"
+
+[swift]
+name = "Swift"
+files = ["*.swift"]
+tests = "swift"
+coverage = "swift test --enable-code-coverage"
+functions = '^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|private|fileprivate|internal|open|static|class|override|mutating|nonmutating|final|convenience|required|nonisolated|dynamic)\s+)*(?:func\s+(\w+)|(init)\??\s*[(<])'
+validation = ["swiftformat"]
+environment = "swift"
+
+[c]
+name = "C/C++"
+files = ["*.c", "*.cc", "*.cpp", "*.h", "*.hpp"]
+tests = "c"
+coverage = "gcovr"
+functions = '^(?![\s#])(?:[\w:<>,~*&]+\s+)*?[*&]?([\w:~]+)\s*\([^;]*$'
+validation = ["clangtidy"]
+environment = "cmake"
+
+[perl]
+name = "Perl"
+files = ["*.pl", "*.pm", "*.t"]
+tests = "perl"
+coverage = "Devel::Cover"
+functions = '^\s*sub\s+(\w+)'
+validation = ["perlwarn"]
+environment = "prove"
+
+[lua]
+name = "Lua"
+files = ["*.lua"]
+tests = "lua"
+coverage = "LuaCov"
+functions = '^\s*(?:local\s+)?function\s+([\w.:]+)|^\s*(?:local\s+)?([\w.]+)\s*=\s*function\b'
+validation = ["luacheck"]
+environment = "busted"
+
+[shell]
+name = "Shell"
+files = ["*.sh", "*.bash", "*.bats"]
+tests = "shell"
+coverage = "kcov"
+functions = '^\s*(?:function\s+([\w:.-]+)|([\w:.-]+)\s*\(\s*\))'
+validation = ["shellcheck"]
+environment = "bats"

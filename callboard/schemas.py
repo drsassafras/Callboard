@@ -7,6 +7,7 @@ A kind's schema is its tool's SCHEMA (callboard/policy.py's ``schema``): the too
 here. These are as Plex Cache's tools have them, where they came from; a project's own tool's SCHEMA always wins.
 """
 
+from callboard import toolsettings
 from callboard.policy import Schema, Setting
 
 TESTS = Schema("tests", "Tests", {
@@ -21,7 +22,22 @@ TESTS = Schema("tests", "Tests", {
     "workers": Setting("text", "how many processes run the tests at once: a number, or auto (one per CPU core); not set: one, safe for tests that share "
                        "files or ports (the Python tests split by class, each class whole on one; go test -p)", tool="unittests"),
     "go": Setting("toggle", "the Go tests: go test ./..., each test counted", tool="unittests", lang="go"),
+    # (each runner's own settings, as callboard/toolsettings.py has them: shown under the runner, read layer by layer)
+    **{o["name"]: Setting("list" if o["kind"] == "list" else "text", o["label"] + ": " + o["sub"], tool="unittests", grade="union", of=t)
+       for t, options in toolsettings.OPTIONS.items() if toolsettings.RUNNER[t] == "unittests" for o in options},
     "node": Setting("toggle", "the Node tests: npm test, package.json's test script (counted as one: it says no more)", tool="unittests", lang="node"),
+    "jvm": Setting("toggle", "the Java and Kotlin tests: Maven's or Gradle's test task (the project's wrapper where it has one), counted from their JUnit reports",
+                   tool="unittests", lang="jvm"),
+    "dotnet": Setting("toggle", "the C# tests: dotnet test, each test counted", tool="unittests", lang="dotnet"),
+    "ruby": Setting("toggle", "the Ruby tests: RSpec's, each example counted, else rake test (counted as one)", tool="unittests", lang="ruby"),
+    "php": Setting("toggle", "the PHP tests: PHPUnit, each test counted", tool="unittests", lang="php"),
+    "rust": Setting("toggle", "the Rust tests: cargo test, each test counted", tool="unittests", lang="rust"),
+    "swift": Setting("toggle", "the Swift tests: swift test, each test counted", tool="unittests", lang="swift"),
+    "c": Setting("toggle", "the C and C++ tests: CTest's, built in callboard's cache (never in the project), else the Makefile's test target (counted as one)",
+                 tool="unittests", lang="c"),
+    "perl": Setting("toggle", "the Perl tests: prove on t/, each test counted", tool="unittests", lang="perl"),
+    "lua": Setting("toggle", "the Lua tests: busted, each test counted", tool="unittests", lang="lua"),
+    "shell": Setting("toggle", "the shell tests: Bats, each test counted (a plain script is never run as a test)", tool="unittests", lang="shell"),
 }, "A run of the test suite.")
 
 AUDIT = Schema("audit", "Security Audit", {

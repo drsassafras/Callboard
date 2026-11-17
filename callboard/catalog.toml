@@ -4,7 +4,7 @@
 # tool callboard runs belongs here: one entry, and the list grows by it.
 #
 #   title, kind, cmd       the integration as callboard.toml has it (kind: which tool's schema its rules follow)
-#   group                  where the page lists it, by what it checks: unit (unit tests), integration (integration and
+#   group                  where the page lists it, by what it checks: setup (this computer, first as on the board), unit (unit tests), integration (integration and
 #                          browser tests), analysis (the code read without running it), build (build and pipeline files),
 #                          coverage, security (security and dependencies), care (release and project care)
 #   project_tool           it runs a tool of the project's own (its kind's dev/<tool>.py): it needs that file
@@ -27,9 +27,9 @@ kind = "tests"
 group = "unit"
 cmd = "callboard tool unittests"
 requires = ["python3"]
-langs = ["Python", "Go", "Node"]
-tools = ["python", "go", "node"]
-about = "Runs the project's tests, in each language it has them: the Python suite, go test, npm test. One bar for all of them."
+langs = ["Python", "Go", "Node", "Java & Kotlin", "C#", "Ruby", "PHP", "Rust", "Swift", "C/C++", "Perl", "Lua", "Shell"]
+tools = ["python", "go", "node", "jvm", "dotnet", "ruby", "php", "rust", "swift", "c", "perl", "lua", "shell"]
+about = "Runs the project's tests, in each language it has them set up: the Python suite, go test, npm test, Maven or Gradle, dotnet test, RSpec, PHPUnit, cargo test, swift test, CTest, prove, busted, Bats. One bar for all of them."
 why = "The first check most projects want: a change that breaks something shows red before it's pushed."
 
 # its runners (no pins: each language's own toolchain, the one installed here)
@@ -47,6 +47,56 @@ how = "go test ./..., each test counted"
 name = "Node"
 requires = "npm"
 how = "npm test, package.json's test script (one result: it says no more)"
+
+[unit.runners.jvm]
+name = "Java & Kotlin"
+requires = "java"
+how = "Maven's or Gradle's test task (the project's wrapper where it has one), each test counted from the JUnit reports"
+
+[unit.runners.dotnet]
+name = "C#"
+requires = "dotnet"
+how = "dotnet test, each test counted"
+
+[unit.runners.ruby]
+name = "Ruby"
+requires = "ruby"
+how = "RSpec, each example counted; else rake test (one result)"
+
+[unit.runners.php]
+name = "PHP"
+requires = "php"
+how = "PHPUnit (the project's vendor/bin/phpunit where it has one), each test counted"
+
+[unit.runners.rust]
+name = "Rust"
+requires = "cargo"
+how = "cargo test, each test counted"
+
+[unit.runners.swift]
+name = "Swift"
+requires = "swift"
+how = "swift test, each test counted"
+
+[unit.runners.c]
+name = "C/C++"
+requires = "cmake"
+how = "CTest, built in callboard's cache; else the Makefile's test target (one result)"
+
+[unit.runners.perl]
+name = "Perl"
+requires = "prove"
+how = "prove on t/, each test counted"
+
+[unit.runners.lua]
+name = "Lua"
+requires = "busted"
+how = "busted, each test counted"
+
+[unit.runners.shell]
+name = "Shell"
+requires = "bats"
+how = "Bats, each test counted"
 
 [future]
 title = "Previews"
@@ -67,16 +117,41 @@ kind = "checks"
 group = "analysis"
 cmd = "callboard tool typecheck"
 requires = ["python3", "npx"]
-langs = ["Python", "Go"]
-tools = ["pyright", "ruff", "mypy", "govet", "flake8", "pylint", "black", "isort", "pydocstyle", "bandit"]
+langs = ["Python", "Go", "Java", "Kotlin", "C#", "Ruby", "PHP", "Rust", "Swift", "C/C++", "Perl", "Lua"]
+tools = ["pyright", "ruff", "mypy", "govet", "flake8", "pylint", "black", "isort", "pydocstyle", "bandit", "pmd", "ktlint", "dotnetformat", "rubocop", "phplint", "clippy", "swiftformat", "clangtidy", "perlwarn", "luacheck"]
 letter = "v"
-about = "Reads the code without running it: pyright's types and Ruff's lint, mypy if you tick it, the PEP standards you hold the Python to, the project's own linters as it keeps them, and go vet on Go code. One bar for all of them."
+about = "Reads the code without running it: pyright's types and Ruff's lint, mypy if you tick it, the PEP standards you hold the Python to, the project's own linters as it keeps them, go vet on Go code, and each other language's own linter (Clippy, RuboCop, PMD…). One bar for all of them."
 why = "Catches wrong types, typos and dead code that the tests don't reach, in seconds."
 
 [types.runners.govet]   # (comes with Go: no pin, the project's own Go runs it)
 name = "go vet"
 requires = "go"
 how = "comes with Go: the project's own Go runs it, at its version"
+
+[types.runners.clippy]   # (each of these comes with its language's toolchain: no pin, the project's own runs it)
+name = "Clippy"
+requires = "cargo"
+how = "comes with Rust (rustup's clippy): the project's own cargo runs it, at its version"
+
+[types.runners.dotnetformat]
+name = "dotnet format"
+requires = "dotnet"
+how = "comes with the .NET SDK: the project's own dotnet runs it, at its version"
+
+[types.runners.phplint]
+name = "php -l"
+requires = "php"
+how = "comes with PHP: the project's own php runs it, at its version"
+
+[types.runners.perlwarn]
+name = "perl -cw"
+requires = "perl"
+how = "comes with Perl: the project's own perl runs it, at its version"
+
+[types.runners.swiftformat]
+name = "swift-format"
+requires = "swift"
+how = "comes with Swift 6: the project's own swift runs it, at its version"
 
 [dhtml]
 title = "DHTML"
@@ -85,7 +160,7 @@ group = "analysis"
 cmd = "callboard tool webcheck"
 requires = ["node", "npm"]
 langs = ["CSS", "JavaScript", "HTML"]
-tools = ["stylelint", "eslint", "typescript", "htmlvalidate", "axe", "pages"]
+tools = ["stylelint", "eslint", "typescript", "htmlvalidate", "axe", "pages", "caniuse"]
 about = "Reads the web's files without shipping them: Stylelint on the CSS, ESLint on the pages' scripts, TypeScript where there's a jsconfig for them, html-validate on the pages, axe-core's accessibility check and the page checks (how each page behaves for the person using it) if you tick them. Each also holds the code to the browsers you target. One bar for all of them."
 why = "A page that breaks in an older browser, or for someone using a screen reader, looks fine on your own: this says so before it ships."
 
@@ -171,7 +246,7 @@ why = "A dev app that wears the Classic and Dionysus themes: it fails when its c
 [env]
 title = "Environment"
 kind = "checks"
-group = "care"
+group = "setup"
 cmd = "callboard tool envcheck"
 langs = ["Python"]
 about = "Whether this computer has what the checks and tests need: the Python the project supports, its development packages in .venv, each integration's commands, and whatever the last test run was missing. callboard setup (i on the board) installs it."

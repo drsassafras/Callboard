@@ -25,7 +25,9 @@ The four ways a project has callboard:
     came with it              callboard.toml arrived with the clone; callboard init installs the hook (git never copies one)
     came with it, made yours  the same, and callboard init --local for what's different on this computer
 
-What's found (``detect``): Python (its tests, pytest's or unittest's, run by callboard/unittests.py; mypy ticked in Python Validation where its settings are), Node (package.json's test script), Go (go.mod), and
+What's found (``detect``): the tests the project has set up, in each language callboard/unittests.py runs (unit_found: Python's,
+pytest's or unittest's; go test; npm test; Maven or Gradle; dotnet test; RSpec or rake; PHPUnit; cargo test; swift test;
+CTest or make test; prove; busted; Bats), mypy ticked in Python Validation where its settings are, Go (go.mod), and
 what Build Validation reads (shell scripts, GitHub workflows, Dockerfiles). Each integration names the commands it runs
 (``requires``), so one that isn't installed here is said by name. The rules are callboard/starter.toml's for each kind.
 """
@@ -106,22 +108,113 @@ def uses_pytest(root: str, files: list[str] | None = None) -> bool:
         or any(os.path.basename(f) == "conftest.py" for f in files) or "pytest" in _text(root, "requirements_test.txt") + _text(root, "requirements-dev.txt")
 
 
-def test_languages(root: str, files: list[str] | None = None) -> dict[str, bool]:
-    """The languages this project's tests are in, as callboard's Unit Tests runs them: "python" (a Python project with
-    pytest's settings, or a tests/ or test/ folder), "go" (a go.mod), "node" (a package.json with a test script)."""
+# Unit Tests' runners beyond Python, Go and Node, one per language Ghostlight reads tests in (its languages/*.toml with
+# a [tests] table): each on only where the project has set its tests up itself — the build or runner's settings that
+# run them, and test files where that runner looks — never because the code is in that language (callboard/unittests.py)
+UNIT_RUNNERS = ("python", "go", "node", "jvm", "dotnet", "ruby", "php", "rust", "swift", "c", "perl", "lua", "shell")
+# Each language's linter in Code Validation, by its Unit Tests runner: what it reads, by the files' endings, what it needs,
+# and its toggle (on where those tests are set up: callboard/typecheck.py's LANG_LINTERS).
+LINTED = {"jvm": [("Java", (".java",), "java", "pmd"), ("Kotlin", (".kt", ".kts"), "java", "ktlint")], "dotnet": [("C#", (".cs",), "dotnet", "dotnetformat")],
+          "ruby": [("Ruby", (".rb",), "gem", "rubocop")], "php": [("PHP", (".php",), "php", "phplint")], "rust": [("Rust", (".rs",), "cargo", "clippy")],
+          "swift": [("Swift", (".swift",), "swift", "swiftformat")], "c": [("C/C++", (".c", ".cc", ".cpp", ".cxx"), "python3", "clangtidy")],
+          "perl": [("Perl", (".pl", ".pm", ".t"), "perl", "perlwarn")], "lua": [("Lua", (".lua",), "luarocks", "luacheck")]}
+
+
+def _under(f: str, *tops: str) -> bool:
+    """Whether ``f`` is in one of those folders, at the top or under another (a module's own src/test/)."""
+    return any(f.startswith(t + "/") or f"/{t}/" in f for t in tops)
+
+
+def _any_text(root: str, files: list[str], names: tuple[str, ...], *said: str, cap: int = 200) -> bool:
+    """Whether any of the files of those base names (at most ``cap`` of them read) says any of ``said``."""
+    hits = [f for f in files if os.path.basename(f) in names or f.endswith(tuple(n for n in names if n.startswith(".")))][:cap]
+    return any(any(w in _text(root, f) for w in said) for f in hits)
+
+
+def unit_found(root: str, files: list[str] | None = None) -> dict[str, dict]:
+    """Each language whose tests this project has set up, as callboard's Unit Tests runs them: {runner: {"what", "from",
+    "needs"}} — ``from`` the files that say so, ``needs`` the command it runs with. The runner's key is its [unit] toggle."""
     files = tracked(root) if files is None else files
     has = set(files)
-    tops = {f.split("/", 1)[0] for f in files}
+    out: dict[str, dict] = {}
     python = any(f.endswith(".py") for f in files) and bool(has & {"pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", "requirements.txt"}
                                                            or any(f.startswith(("tests/", "test/")) and f.endswith(".py") for f in files))
-    node = False
+    if python and (uses_pytest(root, files) or any(f.startswith(("tests/", "test/")) and f.endswith(".py") for f in files)):
+        tests = [f for f in files if f.endswith(".py") and (f.startswith(("tests/", "test/")) or os.path.basename(f).startswith("test_"))]
+        out["python"] = {"what": "Python", "from": ("pytest's settings · " if uses_pytest(root, files) else "") + _n(len(tests), "test file"), "needs": "python3"}
+    go = [f for f in files if f.endswith("_test.go")]
+    if "go.mod" in has and go:   # (a go.mod with no test in it has nothing for go test to run)
+        out["go"] = {"what": "Go", "from": "go.mod · " + _n(len(go), "_test.go file"), "needs": "go"}
     if "package.json" in has:
         try:
             test = str((json.loads(_text(root, "package.json") or "{}").get("scripts") or {}).get("test") or "")
         except (ValueError, AttributeError):
             test = ""
-        node = bool(test) and "no test specified" not in test
-    return {"python": python and (uses_pytest(root, files) or "tests" in tops or "test" in tops), "go": "go.mod" in has, "node": node}
+        if test and "no test specified" not in test:
+            out["node"] = {"what": "Node", "from": "package.json's test script", "needs": "npm"}
+    # Java and Kotlin: Maven or Gradle (the project's wrapper where it has one), its tests under src/test
+    jvm = [f for f in files if f.endswith((".java", ".kt")) and _under(f, "src/test", "test")]
+    build = "pom.xml" if "pom.xml" in has else next((b for b in ("build.gradle.kts", "build.gradle") if b in has), "")
+    if build and jvm:
+        maven = build == "pom.xml"
+        wrapper = "mvnw" if maven else "gradlew"
+        out["jvm"] = {"what": "Java & Kotlin", "from": f"{build} · " + _n(len(jvm), "test file"),
+                      "needs": "java" if wrapper in has else "mvn" if maven else "gradle"}
+    # C#: a project that references a test framework's SDK (dotnet test runs each)
+    projs = [f for f in files if f.endswith((".csproj", ".fsproj", ".vbproj"))]
+    tested = [f for f in projs if any(w in _text(root, f) for w in ("Microsoft.NET.Test.Sdk", "xunit", "NUnit", "MSTest"))]
+    if tested:
+        out["dotnet"] = {"what": "C#", "from": _n(len(tested), "test project"), "needs": "dotnet"}
+    # Ruby: RSpec's (its .rspec, or rspec in the Gemfile, and spec/*_spec.rb), else Minitest's through the Rakefile
+    specs = [f for f in files if f.endswith("_spec.rb") and f.startswith("spec/")]
+    minis = [f for f in files if f.endswith("_test.rb") and f.startswith("test/")]
+    if specs and (".rspec" in has or "rspec" in _text(root, "Gemfile")):
+        out["ruby"] = {"what": "Ruby", "from": (".rspec" if ".rspec" in has else "Gemfile's rspec") + " · " + _n(len(specs), "spec file"),
+                       "needs": "bundle" if "Gemfile" in has else "rspec"}
+    elif minis and "Rakefile" in has and "TestTask" in _text(root, "Rakefile"):
+        out["ruby"] = {"what": "Ruby", "from": "Rakefile's test task · " + _n(len(minis), "test file"), "needs": "bundle" if "Gemfile" in has else "rake"}
+    # PHP: PHPUnit's settings, and its tests
+    php = [f for f in files if f.endswith("Test.php") and f.startswith(("tests/", "test/"))]
+    unit = next((x for x in ("phpunit.xml", "phpunit.xml.dist", "phpunit.dist.xml") if x in has), "")
+    if unit and php:
+        out["php"] = {"what": "PHP", "from": f"{unit} · " + _n(len(php), "test file"), "needs": "php"}
+    # Rust: a Cargo.toml, and tests (in tests/, or a #[test] in the code)
+    rs = [f for f in files if f.endswith(".rs")]
+    if "Cargo.toml" in has and rs and (any(_under(f, "tests") for f in rs) or _any_text(root, rs, (".rs",), "#[test]", "#[tokio::test]")):
+        out["rust"] = {"what": "Rust", "from": "Cargo.toml · " + _n(len(rs), ".rs file"), "needs": "cargo"}
+    # Swift: a Package.swift and its Tests/
+    sw = [f for f in files if f.endswith(".swift") and f.startswith("Tests/")]
+    if "Package.swift" in has and sw:
+        out["swift"] = {"what": "Swift", "from": "Package.swift · " + _n(len(sw), "test file"), "needs": "swift"}
+    # C and C++: the tests CMake declares (CTest's), else the Makefile's own test or check target
+    if _any_text(root, files, ("CMakeLists.txt",), "add_test(", "enable_testing(", "include(CTest)", "gtest_discover_tests("):
+        out["c"] = {"what": "C/C++", "from": "CMakeLists.txt's tests (CTest)", "needs": "ctest"}
+    elif "Makefile" in has and any(ln.startswith(("test:", "check:")) for ln in _text(root, "Makefile").splitlines()):
+        out["c"] = {"what": "C/C++", "from": "the Makefile's test target", "needs": "make"}
+    # Perl: t/*.t, in a distribution (its Makefile.PL, Build.PL, cpanfile, dist.ini) or with prove's settings
+    pl = [f for f in files if f.startswith("t/") and f.endswith(".t")]
+    perl = next((x for x in ("Makefile.PL", "Build.PL", "cpanfile", "dist.ini", ".proverc") if x in has), "")
+    if pl and perl:
+        out["perl"] = {"what": "Perl", "from": f"{perl} · " + _n(len(pl), "test file"), "needs": "prove"}
+    # Lua: busted's, its .busted or a rockspec, and spec/*_spec.lua
+    lua = [f for f in files if f.endswith("_spec.lua") and f.startswith("spec/")]
+    rock = ".busted" if ".busted" in has else next((f for f in files if f.endswith(".rockspec")), "")
+    if lua and rock:
+        out["lua"] = {"what": "Lua", "from": f"{rock} · " + _n(len(lua), "spec file"), "needs": "busted"}
+    # shell: Bats files (a .bats file is a test suite by what it is); a plain script under test/ is never run
+    bats = [f for f in files if f.endswith(".bats") and f.startswith(("test/", "tests/"))]
+    if bats:
+        out["shell"] = {"what": "Shell", "from": _n(len(bats), ".bats file"), "needs": "bats"}
+    return out
+
+
+def test_languages(root: str, files: list[str] | None = None) -> dict[str, bool]:
+    """The languages this project's tests are in, as callboard's Unit Tests runs them (unit_found): each runner of
+    UNIT_RUNNERS, True where the project has its tests set up; and "gomod", whether it has a go.mod (go vet's: it reads
+    the code, tests or not)."""
+    files = tracked(root) if files is None else files
+    found = unit_found(root, files)
+    return {**{k: k in found for k in UNIT_RUNNERS}, "gomod": "go.mod" in set(files)}
 
 
 def _n(n: int, one: str, many: str = "") -> str:
@@ -142,16 +235,7 @@ def evidence(root: str, files: list[str] | None = None) -> dict[str, list[dict]]
     files = tracked(root) if files is None else files
     has = set(files)
     found: dict[str, list[dict]] = {}
-    langs = test_languages(root, files)
-    unit = []
-    if langs["python"]:
-        tests = [f for f in files if f.endswith(".py") and (f.startswith(("tests/", "test/")) or os.path.basename(f).startswith("test_"))]
-        unit.append({"what": "Python", "from": ("pytest's settings · " if uses_pytest(root, files) else "") + _n(len(tests), "test file"),
-                     "needs": "python3", "option": "python"})
-    if langs["go"]:
-        unit.append({"what": "Go", "from": "go.mod · " + _n(sum(f.endswith("_test.go") for f in files), "_test.go file"), "needs": "go", "option": "go"})
-    if langs["node"]:
-        unit.append({"what": "Node", "from": "package.json's test script", "needs": "npm", "option": "node"})
+    unit = [dict(x, option=k) for k, x in unit_found(root, files).items()]
     if unit:
         found["unit"] = unit
     types = []
@@ -167,6 +251,11 @@ def evidence(root: str, files: list[str] | None = None) -> dict[str, list[dict]]
             types.append({"what": cat[key]["title"] if key in cat else key, "from": where, "needs": "", "option": key})
     if "go.mod" in has:
         types.append({"what": "Go", "from": "go.mod · " + _n(sum(f.endswith(".go") for f in files), ".go file"), "needs": "go", "option": "govet"})
+    for runner in unit_found(root, files) if any(f.endswith(tuple(e for v in LINTED.values() for _, ends, _, _ in v for e in ends)) for f in files) else ():
+        for what, ends, needs, option in LINTED.get(runner, []):   # (each other language's linter: where its tests are set up)
+            n = sum(f.endswith(ends) for f in files)
+            if n:
+                types.append({"what": what, "from": _n(n, f"{ends[0]} file"), "needs": needs, "option": option})
     if types:
         found["types"] = types
     web = []
@@ -209,7 +298,7 @@ def detect(root: str) -> list[dict]:
         found.append({"id": "env", "title": "Environment", "kind": "checks", "cmd": "callboard tool envcheck", "requires": [],
                       "rules": "env", "catalog": "env"})
     # Unit Tests: one block, whatever languages the tests are in — callboard's own runner (callboard/unittests.py) runs
-    # each one this project has (test_languages: Python's suite, go test, npm test) into its one bar
+    # each one this project has set up (unit_found: Python's suite, go test, npm test, Maven…) into its one bar
     if ev.get("unit"):
         found.append({"id": "unit", "title": "Unit Tests", "kind": "tests", "cmd": "callboard tool unittests",
                       "requires": [x["needs"] for x in ev["unit"]], "rules": "unit", "catalog": "unit"})
@@ -274,19 +363,24 @@ def python_package(root: str, files: list[str] | None = None) -> str:
 # Rules page's Baseline shows and every run lays under its rules, read through the same code (baseline.held). Every other
 # rule the starter would set is shown as information, and a number it would set (coverage's 98%) isn't set at all.
 def guest_rules(rules: dict, held: set[str]) -> dict:
-    """The starter's rules for one integration as guest mode holds them: the ``held`` ones (its baseline's) as they are,
-    the rest information, no number of the starter's."""
+    """The starter's rules for one integration as guest mode holds them: none, at one gate (push: "All code" until a
+    pre-push hook is in). What the project itself holds is its baseline's (laid under every run's rules), and every
+    other rule, and every other gate, waits for a config to set it."""
     out: dict = {}
     for key, table in rules.items():
         if key not in policy.GATES or not isinstance(table, dict):
             out[key] = table
             continue
+        if key != policy.GATES[0]:   # (one gate: all code, changed code once the hook is in — Merge and Release are a config's to add)
+            continue
         kept: dict = {}
         for name, v in table.items():
             if isinstance(v, dict):   # (a number: the project's own, where it has one, is its floor)
                 continue
-            kept[name] = v if name == "github" or name in held or v in ("off", "info") or not isinstance(v, str) else "info"
+            if name == "github" or not isinstance(v, str):   # (a rule is a config's to set: the project's own hold as its
+                kept[name] = v                                # baseline, and callboard sets none on its own account)
         out[key] = kept
+    out.setdefault(policy.GATES[0], {})   # (every integration at that one gate, though the starter starts it at others)
     return out
 
 
@@ -400,6 +494,38 @@ def ask(question: str, default: bool, yes: bool) -> bool:
         return default
     got = input(f"  {question} [{'Y/n' if default else 'y/N'}] ").strip().lower()
     return default if not got else got.startswith("y")
+
+
+def key(prompt: str) -> str:
+    """One key read at the terminal, without waiting for Enter (said back after the prompt); "" for Enter, Ctrl-C or
+    Ctrl-D. Where the terminal can't be read a key at a time (Windows' console has its own: msvcrt), a line."""
+    print(prompt, end="", flush=True)
+    try:
+        import termios
+        import tty
+        fd = sys.stdin.fileno()
+        was = termios.tcgetattr(fd)
+    except (ImportError, OSError, ValueError, TypeError, AttributeError):
+        try:
+            import msvcrt   # (Windows)
+            got = msvcrt.getwch()
+        except ImportError:
+            try:
+                return input().strip()[:1]
+            except (EOFError, KeyboardInterrupt):
+                print()
+                return ""
+    else:
+        try:
+            tty.setcbreak(fd)
+            got = sys.stdin.read(1)
+        except KeyboardInterrupt:
+            got = ""
+        finally:
+            termios.tcsetattr(fd, termios.TCSADRAIN, was)
+    got = "" if got in ("\r", "\n", "\x03", "\x04") else got
+    print(got)
+    return got
 
 
 def said_found(found: list[dict]) -> None:
@@ -523,11 +649,7 @@ def offer(root: str) -> int:
     print("  2  for you only: callboard.local.toml, never committed, to add your own checks (callboard init --local)")
     print("  3  not now (asked again next run)")
     print("  4  never for this project")
-    try:
-        got = input("  [1-4, Enter: not now] ").strip()
-    except (EOFError, KeyboardInterrupt):
-        print()
-        return 0
+    got = key("  [1-4; any other key: not now] ")   # (a key, no Enter: anything but 1-4 leaves at once)
     if got == "1":
         return init(root, local=False, yes=False)
     if got == "2":

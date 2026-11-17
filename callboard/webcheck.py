@@ -48,7 +48,7 @@ if HOME not in sys.path:
 from callboard import home  # noqa: E402 — where the install is, and the project being checked
 
 ROOT = home.on_path()   # (the project: the folder with the callboard.toml, the code a check reads)
-from callboard import checks  # noqa: E402 — the check tools' shared code
+from callboard import checks, toolsettings  # noqa: E402 — the check tools' shared code, and the tools' own settings layer by layer
 from callboard.checks import Check, Finding, Outcome  # noqa: E402
 from callboard.policy import ConfigError  # noqa: E402
 
@@ -89,6 +89,15 @@ def package_json(folder: str) -> dict:
     except (OSError, ValueError):
         return {}
     return got if isinstance(got, dict) else {}
+
+
+def config():
+    """The project's settings, every layer of them (callboard.toml, the local file, my standard), None outside a project."""
+    from callboard import policy
+    try:
+        return policy.Config(policy.find_file()) if policy.find_file() else None
+    except ConfigError:
+        return None
 
 
 def targets(package: dict) -> list[str]:
@@ -158,6 +167,9 @@ def own_install(key: str, package: dict, folder: str, pinned) -> tuple[str | Non
     return pinned()
 
 
+COMPAT = ("plugin/no-unsupported-browser-features", "compat/compat", "web-compat/compat")   # (the rules that say what a browser lacks)
+
+
 def findings(tool: str, got: list) -> list[Finding]:
     """A tool's findings as callboard/webcheck.js printed them."""
     return [Finding(tool, str(f.get("path") or ""), int(f.get("line") or 0), int(f.get("col") or 0),
@@ -175,13 +187,17 @@ def tool_run(key: str, job: dict, pinned) -> Outcome:
         return Outcome(name, "", None, why)
     path = os.path.join(job["scratch"], f"{key}.json")
     with open(path, "w", encoding="utf-8") as fh:
-        json.dump({k: v for k, v in job.items() if k not in ("package", "folder", "scratch")} | {"packages": where}, fh)
+        json.dump({k: v for k, v in job.items() if k not in ("package", "folder", "scratch", "lacks")} | {"packages": where}, fh)
     got, run = checks.json_out(["node", HARNESS, key, path], timeout=TOOL_TIMEOUT)
     if not isinstance(got, dict):
         return Outcome(name, "", None, f"{name} didn't run: {checks.last_line(run)}")
     if got.get("error"):
         return Outcome(name, str(got.get("version") or ""), None, f"{name} didn't run: {got['error']}")
-    return Outcome(name, str(got.get("version") or ""), findings(name, got.get("findings") or []))
+    found = findings(name, got.get("findings") or [])
+    if job.get("lacks") is not None:   # (measuring: what the browsers lack is the measure's, not a finding)
+        job["lacks"].extend(f.message for f in found if f.code in COMPAT)
+        found = [f for f in found if f.code not in COMPAT]
+    return Outcome(name, str(got.get("version") or ""), found)
 
 
 # Each tool's run: the project's own install of it, else callboard's at its pin (checks.packages).
@@ -247,10 +263,36 @@ def main() -> int:
         if a11y is None:   # (no plan for it: each page as it is, from its file)
             pages = [f for f in files if f.endswith(TOOLS["axe"][2])]
             a11y = {"pages": [{"url": "file://" + os.path.join(ROOT, f), "label": f} for f in pages]}
-        job = {"root": ROOT, "files": every, "targets": targets(package), "graceful": package.get("graceful") or {},
-               "settings": {k: package[k] for k in SETTINGS if isinstance(package.get(k), dict)},
+        # the target browsers: every layer's together (callboard/browsers.py), unless a run names another key of the package.json
+        from callboard import browsers
+        # (asked layer by layer only where a layer names some: [<id>] browsers; else the package.json's own, as it was)
+        found = browsers.layers(config(), rules.id, package) if rules is not None and not os.environ.get("CALLBOARD_WEB_TARGETS") and checks.listed(rules, "browsers") else []
+        said = [x for x in found if not x.get("off")]
+        # no layer names any, the project's own package.json neither: nothing is asked of the code — the run measures how
+        # far back it works as it stands (against the widest list), keeps that as its baseline, and finds nothing in it
+        # — only in a project with no callboard.toml: one that has it is held to what its configs choose and nothing is
+        # measured, so with no browsers named there, none is asked of the code and none is checked
+        unnamed = rules is not None and not found and not package.get("browserslist") and not os.environ.get("CALLBOARD_WEB_TARGETS")
+        cfg = config()
+        configured = cfg is not None and not (cfg.defaults or cfg.local_only)
+        measuring = unnamed and not configured
+        lacks: list[str] = []
+        tool_layers = toolsettings.layers(config(), rules.id, toolsettings.files(ROOT, (folder, package))) if rules is not None else []   # (mine and my standard's, over the project's)
+        job = {"root": ROOT, "files": every, "targets": browsers.years(browsers.YEARS[0], True) if measuring else targets(package), "layers": [x["queries"] for x in said] if len(said) > 1 or (said and said[0]["layer"] != "baseline") else [],
+               "nocompat": (bool(found) and not said) or (unnamed and configured),   # (every layer that speaks of browsers says not to check them; or, with a callboard.toml, none names any)
+               "graceful": package.get("graceful") or {},
+               "settings": {k: v for k in SETTINGS if (v := toolsettings.settings(k, package.get(k), tool_layers)) is not None},
                "tsconfig": ts, "a11y": a11y, "chromium": os.environ.get("CALLBOARD_CHROMIUM", ""),
-               "package": package, "folder": folder, "scratch": scratch}   # (the last three: this tool's, not the job Node reads)
+               "package": package, "folder": folder, "scratch": scratch,   # (the last four: this tool's, not the job Node reads)
+               "lacks": lacks if measuring else None,
+               # (the tools that take theirs another way: TypeScript's as tsc's own flags, axe-core's — it has no file — as
+               # its run's options, the page checks' when they're run here: the checks to run, how long each page is watched)
+               "flags": {"typescript": toolsettings.flags("typescript", tool_layers)},
+               "axe": toolsettings.overrides("axe", tool_layers),
+               "probes": (toolsettings.in_effect(tool_layers).get("pages_probes") or {}).get("value")}
+        waits = (toolsettings.in_effect(tool_layers).get("pages_wait") or {}).get("value")
+        if waits:
+            job["a11y"] = dict(a11y, live_wait=waits)
 
         def reads(key: str) -> list[str]:
             return [f for f in files if f.endswith(TOOLS[key][2])]
@@ -282,7 +324,16 @@ def main() -> int:
                 ran.append(Check("Page checks", lambda: page_checks(job), lambda: reads("pages")))
         if plan_why:   # (the plan that couldn't say: said as a check that couldn't run, never passed over)
             ran.insert(0, Check("Plan", lambda: Outcome("The plan", "", None, plan_why), lambda: []))
-        return checks.run(ran, bar="dhtml", rules=rules, facts=None if ran else ["no CSS, script or page to check"])
+        done = checks.run(ran, bar="dhtml", rules=rules, facts=None if ran else ["no CSS, script or page to check"])
+        if measuring and rules is not None and any(k in ("stylelint", "eslint", "htmlvalidate") and v for k, v in on.items()):
+            try:
+                kept = browsers.measure(lacks, browsers.packages(ROOT, folder))
+                os.makedirs(os.path.dirname(browsers.measure_file(ROOT, rules.id)), exist_ok=True)
+                with open(browsers.measure_file(ROOT, rules.id), "w", encoding="utf-8") as fh:
+                    json.dump(kept, fh)
+            except OSError:
+                pass
+        return done
 
 
 if __name__ == "__main__":

@@ -92,7 +92,7 @@ async function stylelint() {
   const graceful = Object.keys(JOB.graceful || {}).filter((id) => !id.includes("."));
   const compat = { plugins: ["stylelint-no-unsupported-browser-features"],
     rules: { "plugin/no-unsupported-browser-features": [true, { ignorePartialSupport: true, ignore: graceful }] } };
-  for (const file of files) {
+  for (const file of JOB.nocompat ? [] : files) {   // (nocompat: every layer that speaks of browsers says not to check)
     const built = await forTargets(file.path);
     const got = await lint.lint({ code: built.css, codeFilename: file.path, config: compat, configBasedir: JOB.packages });
     for (const r of got.results) {
@@ -112,6 +112,7 @@ async function stylelint() {
 // language settings and rules.
 function eslintConfig() {
   const own = { extends: ["@eslint/js:recommended", "eslint-plugin-compat:flat/recommended"], ecmaVersion: "latest", sourceType: "script", ...(JOB.settings.eslint || {}) };
+  if (JOB.nocompat) own.extends = own.extends.filter((name) => !name.startsWith("eslint-plugin-compat"));
   const presets = { "@eslint/js:recommended": () => need("@eslint/js").configs.recommended,
     "eslint-plugin-compat:flat/recommended": () => need("eslint-plugin-compat").configs["flat/recommended"] };
   const globals = need("globals");
@@ -155,7 +156,7 @@ async function eslint() {
 function typescript() {
   const tsc = path.join(path.dirname(from.resolve("typescript/package.json")), "bin", "tsc");
   const base = path.dirname(JOB.tsconfig);
-  const got = require("child_process").spawnSync(process.execPath, [tsc, "-p", JOB.tsconfig, "--noEmit", "--pretty", "false"], { encoding: "utf8", cwd: base });
+  const got = require("child_process").spawnSync(process.execPath, [tsc, "-p", JOB.tsconfig, "--noEmit", "--pretty", "false", ...((JOB.flags || {}).typescript || [])], { encoding: "utf8", cwd: base });
   if (got.error) throw got.error;
   const shown = (p) => {
     const r = path.relative(JOB.root, path.resolve(base, p));
@@ -248,7 +249,7 @@ function compatPlugin() {
 async function htmlvalidate() {
   const { HtmlValidate } = need("html-validate");
   const own = { extends: ["html-validate:standard"], rules: {}, ...(JOB.settings.htmlvalidate || {}) };
-  const hv = new HtmlValidate({ ...own, plugins: [compatPlugin()], rules: { ...own.rules, "web-compat/compat": "error" } });
+  const hv = new HtmlValidate({ ...own, plugins: [compatPlugin()], rules: { ...own.rules, "web-compat/compat": JOB.nocompat ? "off" : "error" } });
   const found = [];
   for (const file of filesOf(".html", ".htm")) {
     const report = await hv.validateFile(file.path);
@@ -269,6 +270,16 @@ const IMPACT = { critical: "error", serious: "error", moderate: "warning", minor
 
 // (the template's: one way to start a page's server, for the page checks and axe-core alike)
 const startServer = (name, spec) => require(path.join(__dirname, "templates", "pagechecks", "pagechecks.js")).startServer(name, spec, JOB.root);
+
+// axe-core's own options for a run, from the job's "axe" (callboard's layers: it has no settings file): the standard it
+// tests against (runOnly, by tag: a level takes in the ones under it) and the rules left out (each enabled: false)
+const AXE_TAGS = { wcag2a: ["wcag2a", "wcag21a"], wcag2aa: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"], wcag22aa: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] };
+function axeOptions() {
+  const said = JOB.axe || {}, opts = {};
+  if (AXE_TAGS[said.standard]) opts.runOnly = { type: "tag", values: AXE_TAGS[said.standard] };
+  if ((said.skip || []).length) opts.rules = Object.fromEntries(said.skip.map((id) => [id, { enabled: false }]));
+  return opts;
+}
 
 async function axe() {
   const plan = JOB.a11y || {};
@@ -300,8 +311,8 @@ async function axe() {
         if (plan.wait_for) await p.waitForSelector(plan.wait_for, { timeout: 30000 }).catch(() => {});
         if (plan.settle) await p.waitForTimeout(plan.settle);
         await p.addScriptTag({ content: source });
-        const got = await p.evaluate(async () => (await window.axe.run(document)).violations
-          .map((v) => ({ id: v.id, impact: v.impact, help: v.help, nodes: v.nodes.map((n) => n.target.join(" ")) })));
+        const got = await p.evaluate(async (opts) => (await window.axe.run(document, opts)).violations
+          .map((v) => ({ id: v.id, impact: v.impact, help: v.help, nodes: v.nodes.map((n) => n.target.join(" ")) })), axeOptions());
         for (const v of got) for (const el of v.nodes) {
           const key = `${v.id}\t${el}`;
           if (!found.has(key)) found.set(key, { id: v.id, el, impact: v.impact, help: v.help, where: [] });
@@ -347,6 +358,15 @@ async function main() {
   from = createRequire(path.join(JOB.packages, "x.js"));
   // The tools that read the targets themselves (eslint-plugin-compat, doiuse) read the same list, by the variable
   // Browserslist looks at first.
+  // (several layers name the targets: the browsers of each, together — said one by one, so no layer's "not" takes
+  // another's away)
+  if ((JOB.layers || []).length) {
+    const all = new Set();
+    try {
+      for (const queries of JOB.layers) for (const b of need("browserslist")(queries, { path: JOB.packages })) all.add(b);
+      JOB.targets = [...all].sort();
+    } catch (e) { /* (a tool that never reads the targets, installed without Browserslist: TypeScript) */ }
+  }
   process.env.BROWSERSLIST = JOB.targets.join(", ");
   let got;
   try {

@@ -29,6 +29,19 @@ TEMPLATES = {
 }
 
 
+def applies(root: str, name: str) -> bool:
+    """Whether the project at ``root`` has something for that template's tests to test (the page checks: a page)."""
+    if name != "pagechecks":
+        return True
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("node_modules", "venv", "dist", "build")]
+        if folder[len(root):].count(os.sep) > 3:
+            dirs[:] = []
+        if any(f.endswith((".html", ".htm")) for f in files):
+            return True
+    return False
+
+
 def source(name: str) -> tuple[str, dict]:
     """The folder the template is made from, and where that is: the person's MyStandards (with its commit), else callboard's."""
     import subprocess

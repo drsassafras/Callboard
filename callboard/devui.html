@@ -136,6 +136,7 @@ function render() {
   main.replaceChildren(...Array.from(page.childNodes));
   const named = {hub: "callboard", runs: "Runs", integrations: "Integrations", gates: "Gates"};
   document.title = (named[WHERE] || (VIEW.blocks.find(b => b.id === WHERE) || {title: WHERE}).title) + " · callboard";
+  reattachInfo();   // (an info bubble that's open stays on its button, drawn anew)
 }
 // each place's icon in the sidebar (drawn as the app's menu draws its own: a 24-square stroke, the block's dot on its corner)
 const ICONS = {
@@ -466,9 +467,9 @@ const KINDS = {
     const sev = {error: "b-fail", warning: "b-warn", information: "b-info"};
     const out = [h("div", {class: "tiles rtiles"}, ...d.tools.map(t => h("div", {class: "card tile rtile " + (!t.ran ? "r-warn" : t.failed ? "r-fail" : "r-ok")},
       h("div", {class: "big"}, t.ran ? String(t.findings.length) : "—", h("small", {}, " " + (t.ran ? (t.findings.length === 1 ? "finding" : "findings") : "didn't run"))),
-      h("div", {class: "what"}, (t.tool + " " + t.version).trim()), h("div", {class: "det"}, t.ran ? t.facts.join(" · ") : t.why))))];
+      h("div", {class: "what"}, (t.tool + " " + t.version).trim()), h("div", {class: "det"}, t.ran ? t.facts.join(" · ") : t.fix ? t.why + ". To check it: " + t.fix : t.why))))];
     for (const t of d.tools) {
-      if (!t.ran || !t.findings.length) continue;
+      if (!t.ran || !t.findings.length) continue;   // (one not checked, in guest mode: its tile says why, and how to fix it)
       const fixable = t.findings.filter(f => f.fixable).length;
       out.push(h("div", {class: "card"}, h("div", {class: "head"}, h("h2", {}, t.tool + ": " + t.findings.length + (t.findings.length === 1 ? " finding" : " findings")),
         fixable ? h("span", {class: "badge b-info"}, fixable + " fixable with --fix") : null),
@@ -517,25 +518,196 @@ function askConfig(force) {
 // computer's, never committed). Each may only add to the one under it and make it stricter, so a row shows the floor
 // under it where it differs. A project set up here only has no project file: the baseline, and mine.
 let LAYER = "project";
+const STARTED = new Set();   // (the layers asked for here, with no file yet)
 try { LAYER = localStorage.getItem("callboard.layer") || "project"; } catch (e) { /* (no storage: the project's) */ }
-function layer(localOnly) { return LAYER === "project" && localOnly ? "mine" : LAYER; }
+function toLocal() {   // (an integration that's this computer's own: the button that opens the Local tab, where it's changed)
+  return h("button", {class: "linkbtn small", onclick: (ev) => { ev.stopPropagation(); STARTED.add("mine"); LAYER = "mine"; try { localStorage.setItem("callboard.layer", "mine"); } catch (e) { /* (not kept) */ } DRAFT = {}; GATES = null; render(); }}, " Change it in Local ›");
+}
+function layer(localOnly) {   // (no file of callboard's here: the baseline, until Local or Project is started)
+  const was = LAYER === "project" && localOnly ? "mine" : LAYER;
+  return CONFIG && CONFIG.defaults && was === "mine" && !STARTED.has("mine") ? "baseline" : was;
+}
 function layerPick(localOnly, localName, defaults) {
   const now = layer(localOnly);
-  const all = [["baseline", "Baseline", "the project's own tools"], ...(localOnly ? [] : [["project", "Project", "callboard.toml"]]), ["mine", "Local", localName || "callboard.local.toml"], ["standard", "My standard", "every project"]];
-  const say = {baseline: "What the project's own tools already require, read from their config files. Nothing to edit here: to change one, change or remove the tool's own setting.",
+  const all = [["effect", "In effect", "all layers combined"], ["baseline", "Baseline", "the project's own tools"], ...(localOnly ? [] : [["project", "Project", "callboard.toml"]]), ["mine", "Local", localName || "callboard.local.toml"], ["standard", "My standard", "every project"]];
+  const say = {effect: "What runs in this project, every layer combined: each rule as it holds, its button in the colour of the file it comes from. To change one, open that file's tab.",
+    baseline: "What the project's own tools already require, read from their config files. Nothing to edit here: to change one, change or remove the tool's own setting.",
     project: "Committed and shared: what the gates and GitHub hold. It can add to the baseline and make it stricter, never looser.",
     mine: defaults ? "This project has no callboard setup: these are the defaults callboard found here, holding it to what the project itself requires. Change anything and it's saved as callboard.local.toml: yours alone, never committed, no gate."
         : localOnly ? "This project is set up on this computer only: never committed, no gate. It can add to the baseline and make it stricter, never looser."
                     : "Only on this computer, never committed. It can add to the project's rules and make them stricter, never looser.",
     standard: "Your minimum for every project, kept in your home folder (" + ((CONFIG && CONFIG.standard) || {}).path + "). In your own projects it changes nothing: the My standard block on the board warns where the project falls short, so nothing runs differently by surprise. In others' projects it pushes rules up, only on the lines you change. Each integration says where it applies."}[now]
-    + (now === "mine" || now === "standard" ? " Set rules in Project first where you can: they're committed, so everyone gets them." : "");
+    + (now !== "mine" && now !== "standard" ? ""
+      : localOnly || defaults ? " Best to start the project's config first (the card above): rules set there are committed, so everyone gets them."
+      : " Set rules in Project first where you can: they're committed, so everyone gets them.")
+    + (["project", "mine", "standard"].includes(now) ? " Only what it sets is listed: each rule's button says it's in effect, or shows the value that wins over it in the colour of the file that sets it (hover it for which)." : "");
+  // (a layer shows once it has a file here, or is asked for: "Start … config" says what it's for and opens it to edit)
+  const C = CONFIG || {}, std = C.standard || {}, has = {baseline: true, project: !!C.has_project, mine: !!C.local_path || (localOnly && !defaults), standard: !!std.exists};   // (a file there: its tab; none: its Start card)
+  has.effect = has.project || has.mine || has.standard;   // (In effect: once anything's set past the baseline — never a file of its own, so never a Start card)
+  const shown = all.filter(([k]) => has[k] || STARTED.has(k) || k === now), later = all.filter(x => !shown.includes(x) && x[0] !== "effect");
+  const blurb = {project: "The project's own rules, committed and shared: what the gates and GitHub hold, the same for everyone who works on it.", mine: "Rules for this computer alone, never committed: stricter bars while you work, a tool only you run. Saved as " + (localName || "callboard.local.toml") + " once you change something.",
+    standard: "Your minimum for every project, kept in your home folder: what you hold your own projects to, and what pushes others' up on the lines you change."};
   const pick = (k) => { if (k === now) return; LAYER = k; try { localStorage.setItem("callboard.layer", k); } catch (e) { /* (not kept) */ } DRAFT = {}; GATES = null; render(); };
-  return [h("div", {class: "pick"}, h("span", {class: "lab"}, "Viewing"),
-      h("div", {class: "pseg", role: "tablist", "aria-label": "Whose rules"}, ...all.map(([k, name, file]) =>
+  if (!C.has_project && !later.some(x => x[0] === "project")) later.unshift(["project", "Project", "callboard.toml"]);   // (made by makeProject: callboard init's file)
+  return [later.length && !C.read_only ? h("div", {class: "starts"}, ...later.map(([k, name, file]) => h("div", {class: "start"},
+      h("span", {class: "starthead"}, h("button", {class: "btn sm", onclick: () => { if (k === "project") return makeProject(); STARTED.add(k); pick(k); }}, {project: "Start Project Config", mine: "Start Local Config", standard: "Start My Standards Config"}[k] || "Start " + name + " Config"),
+        h("small", {class: "muted mono"}, file)),   // (each whole, never broken: the file goes under the button when the line's too short)
+      h("span", {class: "gsub"}, blurb[k] || "")))) : null,
+    h("div", {class: "pick"}, h("span", {class: "lab"}, "Viewing"),
+      h("div", {class: "pseg", role: "tablist", "aria-label": "Whose rules"}, ...shown.map(([k, name, file]) =>
         h("button", {role: "tab", "aria-selected": String(now === k), class: now === k ? "on " + k : "", onclick: () => pick(k)}, name, h("small", {}, file)))),
       h("span", {class: "say"}, say)),
     now === "standard" && CONFIG && CONFIG.standard ? whoseBar() : null,
-    h("div", {class: "stripe " + now})];
+    h("div", {class: "stripe " + now}),
+    // (Baseline's own key: how each thing there came to be — measured from the code, or said by a config of the project's)
+    now === "baseline" ? h("div", {class: "lyrkey", "aria-label": "How each came to be"}, CONFIG.has_project ? null : h("span", {}, h("i", {class: "baseline"}), "Measured"), h("span", {}, h("i", {class: "setby"}), "Configured"))   // (with a callboard.toml nothing is measured: its configs say what holds)
+      : h("div", {class: "lyrkey", "aria-label": "Each layer's colour"}, ...shown.filter(([k]) => k !== "effect").map(([k, name]) => h("span", {}, h("i", {class: k}), name)))];
+}
+// Which file each rule in effect comes from: every layer's rules for an integration at a gate, the strictest of each
+// kept ({name, s, level, n, from}). The layers in order: the baseline, the project's (or, set up here only, Local's),
+// Local's over it, then my standard's where it pushes rules up (others' projects: in mine it changes nothing). A tie is
+// the lower layer's.
+const LAYER_NAMES = {effect: "In effect", baseline: "Baseline", defaults: "Found in this project", project: "Project", mine: "Local", standard: "My standard"};
+// The two tabs that only show (In effect, Baseline) go through the same list, row and panel as the files' tabs: nothing
+// to change there (RO), an integration's tables made up from what holds (viewDraft) and each rule's button saying where
+// it's from — the file, on In effect; on Baseline, the project's own config ("Configured") or what the code
+// meets today where no config says ("Measured": a config of the project's replaces it).
+function viewing() { const l = layer(CONFIG.local_only); return l === "effect" || l === "baseline" ? l : ""; }
+function RO() { return CONFIG.read_only || !!viewing(); }
+const VIEWSRC = {};
+// Every configuration option has an info button, the first thing in its row (one column of them), that opens what the
+// option is in a bubble: one for the page, a popover of the browser's where it has them (the top layer, so no card,
+// scroll box or dialog covers or clips it; a manual one, opened and closed here), the page's own bubble where it
+// hasn't. Shown while its "i" is pointed at or has the focus; a click keeps it open (a click again or elsewhere, or
+// Escape, closes it). Nothing in the row moves, and the row's own line stays short.
+const INFO = new Map();   // (each option's words, by its key: what the bubble says)
+let POP = null, POPFOR = "", POPPIN = false, POPUP = false;
+function infoPop() {
+  if (POP) return POP;
+  POP = h("div", {id: "infopop", class: "infopop", role: "tooltip"});
+  POP.hidden = true;
+  if (typeof POP.showPopover === "function") POP.setAttribute("popover", "manual");
+  document.body.append(POP);
+  return POP;
+}
+function infoBtn(key) { return [...document.querySelectorAll(".info")].find(b => b.dataset.info === key) || null; }
+function placeInfo(btn) {
+  const r = btn.getBoundingClientRect(), w = POP.offsetWidth, tall = POP.offsetHeight;
+  const left = Math.max(8, Math.min(document.documentElement.clientWidth - w - 8, r.left + r.width / 2 - w / 2));
+  const below = r.bottom + 8 + tall < window.innerHeight || r.top < tall + 16;
+  POP.style.left = (left + window.scrollX) + "px";
+  POP.style.top = ((below ? r.bottom + 8 : r.top - tall - 8) + window.scrollY) + "px";
+}
+function showInfo(btn, pinned) {
+  const pop = infoPop(), was = POPFOR && POPFOR !== btn.dataset.info ? infoBtn(POPFOR) : null;
+  if (was) { was.setAttribute("aria-expanded", "false"); was.removeAttribute("aria-describedby"); }
+  POPFOR = btn.dataset.info; POPPIN = !!pinned;
+  pop.replaceChildren(...(INFO.get(POPFOR) || []).map(t => t && t.nodeType ? t.cloneNode(true) : String(t)));
+  pop.hidden = false;
+  if (pop.hasAttribute("popover") && !POPUP) { pop.showPopover(); POPUP = true; }
+  btn.setAttribute("aria-expanded", "true"); btn.setAttribute("aria-describedby", "infopop");
+  placeInfo(btn);
+}
+function hideInfo() {
+  if (!POPFOR) return;
+  const b = infoBtn(POPFOR);
+  if (b) { b.setAttribute("aria-expanded", "false"); b.removeAttribute("aria-describedby"); }
+  POPFOR = ""; POPPIN = false; POP.hidden = true;
+  if (POPUP) { POP.hidePopover(); POPUP = false; }
+}
+function reattachInfo() {   // (the page is drawn again under an open bubble: it stays on its button, or goes with it)
+  if (!POPFOR) return;
+  const b = infoBtn(POPFOR);
+  if (!b) { hideInfo(); return; }
+  b.setAttribute("aria-expanded", "true"); b.setAttribute("aria-describedby", "infopop");
+  placeInfo(b);
+}
+function withInfo(row, key, name, ...text) {
+  INFO.set(key, text.flat().filter(t => t !== null && t !== undefined && t !== false));
+  row.classList.add("ib");
+  row.prepend(h("button", {type: "button", class: "info", "aria-expanded": String(POPFOR === key), "aria-controls": "infopop", "aria-label": "About " + name, "data-info": key, "data-place": "info:" + key,
+    onclick: (ev) => { ev.preventDefault(); ev.stopPropagation(); if (POPFOR === key && POPPIN) hideInfo(); else showInfo(ev.currentTarget, true); }}, "i"));
+  return row;
+}
+const HOVERS = window.matchMedia && window.matchMedia("(hover: hover)").matches;
+document.addEventListener("mouseover", (ev) => { const b = HOVERS && !POPPIN && ev.target.closest && ev.target.closest(".info"); if (b) showInfo(b, false); });
+document.addEventListener("mouseout", (ev) => { const b = HOVERS && !POPPIN && ev.target.closest && ev.target.closest(".info"); if (b && !(ev.relatedTarget && b.contains(ev.relatedTarget))) hideInfo(); });
+document.addEventListener("focusin", (ev) => { const b = !POPPIN && ev.target.closest && ev.target.closest(".info"); if (b) showInfo(b, false); });
+document.addEventListener("focusout", (ev) => { const b = !POPPIN && ev.target.closest && ev.target.closest(".info"); if (b) hideInfo(); });
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && POPFOR) hideInfo(); });
+document.addEventListener("click", (ev) => { if (POPPIN && !(ev.target.closest && ev.target.closest(".infopop, .info"))) hideInfo(); });
+window.addEventListener("resize", reattachInfo);
+const LEVEL_SAYS = {fail: "Failure: it's shown in red and the gate stops there.", warn: "Warning: it's shown in yellow and the gate lets it through.", info: "Note: it's shown and nothing is held up.", off: "Off: it isn't checked."};
+const BROW_INFO = {
+  "How far back": "The code must work in every version of the main browsers released in that time. Further back reaches more people and lets the code use fewer new features. Don't check turns the browser checks off.",
+  "Limited browsers": "Browsers that lack many ordinary features whatever their release date. Supporting them makes the checks flag most modern CSS and JavaScript. Left off, the years count full-featured browsers alone.",
+  "Browsers": "The browsers the project's own config names (Browserslist queries): what its tools hold the code to.",
+  "Preset": "One of Browserslist's own lists to start from. Custom takes queries you write yourself.",
+  "Queries": "Browserslist's own query words, one a line, such as \u201clast 2 versions\u201d or \u201cSafari >= 15\u201d. Every browser a line names is one the code must work in.",
+  "Leave out": "Browsers taken off the list: the checks stop flagging what only they lack. Each says the share of people it costs.",
+  "Also support": "Browsers added to the preset, as Browserslist queries with commas between them.",
+  "Comes to": "Every layer's browsers together: the full list the checks hold the code to.",
+  "People browsing in": "Whose usage the share is counted from: the world's, or one region's.",
+};
+const SPEC_INFO = {
+  "title": "The name this check goes by on the board, in the menu and in a gate's results.",
+  "letter": "The key that opens this check's page on the board. p, a and r are the board's own.",
+  "command": "What callboard runs for this check, from the project's root. Its exit code and what it prints become the block's result.",
+  "waits for": "The blocks that must finish before this one starts, for a check that reads what another wrote (as Coverage reads the tests' run).",
+  "id": "The name this check has in the files: its [integrations.<id>] and [<id>] tables in callboard.toml. Lowercase letters, digits and _, and not one in use.",
+  "kind": "Which sort of check it is (tests, checks, coverage and so on): its findings follow that kind's rules at each gate.",
+  "branches": "The branches this check is for, where it isn't every branch: names or patterns, with commas between them.",
+};
+function basePill(r) {
+  return r.unset ? h("span", {class: "lyr baseline", title: "No config of the project's says this, so it's what the code meets today. A config of the project's replaces it"}, "Measured")
+    : h("span", {class: "lyr setby", title: "The project's own config says this: change it there"}, "Configured");
+}
+// How an integration came to be on Baseline: a config of the project's says something of it (a rule its tools hold, a
+// tool's own settings, its browsers), the code as it stands was measured (coverage, how far back its browsers go), or both
+function baseHow(e) {
+  const rows = CONFIG.baseline[e.id] || [], web = e.in_file && runsTool(e.cmd, "webcheck"), got = web ? askBrowsers(e.id, "", null) : null;   // (asked for once: the row is drawn again when it's known)
+  const named = !!got && (got.layers || []).some(x => x.layer === "baseline");
+  const conf = rows.some(r => !r.unset) || (e.tools || []).some(t => t.own) || named, meas = rows.some(r => r.unset) || (web && !!got && !named && !CONFIG.has_project);   // (nothing is measured in a project with a callboard.toml)
+  return [meas ? basePill({unset: true}) : null, conf ? basePill({}) : null].filter(Boolean);
+}
+function viewDraft(e, i, sch, mode) {
+  const draft = {}, src = {}, onGh = (r) => !!r.gh && CONFIG.has_project && !["mine", "standard", "defaults"].includes(r.from);   // (GitHub reads the project's committed file alone)
+  // (Baseline: the project says what it holds, never when — one gate, the first: All code, or Changed code with the hook)
+  for (const g of CONFIG.gates.filter(g => mode === "baseline" ? g.id === CONFIG.gates[0].id : !i.gates || i.gates.includes(g.id))) {
+    const rows = mode === "effect" ? [...effective(e.id, g, sch).values()]
+      : (CONFIG.baseline[e.id] || []).filter(r => sch.settings[r.name] && !(sch.settings[r.name].full_only && g.diff)).map(r => ({name: r.name, s: sch.settings[r.name], level: r.level, n: r.n, source: r.source, unset: !!r.unset}));
+    if (!rows.length) continue;   // (a gate nothing holds at isn't shown)
+    const table = {};
+    putRules(table, sch, rows.map(r => Object.assign({}, r, {gh: mode === "effect" && onGh(r)})), false);
+    draft[g.id] = table; src[g.id] = new Map(rows.map(r => [ruleKey(r), r]));
+  }
+  VIEWSRC[e.id] = {mode, src};
+  return draft;
+}
+function ruleKey(r) { return r.name + (r.n !== undefined ? ":" + r.level : ""); }
+function effective(id, g, sch) {
+  const C = CONFIG, st = C.standard || {}, sd = st.data || {}, tbl = (src) => ((src || {})[id] || {})[g.id] || {};
+  const layers = [["baseline", floorsOf(id, g, sch, false)]], std = st.mine ? [] : ["everywhere", "others"].map(t => ["standard", ruleRows(tbl(sd[t]), sch, false)]);
+  if (C.defaults) layers.push(...std);   // (no file of callboard's here: the defaults hold my standard's rules too — a tie is my standard's)
+  layers.push([ownLayer(), ruleRows(tbl(C.data), sch, false)]);
+  if (!C.local_only) layers.push(["mine", ruleRows(tbl(C.local), sch, false)]);
+  if (!C.defaults) layers.push(...std);
+  const out = new Map();
+  for (const [from, rows] of layers) for (const r of rows) {
+    if (r.level === "off") continue;
+    const was = out.get(ruleKey(r));
+    if (!was || (stricterRow(r, was) && !stricterRow(was, r))) out.set(ruleKey(r), {name: r.name, s: r.s, level: r.level, n: r.n, t: r.t, gh: r.gh, from});
+  }
+  return out;
+}
+function ruleValue(r) { return r.n !== undefined ? r.n + unitOf(r.s) : LEVEL_NAMES[r.level] || r.level; }
+// A rule's button on a layer's tab: in effect (its value holds, or ties), in the tab's colour; else the value that
+// wins over it, in the colour of the file that sets it
+function lyrPill(now, r, eff) {
+  const won = eff && eff.get(ruleKey(r));
+  if (!won || won.from === now || (ruleValue(won) === ruleValue(r) && won.level === r.level))
+    return h("span", {class: "lyr " + now, title: "In effect: " + LAYER_NAMES[now] + "'s"}, "In effect");
+  return h("span", {class: "lyr " + won.from, title: LAYER_NAMES[won.from] + " sets: " + ruleValue(won)}, ruleValue(won));
 }
 // My standard (callboard/standard.py): whether this project counts as mine (a git remote under one of my owners, or
 // marked), with the switch that marks it, and my owners (the GitHub accounts and organizations that are mine)
@@ -566,9 +738,11 @@ const STD_TREES = ["everywhere", "mine", "others"];
 function stdTree(id) {
   const d = (CONFIG.standard || {}).data || {};
   const has = (t) => !!(d[t] && (d[t][id] || (d[t].integrations || {})[id]));
+  if (id === MYCHECK) return "mine";
   return ((DRAFT._scope || {})[id]) || (has("mine") ? "mine" : has("others") ? "others" : "everywhere");
 }
-function stdBrings(id) { const d = (CONFIG.standard || {}).data || {}; return STD_TREES.some(t => ((d[t] || {}).integrations || {})[id]); }
+const MYCHECK = "mystandard";   // (the My standard check: callboard adds it in my own projects; my standard says how hard it's held, in its [mine])
+function stdBrings(id) { if (id === MYCHECK) return true; const d = (CONFIG.standard || {}).data || {}; return STD_TREES.some(t => ((d[t] || {}).integrations || {})[id]); }
 function askGates(force) {
   if (GATES !== null && !force) return;
   GATES = null;
@@ -590,7 +764,15 @@ let PINS = null;
 function askPins(fresh) {
   if (PINS !== null && !fresh) return;
   PINS = {};
-  api("/api/pins" + (fresh ? "?fresh=1" : "")).then(p => { PINS = p; render(); }).catch(err => { PINS = {error: err.message}; render(); });
+  api("/api/pins" + (fresh ? "?fresh=1" : "")).then(p => {
+    PINS = p; render();
+    if (fresh) {   // (asked for: say what was found, so the click is seen to have done something)
+      const newer = (p.pins || []).filter(x => x.step), lost = (p.pins || []).filter(x => x.error);
+      toast(newer.length ? newer.length + (newer.length === 1 ? " tool has" : " tools have") + " a newer release: " + newer.map(x => x.name).join(", ")
+        : lost.length ? "Couldn't ask about " + lost.map(x => x.name).join(", ") + " (no internet?)" : "Checked just now: every tool is at its newest release", !newer.length && !!lost.length);
+    }
+  }).catch(err => { PINS = {error: err.message}; render(); if (fresh) toast("Couldn't ask for newer releases: " + err.message, true); });
+  if (fresh) render();   // (the button says it's asking at once, not on the next redraw)
 }
 function pinNews(t) {   // a tool's row: its newer release, and Update (a major one asked first: its changes are breaking)
   if (!PINS || !PINS.pins) return PINS && PINS.error ? h("span", {class: "muted small"}, "newest release not known") : null;
@@ -608,7 +790,7 @@ function pinNews(t) {   // a tool's row: its newer release, and Update (a major 
     }}, "Update"));
 }
 // (by what each checks: one entry one logical check, one bar on the board, however many tools do the work)
-const GROUP_NAMES = {unit: "Unit tests", integration: "Integration and browser tests", analysis: "Code analysis", build: "Build and pipeline files",
+const GROUP_NAMES = {setup: "This computer", unit: "Unit tests", integration: "Integration and browser tests", analysis: "Code analysis", build: "Build and pipeline files",
                      coverage: "Test coverage", security: "Security and dependencies", care: "Release and project care", own: "Your own"};
 function onBoard(e) { return e.enabled && e.ready; }
 function integrations() {
@@ -618,7 +800,10 @@ function integrations() {
   const counts = {all: all.length, on: all.filter(onBoard).length, found: all.filter(e => e.found).length};
   counts.off = all.length - counts.on;
   const words = (e) => [e.title, e.id, e.kind, e.about, e.why, e.cmd, ...e.langs, ...(e.evidence || []).map(x => x.from), ...e.tools.map(t => t.name)].join(" ").toLowerCase();
-  const keep = (e) => (CATFILTER === "all" || (CATFILTER === "on" ? onBoard(e) : CATFILTER === "found" ? e.found : !onBoard(e)))
+  const view = viewing();   // (In effect: what's on the board; Baseline: what's on it or found here, that the project's own setup holds something of)
+  const holds = (e) => Object.keys(viewDraft(e, CONFIG.integrations.find(x => x.id === e.id) || {id: e.id, cmd: e.cmd}, CONFIG.schemas[e.kind] || {settings: {}}, "effect")).length > 0;
+  const inView = (e) => view === "effect" ? e.in_file && e.enabled && (e.tools.some(t => t.runs) || holds(e)) : (e.in_file ? e.enabled : e.found) && ((CONFIG.baseline[e.id] || []).length || (e.in_file && runsTool(e.cmd, "webcheck") && (!CONFIG.has_project || baseHow(e).length > 0)));
+  const keep = view ? inView : (e) => (CATFILTER === "all" || (CATFILTER === "on" ? onBoard(e) : CATFILTER === "found" ? e.found : !onBoard(e)))
     && (!CATQ || CATQ.toLowerCase().split(/\s+/).every(w => words(e).includes(w)));
   const filter = h("div", {class: "seg small", role: "tablist", "aria-label": "Show"},
     ...[["all", "All"], ["on", "On"], ["found", "Found here"], ["off", "Off"]].map(([k, label]) =>
@@ -627,11 +812,13 @@ function integrations() {
     oninput: (e) => { CATQ = e.target.value; render(); const el = document.getElementById("catq"); if (el) { el.focus(); el.setSelectionRange(CATQ.length, CATQ.length); } }});
   const list = h("div", {class: "card cat"});
   for (const g of Object.keys(GROUP_NAMES)) {
-    const shown = all.filter(e => e.group === g && keep(e));
-    const adding = g === "own" && !CONFIG.read_only && CATFILTER === "all" && !CATQ;
+    let shown = all.filter(e => e.group === g && keep(e));
+    // (My standard: what this project has a use for first — on its board, or found here — and the rest of the standard under them)
+    if (!view && layer(CONFIG.local_only) === "standard") shown = [...shown.filter(e => onBoard(e) || e.found), ...shown.filter(e => !(onBoard(e) || e.found))];
+    const adding = g === "own" && !RO() && CATFILTER === "all" && !CATQ;
     if (!shown.length && !adding) continue;
     list.append(h("div", {class: "cathead"}, GROUP_NAMES[g]));
-    for (const e of shown) { list.append(catRow(e)); if (OPEN === e.key) list.append(catPanel(e)); }
+    for (const e of shown) { list.append(catRow(e)); if (OPEN === e.key) list.append(onlyOpen(catPanel(e), e.id)); }
     if (adding) {
       list.append(h("div", {class: "catrow add" + (OPEN === "_add" ? " open" : ""), role: "button", tabindex: "0", "aria-expanded": String(OPEN === "_add"),
         onclick: () => { OPEN = OPEN === "_add" ? "" : "_add"; render(); }},
@@ -642,45 +829,77 @@ function integrations() {
       if (OPEN === "_add") list.append(addIntegration());
     }
   }
-  if (!list.children.length) list.append(h("p", {class: "hint catnone"}, "Nothing matches."));
+  if (!list.children.length) list.append(h("p", {class: "hint catnone"}, view === "effect" ? "Nothing is on the board yet." : view ? "Nothing here has a tool that holds anything by itself." : "Nothing matches."));
   return h("div", {class: "cfg"}, h("div", {class: "top"}, h("div", {}, h("h1", {}, "Integrations"),
       h("div", {class: "sub"}, counts.on + " on the board · " + all.length + " to pick from · " + CONFIG.path + (CONFIG.read_only ? " · read only" : ""))),
-      h("div", {class: "acts"}, CONFIG.has_project || CONFIG.read_only ? null : h("button", {class: "btn", onclick: makeProject}, "Make the project's config…"),
+      h("div", {class: "acts"},   // (no project file: its Start card, over the tabs, makes it)
         h("button", {class: "btn", onclick: () => { askConfig(true); render(); }}, "Read again"))),
-    layer(CONFIG.local_only) === "standard" ? h("p", {class: "hint"}, (CONFIG.standard && CONFIG.standard.mine
+    view ? null
+    : layer(CONFIG.local_only) === "standard" ? h("p", {class: "hint"}, (CONFIG.standard && CONFIG.standard.mine
       ? "Open one to set what your standard asks of it. Tick one this project hasn't got to have your standard ask for it: in your projects the board warns until the project has it."
       : "Open one to set what your standard holds it to. Tick one this project hasn't got to have your standard bring it here, on the lines you change."))
     : h("p", {class: "hint"}, "Tick one to put it on the board (saved to " + (CONFIG.local_only ? CONFIG.local_name : "callboard.toml") + " at once; unticked, it's kept there off, its rules with it). Open one for its settings. " +
       "The letters that open each page follow the menu: the first free letter of the title, Hub " + CONFIG.hub_key + " and Sync s first."),
+    unsetBanner(),
+    makeCard(),
     ...layerPick(CONFIG.local_only, CONFIG.local_name, CONFIG.defaults),
-    ...(layer(CONFIG.local_only) === "baseline" ? [baselineList()] : [h("div", {class: "catbar"}, filter, search), list]));
+    ...(view ? [list] : [h("div", {class: "catbar"}, filter, search), list]));
 }
+// Whose an integration on the board is: the file that puts it there (Local's own, my standard's, else the project's)
+function boardFrom(e) {
+  // (no file of callboard's here: the defaults hold what my standard brings as well — said as my standard's)
+  if (e.standard || (CONFIG.defaults && stdHere(e.id))) return "standard";
+  return e.local && CONFIG.local_path ? "mine" : ownLayer();
+}
+function stdHere(id) {   // whether my standard brings it to this project ([everywhere], and [mine] or [others] by whose it is)
+  const st = CONFIG.standard || {}, d = st.data || {};
+  return ["everywhere", st.mine ? "mine" : "others"].some(t => !!(((d[t] || {}).integrations || {})[id]));
+}
+// Whose file CONFIG.data is: the project's (callboard.toml); set up here only, Local's; with no file of callboard's here,
+// the defaults callboard found from the project's own setup (the baseline's, until Local is started)
+function ownLayer() { return CONFIG.defaults && !CONFIG.local_path ? "defaults" : CONFIG.local_only ? "mine" : "project"; }
 // callboard.toml made for a project that has none, from the setup in view — once its owner has read what that takes on
-async function makeProject() {
-  const from = CONFIG.defaults ? "the defaults callboard found here" : "your " + CONFIG.local_name;
-  if (!confirm("Make callboard.toml for this project, from " + from + "?\n\n" +
-      "• It's written into the project's folder, to commit: once it is, everyone who clones the project gets these checks.\n" +
-      "• The gates hold to it: callboard gate push, merge and release, the pre-push hook if it's added, and GitHub if it's turned on.\n" +
-      "• Its rules become the project's bar. Edits are no longer held to what the unedited code's tests reached: coverage is held to this file's rules alone.\n" +
-      "• The project's maintainers may not want a file of callboard's in it: for yourself alone, change a rule instead (saved as " + CONFIG.local_name + ", never committed).\n\n" +
-      "Nothing is committed; delete the file to undo it.")) return;
-  try { const got = await api("/api/project-file", {}); toast("Wrote " + got.path + ": commit it to share it"); LAYER = "project"; askConfig(true); GATES = null; render(); }
-  catch (err) { toast(err.message, true); }
+// callboard.toml made for a project that has none: one step, on the page (no browser box to click through) — what it
+// takes on, whether it's filled from my standard (a project of mine: on to start with), and the button that writes it
+let MAKING = null;   // ({fill}: the step is open)
+function makeProject() {
+  const st = CONFIG.standard || {}, sd = st.data || {};
+  const has = Object.keys(sd.everywhere || {}).concat(Object.keys(sd.mine || {})).some(k => k !== MYCHECK);
+  MAKING = {fill: !!st.unset && has, can: has};
+  if (WHERE !== "integrations") go("integrations"); else render();   // (the step is on the Integrations page)
+  const card = document.getElementById("mkproject");
+  if (card) card.scrollIntoView({block: "center"});
 }
-// The baseline, in view: each integration on the board with what its tools hold already, and where each is said.
-function baselineList() {
-  const list = h("div", {class: "card cat"});
-  for (const i of CONFIG.integrations.filter(x => x.enabled !== false)) {
-    const sch = CONFIG.schemas[i.kind] || {settings: {}}, rows = (CONFIG.baseline[i.id] || []).filter(r => sch.settings[r.name]);
-    if (!rows.length) continue;
-    list.append(h("div", {class: "catrow setrow"}, h("span", {}), h("div", {class: "catbody"}, h("div", {class: "catline"}, h("span", {class: "what"}, i.title), h("span", {class: "tag t-kind"}, i.kind))), h("span", {})),
-      h("div", {class: "catdetail one"}, h("div", {class: "gate"}, ...rows.map(r => h("div", {class: "rule ro"},
-        h("div", {class: "lbl"}, lv(r.level), ruleWords({name: r.name, s: sch.settings[r.name], level: r.level, n: r.n})),
-        h("span", {class: "src"}, r.source), h("span", {}), h("span", {class: "lk", title: "Held by the project's own tool", "aria-label": "locked"}, "\uD83D\uDD12"))))));
-  }
-  if (!list.children.length) list.append(h("p", {class: "hint catnone"}, "None of the integrations on the board has a tool that holds anything by itself."));
-  else list.append(h("p", {class: "hint catnone"}, "These hold at every gate an integration runs at. One goes only when its tool, or the tool's setting, goes from the project."));
-  return list;
+function makeCard() {
+  if (!MAKING || !CONFIG || CONFIG.has_project) { MAKING = null; return null; }
+  const from = CONFIG.defaults ? "the defaults callboard found here" : "your " + CONFIG.local_name;
+  const sd = (CONFIG.standard || {}).data || {}, asks = Object.assign({}, (sd.everywhere || {}).integrations, (sd.mine || {}).integrations);
+  const names = Object.entries(asks).filter(([id]) => id !== MYCHECK).map(([id, spec]) => (spec && spec.title) || id);
+  const write = async (ev) => {
+    ev.target.disabled = true;
+    try {
+      const got = await api("/api/project-file", {fill: !!MAKING.fill});
+      toast("Wrote " + got.path + ((got.templates || []).length ? " and " + got.templates.join(", ") : "") + ": commit it to share it"); MAKING = null; LAYER = "project"; askConfig(true); GATES = null; render();
+    } catch (err) { ev.target.disabled = false; toast(err.message, true); }
+  };
+  return h("div", {class: "card mkproject", id: "mkproject"}, h("h2", {}, "Make callboard.toml for this project"),
+    h("p", {class: "hint"}, "From " + from + ". Nothing is committed: delete the file to undo it."),
+    h("ul", {class: "hint"},
+      h("li", {}, "It's written into the project's folder, to commit: once it is, everyone who clones the project gets these checks."),
+      h("li", {}, "The gates hold to it: callboard gate push, merge and release, the pre-push hook if it's added, and GitHub if it's turned on."),
+      h("li", {}, "Its rules become the project's bar: coverage is held to this file's rules alone, no longer to what the unedited code's tests reached."),
+      h("li", {}, "The project's maintainers may not want a file of callboard's in it: for yourself alone, change a rule instead (saved as " + CONFIG.local_name + ", never committed).")),
+    MAKING.can ? h("label", {class: "cbx", title: "What your standard asks of your own projects, laid over what was found here: it only adds, and makes rules stricter"},
+      h("input", {type: "checkbox", checked: MAKING.fill ? true : null, onchange: (ev) => { MAKING.fill = ev.target.checked; }}),
+      h("span", {}, h("b", {}, "Fill it from my standard"), ": " + (names.length ? names.join(", ") + " with their gates and rules, its" : "its") + " rules wherever they're stricter, and my test templates that have something here to test (the page checks, where the project has pages).")) : null,
+    h("div", {class: "acts"}, h("button", {class: "btn pri", onclick: write}, "Make callboard.toml"), h("button", {class: "btn", onclick: () => { MAKING = null; render(); }}, "Cancel")));
+}
+// A project of mine with no callboard.toml: said at the top of the page, with the way out beside it
+function unsetBanner() {
+  if (!((CONFIG || {}).standard || {}).unset) return null;
+  return h("div", {class: "banner bn-fail unsetup"}, h("span", {class: "light l-fail"}),
+    h("span", {class: "grow"}, h("b", {}, "This project is yours and has no callboard.toml."), " Until it has one, your standard holds only on the lines you change, as in anyone's project."),
+    CONFIG.read_only ? null : h("button", {class: "btn sm", onclick: makeProject}, "Start Project Config"));
 }
 function catTags(e) {
   const titles = Object.fromEntries((CONFIG.catalog || []).filter(x => x.in_file).map(x => [x.id, x.title]));
@@ -701,47 +920,80 @@ function catTags(e) {
     e.to_fetch.length ? h("span", {class: "tag t-warn", title: e.to_fetch.join(", ") + (e.to_fetch.length > 1 ? " aren't" : " isn't") +
         " on this computer yet: the first run installs " + (e.to_fetch.length > 1 ? "them" : "it") + ", so that run needs the internet and takes longer"},
       "tools will install") : null,
+    e.to_fetch.length && !CONFIG.read_only ? h("button", {class: "btn sm", title: "Fetch " + e.to_fetch.join(", ") + " now, as the first run would", onclick: async (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      ev.target.disabled = true; ev.target.textContent = "Installing…";
+      try {
+        const got = await api("/api/fetch-tools", {id: e.id});
+        toast(got.failed.length ? got.failed.join(" · ") : got.fetched.length ? "Installed " + got.fetched.join(", ") : "Nothing left to install", !!got.failed.length);
+        askConfig(true);
+      } catch (err) { toast(err.message, true); ev.target.disabled = false; ev.target.textContent = "Install now"; }
+    }}, "Install now") : null,
     e.network ? tag("t-info", "asks the internet") : null, e.slow ? tag("t-plain", "slow") : null,
     e.after.length ? tag("t-plain", "waits for " + e.after.map(a => titles[a] || a).join(", ")) : null,
-    e.local ? tag("t-info", "this computer only") : null];
+    e.mycheck ? tag("t-info", "in your own projects") : e.local ? tag("t-info", "this computer only") : e.standard ? tag("t-info", "from my standard") : null];
 }
 function catRow(e) {
-  const std = layer(CONFIG.local_only) === "standard", brought = std && e.in_file && stdBrings(e.id);
-  // (in my standard: a tick adds one it brings to every project; one the project or Local has is on already, theirs to tick)
-  const tick = h("input", {type: "checkbox", checked: e.enabled ? true : null,
-    disabled: CONFIG.read_only || !e.can || (std ? e.in_file && !brought : layer(CONFIG.local_only) !== (CONFIG.local_only ? "mine" : "project")) ? true : null,
-    "aria-label": e.title + (e.enabled ? " on the board" : ""), title: e.why_not || null,
+  const view = viewing();
+  const std = layer(CONFIG.local_only) === "standard", sid = e.catalog || e.id, has = std && (stdBrings(e.id) || stdBrings(sid)), brought = has && e.in_file, now = layer(CONFIG.local_only);
+  // (its file's: "In effect" in the tab's colour where this tab's file puts it on the board)
+  const bf = boardFrom(e) === "defaults" ? "baseline" : boardFrom(e);   // (no file here: on the board for what was found in the project — its baseline)
+  const mark = view === "effect" ? h("span", {class: "lyr " + bf, title: bf === "baseline" && boardFrom(e) === "defaults" ? "On the board for what was found in this project" : "On the board from " + LAYER_NAMES[bf]}, LAYER_NAMES[bf])
+    : view === "baseline" ? (baseHow(e).length ? h("span", {class: "lyrs"}, ...baseHow(e)) : null)
+    : view ? null
+    : e.enabled && e.in_file && (std ? brought : boardFrom(e) === now) ? h("span", {class: "lyr " + now, title: "On the board from " + LAYER_NAMES[now]}, "In effect") : null;
+  // (in my standard: the tick is whether my standard brings it to every project — mine to change whatever this project
+  // has on already; only one of this project's own, no catalogue entry, can't be taken into it)
+  const tick = h("input", {type: "checkbox", checked: (std ? has : e.enabled) ? true : null,
+    disabled: (e.mycheck ? true : std ? !e.catalog && !has : CONFIG.read_only || !e.can || layer(CONFIG.local_only) !== (CONFIG.local_only ? "mine" : "project")) ? true : null,
+    "aria-label": e.title + (std ? (has ? " in my standard" : "") : e.enabled ? " on the board" : ""),
+    title: e.mycheck ? "callboard adds it in your own projects: nothing to tick" : std ? (has ? "In my standard: every project gets it" : !e.catalog ? "One of this project's own: not one my standard can bring" : e.enabled ? "On here already, from " + LAYER_NAMES[boardFrom(e)] + ". Tick it to bring it to every project" : "Tick it to bring it to every project") : e.why_not || null,
     onclick: (ev) => ev.stopPropagation(),
     onchange: async (ev) => {
       try {
-        await api("/api/integration", std ? {key: e.key, on: ev.target.checked, file: "standard", scope: "everywhere"} : {key: e.key, on: ev.target.checked});
+        await api("/api/integration", std ? {key: ev.target.checked ? "catalog:" + sid : (stdBrings(e.id) ? e.id : sid), on: ev.target.checked, file: "standard", scope: "everywhere"} : {key: e.key, on: ev.target.checked});
         toast((ev.target.checked ? "Added " : "Took off ") + e.title + (std ? (ev.target.checked ? " to" : " from") + " my standard" : ""));
         if (OPEN === e.key) OPEN = e.id;
         askConfig(true);
       } catch (err) { ev.target.checked = !ev.target.checked; toast(err.message, true); }
     }});
-  return h("div", {class: "catrow" + (e.enabled ? " on" : "") + (!e.can ? " off" : "") + (OPEN === e.key ? " open" : ""), role: "button", tabindex: "0",
+  return h("div", {class: "catrow" + (e.enabled || view ? " on" : "") + (!e.can && !view ? " off" : "") + (mark ? " haslyr" : "") + (OPEN === e.key ? " open" : ""), role: "button", tabindex: "0",
       "aria-expanded": String(OPEN === e.key), "data-place": "row:" + e.key, onclick: () => steady("row:" + e.key, () => { OPEN = OPEN === e.key ? "" : e.key; render(); }),
       onkeydown: (ev) => { if ((ev.key === "Enter" || ev.key === " ") && ev.target === ev.currentTarget) { ev.preventDefault(); ev.currentTarget.click(); } }},
-    tick,
+    view ? h("span", {}) : tick,   // (shown only: nothing to tick)
     h("div", {class: "catbody"},
-      h("div", {class: "catline"}, h("span", {class: "what"}, e.title), onBoard(e) && e.letter ? h("kbd", {}, e.letter) : null, ...catTags(e)),
+      h("div", {class: "catline"}, h("span", {class: "what"}, e.title), onBoard(e) && e.letter ? h("kbd", {}, e.letter) : null, ...catTags(e),
+        view === "baseline" && !(e.in_file && e.enabled) ? h("span", {class: "tag t-plain", title: "Found in this project, not running: what would hold it if it did"}, "not on the board here") : null),
       e.about ? h("div", {class: "det"}, e.about) : h("div", {class: "det mono"}, e.cmd || "(no command)"),
-      e.why || e.why_not ? h("div", {class: "why"}, e.why_not ? "Can't be ticked here: " + e.why_not + "." : "Why: " + e.why) : null),
-    h("span", {class: "chev", "aria-hidden": "true"}, "›"));
+      !view && (e.why || e.why_not) ? h("div", {class: "why"}, e.mycheck ? e.why_not.replace(/^c/, "C") + "." : e.why_not ? "Can't be ticked here: " + e.why_not + "." : "Why: " + e.why,
+        e.why_not && e.local ? toLocal() : null) : null),
+    mark, h("span", {class: "chev", "aria-hidden": "true"}, "›"));
 }
-function catTool(t, draft, put) {   // one tool it runs: its checkbox where the project may turn it on or off, its pin
+// How a tool gets here, said; and for the browser data (caniuse-lite, installed beside the tools that read it) how old
+// it is: the newest browser release it knows, as the Browser targets panel was told (askBrowsers), a warning past six months
+function toolGot(t) { return t.get === "beside" ? "installed beside the tools that read it, the same for each" : t.get ? "fetched with " + t.get : ""; }
+function dataAge(id, t) {
+  const data = t.get === "beside" ? ((BROWSERS[id] || {}).got || {}).data : null;
+  if (!data || !data.date) return null;
+  const months = (Date.now() / 1000 - data.date) / 86400 / 30.4, said = new Date(data.date * 1000).toLocaleDateString(undefined, {month: "short", year: "numeric"});
+  return data.own ? h("span", {class: "tag t-plain", title: "The project's own install is what the checks read: caniuse-lite " + data.version + ", " + said}, "project's own: " + data.version)
+    : h("span", {class: "tag " + (months > 6 ? "t-warn" : "t-plain"), title: months > 6 ? "Browserslist warns at six months: Update moves the pin" : "The newest browser release it knows"}, months > 6 ? Math.round(months) + " months old" : "data to " + said);
+}
+function catTool(t, draft, put, id, e) {   // one tool it runs: its checkbox where the project may turn it on or off, its pin
   const on = draft && t.option ? (draft[t.option] === undefined ? t.default : !!draft[t.option]) : true;
-  const says = [t.doc ? t.doc.replace(/\s*\((its settings|on where)[^)]*\)$/, "") : t.how || "", t.config ? "reads " + t.config : "", t.get ? "fetched with " + t.get : ""].filter(Boolean);
+  const says = [t.doc ? t.doc.replace(/\s*\((its settings|on where)[^)]*\)$/, "") : t.how || "", t.config ? "reads " + t.config : "", toolGot(t)].filter(Boolean);
   const box = t.option && draft ? h("input", {type: "checkbox", checked: on ? true : null, disabled: CONFIG.read_only ? true : null, "aria-label": t.name,
       onchange: (ev) => { put(t.option, ev.target.checked === t.default ? "" : ev.target.checked); ev.target.closest(".toolrow").classList.toggle("dim", !ev.target.checked); }})
     : h("span", {class: "toolfix", title: t.option ? "" : "always runs"}, "•");
-  return h("label", {class: "toolrow" + (on ? "" : " dim")}, box,
-    h("div", {}, h("div", {class: "toolname"}, h("span", {class: "what"}, t.name), h("span", {class: "mono muted small"}, t.version), t.version ? pinNews(t) : null,
+  // (a tick box: the whole row toggles it; none, here to read, not to click)
+  return h(t.option && draft ? "label" : "div", {class: "toolrow" + (on ? "" : " dim") + (t.option && draft ? "" : " fixed")}, box,
+    h("div", {}, h("div", {class: "toolname"}, e ? toolArrow(e, t) : null, h("span", {class: "what"}, t.name), h("span", {class: "mono muted small"}, t.version), t.version ? pinNews(t) : null, dataAge(id, t),
         t.missing ? h("span", {class: "tag t-warn"}, t.missing + " not installed") : null,
-        t.get && !t.fetched && !t.missing ? h("span", {class: "tag t-warn", title: "fetched the first time it runs (that run needs the internet)"}, "will install") : null),
-      h("div", {class: "det"}, says.join(" · ") + (t.option ? "" : " · always runs")),
-      t.template ? templateLine(t.template) : null));
+        t.get && !t.fetched && !t.missing && (draft && t.option ? on : t.on !== false) ? (t.used === false ? h("span", {class: "tag t-plain", title: "Nothing here for it to run on, so it isn't fetched"}, "not needed here")
+            : h("span", {class: "tag t-warn", title: "fetched the first time it runs (that run needs the internet)"}, "will install")) : null),
+      h("div", {class: "det"}, says.join(" · ") + (t.option || t.get === "beside" ? "" : " · always runs")),
+      t.template ? templateLine(t.template) : null),
+    viewing() === "baseline" ? basePill({}) : null);   // (Baseline lists a tool for the settings the project keeps for it)
 }
 // A tool that's a test template's (the page checks): its copy in the project as it stands, and the button that writes it
 function templateLine(st) {
@@ -756,12 +1008,283 @@ function templateLine(st) {
       : st.folder + (st.has_settings ? "" : " · say its pages in " + st.settings)),
     CONFIG.read_only || st.state === "current" ? null : h("button", {class: "linkbtn small", onclick: write}, st.state === "missing" ? "Add to this project" : "Update the copy"));
 }
-function toolsSec(e, draft, put, folded) {   // the tools it runs, each at its pin, and whether a newer release is out
+// The tools it runs, as the gate rules are shown: a row for each on (its name, pin and what it reads), × to turn one off
+// (none on a tool that always runs), and "+ More tools" for the rest, what the project has a use for first ("Found
+// here": the files that say so), the rest under them dimmed ("Not found in this project": still there to turn on).
+// A tool's own settings (callboard/toolsettings.py), opened by the arrow beside its name: the few it's most often told,
+// each one of the tool's real settings. The Project tab's are the project's file for the tool, written there at once (its
+// own runs of the tool hold the same); Local's and my standard's are this tab's file's, laid over the project's when
+// callboard runs the tool. In effect and Baseline show what's set, and where from. Advanced names the tool's file.
+let TSET = "";   // (the tool whose settings are open: kept while the page is, whatever is read again)
+function toolArrow(e, t) {
+  if (!(t.settings || []).length) return null;
+  const key = e.id + ":" + t.id, open = TSET === key;
+  return h("button", {type: "button", class: "tset", "aria-expanded": String(open), "aria-label": t.name + " settings", title: (open ? "Close " : "Open ") + t.name + "'s settings", "data-place": "tset:" + key,
+    onclick: (ev) => { ev.preventDefault(); ev.stopPropagation(); steady("tset:" + key, () => { TSET = open ? "" : key; render(); }); }}, h("span", {class: "chev", "aria-hidden": "true"}, "\u203a"));
+}
+function toolSettings(e, t, draft, put) {
+  if (!(t.settings || []).length || TSET !== e.id + ":" + t.id) return null;
+  // (own: this tab writes the tool's own file. A tool with no file of its own — go vet: flags alone — is set in
+  // callboard's files on every tab, the Project tab's in callboard.toml)
+  const now = layer(CONFIG.local_only), view = viewing(), own = now === "project" && !t.settings_held, can = !RO() && !!draft;
+  const write = async (o, v) => {
+    if (!own) { put(o.name, v === null ? "" : v); render(); return; }
+    try { const got = await api("/api/tool-setting", {id: e.id, name: o.name, value: v}); toast(t.name + ": wrote " + got.path + ". Commit it to keep it"); askConfig(true); } catch (err) { toast(err.message, true); }
+  };
+  const said = (o, v) => o.kind === "choice" ? ((o.choices.find(c => c[0] === v) || [0, v])[1]) : o.kind === "number" ? v + (o.unit ? " " + o.unit : "") : (v || []).join(", ");
+  const rows = t.settings.map(o => {
+    const v = view === "effect" ? (o.effect || {}).value : view || own ? o.project : draft ? draft[o.name] : undefined, has = v !== undefined && v !== null && v !== "";
+    if (view && !has) return null;   // (In effect, Baseline: only what's set)
+    const body = !can ? h("div", {}, h("b", {}, said(o, v)))
+      : o.kind === "choice" ? h("div", {class: "bchips", role: "group", "aria-label": o.label}, ...o.choices.map(c => h("button", {type: "button", class: "btn sm" + (v === c[0] ? " pri" : ""), "aria-pressed": String(v === c[0]),
+          title: v === c[0] ? "Set here: click to leave it unset" : "", onclick: () => write(o, v === c[0] ? null : c[0])}, c[1])))
+      : o.kind === "number" ? h("input", {type: "number", class: "mono num", min: "1", step: "1", value: has ? String(v) : "", placeholder: "unset", "aria-label": o.label + (o.unit ? ", in " + o.unit : ""),
+          onchange: (ev) => { const n = parseInt(ev.target.value, 10); write(o, n > 0 ? n : null); }})
+      : h("input", {type: "text", class: "mono", value: has ? v.join(", ") : "", placeholder: "one, another", "aria-label": o.label, onchange: (ev) => write(o, ev.target.value.trim() ? ev.target.value.split(",").map(x => x.trim()).filter(Boolean) : null)});
+    const eff = o.effect, other = !view && !has && eff && eff.from !== (own ? "baseline" : now) ? h("span", {class: "lyr " + eff.from, title: "What holds when callboard runs " + t.name + ": " + said(o, eff.value) + ", from " + (eff.from === "baseline" ? "the project's file" : LAYER_NAMES[eff.from])}, said(o, eff.value)) : null;
+    const pill = view === "effect" ? h("span", {class: "lyr " + eff.from, title: "From " + (eff.from === "baseline" ? "the project's own file" : LAYER_NAMES[eff.from])}, eff.from === "baseline" ? "Project's file" : LAYER_NAMES[eff.from]) : view === "baseline" ? basePill({}) : other;
+    return withInfo(h("div", {class: "brow"}, h("div", {}, h("div", {class: "what"}, o.label), h("div", {class: "gsub"}, o.sub)), body, pill || h("span", {})), "t:" + e.id + ":" + o.name, o.label, o.info);
+  }).filter(Boolean);
+  const whose = t.settings_of || t.name;   // (whose settings these are, where the row is named for more: pytest's, on Python's)
+  const where = own || view ? "" : " " + LAYER_NAMES[now] + "'s settings here are laid over it when callboard runs " + whose + ".";
+  return h("div", {class: "tsub"}, ...rows, view && !rows.length ? h("div", {class: "addr muted"}, view === "baseline" ? "The project's file sets none of these." : "None of these is set: " + whose + " runs as it starts.") : null,
+    h("div", {class: "adv"}, h("span", {class: "what"}, "Advanced"), t.settings_held
+      ? h("span", {class: "gsub"}, whose + " has no settings file of its own, only flags: these are kept in " + (now === "project" || view ? "callboard.toml" : LAYER_NAMES[now] + "'s file") + " and passed to it when callboard runs it.")
+      : h("span", {class: "gsub"}, "Everything else " + whose + " can do is set in ", h("span", {class: "mono"}, t.settings_file), ", the file it reads in this project." + where)));
+}
+// The order tools are listed in, everywhere: the ones the project has its own settings for, the rest that have something
+// here to check, and last the ones with nothing here for them (on all the same: said on the row). Each keeps its place within.
+function toolOrder(tools) { const rank = (t) => t.applies === false ? 2 : t.own ? 0 : 1; return tools.map((t, n) => [t, n]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(x => x[0]); }
+function toolList(e, draft, put, sdraft) {
+  const isOn = (t) => !t.option || (draft[t.option] === undefined ? t.default : !!draft[t.option]);
+  const set = (t, v) => { put(t.option, v === t.default ? "" : v); render(); };
+  const ev = (t) => t.option ? (e.evidence || []).find(x => x.option === t.option) : null;
+  const key = "tools:" + e.id, open = (DRAFT._pick || "") === key;
+  const rows = toolOrder(e.tools.filter(isOn)).map(t => {
+    const says = [t.doc ? t.doc.replace(/\s*\((its settings|on where)[^)]*\)$/, "") : t.how || "", t.config ? "reads " + t.config : "", toolGot(t)].filter(Boolean);
+    return [h("div", {class: "rule" + (toolArrow(e, t) ? " hastset" : "")},
+      h("div", {}, h("div", {class: "lbl"}, toolArrow(e, t), h("span", {class: "what"}, t.name), h("span", {class: "mono muted small"}, t.version), t.version ? pinNews(t) : null, dataAge(e.id, t),
+          t.applies === false ? h("span", {class: "tag t-warn", title: "Not recommended: " + t.why_not}, "nothing to check here") : null,   // (on all the same: the person's call, said)
+          t.missing && t.applies !== false ? h("span", {class: "tag t-warn"}, t.missing + " not installed") : null,
+          t.get && !t.fetched && !t.missing && isOn(t) ? (t.used === false ? h("span", {class: "tag t-plain", title: "Nothing here for it to run on, so it isn't fetched"}, "not needed here")
+            : h("span", {class: "tag t-warn", title: "fetched the first time it runs (that run needs the internet)"}, "will install")) : null),
+        h("div", {class: "gsub"}, says.join(" · ") + (t.option || t.get === "beside" ? "" : " · always runs")),
+        t.applies === false ? h("div", {class: "gsub"}, "Not recommended: " + t.why_not + ". Turn it off with ×, or keep it.") : null, t.template ? templateLine(t.template) : null),
+      h("span", {}), h("span", {}),
+      h("span", {class: "racts"}, h("span", {}), t.option ? h("button", {class: "rx", title: "Turn off " + t.name, "aria-label": "Turn off " + t.name, onclick: () => set(t, false)}, "×") : h("span", {}))), toolSettings(e, t, sdraft, put)];
+  }).flat();
+  // the rest in two groups: Available (something here for it to check: the project's own settings for it first) and
+  // Not recommended (nothing here it applies to) — still the person's to add, with why said
+  const off = e.tools.filter(t => !isOn(t)), avail = toolOrder(off.filter(t => t.applies !== false)).sort((a, b) => (ev(b) ? 1 : 0) - (ev(a) ? 1 : 0)), unavail = off.filter(t => t.applies === false);
+  const about = (t) => (t.doc || t.how || "").replace(/\s*\((its settings|on where)[^)]*\)$/, "");
+  const item = (t, ok) => h("button", {class: "mi" + (ok ? "" : " dim"), title: ok ? "" : t.why_not, onclick: () => { DRAFT._pick = ""; set(t, true); }},
+    h("span", {class: "tmi"}, h("span", {class: "tline"}, h("span", {class: "what"}, t.name),
+        ok && ev(t) ? h("span", {class: "tag t-ok"}, "Found here") : null),
+      h("span", {class: "gsub"}, ok ? (ev(t) ? ev(t).from + " · " : "") + about(t) : t.why_not + ". Add it anyway")));
+  const group = (name) => h("div", {class: "mi pickhead"}, name);
+  const more = off.length
+    ? h("button", {class: "addr", "aria-expanded": String(open), onclick: () => { DRAFT._pick = open ? "" : key; render(); }},
+        h("span", {class: "plus", "aria-hidden": "true"}, "+"), "More " + e.title + " tools", h("span", {class: "muted"}, "· " + avail.length + " available" + (unavail.length ? " · " + unavail.length + " not recommended" : "")))
+    : h("div", {class: "addr muted"}, "Every " + e.title + " tool is on.");
+  return h("div", {class: "gate toollist"}, ...rows, rows.length ? null : h("div", {class: "addr muted"}, "No tool on: it has nothing to run."), more,
+    open && off.length ? h("div", {class: "picker"}, avail.length ? group("Available") : null, ...avail.map(t => item(t, true)),
+      unavail.length ? group("Not recommended") : null, ...unavail.map(t => item(t, false))) : null);
+}
+// The target browsers of an integration that runs the web checks (callboard/browsers.py): which browsers the code must
+// work in, layer by layer. Each layer may name them (Browserslist queries: the project's package.json, the baseline;
+// [<id>] browsers in callboard.toml, the local file, my standard), and the ones in effect are every layer's together:
+// more browsers is the stricter setting, so a layer adds and never drops another's. The panel: how many people this
+// tab's list covers (the world's, or a continent's), its preset, what it leaves out and adds, the browsers it comes
+// to, what each other layer adds, and what the newest run found a target lacks with what would clear it.
+let BROWSERS = {};
+function askBrowsers(id, layerKey, queries, force) {
+  const saved = [CONFIG.data, CONFIG.local, ((CONFIG.standard || {}).data || {})].map(d => JSON.stringify(d || {}).length);
+  const key = [id, layerKey, JSON.stringify(queries || null), saved.join(","), SHOWN || ""].join("|"), had = BROWSERS[id] || {};
+  if (had.key === key && !force) return had.got;
+  if (had.asking !== key || force) {
+    BROWSERS[id] = {key: had.key, got: had.got, asking: key};
+    api("/api/browsers", layerKey ? {id, layer: layerKey, queries: queries || []} : {id})
+      .then(got => { BROWSERS[id] = {key, got}; if (!editing()) render(); })
+      .catch(err => { BROWSERS[id] = {key, got: {error: err.message}}; render(); });
+  }
+  return had.got || null;
+}
+const BROWSER_NAMES = {and_chr: "Chrome for Android", and_ff: "Firefox for Android", and_qq: "QQ Browser", and_uc: "UC Browser", android: "Android Browser", baidu: "Baidu",
+  chrome: "Chrome", edge: "Edge", firefox: "Firefox", ie: "Internet Explorer", ie_mob: "IE Mobile", ios_saf: "iOS Safari", kaios: "KaiOS", op_mini: "Opera Mini",
+  op_mob: "Opera Mobile", opera: "Opera", safari: "Safari", samsung: "Samsung Internet", bb: "BlackBerry"};
+function browsersSaid(list) {   // "chrome 131", "chrome 130" … as "Chrome 131, 130 · Edge 131"
+  const by = {};
+  for (const b of list || []) { const [k, v] = b.split(" "); (by[k] || (by[k] = [])).push(v); }
+  const num = (v) => parseFloat(v) || 0;
+  return Object.keys(by).sort((a, b) => (BROWSER_NAMES[a] || a).localeCompare(BROWSER_NAMES[b] || b)).map(k => {
+    const vs = by[k].sort((a, b) => num(b) - num(a));
+    return (BROWSER_NAMES[k] || k) + " " + (vs.length > 3 ? vs[0] + " … " + vs[vs.length - 1] : vs.join(", "));
+  }).join(" · ");
+}
+const bsaid = (b) => b.id && BROWSER_NAMES[b.id] ? (BROWSER_NAMES[b.id] + " " + (b.versions || "")).trim() : b.said;   // (ESLint says the id, op_mini: its name)
+const bcost = (b, region, rname) => b.cost && typeof b.cost[region] === "number" ? (b.cost[region] < 0.05 ? "under 0.1%" : b.cost[region].toFixed(1) + "%") + " of people" + (region ? " in " + rname : " worldwide") + " use it" : "";
+// The Baseline tab's Browser targets: the browsers the project's own package.json names (set by the project: the code
+// is held to them), else the widest list the code works in as it stands (measured: the defaults without each browser
+// the newest run found lacking something the code uses) — one setting, its share of people, and what it comes to
+function browserBase(e, got, head) {
+  const pct = (c) => c && typeof c[""] === "number" ? c[""].toFixed(1) + "%" : "–";
+  const set = (got.layers || []).find(x => x.layer === "baseline"), m = got.measured;
+  const box = h("div", {class: "btargets"}, head(h("span", {class: "srcl"}, "from ", h("b", {}, set ? (got.from || "package.json") + " › browserslist" : "the code as it stands"))));
+  const row = (what, sub, body, pill) => withInfo(h("div", {class: "brow"}, h("div", {}, h("div", {class: "what"}, what), h("div", {class: "gsub"}, sub)), body, pill || h("span", {})), "b:" + e.id + ":" + what, what, BROW_INFO[what] || sub);
+  const limited = (got.limited || []).join(", "), years = (n) => n ? n + (n === 1 ? " year" : " years") : "Under a year";
+  if (!set && !m) {
+    if (CONFIG.has_project) { box.append(h("p", {class: "hint"}, "No config of the project's names any browsers, so the code isn't held to any here. Name them on the Project tab to hold it to them.")); return box; }
+    box.append(h("p", {class: "hint"}, "Not measured yet. No config names any browsers, so " + e.title + "'s next run measures how far back the code works as it stands, and that becomes its baseline."));
+    return box;
+  }
+  if (set && set.said.preset !== "years") box.append(row("Browsers", "what the code is held to", h("div", {class: "mono small"}, set.queries.join(", ")), basePill({})));
+  else {
+    const n = set ? set.said.years : m.years, lim = set ? set.said.limited : m.limited;
+    const by = m && m.held_by ? (BROWSER_NAMES[m.held_by] || m.held_by) + (m.every ? ": no version of it has something the code uses" : "") : "";
+    box.append(row("How far back", set ? "browsers released since then" : by ? "held back by " + by : "nothing the code uses is missing that far back", h("div", {}, h("b", {}, years(n))), basePill({unset: !set})));
+    box.append(row("Limited browsers", limited, h("div", {}, lim ? "Supported" : "Not supported"), basePill({unset: !set})));
+  }
+  const cov = set ? set.coverage : m.coverage, fill = h("span", {class: "fill baseline"});
+  fill.style.width = Math.min(100, (cov || {})[""] || 0) + "%";
+  if (got.ready) box.append(h("div", {class: "bshare"}, h("div", {class: "bbig"}, pct(cov)),
+    h("div", {}, h("div", {class: "what"}, "of people browsing worldwide use a browser " + (set ? "the project names" : "the code works in today")),
+      h("div", {class: "bmeter", role: "img", "aria-label": pct(cov)}, fill))));
+  box.append(h("p", {class: "hint"}, set ? "The project names its browsers, so the code is held to them."
+    : "No config names any browsers, so this is measured on each run and nothing fails against it. To hold the code to a number of years, set it on the Project, Local or My standard tab."));
+  return box;
+}
+function browserTargets(e, draft, put) {
+  const now = layer(CONFIG.local_only), own = ["project", "mine", "standard"].includes(now), can = own && !!draft && !CONFIG.read_only;
+  const mine = own && draft ? (Array.isArray(draft.browsers) ? draft.browsers : []) : null;
+  const got = askBrowsers(e.id, own && draft ? now : "", mine);
+  const head = (...right) => h("div", {class: "bhead"}, h("span", {class: "what"}, "Browser targets"), h("span", {class: "tag t-plain"}, "what Stylelint, ESLint and html-validate hold the code to"), h("span", {class: "grow"}), ...right);
+  if (!got) return h("div", {class: "btargets"}, head(), h("p", {class: "hint"}, "Working out the browsers…"));
+  if (got.error) return h("div", {class: "btargets"}, head(), h("p", {class: "hint"}, "The browsers couldn't be read: " + got.error));
+  if (now === "baseline") return browserBase(e, got, head);
+  const region = DRAFT._region || "", rname = (got.regions.find(r => r.id === region) || {name: "Global"}).name;
+  const pct = (c) => c && typeof c[region] === "number" ? c[region].toFixed(1) + "%" : "–";
+  const here = own ? got.layers.find(x => x.layer === now) : null, eff = got.effect || {};
+  const set = (queries) => { put("browsers", queries.length ? queries : ""); render(); };
+  const shape = here ? here.said : {preset: "", leave: [], also: []};
+  const write = (preset, leave, also) => preset === "custom" ? also : [...((got.presets.find(p => p.id === preset) || {queries: ["defaults"]}).queries), ...also, ...got.leave.filter(l => leave.includes(l.id)).map(l => l.query)];
+  const where = got.none ? (got.measured ? "the code as it stands (measured)" : CONFIG.has_project ? "nothing: no config names any" : "nothing yet: no config names any") : got.layers.map(x => LAYER_NAMES[x.layer] + (x.layer === "baseline" && got.from ? " (" + got.from + " › browserslist)" : "")).join(" + ");
+  const box = h("div", {class: "btargets"}, head(h("span", {class: "srcl"}, "from ", h("b", {}, where))));
+  // the share: this tab's list (a layer's own tab), else the ones in effect; the world's or a continent's
+  const shown = here && !here.off ? here : eff, worst = (cost) => Object.entries(cost || {}).filter(([r]) => r).sort((a, b) => b[1] - a[1])[0];
+  const data = got.data || {}, age = data.date ? (Date.now() / 1000 - data.date) / 86400 / 30.4 : 0;
+  // the share as saved, with a choice not saved yet laid over it (its width by script, as meter() sets its own)
+  const before = (got.saved || {}).coverage || {}, changed = typeof before[region] === "number" && typeof (shown.coverage || {})[region] === "number" && Math.abs(before[region] - shown.coverage[region]) >= 0.05;
+  const bfill = h("span", {class: "fill " + (here && !here.off ? now : "effect")}), wasFill = h("span", {class: "fill was"});
+  bfill.style.width = Math.min(100, (shown.coverage || {})[region] || 0) + "%";
+  wasFill.style.width = Math.min(100, before[region] || 0) + "%";
+  const regionRow = h("div", {class: "bregion"}, h("span", {class: "gsub"}, "Share of people browsing in"),
+    h("div", {class: "seg small", role: "tablist", "aria-label": "Where"}, ...got.regions.map(r => h("button", {role: "tab", "aria-selected": String(r.id === region), onclick: () => { DRAFT._region = r.id; render(); }}, r.name))));
+  const shareEl = got.unchecked ? h("p", {class: "hint"}, "The browsers aren't checked here: every layer that speaks of them says not to.")
+    : got.none && !got.measured && CONFIG.has_project ? h("p", {class: "hint"}, "No config names any browsers, so the code isn't held to any and they aren't checked. Name them on the Project, Local or My standard tab to hold it to them.")
+    : got.none && !got.measured ? h("p", {class: "hint"}, "No config names any browsers, and none is measured yet: " + e.title + "'s next run measures how far back the code works as it stands.")
+    : !got.ready ? h("p", {class: "hint"}, "The share isn't known yet: " + got.why + ".")
+    : h("div", {class: "bshare"}, h("div", {class: "bbig"}, pct(shown.coverage)),
+        h("div", {}, h("div", {class: "what"}, "of people browsing " + (region ? "in " + rname : "worldwide") + " use a browser " + (here && !here.off ? "this tab covers" : "in effect here")),
+          h("div", {class: "bmeter" + (changed ? " two" : ""), role: "img", "aria-label": pct(shown.coverage) + (changed ? ", was " + pct(before) : "")}, changed ? wasFill : null, bfill),
+          changed ? h("div", {class: "gsub"}, "Was " + pct(before) + " before this change: Save keeps it.") : null,
+          h("div", {class: "gsub"}, (here ? "In effect, every layer together: " + pct(eff.coverage) + ". " : own ? LAYER_NAMES[now] + " names no browsers of its own yet. " : "")
+            + "Usage data: caniuse-lite " + (data.version || "?") + (data.date ? ", " + new Date(data.date * 1000).toLocaleDateString(undefined, {month: "short", year: "numeric"}) : "") + (data.own ? " (the project's own install)" : " (installed with the tools)") + ".",
+            age > 6 ? h("span", {class: "tag t-warn", title: "Browserslist warns at six months: " + (data.own ? "npx update-browserslist-db in the project" : "it's renewed when Stylelint's pin moves")}, Math.round(age) + " months old") : null)));
+  const row = (what, sub, body, pill) => withInfo(h("div", {class: "brow"}, h("div", {}, h("div", {class: "what"}, what), h("div", {class: "gsub"}, sub)), body, pill || h("span", {})), "b:" + e.id + ":" + what, what, BROW_INFO[what] || sub);
+  const plain = (x) => x.off ? "Don't check" : x.said.preset === "years" ? x.said.years + (x.said.years === 1 ? " year" : " years") + " back, " + (x.said.limited ? "with" : "without") + " the limited browsers" : x.queries.join(", ");
+  const byYears = !!here && shape.preset === "years", off = !!here && !!here.off;
+  const more = !!(DRAFT._bmore || {})[e.id] || (!!here && !off && !byYears);   // (a list said another way: its own controls, open)
+  if (own) {   // the plain way to say them: how far back, and whether the limited browsers count
+    const pick = (n) => (got.years || []).find(y => y.n === n) || {queries: [], "with": []};
+    // (a drop-down: the years, Don't check, and "Not set" — this file says nothing of browsers, the other layers' hold;
+    // "Custom" where the file names them some other way, below under More)
+    const cur = off ? "off" : byYears ? String(shape.years) : here ? "custom" : "";
+    const far = h("select", {"aria-label": "How far back", disabled: can ? null : true, onchange: (ev) => {
+        const v = ev.target.value, y = pick(Number(v));
+        if (v === "custom") return;
+        set(v === "" ? [] : v === "off" ? ["off"] : byYears && shape.limited ? y["with"] : y.queries);
+      }},
+      h("option", {value: "", selected: cur === "" ? true : null}, "Not set"),
+      ...(got.years || []).map(y => h("option", {value: String(y.n), selected: cur === String(y.n) ? true : null}, y.n + (y.n === 1 ? " year" : " years") + " · " + pct(y.coverage) + " of people")),
+      cur === "custom" ? h("option", {value: "custom", selected: true}, "Custom") : null,
+      h("option", {value: "off", selected: cur === "off" ? true : null}, "Don't check"));
+    box.append(row("How far back", "browsers released since then", h("div", {}, far),
+      h("span", {class: "lyr " + now, title: here ? "Counted with every other layer's" : ""}, here ? "In effect" : "Not set")));
+    const y = byYears ? pick(shape.years) : null, gain = y && typeof (y.coverage_with || {})[region] === "number" && typeof (y.coverage || {})[region] === "number" ? y.coverage_with[region] - y.coverage[region] : null;
+    box.append(row("Limited browsers", (got.limited || []).join(", "), h("label", {class: "cbx"}, h("input", {type: "checkbox", checked: byYears && shape.limited ? true : null, disabled: can && byYears ? null : true,
+      onchange: (ev) => set(ev.target.checked ? y["with"] : y.queries)}), "Support them too", gain !== null ? h("small", {class: "muted"}, "+" + Math.max(0, gain).toFixed(1) + "% of people") : null)));
+  }
+  box.append(shareEl);
+  // (what opens and closes has its arrow first, on the left, as every fold here does)
+  box.append(h("button", {class: "bmore", "aria-expanded": String(more), onclick: () => { (DRAFT._bmore || (DRAFT._bmore = {}))[e.id] = !more; render(); }},
+    h("span", {class: "chev", "aria-hidden": "true"}, "›"), h("span", {class: "what"}, "More"), h("span", {class: "gsub"}, "where people browse, a specific browser, the full list")));
+  if (more) box.append(regionRow);
+  if (own && more) {
+    const custom = shape.preset === "custom" && !!here;
+    box.append(row("Preset", "what the code must work in", h("div", {class: "seg small bpre", role: "tablist", "aria-label": "Preset"},
+      ...got.presets.map(p => h("button", {role: "tab", "aria-selected": String(!!here && shape.preset === p.id), disabled: can ? null : true, title: p.queries.join(", "),
+        onclick: () => set(write(p.id, custom ? [] : shape.leave, custom ? [] : shape.also))}, p.name, h("small", {}, pct(p.coverage)))),
+      h("button", {role: "tab", "aria-selected": String(custom), disabled: can && here ? null : true, onclick: () => { DRAFT._bcustom = e.id; render(); }}, "Custom"),
+      here && can ? h("button", {class: "linkbtn small", title: "This file names no browsers then: the other layers' hold", onclick: () => set([])}, "Clear") : null),
+      h("span", {class: "lyr " + now, title: here ? "Counted with every other layer's" : ""}, here ? "In effect" : "Not set")));
+    if (here && !off && (custom || DRAFT._bcustom === e.id)) box.append(row("Queries", "Browserslist's own words, one a line", h("textarea", {class: "bq mono", rows: String(Math.max(3, here.queries.length + 1)), disabled: can ? null : true, "aria-label": "Browserslist queries",
+      onchange: (ev) => { DRAFT._bcustom = ""; set(ev.target.value.split(/\n|,/).map(x => x.trim()).filter(Boolean)); }}, here.queries.join("\n"))));
+    else if (here && !off && !byYears) {
+      box.append(row("Leave out", "browsers you don't support", h("div", {class: "bchips"}, ...got.leave.map(l => {
+        const cost = (here.leave || {})[l.id] || {}, w = worst(cost), far = !region && w && w[1] > (cost[""] || 0) ? " · " + got.regions.find(r => r.id === w[0]).name + " −" + w[1].toFixed(1) + "%" : "";
+        return h("label", {class: "cbx"}, h("input", {type: "checkbox", checked: shape.leave.includes(l.id) ? true : null, disabled: can ? null : true,
+          onchange: (ev) => set(write(shape.preset, ev.target.checked ? [...shape.leave, l.id] : shape.leave.filter(x => x !== l.id), shape.also))}), l.name,
+          typeof cost[region] === "number" && (cost[region] >= 0.05 || far) ? h("small", {class: "muted"}, "−" + cost[region].toFixed(1) + "%" + far) : null);
+      }))));
+      box.append(row("Also support", "added to the preset: Browserslist queries, with commas", h("input", {type: "text", class: "mono", value: shape.also.join(", "), placeholder: "Safari >= 15, last 2 Opera versions", disabled: can ? null : true, "aria-label": "Also support",
+        onchange: (ev) => set(write(shape.preset, shape.leave, ev.target.value.split(",").map(x => x.trim()).filter(Boolean)))})));
+    }
+    if (here && here.error) box.append(h("div", {class: "banner bn-fail"}, h("span", {class: "light l-fail"}), "Browserslist can't read that: " + here.error));
+  }
+  // every layer that names browsers, its share, and what it adds to this tab's
+  const mineSet = new Set(here ? here.browsers || [] : []);
+  for (const x of got.layers) {
+    if ((own && x.layer === now) || (own && !more)) continue;
+    const adds = (x.browsers || []).filter(b => !mineSet.has(b));
+    box.append(row(LAYER_NAMES[x.layer], x.layer === "baseline" ? (got.from || "package.json") + " › browserslist" : "its own list, counted with the rest",
+      h("div", {class: x.off || x.said.preset === "years" ? "small" : "mono small"}, plain(x), x.off ? null : h("span", {class: "muted"}, " · " + pct(x.coverage))),
+      h("span", {class: "lyr " + x.layer, title: own ? (adds.length ? LAYER_NAMES[x.layer] + " adds: " + browsersSaid(adds) : LAYER_NAMES[x.layer] + " adds no browser this tab's list hasn't") : "From " + LAYER_NAMES[x.layer]},
+        own ? (adds.length ? "+" + adds.length + (adds.length === 1 ? " browser" : " browsers") : "Nothing added") : LAYER_NAMES[x.layer])));
+  }
+  if (got.ready && more && !got.unchecked) box.append(row("Comes to", "every layer together: " + (eff.browsers || []).length + " browser versions", h("div", {class: "mono small bres"}, browsersSaid(eff.browsers))));
+  // what the newest run found a target lacks: here, the browsers that would clear it, each left out with one press (the
+  // whole list, feature by feature, is the Baseline tab's: browserPass)
+  const misses = got.misses || [];
+  if (misses.length && more && !got.unchecked) {   // (with the rest of the detail: under More)
+    const total = misses.reduce((n, g) => n + g.count, 0), by = new Map();
+    for (const g of misses) for (const b of g.browsers) if (b.query) {
+      const x = by.get(b.query) || {b, count: 0, features: 0};
+      x.count += g.count; x.features += 1; by.set(b.query, x);
+    }
+    const pass = h("div", {class: "bpass"}, h("div", {class: "bphead"}, h("span", {class: "what"}, "Make it pass"), h("span", {class: "tag t-bad"}, total + (total === 1 ? " finding" : " findings")),
+      h("span", {class: "gsub"}, "the newest run found features a target browser lacks: leaving that browser out clears them")));
+    for (const x of [...by.values()].sort((m, n) => n.count - m.count)) {
+      const b = x.b, others = (b.kept_by || []).filter(k => k !== now), has = !!here && here.queries.includes(b.query);
+      const able = can && !has && (got.none || (b.kept_by || []).includes(now));
+      pass.append(h("div", {class: "bprow"}, h("div", {}, h("div", {}, h("b", {}, bsaid(b)), " · in " + x.count + (x.count === 1 ? " finding" : " findings") + ", " + x.features + (x.features === 1 ? " feature" : " features")),
+          h("div", {class: "gsub"}, bcost(b, region, rname) + (others.length ? " · kept by " + others.map(k => LAYER_NAMES[k]).join(", ") + " too: it has to leave it out as well" + (others.includes("baseline") ? " (" + (got.from || "package.json") + ")" : "") : ""))),
+        h("div", {class: "bfix"}, h("button", {class: "btn sm", disabled: able ? null : true, title: b.query, onclick: () => set(here ? [...here.queries, b.query] : ["defaults", b.query])}, has ? "Left out here" : "Leave out"))));
+    }
+    pass.append(h("p", {class: "hint"}, (can ? "A browser is left out in this tab's file; Save keeps it. A layer can't drop a browser another layer keeps, so each layer that names it has to. " : "Open a file's tab (Project, Local) to leave a browser out there. ")
+     ));
+    box.append(pass);
+  }
+  if (own && !CONFIG.read_only) box.append(h("p", {class: "hint"}, (here ? "This tab says: " + plain(here) + ". " : "") + "Saved with this integration, as [" + e.id + "] browsers in " + (now === "standard" ? "my standard" : now === "mine" ? CONFIG.local_name : "callboard.toml") + ". The project's own tools and editors read package.json's browserslist: that's the Baseline, changed in the file."));
+  return box;
+}
+function toolsSec(e, draft, put, folded, bdraft) {   // the tools it runs, each at its pin, and whether a newer release is out
   askPins(false);
   const asking = PINS && !PINS.pins && !PINS.error;
-  const check = h("button", {class: "linkbtn small", disabled: asking ? true : null, onclick: () => askPins(true)}, asking ? "asking for newer releases…" : "Check for updates");
-  const tools = h("div", {class: "tools"}, ...e.tools.map(t => catTool(t, draft, put)));
-  if (folded) return fold(e.id, "tools", "Tools", "the outside tools this check runs, and their versions", e.tools.map(t => t.name + (t.version ? " " + t.version : "")).join(" · "), h("div", {class: "catsec"}, h("p", {class: "hint"}, check), tools));
+  const check = h("button", {class: "linkbtn small", disabled: asking ? true : null, onclick: (ev) => { ev.preventDefault(); ev.stopPropagation(); askPins(true); }}, asking ? "Asking for newer releases…" : "Check for updates");
+  const ran = toolOrder(viewing() === "effect" ? e.tools.filter(t => t.runs) : viewing() === "baseline" ? e.tools.filter(t => t.own) : e.tools);   // (In effect: the ones that run here; Baseline: the project's own)
+  const tools = draft && !CONFIG.read_only ? toolList(e, draft, put, bdraft) : ran.length ? h("div", {class: "tools"}, ...ran.flatMap(t => [catTool(t, draft, put, e.id, e), toolSettings(e, t, bdraft, put)])) : h("div", {class: "addr muted"}, viewing() === "baseline" ? "The project keeps no settings of its own for any of these tools." : "No tool of it runs in this project.");
+  const whose = draft || CONFIG.read_only ? null : h("p", {class: "hint"}, "Which of them run is set " + (e.local ? "in Local" : "by the project") + ": change it on the " + (e.local ? "Local" : "Project") + " tab.");
+  if (folded) return fold(e.id, "tools", "Tools", "the outside tools this check runs, and their versions", ran.map(t => t.name + (t.version ? " " + t.version : "")).join(" · "), h("div", {class: "catsec"}, e.in_file && runsTool(e.cmd, "webcheck") ? browserTargets(e, bdraft, put) : null, h("p", {class: "hint"}, check), whose, tools));
   return h("div", {class: "catsec"}, h("h3", {class: "toolshead"}, "The tools it runs", check), tools);
 }
 // What was clicked stays where it was on the screen while what's above it opens or closes: the element marked
@@ -791,9 +1314,26 @@ function fold(id, name, title, why, line, body, first) {   // (why: what it's fo
     }, "data-place": "fold:" + id + "." + name},
     h("summary", {}, h("h3", {}, title), h("span", {class: "why"}, why), h("span", {class: "muted now"}, line)), body);
 }
+// A panel with one section to open (Gates, Tools, Settings…): that one opens by itself, the first time it's shown
+function onlyOpen(panel, id) {
+  const folds = panel.querySelectorAll("details.fold"), opened = DRAFT._fold || (DRAFT._fold = {});
+  if (folds.length === 1 && !(id in opened)) { folds[0].open = true; opened[id] = (folds[0].dataset.place || "").split(".").pop(); }
+  return panel;
+}
 function catPanel(e) {
   const panel = h("div", {class: "catdetail"});
-  if (!e.in_file) {
+  // (one my standard has that this project doesn't run — a project of mine carries its own settings, the standard is
+  // checked against them, not laid over — is still my standard's to set: its rules, on its tab)
+  const stdOnly = !e.in_file && layer(CONFIG.local_only) === "standard" && stdBrings(e.id);
+  const view = viewing();
+  if (view) {   // (In effect, Baseline: the same sections as a file's tab — its gates, its tools — shown, with where each is from)
+    const i = CONFIG.integrations.find(x => x.id === e.id) || {id: e.id, cmd: e.cmd}, sch = CONFIG.schemas[e.kind] || {settings: {}};
+    const held = viewDraft(e, i, sch, view);   // (a section with nothing in it isn't shown)
+    if (Object.keys(held).length) panel.append(gatesSec(e, i, held, false, view === "baseline"));
+    if (view === "effect" ? e.tools.some(t => t.runs) : e.tools.some(t => t.own) || (e.in_file && runsTool(e.cmd, "webcheck"))) panel.append(toolsSec(e, null, null, true, null));
+    return panel;
+  }
+  if (!e.in_file && !stdOnly) {
     panel.append(h("div", {class: "catsec"}, h("h3", {}, "What it adds"), h("div", {class: "fields"},
         h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, "command"), h("div", {class: "det mono"}, e.cmd))),
         h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, "kind"), h("div", {class: "det"}, e.kind + ": its findings follow that kind's rules (callboard/starter.toml's, to start with)")))),
@@ -822,17 +1362,18 @@ function catPanel(e) {
   const put = (k, v) => { if (v === "" || v === undefined || v === null) delete draft[k]; else draft[k] = v; EDITED(); };
   const sput = (k, v) => { if (v === "" || v === undefined || v === null || (Array.isArray(v) && !v.length)) delete spec[k]; else spec[k] = v; EDITED(); };
   const local = ownLocal && !overlay && !std;
-  if (std) panel.append(scopePick(id, tree, EDITED));   // (my standard: where it applies)
+  if (std) panel.append(id === MYCHECK ? h("p", {class: "hint"}, "callboard adds this check in each project of yours: it says where the project's own rules fall short of your standard. Its gates here say how hard that's held; with none set, it's a warning.")
+    : scopePick(id, tree, EDITED));   // (my standard: where it applies)
   // (first what it's held to, its gates; then, folded, what it runs and how: its tools, its settings, its place on the board)
   if (!local) panel.append(gatesSec(e, i, draft, floored, overlay || std || CONFIG.local_only));   // (a local config: GitHub never reads it, no On GitHub ticks)
-  if (e.tools.length) panel.append(toolsSec(e, local || floored ? null : draft, put, true));
+  if (e.tools.length) panel.append(toolsSec(e, local || floored ? null : draft, put, true, local ? null : draft));
   // its settings ([<id>]: the same at every gate; its tools' toggles are above, not again here), then its gates
   const sch = CONFIG.schemas[e.kind] || {settings: {}, title: e.kind};
-  const own = new Set(e.tools.map(t => t.option).filter(Boolean));
-  const settings = Object.fromEntries(Object.entries(sch.settings).filter(([n, st]) => !own.has(n) && !isRule(st) && (!st.tool || runsTool(i.cmd, st.tool))));
+  const own = new Set([...e.tools.map(t => t.option).filter(Boolean), "browsers"]);   // (the tools' toggles and the target browsers: the Tools section's)
+  const settings = Object.fromEntries(Object.entries(sch.settings).filter(([n, st]) => !own.has(n) && !isRule(st) && !st.of && (!st.tool || runsTool(i.cmd, st.tool))));
   if (Object.keys(settings).length && !floored) panel.append(fold(id, "settings", "Settings", "how this check behaves, the same at every gate",
     Object.entries(settings).map(([n, st]) => (st.label || n.replace(/_/g, " ")) + " " + (draft[n] === undefined ? "not set" : draft[n] + (st.unit ? " " + st.unit : ""))).join(" · "),
-    h("div", {class: "catsec"}, local ? h("p", {class: "hint"}, "This computer's own (callboard.local.toml): change it there.") : fields(draft, Object.assign({}, sch, {settings}), i))));
+    h("div", {class: "catsec"}, local ? h("p", {class: "hint"}, "This computer's own (callboard.local.toml). ", toLocal()) : fields(draft, Object.assign({}, sch, {settings}), i))));
   // its place on the board ([integrations.<id>]): title, letter, command, what it waits for
   const others = CONFIG.integrations.filter(x => x.id !== id);
   const after = spec.after || [];
@@ -842,9 +1383,9 @@ function catPanel(e) {
     h("div", {class: "multilist"}, ...(others.length ? others.map(x => h("label", {}, h("input", {type: "checkbox", checked: after.includes(x.id) ? true : null,
       onchange: (ev) => { const now = (spec.after || []).filter(a => a !== x.id); if (ev.target.checked) now.push(x.id); sput("after", now); render(); }}), x.title))
       : [h("span", {class: "muted small"}, "no other integration")])));
-  const srow = (what, det, field) => h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, what), h("div", {class: "det"}, det)), field);
+  const srow = (what, det, field) => withInfo(h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, what), h("div", {class: "det"}, det)), field), "s:" + id + ":" + what, what, SPEC_INFO[what] || det);
   const waitsFor = after.map(a => (others.find(x => x.id === a) || {title: a}).title).join(", ");
-  if (!local && !floored) panel.append(fold(id, "board", "On the board", "its name, key and command, and what it waits for",
+  if (!local && !floored && !(std && id === MYCHECK)) panel.append(fold(id, "board", "On the board", "its name, key and command, and what it waits for",
     [spec.title || id, "key " + (spec.letter || e.letter || "none"), waitsFor ? "waits for " + waitsFor : "", (spec.branches || []).length ? "on " + spec.branches.join(", ") : ""].filter(Boolean).join(" · "),
     h("div", {class: "catsec"}, h("div", {class: "fields"},
     srow("title", "the block's name on the board and in the menu", h("input", {type: "text", value: spec.title || "", placeholder: id, "aria-label": "title", oninput: (ev) => sput("title", ev.target.value)})),
@@ -873,14 +1414,14 @@ function addIntegration() {
   const named = (k) => (CONFIG.schemas[k] && CONFIG.schemas[k].title) ? k + " (" + CONFIG.schemas[k].title + ")" : k;
   return h("div", {class: "catdetail one"}, h("div", {class: "catsec"},
     h("div", {class: "fields"},
-      h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, "title"), h("div", {class: "det"}, "the block's name on the board and in the menu")),
-        h("input", {type: "text", value: f.title, "aria-label": "title", oninput: (e) => { f.title = e.target.value; if (!f.idTyped) { f.id = f.title.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^[^a-z]+|_+$/g, ""); const el = document.getElementById("new-id"); if (el) el.value = f.id; } }})),
-      h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, "id"), h("div", {class: "det"}, "lowercase letters, digits and _ (the file's [integrations.<id>] and [<id>] tables)")),
-        h("input", {type: "text", id: "new-id", value: f.id, "aria-label": "id", oninput: (e) => { f.id = e.target.value.trim(); f.idTyped = true; EDITED(); }})),
-      h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, "kind"), h("div", {class: "det"}, "which rules its findings follow")),
-        h("select", {"aria-label": "kind", onchange: (e) => { f.kind = e.target.value; }}, ...CONFIG.kinds.map(k => h("option", {value: k, selected: f.kind === k ? true : null}, named(k))))),
-      h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, "command"), h("div", {class: "det"}, "what callboard runs for it, with its arguments, from the project's root")),
-        h("input", {type: "text", class: "mono", value: f.cmd, "aria-label": "command", oninput: (e) => { f.cmd = e.target.value; EDITED(); }}))),
+      withInfo(h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, "title"), h("div", {class: "det"}, "the block's name on the board and in the menu")),
+        h("input", {type: "text", value: f.title, "aria-label": "title", oninput: (e) => { f.title = e.target.value; if (!f.idTyped) { f.id = f.title.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^[^a-z]+|_+$/g, ""); const el = document.getElementById("new-id"); if (el) el.value = f.id; } }})), "n:title", "title", SPEC_INFO["title"]),
+      withInfo(h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, "id"), h("div", {class: "det"}, "lowercase letters, digits and _ (the file's [integrations.<id>] and [<id>] tables)")),
+        h("input", {type: "text", id: "new-id", value: f.id, "aria-label": "id", oninput: (e) => { f.id = e.target.value.trim(); f.idTyped = true; EDITED(); }})), "n:id", "id", SPEC_INFO["id"]),
+      withInfo(h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, "kind"), h("div", {class: "det"}, "which rules its findings follow")),
+        h("select", {"aria-label": "kind", onchange: (e) => { f.kind = e.target.value; }}, ...CONFIG.kinds.map(k => h("option", {value: k, selected: f.kind === k ? true : null}, named(k))))), "n:kind", "kind", SPEC_INFO["kind"]),
+      withInfo(h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, "command"), h("div", {class: "det"}, "what callboard runs for it, with its arguments, from the project's root")),
+        h("input", {type: "text", class: "mono", value: f.cmd, "aria-label": "command", oninput: (e) => { f.cmd = e.target.value; EDITED(); }})), "n:command", "command", SPEC_INFO["command"])),
     h("div", {class: "acts catacts"}, h("button", {class: "btn pri", onclick: async () => {
       const ok = /^[a-z][a-z0-9_]*$/.test(f.id) && !CONFIG.integrations.some(x => x.id === f.id) && f.cmd.trim();   // (as typed now, not as last drawn)
       if (!ok) return toast(!f.cmd.trim() ? "A command is needed" : "An id is lowercase letters, digits and _, and not taken", true);
@@ -895,11 +1436,18 @@ function addIntegration() {
 // below 95%), each with its own "On GitHub" tick and its × — and under them what's left to add: the rules not set yet
 // (hidden until asked for), the gates not used yet. What's typed goes into the draft's tables as callboard/policy.py
 // reads them; Save writes the file.
+// The first gate is named by what it checks: "Changed code" once this checkout's pre-push hook is callboard's and the gate
+// looks at what changed since the last push; else "All code" — every run of the checks, by hand or on the board, looks
+// at the whole code (a run with no gate is held to an integration's first gate's rules)
 const GATE_NAMES = {push: "Push", merge: "Merge", release: "Release"};
+function hooked() { return ((typeof GATES === "object" && GATES && GATES.hook) || (CONFIG || {}).hook) === "callboard"; }
+function pushDiff() { const g = ((CONFIG || {}).gates || []).find(x => x.id === "push"); return !g || !!g.diff; }
+Object.defineProperty(GATE_NAMES, "push", {get: () => hooked() && pushDiff() ? "Changed code" : "All code", enumerable: true});
 const LEVEL_NAMES = {fail: "Failure", warn: "Warning", info: "Note", off: "Off"};
 function isRule(s) { return !!s && (CONFIG.rule_kinds || ["level", "threshold", "count", "targets"]).includes(s.kind); }
 function gateSays(g) {   // what a gate is and looks at, in a line
-  return g.id === "push" ? "Before each git push: " + (g.diff ? "only what changed since the last push." : "the whole code.")
+  return g.id === "push" ? (hooked() ? "Before each git push: " + (g.diff ? "only what changed since the last push." : "the whole code.")
+      : "Every run of the checks, by hand or on the board: the whole code. Install the pre-push hook (the Gates page) and it runs before each push, on what changed.")
        : g.id === "merge" ? "A pull request: " + (g.diff ? "only the lines it changes, compared with the branch it's going into." : "the whole code.")
        : "A version tag: " + (g.diff ? "only what changed since the last release." : "the whole code, as it will ship.");
 }
@@ -999,7 +1547,7 @@ function barsClash(w, o, kind) {   // whether bar w (being saved) and o, the sam
 }
 function ruleList(e, i, g, table, sch, key, inherit, base, opts) {
   opts = opts || {};
-  const ro = CONFIG.read_only, rows = viewRows(table, sch, inherit, opts.floor), gate = GATE_NAMES[g.id];
+  const ro = RO(), rows = viewRows(table, sch, inherit, opts.floor), gate = GATE_NAMES[g.id];
   // (a floor's row is the table's once it differs — or, in the project's, once it's the file's own: ticked for GitHub)
   const save = (now) => { putRules(table, sch, now.filter(r => !(atFloor(r) && (r.ghost || opts.noGh))), inherit); if (opts.attach) opts.attach(); };
   const rid = (r) => key + "|" + r.name + (r.n !== undefined ? ":" + r.level : "");
@@ -1010,10 +1558,14 @@ function ruleList(e, i, g, table, sch, key, inherit, base, opts) {
   const keep = () => !DRAFT._edit || !DRAFT._edit.commit || DRAFT._edit.commit(false);   // (the row open elsewhere kept first)
   const openEdit = (r) => { if (!keep()) return; DRAFT._edit = {at: key, id: rid(r), w: {level: r.level, n: r.n, t: r.t ? Object.assign({}, r.t) : undefined, gh: r.gh}}; render(); focus(); };
   const shut = () => { delete DRAFT._edit; render(); };
+  const now = layer(CONFIG.local_only), eff = !base && ["project", "mine", "standard"].includes(now) ? effective(e.id, g, sch) : null;
   for (const r of shown) {
     const s = r.s, isNew = !!(ed && ed.row === r), editing = !ro && ed && (isNew || ed.id === rid(r));
+    if (r.ghost && !editing) continue;   // (the floor's, not this file's: on its own tab, and in In effect)
     const others = rows.filter(x => x !== r), words = s.label || r.name.replace(/_/g, " "), unit = unitOf(s);
-    const under = r.floor && !atFloor(r) ? h("span", {class: "pv"}, r.floor.from + ":", r.floor.n !== undefined && r.floor.level === r.level ? h("b", {}, r.floor.n + unit) : lv(r.floor.level)) : h("span", {});
+    const vs = opts.src ? opts.src.get(ruleKey(r)) : null;   // (In effect, Baseline: where this rule is from)
+    const under = vs && opts.mode === "baseline" ? h("span", {class: "src"}, vs.unset && /^measured/.test(vs.source || "") ? "after its first run" : vs.source || "")
+      : r.floor && !atFloor(r) ? h("span", {class: "pv"}, r.floor.from + ":", r.floor.n !== undefined && r.floor.level === r.level ? h("b", {}, r.floor.n + unit) : lv(r.floor.level)) : h("span", {});
     if (editing) { out.push(editRow(r, isNew)); continue; }
     let line;
     if (r.level === "off") line = [lv("off"), h("span", {class: "muted"}, words + ": not checked for these pull requests")];
@@ -1027,8 +1579,10 @@ function ruleList(e, i, g, table, sch, key, inherit, base, opts) {
     const x = ro ? null : r.floor ? (atFloor(r) ? null : h("button", {class: "linkbtn reset", title: "Back to " + (r.floor.from === "Baseline" ? "the baseline's" : "the project's"), onclick: () => { save(others); render(); }}, "Reset"))
       : h("button", {class: "rx", title: "Remove this rule", "aria-label": "Remove: " + ruleWords(r), onclick: () => { save(others); render(); }}, "×");
     const pen = ro || r.level === "off" ? null : h("button", {class: "rx pen", title: "Change this rule", "aria-label": "Change: " + ruleWords(r), onclick: () => openEdit(r)}, "✎");
-    out.push(h("div", {class: "rule"}, h("div", {}, h("div", {class: "lbl"}, ...line), s.doc && r.level !== "off" ? h("div", {class: "gsub"}, s.doc) : null),
-      under, gh, h("span", {class: "racts"}, pen || h("span", {}), x || h("span", {}))));   // (two slots, so every row's ✎ and × line up)
+    out.push(withInfo(h("div", {class: "rule"}, h("div", {}, h("div", {class: "lbl"}, ...line)),
+      under, gh, vs ? (opts.mode === "effect" ? h("span", {class: "lyr " + vs.from, title: "From " + LAYER_NAMES[vs.from]}, LAYER_NAMES[vs.from]) : basePill(vs))
+        : eff && r.level !== "off" ? lyrPill(now, r, eff) : h("span", {}), h("span", {class: "racts"}, pen || h("span", {}), x || h("span", {}))),   // (two slots, so every row's ✎ and × line up)
+      "r:" + key + ":" + ruleKey(r), words, (s.doc ? s.doc.replace(/\.?$/, ". ") : ""), LEVEL_SAYS[r.level] || "", " Saved as ", h("span", {class: "mono"}, "[" + key + "] " + r.name), "."));
   }
   function editRow(r, isNew) {   // the row open to change: what's typed is kept in DRAFT._edit.w until Save
     const s = r.s, w = ed.w, words = s.label || r.name.replace(/_/g, " "), unit = unitOf(s);
@@ -1092,10 +1646,14 @@ function ruleList(e, i, g, table, sch, key, inherit, base, opts) {
   if (ro) return out.length ? out : [h("div", {class: "addr muted"}, "No rule set here.")];
   // what's left to add: a level rule not set (as a failure, or as a warning), a number's bar not set; a rule of the whole
   // code's isn't offered where the gate looks only at what changed
+  if (opts.src) {   // (shown, not changed: nothing to add)
+    if (!out.length) out.push(h("p", {class: "hint"}, opts.mode === "effect" ? "It runs here; nothing it finds fails or warns." : "Nothing of the project's own holds here."));
+    return out;
+  }
   const offers = [], whole = [];
   for (const [name, s] of Object.entries(sch.settings)) {
     if (!isRule(s) || (s.tool && !runsTool(i.cmd, s.tool))) continue;
-    const mine = rows.filter(r => r.name === name);
+    const mine = rows.filter(r => r.name === name && !r.ghost);   // (a floor's, not shown, is offered: picked, it opens over the floor)
     if (s.full_only && g.diff) { if (!mine.length) whole.push(s.label || name); continue; }
     if (mine.some(r => r.level === "off")) continue;
     const one = s.kind === "level" || s.kind === "targets";
@@ -1111,6 +1669,8 @@ function ruleList(e, i, g, table, sch, key, inherit, base, opts) {
     else if (o.level !== "off" && o.s.kind !== "level") row.n = like ? like.n : o.s.kind === "threshold" ? (o.level === "fail" ? 90 : 95) : 0;
     if (!keep()) return;
     DRAFT._pick = "";
+    const under = rows.find(r => r.ghost && r.name === o.name && (r.n === undefined || r.level === o.level));
+    if (under && o.level !== "off") { openEdit(under); if (DRAFT._edit) { DRAFT._edit.w.level = o.level; render(); focus(); } return; }
     if (o.level === "off") { save(rows.concat([row])); render(); return; }
     DRAFT._edit = {at: key, row, w: {level: row.level, n: row.n, t: row.t ? Object.assign({}, row.t) : undefined, gh}}; render(); focus();
   };
@@ -1125,13 +1685,13 @@ function ruleList(e, i, g, table, sch, key, inherit, base, opts) {
   return out;
 }
 function gateCard(e, i, draft, g, sch, floored, noGh) {
-  const id = e.id, table = draft[g.id] || {}, key = id + "." + g.id, ro = CONFIG.read_only, name = GATE_NAMES[g.id];
+  const id = e.id, table = draft[g.id] || {}, key = id + "." + g.id, ro = RO(), name = GATE_NAMES[g.id], view = viewing() ? VIEWSRC[id] : null;
   // (mine over a project's gate: its table is in the file only while it says something)
-  const opts = {floor: floorsOf(id, g, sch, floored), noGh, attach: floored ? () => { if (Object.keys(table).length) draft[g.id] = table; else delete draft[g.id]; EDITED(); } : null};
+  const opts = view ? {floor: [], noGh, src: view.src[g.id] || new Map(), mode: view.mode} : {floor: floorsOf(id, g, sch, floored), noGh, attach: floored ? () => { if (Object.keys(table).length) draft[g.id] = table; else delete draft[g.id]; EDITED(); } : null};
   const opened = DRAFT._gopen || (DRAFT._gopen = {});
-  const rows = viewRows(table, sch, false, opts.floor), flip = () => steady("gate:" + key, () => { opened[key] = !opened[key]; if (DRAFT._pick && DRAFT._pick.startsWith(key)) DRAFT._pick = ""; render(); });
+  const rows = viewRows(table, sch, false, opts.floor).filter(r => !r.ghost), flip = () => steady("gate:" + key, () => { opened[key] = !opened[key]; if (DRAFT._pick && DRAFT._pick.startsWith(key)) DRAFT._pick = ""; render(); });
   const keyed = (ev) => { if ((ev.key === "Enter" || ev.key === " ") && ev.target === ev.currentTarget) { ev.preventDefault(); flip(); } };
-  if (!opened[key]) {
+  if (!opened[key] && !view) {   // (shown only: every gate open, as it reads)
     const on = rows.filter(r => r.gh).length, into = Object.keys(table.into || {});
     return h("div", {class: "gate", "data-place": "gate:" + key}, h("div", {class: "gclosed", role: "button", tabindex: "0", "aria-expanded": "false", onclick: flip, onkeydown: keyed},
       h("span", {class: "gname"}, name), ...(rows.length ? rows.flatMap(r => [lv(r.level), h("span", {class: "tag t-kind"}, ruleWords(r))]) : [h("span", {class: "muted small"}, "no rule yet")]),
@@ -1160,7 +1720,7 @@ function gateCard(e, i, draft, g, sch, floored, noGh) {
   return card;
 }
 function gatesSec(e, i, draft, floored, noGh) {
-  const sch = CONFIG.schemas[e.kind] || {settings: {}}, ro = CONFIG.read_only;
+  const sch = CONFIG.schemas[e.kind] || {settings: {}}, ro = RO(), view = viewing();
   const of = floored ? (CONFIG.data[e.id] || {}) : draft;   // (mine over a project's integration: the project's gates, no other)
   const has = CONFIG.gates.filter(g => of[g.id] && typeof of[g.id] === "object"), free = floored ? [] : CONFIG.gates.filter(g => !has.includes(g));
   const opened = DRAFT._gopen || (DRAFT._gopen = {});
@@ -1176,8 +1736,10 @@ function gatesSec(e, i, draft, floored, noGh) {
     picking && free.length ? h("div", {class: "picker"}, ...free.map(g => h("button", {class: "mi", onclick: () => {
       draft[g.id] = g.id === "push" ? {} : {github: true}; opened[e.id + "." + g.id] = true; DRAFT._gadd = ""; DRAFT._pick = e.id + "." + g.id; EDITED(); render(); }},
       h("span", {class: "gname"}, GATE_NAMES[g.id]), h("span", {class: "gsub"}, gateSays(g))))) : null,
-    h("p", {class: "hint"}, noGh ? (layer(CONFIG.local_only) === "standard" ? "Yours, on this computer: GitHub never reads it, and a gate holds the project's rules alone." : CONFIG.local_only ? "This setup is on this computer only: GitHub never reads it. It holds runs by hand here." : ("GitHub holds only the project's rules. Local ones hold on this computer: its pre-push hook, and runs by hand.")) : hand + " A failure stops that moment; a warning is shown and never blocks."));
-  return fold(e.id, "gates", "Gates", "when this check runs, and what fails or warns there", has.length ? has.map(g => GATE_NAMES[g.id]).join(" · ") : "none: it runs by hand only", sec, true);
+    h("p", {class: "hint"}, view === "effect" ? "To change a rule, open the tab of the file it comes from."
+      : view === "baseline" ? "These hold at every gate it runs at. One goes only when its tool, or the tool's setting, goes from the project."
+      : noGh ? (layer(CONFIG.local_only) === "standard" ? "Yours, on this computer: GitHub never reads it, and a gate holds the project's rules alone." : CONFIG.local_only ? "This setup is on this computer only: GitHub never reads it. It holds runs by hand here." : ("GitHub holds only the project's rules. Local ones hold on this computer: its pre-push hook, and runs by hand.")) : hand + " A failure stops that moment; a warning is shown and never blocks."));
+  return fold(e.id, "gates", "Gates", "when this check runs, and what fails or warns there", has.length ? has.map(g => GATE_NAMES[g.id]).join(" · ") : (view === "baseline" ? "nothing of the project's own" : e.mycheck && layer(CONFIG.local_only) === "standard" ? "none set: a warning" : "none: it runs by hand only"), sec, true);
   function list(a) { return a.length > 1 ? a.slice(0, -1).join(", ") + " and " + a[a.length - 1] : a[0]; }
 }
 // A setting's field, by its kind (a window's number, a toggle, a list, a text): what an integration is told besides its
@@ -1188,7 +1750,7 @@ function fields(table, sch, i) {
   const rows = [];
   const put = (k, v) => { if (v === "" || v === null || v === undefined) delete table[k]; else table[k] = v; EDITED(); };
   for (const [name, s] of Object.entries(sch.settings)) {
-    if (isRule(s) || (s.tool && !runsTool(i && i.cmd, s.tool))) continue;   // (a rule is a gate's; a tool's own option only where that tool runs)
+    if (isRule(s) || s.of || (s.tool && !runsTool(i && i.cmd, s.tool))) continue;   // (a tool's own setting is under that tool)   // (a rule is a gate's; a tool's own option only where that tool runs)
     const v = table[name];
     let field;
     if (s.kind === "window") field = h("span", {class: "pair"}, h("input", {type: "number", step: "any", value: v === undefined || v === null ? "" : v, placeholder: "off", "aria-label": name,
@@ -1199,7 +1761,9 @@ function fields(table, sch, i) {
     }
     else if (s.kind === "list") field = h("input", {type: "text", value: Array.isArray(v) ? v.join(", ") : "", placeholder: "one, another", "aria-label": name, onchange: (e) => put(name, e.target.value.trim() ? e.target.value.split(",").map(x => x.trim()).filter(Boolean) : "")});
     else field = h("input", {type: "text", value: v === undefined ? "" : String(v), "aria-label": name, onchange: (e) => put(name, e.target.value.trim())});
-    rows.push(h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, s.label || name.replace(/_/g, " ")), h("div", {class: "det"}, s.doc)), field));
+    const said = s.label || name.replace(/_/g, " ");
+    rows.push(withInfo(h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, said), h("div", {class: "det"}, (s.doc || "").split(/[;:] /)[0])), field), "f:" + (i ? i.id : "") + ":" + name, said,
+      (s.doc || said) + ". Saved as ", h("span", {class: "mono"}, name), i ? " under [" + i.id + "]." : "."));
   }
   return h("div", {class: "fields"}, ...rows);
 }
@@ -1236,7 +1800,7 @@ async function saveStandard(id, dkey, ownStd) {
   if (ownStd) spec = (DRAFT._spec || {})[dkey] || spec;
   const to = data[tree] || (data[tree] = {});
   if (Object.keys(table).length) to[id] = table;
-  if (ownStd && spec) (to.integrations || (to.integrations = {}))[id] = spec;
+  if (ownStd && spec && id !== MYCHECK) (to.integrations || (to.integrations = {}))[id] = spec;   // (the check is callboard's to add: only its rules are my standard's)
   if (!Object.keys(to).length) delete data[tree];
   try {
     const got = await api("/api/config", {data, file: "standard"});
@@ -1284,7 +1848,7 @@ function gates() {
     h("dl", {}, ...pairs.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])));
   const looks = (id, changed) => by[id] && by[id].diff ? changed : "everything";
   page.append(h("div", {class: "cards3"},
-    cell("push", "Before each git push.", [["Runs", (g.hook === "callboard" ? "this computer's hook" : "this computer's hook, once installed") + "; GitHub where ticked"],
+    cell("push", hooked() ? "Before each git push." : "Every run of the checks. Install the hook below and it runs before each push too.", [["Runs", (g.hook === "callboard" ? "this computer's hook" : "this computer's hook, once installed") + "; GitHub where ticked"],
       ["Looks at", looks("push", "what changed since the last push")], ["A failure", "stops the push"]]),
     cell("merge", "A pull request.", [["Runs", "on GitHub"], ["Looks at", looks("merge", "what the PR changes, against the branch it's going into")], ["A failure", "blocks the merge"]]),
     cell("release", "A version tag pushed.", [["Runs", "on GitHub"], ["Looks at", looks("release", "what changed since the last release")], ["A failure", "fails the release"],
@@ -1292,7 +1856,7 @@ function gates() {
   const rules = (rows) => rows === null ? h("span", {class: "no"}, "—") : !rows.length ? h("span", {class: "muted small"}, "runs; nothing it finds fails or warns")
     : rows.map(r => h("div", {class: "r"}, lv(r.level), h("span", {}, r.text), LAYER === "baseline" || local ? null : h("span", {class: "gh" + (r.github && gh ? "" : " off")}, r.github ? (gh ? "GitHub" : "GitHub off") : "here only")));
   page.append(h("div", {class: "card cat"}, h("div", {class: "tbl-wrap"}, h("table", {class: "matrix"},
-    h("thead", {}, h("tr", {}, h("th", {}, "Integration"), h("th", {}, "Push", h("div", {class: "gsub"}, "before each git push")), h("th", {}, "Merge", h("div", {class: "gsub"}, "a pull request")), h("th", {}, "Release", h("div", {class: "gsub"}, "a version tag")))),
+    h("thead", {}, h("tr", {}, h("th", {}, "Integration"), h("th", {}, GATE_NAMES.push, h("div", {class: "gsub"}, hooked() ? "before each git push" : "every run")), h("th", {}, "Merge", h("div", {class: "gsub"}, "a pull request")), h("th", {}, "Release", h("div", {class: "gsub"}, "a version tag")))),
     h("tbody", {}, ...(g.grid.length ? g.grid.map(i => h("tr", {}, h("td", {}, h("b", {}, i.title),
         i.branches && i.branches.length ? h("div", {class: "gsub"}, "only on " + i.branches.join(", ")) : null,
         h("div", {}, h("button", {class: "linkbtn small", onclick: () => { OPEN = i.id; go("integrations"); }}, "Edit in Integrations ›"))),

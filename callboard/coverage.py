@@ -52,6 +52,10 @@ from callboard.checks import Check, Finding, Outcome  # noqa: E402
 PKG_NAME = os.environ.pop("CALLBOARD_COVERAGE_PACKAGE", "") or home.setting("package", ROOT) or "src"
 PKG = os.path.join(ROOT, PKG_NAME)
 SAVED = os.path.join(home.cache(ROOT), "coverage.json")
+# Each other language's coverage, as its run of the tests saved it (callboard/unittests.py, through callboard/covreport.py's
+# readers: one shape whatever wrote it), {lang} its id.
+SAVED_LANG = os.path.join(home.cache(ROOT), "coverage-{lang}.json")
+READERS = ("python", "go", "node", "jvm", "dotnet", "ruby", "php", "rust", "swift", "c", "perl", "lua", "shell")   # (callboard/languages.toml's, every one)
 UNEDITED = unedited.path(ROOT)   # (the code before any edit: its shares, by commit — callboard/unedited.py)
 DAY = 24 * 3600
 # The rules (callboard.toml's [coverage], read through callboard/policy.py: nothing here decides a number or a level).
@@ -244,15 +248,63 @@ def code_signature() -> str:
 
 
 def load() -> tuple[dict | None, str]:
-    """The last saved coverage of this code, and why there's none when there isn't."""
-    try:
-        with open(SAVED, encoding="utf-8") as fh:
-            got = json.load(fh)
-    except (OSError, ValueError):
-        return None, f"no coverage saved yet: the unit tests save it as they run ({saving_cmd()}): run them once"
-    if got.get("code") != code_signature():
-        return None, f"{PKG_NAME}/ has changed since the coverage was saved: run the unit tests again ({saving_cmd()})"
+    """The last saved coverage of this code, and why there's none when there isn't (a package with no Python files:
+    nothing measured, whatever the tests saved — never a share of no lines)."""
+    py, others = bool(package_files()), here()
+    if not py and not others:
+        return None, (f"nothing here to measure: no Python files in {PKG_NAME}/ (the package callboard.toml's [config] "
+                      f"package names, \"src\" when it doesn't say), and no tests in another language callboard measures")
+    got: dict = {"hit": {}, "langs": {}, "missing": {}, "tests": "passed"}
+    whys = []
+    if py:
+        try:
+            with open(SAVED, encoding="utf-8") as fh:
+                saved = json.load(fh)
+        except (OSError, ValueError):
+            saved, why = None, f"no coverage saved yet: the unit tests save it as they run ({saving_cmd()}): run them once"
+        else:
+            why = "" if saved.get("code") == code_signature() else \
+                f"{PKG_NAME}/ has changed since the coverage was saved: run the unit tests again ({saving_cmd()})"
+        if saved is None or why:
+            got["missing"]["python"] = why
+            whys.append(why)
+        else:
+            got.update(hit=saved.get("hit") or {}, at=saved.get("at"), tests=saved.get("tests", ""))
+    for lang in others:
+        files, why, tests = load_lang(lang)
+        if files is None:
+            got["missing"][lang] = why
+            whys.append(why)
+        else:
+            got["langs"][lang] = files
+            got["tests"] = "failed" if "failed" in (got["tests"], tests) else "passed"
+    if len(got["missing"]) == int(py) + len(others):   # (nothing measured at all: not measured, and why)
+        return None, "; ".join(dict.fromkeys(whys))
     return got, ""
+
+
+def here() -> list[str]:
+    """The languages besides Python this project has tests in that callboard runs (callboard/install.py's unit_found),
+    with code of that language to measure."""
+    from callboard import install
+    found = install.unit_found(ROOT)
+    return [lang for lang in READERS if lang != "python" and lang in found and lang_files(lang)]
+
+
+def load_lang(lang: str) -> tuple[dict | None, str, str]:
+    """A language's saved coverage (its files' lines), why there's none when there isn't, and how its tests went."""
+    from callboard import languages
+    name = languages.languages()[lang]["name"]
+    try:
+        with open(SAVED_LANG.format(lang=lang), encoding="utf-8") as fh:
+            saved = json.load(fh)
+    except (OSError, ValueError):
+        return None, f"no {name} coverage saved yet: the unit tests save it as they run (callboard tool unittests): run them once", ""
+    if saved.get("why"):   # (its tests ran, and said why they couldn't measure: a tool that isn't here)
+        return None, f"{name}: {saved['why']}", str(saved.get("tests") or "")
+    if saved.get("code") != lang_signature(lang):
+        return None, f"the {name} code has changed since its coverage was saved: run the unit tests again (callboard tool unittests)", ""
+    return saved.get("files") or {}, "", str(saved.get("tests") or "")
 
 
 def package_files() -> list[str]:
@@ -261,6 +313,187 @@ def package_files() -> list[str]:
     for dirpath, dirs, files in os.walk(PKG):
         dirs[:] = sorted(d for d in dirs if d != "__pycache__")
         out += [os.path.relpath(os.path.join(dirpath, f), ROOT) for f in sorted(files) if f.endswith(".py")]
+    return out
+
+
+# ---------------------------------------------------------------- Go: go test -coverprofile, read as lines
+def go_module(root: str = "") -> str:
+    """The Go module at the project's root (go.mod's ``module``), "" where there's none."""
+    try:
+        with open(os.path.join(root or ROOT, "go.mod"), encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("module "):
+                    return line.split()[1].strip('"')
+    except OSError:
+        pass
+    return ""
+
+
+def go_files(root: str = "") -> list[str]:
+    """The module's Go code (not its tests), from the project's root, in order: the folders go itself skips (``_x``,
+    ``.x``, testdata) and vendor left out."""
+    root = root or ROOT
+    if not go_module(root):
+        return []
+    out = []
+    for dirpath, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if not d.startswith((".", "_")) and d not in ("testdata", "vendor", "node_modules"))
+        out += [os.path.relpath(os.path.join(dirpath, f), root) for f in sorted(files) if f.endswith(".go") and not f.endswith("_test.go")]
+    return out
+
+
+def lang_files(lang: str, root: str = "") -> list[str]:
+    """A language's code (not its tests: callboard/covreport.py's is_test), from the project's root, in order: its files
+    by callboard/languages.toml's globs, the folders of what's built or fetched, hidden and _ ones, left out."""
+    import fnmatch
+
+    from callboard import covreport, languages
+    root = root or ROOT
+    if lang == "go":
+        return go_files(root)
+    globs = languages.languages()[lang].get("files") or []
+    out = []
+    for dirpath, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if not d.startswith((".", "_")) and d not in covreport.SKIP_DIRS)
+        for f in sorted(files):
+            rel = os.path.relpath(os.path.join(dirpath, f), root).replace(os.sep, "/")
+            if any(fnmatch.fnmatch(f, g) for g in globs) and not covreport.is_test(rel):
+                out.append(rel)
+    return out
+
+
+def lang_signature(lang: str, root: str = "") -> str:
+    """A language's code measured, as a whole (as code_signature is the Python package's)."""
+    import hashlib
+    root = root or ROOT
+    h = hashlib.sha256()
+    for rel in lang_files(lang, root):
+        with open(os.path.join(root, rel), "rb") as fh:
+            h.update(rel.encode() + b"\0" + hashlib.sha256(fh.read()).digest())
+    return h.hexdigest()
+
+
+def go_signature(root: str = "") -> str:
+    """The Go code measured, as a whole."""
+    return lang_signature("go", root)
+
+
+def go_profile(path: str, root: str = "") -> dict[str, dict[str, list[int]]]:
+    """A cover profile (go test -coverprofile, every test binary's blocks) as lines: {file from the root: {"code": its
+    lines in a block with statements, "ran": those in a block that ran}}. A line two blocks share ran when either did."""
+    module = go_module(root)
+    code: dict[str, set[int]] = {}
+    ran: dict[str, set[int]] = {}
+    with open(path, encoding="utf-8") as fh:
+        for row in fh:
+            name, _, rest = row.strip().rpartition(":")
+            parts = rest.split()
+            if not name or len(parts) != 3 or not name.startswith(module + "/"):
+                continue
+            try:
+                span, stmts, count = parts[0], int(parts[1]), int(parts[2])
+                start, end = (int(x.split(".")[0]) for x in span.split(","))
+            except ValueError:
+                continue
+            if stmts <= 0:
+                continue
+            rel = name[len(module) + 1:]
+            lines = set(range(start, end + 1))
+            code.setdefault(rel, set()).update(lines)
+            if count > 0:
+                ran.setdefault(rel, set()).update(lines)
+    return {rel: {"code": sorted(lines), "ran": sorted(ran.get(rel, set()) & lines)} for rel, lines in code.items()}
+
+
+def save_lang(lang: str, files: dict[str, dict[str, list[int]]] | None, tests: str, root: str = "", why: str = "") -> None:
+    """What a language's tests reached (a report read by callboard/covreport.py, or go_profile's), for the checks: when,
+    and on what code; or, where they couldn't measure it (``files`` None), why — said by the Coverage block as not
+    measured, the language's tests still run."""
+    path = SAVED_LANG.format(lang=lang)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    got = {"at": time.time(), "code": lang_signature(lang, root), "tests": tests, "files": files or {}}
+    if files is None:
+        got["why"] = why or "its tests saved no coverage"
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(got, fh)
+
+
+def save_go(files: dict[str, dict[str, list[int]]], tests: str, root: str = "") -> None:
+    """What the Go tests reached (``go_profile``'s)."""
+    save_lang("go", files, tests, root)
+
+
+def go_units(path: str, code: set[int]) -> list[Unit]:
+    """A Go file's functions (gofmt's layout: ``func`` at the line's start, its closing brace alone at the start of a
+    line), each with its lines of code (``code``: the file's) — what a fresh line needs a test to reach."""
+    import re
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        lines = fh.read().splitlines()
+    out: list[Unit] = []
+    for i, line in enumerate(lines):
+        m = re.match(r"func\s+(?:\(\s*\w*\s*\*?\s*(\w+)[^)]*\)\s*)?(\w+)", line)
+        if not m:
+            continue
+        end = i if line.rstrip().endswith("}") else next((j for j in range(i + 1, len(lines)) if lines[j].startswith("}")), len(lines) - 1)
+        name = f"{m.group(1)}.{m.group(2)}" if m.group(1) else m.group(2)
+        out.append(Unit("function", name, i + 1, set(range(i + 1, end + 2)) & code))
+    return out
+
+
+def lang_units(lang: str, path: str, code: set[int]) -> list[Unit]:
+    """A file's functions in that language (callboard/languages.toml's ``functions``: the line one starts on), each with
+    its lines of code to the next one's start: what a fresh line needs a test to reach. Go's by gofmt's layout."""
+    import re
+
+    from callboard import languages
+    if lang == "go":
+        return go_units(path, code)
+    said = languages.languages()[lang].get("functions") or ""
+    if not said:
+        return []
+    pattern = re.compile(said)
+    keywords = {"if", "for", "while", "switch", "catch", "return", "else", "elif", "do", "when", "until", "unless", "foreach", "sizeof", "new", "using", "lock", "fixed", "match"}
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        lines = fh.read().splitlines()
+    starts = []
+    for i, line in enumerate(lines, 1):
+        m = pattern.search(line)
+        if m:
+            name = next((g for g in m.groups() if g), "") if m.groups() else m.group(0).strip()
+            if name and name not in keywords:
+                starts.append((i, name))
+    out = []
+    for k, (line, name) in enumerate(starts):
+        end = starts[k + 1][0] - 1 if k + 1 < len(starts) else len(lines)
+        out.append(Unit("function", name, line, set(range(line, end + 1)) & code))
+    return out
+
+
+def lang_measured(lang: str, files: dict[str, dict[str, list[int]]], root: str = "") -> list[File]:
+    """A language's files as Coverage measures them: each of its files its report has, its lines from the report (a file
+    the report hasn't, its tests never loaded or it isn't built here: _windows.go, not counted)."""
+    if lang == "go":
+        return go_measured(files, root)
+    root = root or ROOT
+    out = []
+    for rel in lang_files(lang, root):
+        got = files.get(rel) or {}
+        code = set(got.get("code") or ())
+        if code:
+            out.append(File(rel, code, set(got.get("ran") or ()) & code, units=lang_units(lang, os.path.join(root, rel), code)))
+    return out
+
+
+def go_measured(files: dict[str, dict[str, list[int]]], root: str = "") -> list[File]:
+    """The Go files as Coverage measures them: each of the module's in the profile, its lines from it (-coverpkg=./...
+    puts every package of the module there; a file that isn't has no statements, or isn't built here: _windows.go)."""
+    root = root or ROOT
+    out = []
+    for rel in go_files(root):
+        got = files.get(rel) or {}
+        code = set(got.get("code") or ())
+        if code:
+            out.append(File(rel, code, set(got.get("ran") or ()) & code, units=go_units(os.path.join(root, rel), code)))
     return out
 
 
@@ -305,9 +538,11 @@ class File:
         return self.code - self.fresh
 
 
-def measure(hit: dict[str, list[int]], now: float | None = None, fresh_days: float | None = None) -> tuple[list[File], str]:
-    """Every file of the package, its code, what ran, and which lines are fresh (changed within ``fresh_days``, or not
-    committed; None: nothing is fresh); and what git couldn't say."""
+def measure(hit: dict[str, list[int]], now: float | None = None, fresh_days: float | None = None,
+            langs: dict[str, dict[str, dict[str, list[int]]]] | None = None) -> tuple[list[File], str]:
+    """Every file of the package (and of each other language's, ``langs``: what its tests saved), its code, what ran, and
+    which lines are fresh (changed within ``fresh_days``, or not committed; None: nothing is fresh); and what git
+    couldn't say."""
     now = time.time() if now is None else now
     where = checks.repo_at()
     files = []
@@ -315,6 +550,8 @@ def measure(hit: dict[str, list[int]], now: float | None = None, fresh_days: flo
         path = os.path.join(ROOT, rel)
         code = code_lines(path)
         files.append(File(rel, code, set(hit.get(rel, ())) & code, units=units(path, code)))
+    for lang, got in (langs or {}).items():
+        files += lang_measured(lang, got)
     if where is None:
         return files, "no git history here: every line counted as settled"
     if fresh_days is None:
@@ -365,6 +602,17 @@ def fresh_check(files: list[File], level: str = "warn") -> Outcome:
     from callboard.progress import counted
     facts = [f"{counted(len(found), 'fresh function')} no test reaches" if found else f"{counted(fresh_units, 'fresh function')} reached"]
     return Outcome("Fresh code", "", found, facts=facts)
+
+
+def not_measured(missing: dict[str, str], level: str = "warn") -> Outcome:
+    """The languages whose tests ran here but couldn't say what they reached (a coverage tool that isn't here, a report
+    that wasn't written), each a finding at ``level`` with why: the rest are measured, these aren't."""
+    from callboard import languages
+    from callboard.progress import counted
+    names = languages.languages()
+    found = [Finding("Coverage", "", 0, 0, "warning", why, "not_measured", level=level) for _, why in sorted(missing.items())]
+    return Outcome("Not measured", "", found,
+                   facts=[f"{counted(len(missing), 'language')} not measured: {', '.join(names[k]['name'] if k in names else k for k in sorted(missing))}"])
 
 
 def shares(files: list[File]) -> Outcome:
@@ -425,6 +673,8 @@ def measure_unedited(commit: str) -> dict | None:
     import tempfile
     # (the system's temporary folder: nowhere under a callboard.toml — the cache holds defaults mode's — that the copy's
     # tests would take for their project's)
+    if not package_files() and not here():   # (nothing to measure here: no copy's tests run for nothing)
+        return None
     work = os.path.realpath(tempfile.mkdtemp(prefix="callboard-unedited-"))
     try:
         src, cache = os.path.join(work, "src"), os.path.join(work, "cache")
@@ -437,14 +687,37 @@ def measure_unedited(commit: str) -> dict | None:
             tar.extractall(src, filter="data")
         env = {k: v for k, v in os.environ.items() if not k.startswith("CALLBOARD_") or k == "CALLBOARD_HOME"}
         env.update(CALLBOARD_PROJECT=src, CALLBOARD_CACHE=cache, CALLBOARD_COVERAGE_PACKAGE=PKG_NAME)
-        subprocess.run([sys.executable, os.path.join(HOME, "callboard", "unittests.py"), "--coverage"], cwd=src, env=env,
-                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3600)
+        # (on the board, its tests' bar is Coverage's own while they run: fed, and passed on — nothing else of theirs said)
+        from callboard.progress import MODE_VARS, feeding, relay
+        if feeding():
+            env.update(dict.fromkeys(MODE_VARS, "feed"))
+        with subprocess.Popen([sys.executable, os.path.join(HOME, "callboard", "unittests.py"), "--coverage"], cwd=src, env=env,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace") as proc:
+            timer = threading.Timer(3600, proc.kill)   # (as long as a run of the tests may take: an hour)
+            timer.start()
+            try:
+                for line in proc.stdout or []:
+                    relay(line.rstrip("\n"), "coverage")
+            finally:
+                timer.cancel()
+        hit: dict | None = None
         try:
             with open(os.path.join(cache, "coverage.json"), encoding="utf-8") as fh:
                 hit = json.load(fh)["hit"]
         except (OSError, ValueError, KeyError):
-            return None
+            pass
         files = []
+        for lang in here():   # (the copy's other languages' coverage, saved in its cache as here)
+            try:
+                with open(os.path.join(cache, f"coverage-{lang}.json"), encoding="utf-8") as fh:
+                    saved = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            if not saved.get("why"):
+                files += lang_measured(lang, saved.get("files") or {}, src)
+        if hit is None and not files:
+            return None
+        hit = hit or {}
         for dirpath, dirs, names in os.walk(os.path.join(src, PKG_NAME)):
             dirs[:] = [d for d in dirs if d != "__pycache__"]
             for n in names:
@@ -595,9 +868,17 @@ def main(argv: list[str] | None = None) -> int:
         run = subprocess.run([sys.executable, *cmd], cwd=ROOT)
         if run.returncode not in (0, 1, policy.INFO, policy.WARN):
             return 2
+    from callboard.progress import Progress, feeding
+    # (on the board, its bar from here, as every block has one: what it's doing until its checks count — the shared bar,
+    # empty with its total "-" while there's nothing to count yet)
+    waiting = Progress(0, bar="coverage", tests=True, unit="not measured") if feeding() else None
+    if waiting:
+        waiting.show("reading the coverage the tests saved", ticking=True)
     saved, why = load()
     if saved is None:
         from callboard.progress import result, status
+        if waiting:
+            waiting.clear()
         print(result("coverage not measured", why))   # (on the board, its last line: why, and what to do)
         if "--callboard" not in args:
             return 2
@@ -605,10 +886,10 @@ def main(argv: list[str] | None = None) -> int:
         status("not measured")
         return policy.exit_code([level])
     if r is None:   # (no callboard.toml: the numbers as they're told, the levels as the severities say)
-        files, note = measure(saved["hit"], fresh_days=14)
+        files, note = measure(saved["hit"], fresh_days=14, langs=saved.get("langs"))
         rules = [Check("Fresh code", lambda: fresh_check(files, "")), Check("Settled code", lambda: settled_check(files, 98, ""))]
         return checks.run(rules, bar="coverage", more=page(files, note, {}, saved.get("tests", "")))
-    files, note = measure(saved["hit"], fresh_days=r.value("fresh_days"))
+    files, note = measure(saved["hit"], fresh_days=r.value("fresh_days"), langs=saved.get("langs"))
     if "--callboard" not in args:
         table(files, "--missing" in args)
     rules = []
@@ -638,6 +919,8 @@ def main(argv: list[str] | None = None) -> int:
             head = policy.git(["rev-parse", "HEAD"], ROOT)
             for commit in dict.fromkeys(c for c in (unedited_base(base), head) if c):
                 print(f"  (no coverage kept of the code before the edits: its tests run once on a copy of {commit[:7]})", flush=True)
+                if feeding():
+                    Progress(0, bar="coverage", tests=True, unit="tests").show(f"copying {commit[:7]} to run its tests", ticking=True)
                 got = measure_unedited(commit)
                 if got:
                     keep_measured(commit, got)
@@ -654,6 +937,8 @@ def main(argv: list[str] | None = None) -> int:
         before = None
     if r.value("settled") is None and r.value("every_line") is None and not before:   # (no bar: the shares told, as information only)
         rules.insert(1 if rules and rules[0].name == "Fresh code" else 0, Check("Coverage", lambda: shares(files)))
+    if saved.get("missing") and r.level("not_measured") != "off":   # (a language its tests couldn't measure: said, the rest held)
+        rules.append(Check("Not measured", lambda: not_measured(saved["missing"], r.level("not_measured"))))
     shown = {n: r.value(n) for n in ("fresh_days", "settled", "every_line", "each_file", "changed")}
     return checks.run(rules, bar="coverage", rules=r, notes={"warn": "tests to add", "fail": "under the bar"},
                       more=page(files, note, shown, saved.get("tests", "")))

@@ -7,7 +7,7 @@ held, never two readings of one file.
     path(root)               where they're kept: the project's cache, coverage-unedited.json
     kept(path)               {commit: {"at", "every_line", "files": {path: %}}}
     keep(path, commit, got)  one more kept (the newest 20)
-    clean(root)              the commit the code is, when no Python file differs from it; "" when it's edited
+    clean(root)              the commit the code is, when no file of measured code differs from it; "" when it's edited
     newest(root, path)       the newest kept for a commit the code is built on (HEAD's own among them), with its commit
 """
 
@@ -39,9 +39,11 @@ def head(root: str) -> str:
 
 
 def clean(root: str) -> str:
-    """The commit the code is, when no Python file differs from it; "" when it's edited (or not a repository)."""
+    """The commit the code is, when no file of the code Coverage measures (every measured language's: callboard/languages.py)
+    differs from it; "" when it's edited (or not a repository)."""
+    from callboard import languages
     at = head(root)
-    got = _git(root, ["status", "--porcelain", "--untracked-files=all", "--", "*.py"])
+    got = _git(root, ["status", "--porcelain", "--untracked-files=all", "--", *languages.code_globs()])
     return at if at and got and got.returncode == 0 and not got.stdout.strip() else ""
 
 

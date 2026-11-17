@@ -53,6 +53,8 @@ async function startServer(name, spec, root) {
 //   no_surprise_scroll  what's on screen doesn't move while the page updates itself and nobody's touching it
 //   keeps_selection     text selected (to copy it) stays selected while the page updates itself
 //   info_buttons        each setting has a button that tells what it is (info, help, ?)
+//   info_popovers       an info button opens a popover of the browser's own (the popover attribute: the top layer, so
+//                       nothing covers or clips it; older browsers get it from a polyfill, or the page's own bubble)
 //   revert_buttons      each setting has a button that puts it back (revert, reset, ↺)
 //   no_default_words    a setting's own words don't say what its default is: its revert button does
 const PROBE_SAYS = {
@@ -60,9 +62,10 @@ const PROBE_SAYS = {
   survives_reload: "was lost on a reload", keeps_typing: "lost what was typed", search_holds: "was cut off while typing",
   focus_holds: "lost the focus while the page updated", no_surprise_scroll: "moved while nobody touched the page",
   keeps_selection: "lost the selection while the page updated", info_buttons: "has no info button",
+  info_popovers: "has an info button that doesn't open a browser popover (the popover attribute)",
   revert_buttons: "has no revert button", no_default_words: "says its default in its own words",
 };
-const PROBE_SEVERITY = { info_buttons: "warning", revert_buttons: "warning", no_default_words: "warning" };
+const PROBE_SEVERITY = { info_buttons: "warning", info_popovers: "warning", revert_buttons: "warning", no_default_words: "warning" };
 const MOVED = 4;   // px: more than this is a move a person sees
 
 // In the page: the controls a check works on, each with a fingerprint that finds it again after the page draws it anew
@@ -86,6 +89,7 @@ async function run(plan, opts = {}) {
   const want = new Set(opts.probes || plan.probes || Object.keys(PROBE_SAYS));
   const live = Number(plan.live_wait) || 4000;
   const root = opts.root || process.cwd();
+  if (!(plan.pages || []).length) return { pages: 0, findings: [] };   // (no page named: nothing to draw, no browser started)
   const { chromium } = opts.playwright || require("playwright");
   let browser;
   try {
@@ -220,7 +224,22 @@ async function run(plan, opts = {}) {
   };
   // A setting's row: the page's own selector where the plan names one, else around each field the largest box that has
   // no other field; then its buttons and its words
-  const SETTING_CHECKS = ["info_buttons", "revert_buttons", "no_default_words"];
+  // Whether a setting's info button, clicked, shows its words in a popover of the browser's (an element with the
+  // popover attribute, open: :popover-open). null where it can't be told (the page drew the button anew, or a popover
+  // was open already); the bubble is closed again after (Escape, else the button once more).
+  async function opensPopover(p, n) {
+    const open = () => p.evaluate(() => [...document.querySelectorAll("[popover]")].some((x) => { try { return x.matches(":popover-open"); } catch { return false; } }));
+    const mark = p.locator(`[data-cb-info="${n}"]`).first();
+    if (!(await mark.count()) || (await open())) return null;
+    try { await mark.click({ timeout: 2000 }); } catch { return null; }
+    await p.waitForTimeout(150);
+    const ok = await open();
+    await p.keyboard.press("Escape");
+    await p.waitForTimeout(50);
+    if ((await open()) && (await mark.count())) { try { await mark.click({ timeout: 2000 }); } catch { /* gone: nothing to close */ } }
+    return ok;
+  }
+  const SETTING_CHECKS = ["info_buttons", "info_popovers", "revert_buttons", "no_default_words"];
   async function settings(p, label) {
     const s = plan.settings || {};
     const rows = await p.evaluate(([s]) => {
@@ -231,13 +250,16 @@ async function run(plan, opts = {}) {
         while (row.parentElement && row.parentElement !== document.body && row.parentElement.querySelectorAll("input, select, textarea").length === 1) row = row.parentElement;
         return row;
       }))];
-      const button = (row, sel, re) => sel ? !!row.querySelector(sel) : [...row.querySelectorAll("button, a, [role=button]")].some((b) =>
+      const find = (row, sel, re) => sel ? row.querySelector(sel) : [...row.querySelectorAll("button, a, [role=button]")].find((b) =>
         re.test(`${b.getAttribute("aria-label") || ""} ${b.getAttribute("title") || ""} ${b.textContent || ""}`.trim()));
-      return rows.map((row) => {
+      const button = (row, sel, re) => !!find(row, sel, re);
+      return rows.map((row, n) => {
+        const mark = find(row, s.info, /\b(info|help|about|details?|what)\b|ⓘ|ℹ|^\?$/i);
+        if (mark) mark.setAttribute("data-cb-info", String(n));   // (found again to be clicked: info_popovers)
         const copy = row.cloneNode(true);
         copy.querySelectorAll("button, a, [role=button], option, select, input, textarea").forEach((x) => x.remove());
         const said = copy.textContent.replace(/\s+/g, " ").trim();
-        return { name: said.slice(0, 60) || C.words(row), said,
+        return { name: said.slice(0, 60) || C.words(row), said, n,
           info: button(row, s.info, /\b(info|help|about|details?|what)\b|ⓘ|ℹ|^\?$/i),
           revert: button(row, s.revert, /\b(revert|reset|restore|undo)\b|back to|↺|⟲/i) };
       });
@@ -245,6 +267,7 @@ async function run(plan, opts = {}) {
     const ok = (plan.settings || {}).default_ok || [];
     for (const r of rows) {
       if (!r.info && want.has("info_buttons")) say("info_buttons", `"${r.name}"`, label);
+      if (r.info && want.has("info_popovers") && (await opensPopover(p, r.n)) === false) say("info_popovers", `"${r.name}"`, label);
       if (!r.revert && want.has("revert_buttons")) say("revert_buttons", `"${r.name}"`, label);
       if (want.has("no_default_words") && /\bdefaults?\b/i.test(r.said) && !ok.some((t) => r.said.includes(t))) say("no_default_words", `"${r.name}"`, label);
     }

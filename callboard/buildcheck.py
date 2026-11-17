@@ -24,7 +24,7 @@ if HOME not in sys.path:
 from callboard import home  # noqa: E402 — where the install is, and the project being checked
 
 ROOT = home.on_path()   # (the project: the folder with the callboard.toml, the code a check reads)
-from callboard import checks  # noqa: E402 — the check tools' shared code
+from callboard import checks, toolsettings  # noqa: E402 — the check tools' shared code, and the tools' own settings layer by layer
 from callboard.checks import Check, Finding, Outcome  # noqa: E402
 
 
@@ -56,13 +56,17 @@ def shellcheck_findings(got: dict) -> list[Finding]:
             for c in got.get("comments") or []]
 
 
-def shellcheck() -> Outcome:
-    """ShellCheck run over the project's shell scripts."""
+def shellcheck(over: dict | None = None) -> Outcome:
+    """ShellCheck run over the project's shell scripts; ``over``: its settings callboard's layers set (mine, my
+    standard's), laid over the project's .shellcheckrc for this run — the shell in its place, the checks added to its."""
     version = checks.version("shellcheck")
     cmd, why = checks.command("shellcheck")
     if not cmd:
         return Outcome("ShellCheck", version, None, why)
-    got, run = checks.json_out([*cmd, "--format=json1", "--external-sources", *SCRIPTS])
+    over = over or {}
+    laid = [*([f"--shell={over['shell']}"] if over.get("shell") else []), *([f"--exclude={','.join(over['disable'])}"] if over.get("disable") else []),
+            *([f"--enable={','.join(over['enable'])}"] if over.get("enable") else [])]
+    got, run = checks.json_out([*cmd, "--format=json1", "--external-sources", *laid, *SCRIPTS])
     if not isinstance(got, dict) or run.returncode not in (0, 1):
         return Outcome("ShellCheck", version, None, f"ShellCheck didn't run: {checks.last_line(run)}")
     return Outcome("ShellCheck", version, shellcheck_findings(got))
@@ -74,8 +78,9 @@ def actionlint_findings(got: list) -> list[Finding]:
                     str(f.get("message", "")), str(f.get("kind", ""))) for f in got]
 
 
-def actionlint() -> Outcome:
-    """actionlint run over the project's GitHub workflows, each step's script checked by ShellCheck where it's there."""
+def actionlint(over: dict | None = None) -> Outcome:
+    """actionlint run over the project's GitHub workflows, each step's script checked by ShellCheck where it's there.
+    ``over``: its settings callboard's layers set, laid over the project's .github/actionlint.yaml for this run."""
     version = checks.version("actionlint")
     cmd, why = checks.command("actionlint")
     if not cmd:
@@ -83,7 +88,17 @@ def actionlint() -> Outcome:
     sc, why = checks.command("shellcheck")   # (each step's script checked as ShellCheck checks bin/callboard)
     if not sc:
         return Outcome("actionlint", version, None, why)
-    got, run = checks.json_out([*cmd, "-format", "{{json .}}", "-shellcheck", sc[0], "-pyflakes", ""])
+    laid = ""
+    if over:   # (mine and my standard's, added to the project's own settings: a file of the run's, taken away after)
+        import tempfile
+        fd, laid = tempfile.mkstemp(prefix="callboard-actionlint-", suffix=".yaml")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(toolsettings.actionlint_laid(ROOT, over))
+    try:
+        got, run = checks.json_out([*cmd, "-format", "{{json .}}", "-shellcheck", sc[0], "-pyflakes", "", *(["-config-file", laid] if laid else [])])
+    finally:
+        if laid:
+            os.unlink(laid)
     if not isinstance(got, list) or run.returncode not in (0, 1):
         return Outcome("actionlint", version, None, f"actionlint didn't run: {checks.last_line(run)}")
     return Outcome("actionlint", version, actionlint_findings(got))
@@ -95,14 +110,15 @@ def hadolint_findings(got: list) -> list[Finding]:
                     LEVELS.get(f.get("level", ""), "warning"), str(f.get("message", "")), str(f.get("code", ""))) for f in got]
 
 
-def hadolint() -> Outcome:
-    """hadolint run over the project's Dockerfiles, with the project's own config where it has one."""
+def hadolint(laid: list[str] | None = None) -> Outcome:
+    """hadolint run over the project's Dockerfiles, with the project's own config where it has one; ``laid``: what
+    callboard's layers say, as its own flags."""
     version = checks.version("hadolint")
     cmd, why = checks.command("hadolint")
     if not cmd:
         return Outcome("hadolint", version, None, why)
     config = ["--config", HADOLINT_CONFIG] if os.path.isfile(os.path.join(ROOT, HADOLINT_CONFIG)) else []
-    got, run = checks.json_out([*cmd, *config, "--format", "json", "--no-color", *DOCKERFILES])
+    got, run = checks.json_out([*cmd, *config, *(laid or []), "--format", "json", "--no-color", *DOCKERFILES])
     if not isinstance(got, list) or run.returncode not in (0, 1):
         return Outcome("hadolint", version, None, f"hadolint didn't run: {checks.last_line(run)}")
     return Outcome("hadolint", version, hadolint_findings(got))
@@ -112,9 +128,13 @@ def main() -> int:
     """``callboard tool buildcheck``: each check the project has files for, run, and the result said."""
     workflows = checks.project_files("*.yml", "*.yaml", under=(WORKFLOWS,))
     # (each check only where the project has something for it: a project without a Dockerfile has no hadolint to run)
-    todo = [Check("ShellCheck", shellcheck, lambda: list(SCRIPTS))] if SCRIPTS else []
-    todo += [Check("actionlint", actionlint, lambda: workflows)] if workflows else []
-    todo += [Check("hadolint", hadolint, lambda: list(DOCKERFILES))] if DOCKERFILES else []
+    tool_layers = toolsettings.run_layers(checks.tool_rules("buildcheck"), ROOT) if SCRIPTS or workflows or DOCKERFILES else []
+    over = toolsettings.overrides("shellcheck", tool_layers)   # (mine and my standard's, over the project's .shellcheckrc)
+    todo = [Check("ShellCheck", (lambda: shellcheck(over)) if over else shellcheck, lambda: list(SCRIPTS))] if SCRIPTS else []
+    al = toolsettings.overrides("actionlint", tool_layers)
+    todo += [Check("actionlint", (lambda: actionlint(al)) if al else actionlint, lambda: workflows)] if workflows else []
+    hl = toolsettings.flags("hadolint", tool_layers)
+    todo += [Check("hadolint", (lambda: hadolint(hl)) if hl else hadolint, lambda: list(DOCKERFILES))] if DOCKERFILES else []
     return checks.run(todo, bar="build", facts=None if todo else ["no shell script, workflow or Dockerfile to check"])
 
 
