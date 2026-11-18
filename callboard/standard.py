@@ -9,8 +9,8 @@
                             ~/.config/callboard/standard.toml
     load()                  what it says ({} where there's none)
     mine(root, std)         whether that project is the person's own, and why: (True/False, "…")
-    overlay(root, std)      what of it holds in that project: in one that isn't theirs, the tables laid over its rules
-                            (as the local file's are); in their own, what the project's settings are checked against
+    overlay(root, std)      what of it holds in that project, the tables laid over its rules (as the local file's
+                            are): in one that isn't theirs, only what judges the changes; in their own, all of it
     shortfalls(data, tables)  where a project's settings fall short of those tables: (rules, integrations), a line each
     set_mine(root, v, std)  that project marked the person's own (True), not (False), or left to its remote (None)
 
@@ -29,10 +29,11 @@ The file:
     [others.<…>]                 what holds only in projects that aren't theirs: like [everywhere] there, only what
                                  judges the changes
 
-How it holds depends on whose project it is. In one that isn't theirs it's laid over the project's rules, a bump: their
-own bar on what they change. In their own it changes nothing: their projects carry their own settings, so it's a check
-that those settings meet it (``callboard tool standard``, the My standard block on the board: a rule the project sets
-lower than the standard, or an integration it hasn't got, is a warning until callboard.toml says as much).
+Either way it's laid over the project's rules and its tools' settings, a bump (the settings cascade: the stricter of
+each holds). In a project that isn't theirs, only what judges the changes: their own bar on what they change. In their
+own, every gate's rules. What can't be laid over is checked for instead, in their own projects (``callboard tool
+standard``, the My standard block on the board): an integration the standard asks for that the project hasn't got is
+a warning until callboard.toml has it.
 
 Neither a gate (the pre-push hook, GitHub, ``callboard gate``) nor anyone else reads it: what a gate holds the code to is
 what's committed, for everyone. It's the person's: to make one of its rules the project's, it's copied into callboard.toml.
@@ -255,18 +256,6 @@ def shortfalls(data: dict, tables: dict) -> tuple[list[str], list[str]]:
     return short, missing
 
 
-def applying(cfg, root: str, short: list[str]) -> list[str]:
-    """Those shortfalls, without the tools this project has nothing for: a tool my standard turns on (TypeScript) where
-    there's nothing here for it to check (no jsconfig.json) isn't asked of the project, nor that tool's own settings."""
-    from callboard import catalog, toolsettings
-    skip = []
-    for e in catalog.entries(cfg, root):
-        for t in e["tools"]:
-            if t.get("applies") is False:
-                skip += [f"[{e['id']}] {name}: " for name in [t.get("option"), *(o["name"] for o in toolsettings.OPTIONS.get(t["id"], []))] if name]
-    return [line for line in short if not line.startswith(tuple(skip))] if skip else short
-
-
 def set_mine(root: str, value: bool | None, where: str = "") -> dict:
     """That project marked the person's own (True), not (False), or left to its remote (None): written to the file."""
     where = where or path()
@@ -296,56 +285,59 @@ def save(std: dict, where: str = "") -> str:
     return text
 
 
+BAR = "mystandard"   # (its bar on the board: each integration my standard asks for, and how many the project has)
+MET = "integrations my standard asks for"
+
+
+def requirements(cfg, missing: list[str]) -> list[tuple[str, list[tuple[str, str]]]]:
+    """What the My standard check counts, each a requirement of the shared code's (checks.run's ``met``): each
+    integration my standard asks of the project — (its title and id, [(the line that says it's missing, "missing")]).
+    Its rules and settings aren't counted: they hold through the cascade, laid over the project's, the stricter of each."""
+    tables = getattr(cfg, "standard", None) or {}
+    asks = tables.get("integrations") if isinstance(tables.get("integrations"), dict) else {}
+    lines: dict[str, list[tuple[str, str]]] = {}
+    for line in missing:   # ("Page checks (pages): your standard asks for it…")
+        lines.setdefault(line.split(": ", 1)[0], []).append((line, "missing"))
+    names = [f"{spec.get('title') if isinstance(spec, dict) and spec.get('title') else id_} ({id_})" for id_, spec in asks.items()]
+    names += [n for n in lines if n not in names]   # (never one left uncounted)
+    return [(n, lines.get(n, [])) for n in names]
+
+
 def check() -> int:
-    """``callboard tool standard``: in the person's own project, whether its settings meet their standard (a line for
-    each shortfall, held as the project's [mystandard.push] says); elsewhere, said and passed (there it's laid over)."""
+    """``callboard tool standard``: in the person's own project, whether it has every integration their standard asks
+    for (a line for each it hasn't, held as the project's [mystandard.push] says); its rules and settings need no check,
+    they hold through the cascade. Elsewhere, said and passed. Reported through the shared code every check tool uses
+    (callboard/checks.py's run): its bar counts the integrations asked for and how many are there, its result line and
+    its exit code the same as every check's."""
     from callboard import checks
-    from callboard.progress import counted, result, said, status
+    from callboard.checks import Check, Finding, Outcome
+    from callboard.progress import counted
+
+    def unit(name: str, lines: list[tuple[str, str]], level: dict[str, str]) -> Check:
+        """One requirement: what's wrong with it, each a finding held at its kind's level (a warning, as my standard holds it)."""
+        got = [Finding("My standard", "", 0, 0, "warning", line, level=level[kind]) for line, kind in lines]
+        return Check(name, lambda: Outcome("My standard", "", got))
+
     found = policy.find_file()
     if not found:
         if unset(policy.ROOT, load(path())):   # (run by hand in a project of theirs with no file at all)
-            print(result(UNSET))
-            return policy.FAIL
-        print(result("no callboard.toml here or above: nothing to check against your standard"))
-        return policy.PASS
+            return checks.run([unit("callboard.toml", [(UNSET, "unset")], {"unset": "fail"})], bar=BAR, met=MET, facts=[UNSET], notes=dict.fromkeys(policy.LEVELS, "no callboard.toml"))
+        return checks.run([], bar=BAR, facts=["no callboard.toml here or above: nothing to check against your standard"])
     cfg = policy.Config(found)
     if cfg.unset_up:
         rules = checks.levels(CHECK_ID)
-        level = rules.level("unset") if rules else "fail"
-        line = result(UNSET)
-        print(line)
-        said(line)
-        rc = policy.exit_code([level])
-        if rc != policy.PASS:
-            status("no callboard.toml")
-        return rc
+        held = {"unset": rules.level("unset") if rules else "fail"}
+        return checks.run([unit("callboard.toml", [(UNSET, "unset")], held)], bar=BAR, rules=rules, met=MET, facts=[UNSET], notes=dict.fromkeys(policy.LEVELS, "no callboard.toml"))
     if not cfg.standard_path or not os.path.isfile(cfg.standard_path):
-        print(result("you have no standard yet", cfg.standard_path or path()))
-        return policy.PASS
+        return checks.run([], bar=BAR, facts=["you have no standard yet", cfg.standard_path or path()])
     if not cfg.is_mine:
-        line = result("not your project: your standard is laid over what you change here, not checked")
-        print(line)
-        said(line)
-        return policy.PASS
+        return checks.run([], bar=BAR, facts=["not your project: your standard is laid over what you change here, not checked"])
     rules = checks.levels(CHECK_ID)
-    level = {k: rules.level(k) if rules else CHECK_RULES["push"][k] for k in ("short", "missing")}
-    short = applying(cfg, cfg.root, cfg.short)   # (never a tool the project has nothing for)
-    for line in cfg.missing + short:
-        print(f"  {line}")
-    facts = []
-    if cfg.missing:
-        facts.append(counted(len(cfg.missing), "integration") + " missing")
-    if short:
-        facts.append(counted(len(short), "rule") + " short of it")
-    if facts:
-        facts.append("set them in callboard.toml (the project's settings), where everyone gets them")
-    line = result(*(facts or ["the project's settings meet your standard"]))
-    print(line)
-    said(line)
-    rc = policy.exit_code(([level["missing"]] if cfg.missing else []) + ([level["short"]] if short else []))
-    if rc != policy.PASS:
-        status("short of my standard")
-    return rc
+    level = {"missing": rules.level("missing") if rules else CHECK_RULES["push"]["missing"]}
+    units = [unit(name, lines, level) for name, lines in requirements(cfg, cfg.missing)]
+    facts = [counted(len(cfg.missing), "integration") + " missing", "add them in callboard.toml (the project's settings), where everyone gets them"] if cfg.missing else \
+        [counted(len(units), "integration") + " your standard asks for " + ("is" if len(units) == 1 else "are") + " here", "its rules and settings hold through the cascade"]
+    return checks.run(units, bar=BAR, rules=rules, met=MET, facts=facts, notes=dict.fromkeys(policy.LEVELS, "short of my standard"))
 
 
 def main(args: list[str]) -> int:

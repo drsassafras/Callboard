@@ -54,8 +54,8 @@ def years(n: int, limited: bool = False) -> list[str]:
 
 def layers(cfg, id_: str, package: dict) -> list[dict]:
     """Each layer that names browsers, lowest first: {"layer": "baseline" (the package.json's browserslist), "project"
-    (callboard.toml — "mine" where the project is set up here only), "mine" (callboard.local.toml) or "standard" (mine,
-    where it holds: a project that isn't mine), "queries": its Browserslist queries}."""
+    (callboard.toml — "mine" where the project is set up here only), "mine" (callboard.local.toml) or "standard" (my
+    standard's, in every project), "queries": its Browserslist queries}."""
     def named(table: object) -> list[str]:
         got = table.get(id_) if isinstance(table, dict) else None
         got = got.get("browsers") if isinstance(got, dict) else None
@@ -71,8 +71,7 @@ def layers(cfg, id_: str, package: dict) -> list[dict]:
     add("mine" if cfg.local_only else "project", named(cfg.own))
     if not cfg.local_only:
         add("mine", named(cfg.local))
-    if not cfg.is_mine:
-        add("standard", named(cfg.standard))
+    add("standard", named(cfg.standard))
     return out
 
 

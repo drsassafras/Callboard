@@ -3,10 +3,13 @@
 (by hand, or i on the board), never by a run of the checks on its own: it asks the internet and installs packages.
 
     callboard setup             # the project's .venv made (or made again), its development packages and what the tests were missing installed
-    callboard setup --dry-run   # what it would do, done to nothing
+    callboard setup --dry-run   # what it would do, and what it can't, said with nothing changed (exit 3: nothing missing; 4: only what you install)
+
+Everything it would do is worked out first (plan_here), so a dry run (and the board's question after a run) says
+exactly what a real one then does, and what it can't do, which is the person's to install.
 
 * .venv: made from the Python running this (``python3 -m venv``, which writes a .gitignore of its own into it) where the
-  project has none, or its own can't run; a Python older than the project supports stops here (it's the computer's to
+  project has packages to install and no .venv, or its own can't run (made again even with nothing to install); a Python older than the project supports stops here (it's the computer's to
   install).
 * Packages: pyproject.toml's [dependency-groups] dev (PEP 735), and any package the last whole run of the tests was
   missing (callboard/needs.py), installed into .venv by its pip. One the tests needed that the group doesn't list is said:
@@ -22,6 +25,7 @@ Then the Environment check again, as the board shows it. Exit 0 when nothing's l
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # (the callboard install: its ``callboard`` package is this folder)
 if HOME not in sys.path:
@@ -35,26 +39,67 @@ VENV = ".venv"
 TIMEOUT = 900   # (pip, with the internet: a big package on a slow line)
 
 
+NOTHING_MISSING, YOURS_ONLY = 3, 4   # (a dry run's exit when it has nothing it would do: nothing's missing at all, or only what's the person's to install; the board then asks nothing)
+
+
 def step(text: str) -> None:
     """One thing done (or to be done), said as it starts."""
     print(f"  {text}", flush=True)
 
 
-def make_venv(dry: bool) -> tuple[str, bool]:
-    """The project's .venv, made where there's none or its own can't run: (its python, whether it's whole)."""
-    where = plan.venv(ROOT)
-    if where and not plan.venv_broken(where):
-        return os.path.join(where, "bin", "python"), True
-    where = where or os.path.join(ROOT, VENV)
-    name = os.path.basename(where)
-    step(f"{'making ' + name + ' again (its Python is gone)' if os.path.isdir(where) else 'making ' + name}: {sys.executable} -m venv --clear {name}")
-    if dry:
-        return os.path.join(where, "bin", "python"), True
-    got = subprocess.run([sys.executable, "-m", "venv", "--clear", where], capture_output=True, text=True, timeout=TIMEOUT)
-    if got.returncode != 0:
-        print(f"  {name} couldn't be made: {checks.last_line(got)}")
-        return "", False
-    return os.path.join(where, "bin", "python"), True
+def tilde(path: str) -> str:
+    """A path said as the person would type it: one in the project from its folder, else their home folder as ~."""
+    if path.startswith(ROOT + os.sep):   # (in the project: from its folder)
+        return os.path.relpath(path, ROOT)
+    home = os.path.expanduser("~")
+    return "~" + path[len(home):] if path == home or path.startswith(home + os.sep) else path
+
+
+class Plan:
+    """What callboard setup would do here, worked out before anything is done, so a dry run (and the board's question)
+    says exactly what answering y does: ``steps``, each said and then done (its ``do`` gives "" when it worked, else why
+    not); ``yours``, what it can't do (the person's to install); ``notes``, worth knowing but nothing to do here."""
+
+    def __init__(self) -> None:
+        self.steps: list[tuple[str, Callable[[], str]]] = []
+        self.yours: list[str] = []
+        self.notes: list[str] = []
+
+
+def make_venv(where: str) -> Callable[[], str]:
+    """The project's .venv made (again) at ``where``, from the Python running this."""
+    def do() -> str:
+        got = subprocess.run([sys.executable, "-m", "venv", "--clear", where], capture_output=True, text=True, timeout=TIMEOUT)
+        return "" if got.returncode == 0 else f"{os.path.basename(where)} couldn't be made: {checks.last_line(got)}"
+    return do
+
+
+def pip_install(exe: str, todo: list[str]) -> Callable[[], str]:
+    """Packages installed by that Python's pip."""
+    def do() -> str:
+        if not os.path.exists(exe):
+            return f"{tilde(os.path.dirname(os.path.dirname(exe)))} isn't there to install into"
+        got = subprocess.run([exe, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", *todo],
+                             capture_output=True, text=True, timeout=TIMEOUT)
+        return "" if got.returncode == 0 else f"pip couldn't install them: {checks.last_line(got)}"
+    return do
+
+
+def fetch_tool(what: str) -> Callable[[], str]:
+    """A check tool fetched at its pin, as a check run fetches it."""
+    def do() -> str:
+        known = checks.tools()
+        if what not in known:
+            return f"{what} has no pin in {checks.rel(checks.TOOLS)}"
+        got, why = checks.packages(what) if known[what].get("get") == "npm" else checks.command(what)
+        return "" if got else why
+    return do
+
+
+def tool_home(what: str) -> str:
+    """Where a fetched tool goes: npm's own cache for one npx runs, else callboard's tools folder."""
+    get = checks.tools().get(what, {}).get("get")
+    return f"npm's cache ({tilde(checks.npm_cache())})" if get == "npx" else tilde(checks.CACHE)
 
 
 BREW = {"docker": ["colima", "docker", "docker-compose"]}   # (a command Homebrew installs as more than its own name: Docker with Colima to run it, and Compose)
@@ -69,20 +114,29 @@ def brew_install(cmd: str, system: str = sys.platform, brew: str | None = None) 
     return [brew, "install", *BREW.get(cmd, [cmd])]
 
 
-def install_command(cmd: str, who: str, dry: bool, left: list[str]) -> None:
-    """A command the tests or an integration need, put on the computer with Homebrew where it can be, else said."""
+def brew_run(how: list[str]) -> Callable[[], str]:
+    """That brew install run."""
+    def do() -> str:
+        got = subprocess.run(how, capture_output=True, text=True, timeout=TIMEOUT * 2, env=dict(os.environ, HOMEBREW_NO_AUTO_UPDATE="1"))
+        return "" if got.returncode == 0 else f"brew couldn't install it: {checks.last_line(got)}"
+    return do
+
+
+def who_needs(whos: list[str]) -> str:
+    """Who needs a command, said once each: "a test needs it", "Unit Tests and Code Validation need it"."""
+    names = list(dict.fromkeys(whos))
+    said = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+    return f"{said} {'needs' if len(names) == 1 and names[0] != 'the tests' else 'need'} it"
+
+
+def add_command(p: Plan, cmd: str, whos: list[str]) -> None:
+    """A command the tests or an integration need: installed with Homebrew where it can be, else the person's to do."""
     how = brew_install(cmd)
+    words = " ".join(BREW.get(cmd, [cmd]))
     if how is None:
-        print(f"  {cmd} isn't on this computer, and {who} needs it: install it (macOS: brew install {' '.join(BREW.get(cmd, [cmd]))})")
-        left.append(cmd)
-        return
-    step(f"{cmd} isn't on this computer, and {who} needs it: installing it with Homebrew (brew install {' '.join(how[2:])})")
-    if dry:
-        return
-    got = subprocess.run(how, capture_output=True, text=True, timeout=TIMEOUT * 2, env=dict(os.environ, HOMEBREW_NO_AUTO_UPDATE="1"))
-    if got.returncode != 0:
-        print(f"  brew couldn't install it: {checks.last_line(got)}")
-        left.append(cmd)
+        p.yours.append(f"install {cmd} ({who_needs(whos)}). On a Mac: brew install {words}")
+    else:
+        p.steps.append((f"install {cmd} with Homebrew (brew install {words}): {who_needs(whos)}", brew_run(how)))
 
 
 def wanted_packages() -> tuple[list[str], list[str]]:
@@ -94,60 +148,89 @@ def wanted_packages() -> tuple[list[str], list[str]]:
     return reqs, extra
 
 
-def main(argv: list[str] | None = None) -> int:
-    """``callboard setup``: each gap filled where it can be, the rest said, then the Environment check."""
-    args = list(sys.argv[1:] if argv is None else argv)
-    dry = "--dry-run" in args or "-n" in args
-    print(f"Setting up {os.path.basename(ROOT)}{' (dry run: nothing changed)' if dry else ''}")
-    left: list[str] = []
+def plan_here() -> Plan:
+    """Everything callboard setup would do in this project, and what it can't, worked out without changing anything."""
+    p = Plan()
     spec, src, _ = envcheck.supported()
     here = ".".join(map(str, sys.version_info[:3]))
-    if spec and not envcheck.satisfies(here, spec):
-        print(f"  Python {here} ({sys.executable}) is older than the project supports ({spec}, {src}): install one that does "
-              f"(macOS: brew install python@{spec.lstrip('>=~').split(',')[0].strip()}), then run callboard setup with it")
-        return 1
+    if spec and not envcheck.satisfies(here, spec):   # (the computer's to install: nothing else is worth doing with this one)
+        p.yours.append(f"install a newer Python: the project supports {spec} ({src}), and this is Python {here} ({tilde(sys.executable)}). "
+                       f"On a Mac: brew install python@{spec.lstrip('>=~').split(',')[0].strip()}, then run callboard setup with it")
+        return p
     reqs, extra = wanted_packages()
-    if reqs or extra:
-        exe, ok = make_venv(dry)
-        if not ok:
-            left.append(".venv")
-        else:
-            todo = reqs + extra
-            step(f"installing into {VENV}: {' '.join(todo)}")
-            for name in extra:
-                step(f"({name}: a test needs it, but pyproject.toml's [dependency-groups] dev doesn't list it: add it there)")
-            if not dry:
-                got = subprocess.run([exe, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", *todo],
-                                     capture_output=True, text=True, timeout=TIMEOUT)
-                if got.returncode != 0:
-                    print(f"  pip couldn't install them: {checks.last_line(got)}")
-                    left.append("packages")
-    else:
-        step("no development packages listed (pyproject.toml's [dependency-groups] dev): no .venv needed")
+    where = plan.venv(ROOT)
+    broken = bool(where) and bool(plan.venv_broken(where))   # (made again even with nothing to install: the Environment block holds it as an error)
+    if broken or (not where and (reqs or extra)):
+        where = where or os.path.join(ROOT, VENV)
+        folder = f"{os.path.basename(ROOT)}/{os.path.basename(where)}"
+        p.steps.append((f"make {folder} again, from {tilde(sys.executable)} (the Python it was made from is gone)" if broken else
+                        f"make a Python environment for this project in {folder}, from {tilde(sys.executable)}", make_venv(where)))
+    todo = reqs + extra
+    if todo:
+        p.steps.append((f"install {'this Python package' if len(todo) == 1 else 'these Python packages'} into "
+                        f"{os.path.basename(where)} using its pip: {' '.join(todo)}", pip_install(os.path.join(where, "bin", "python"), todo)))
+        for name in extra:
+            p.notes.append(f"a test needs {name}, but pyproject.toml's [dependency-groups] dev doesn't list it: add it there, so everyone gets it")
+    commands: dict[str, list[str]] = {}
     for m in envcheck.missing_last():
         what, kind = str(m["what"]), str(m.get("kind") or "")
         if kind == "tool" and not envcheck.here_now(what, kind):
-            step(f"fetching {what} at its pin (callboard/tools.toml)")
-            if dry:
-                continue
-            known = checks.tools()
-            got, why = (checks.packages(what) if known.get(what, {}).get("get") == "npm" else checks.command(what)) if what in known \
-                else (None, f"{what} has no pin in {checks.rel(checks.TOOLS)}")
-            if not got:
-                print(f"  {why}")
-                left.append(what)
+            p.steps.append((f"download {what} (the version pinned in {tilde(checks.TOOLS)}) into {tool_home(what)}", fetch_tool(what)))
         elif kind == "command" and not envcheck.here_now(what, kind):
-            install_command(what, "a test", dry, left)
+            commands.setdefault(what, []).append("tests")
     path = policy.find_file()
     if path:
         try:
             for i in policy.Config(path).integrations():
                 for cmd in i.get("missing") or []:
-                    install_command(cmd, i["title"], dry, left)
+                    commands.setdefault(cmd, []).append(i["title"])
         except policy.ConfigError as e:
-            print(f"  callboard.toml: {e}")
+            p.yours.append(f"fix callboard.toml: {e}")
+    for cmd, whos in commands.items():
+        add_command(p, cmd, ["the tests" if w == "tests" else w for w in whos])
+    return p
+
+
+def show(p: Plan, done: bool = False) -> None:
+    """The plan, said: what it would do (left out once ``done``: each step was said as it ran), what's the person's to
+    do, and what's worth knowing."""
+    if not done and p.steps:
+        print("What it would do:")
+        for text, _ in p.steps:
+            step(f"- {text}")
+    elif not done:
+        why = "" if envcheck.dev_requirements() else f": {os.path.basename(ROOT)} lists no Python development packages, so it needs no .venv"
+        print(f"Nothing for it to install here{why}.")
+    if p.yours:
+        print("What it can't do for you (install these yourself):")
+        for text in p.yours:
+            step(f"- {text}")
+    if p.notes:
+        print("Worth knowing:")
+        for text in p.notes:
+            step(f"- {text}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    """``callboard setup``: what it would do worked out, then each step done (or, in a dry run, only said), what it can't
+    do said, then the Environment check."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    dry = "--dry-run" in args or "-n" in args
+    print(f"Setting up {os.path.basename(ROOT)}{' (dry run: nothing changed)' if dry else ''}")
+    p = plan_here()
     if dry:
-        return 0
+        show(p)
+        return 0 if p.steps else YOURS_ONLY if p.yours else NOTHING_MISSING
+    left = list(p.yours)
+    if p.steps:
+        print("Doing:")
+    for text, do in p.steps:
+        step(f"- {text}")
+        why = do()
+        if why:
+            step(f"  didn't work: {why}")
+            left.append(text)
+    show(p, done=True)
     print("\nThe Environment check, now (the tests say for themselves on their next run):")
     rc = envcheck.main()
     return 1 if left or rc not in (0, policy.INFO) else 0

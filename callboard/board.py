@@ -76,6 +76,7 @@ GREY, GOOD, MEH, BAD = "\033[1;97;48;5;240m", "\033[1;97;48;5;22m", "\033[1;30;4
 COLOUR = {"running": BLUE, "waiting": WAIT, "pass": GOOD, "warn": MEH, "stopped": MEH, "fail": BAD,
           "notrun": GREY, "skipped": GREY, "info": GREY}
 HEAD = "\033[1;97;48;2;11;74;74m"   # (the board's header, deep teal #0B4A4A: what this run is, how to stop it)
+SETUP_NOTHING = (3, 4)   # (callboard setup --dry-run with nothing it would do: nothing missing, or only what the person installs — setup.py's NOTHING_MISSING, YOURS_ONLY)
 OK = ("pass", "notrun", "info")   # (what a section waiting on another counts as done well enough to go on)
 BODY = {k: v.replace("[1;", "[") for k, v in COLOUR.items()}   # (the block under the header: the same colours, not bold)
 # a bar's track: its block's colour darkened 30% toward black (blue #073F59, forest #004200, yellow #B27A00, red #5E0000,
@@ -1023,16 +1024,30 @@ def main() -> int:
 
 
 def offer_setup(board: Board) -> None:
-    """After a run on a terminal whose Environment block found something missing: what callboard setup would do, then
-    "Install now? [y/N]", and on y, it run there. Never anywhere else — a gate, a hook (git gives it no terminal), CI, a
-    pipe: those only warn, as the block did."""
+    """After a run on a terminal whose Environment block found something missing: callboard setup's dry run, which says
+    what it would install and where (and what it can't), then what y and N each do, and "Install now? [y/N]"; on y, it
+    run there. Where setup has nothing it would do (exit 3: the block looked before this run's tests had finished, or
+    only the person can install what's missing), what it said, and no question. Never anywhere else — a gate, a hook
+    (git gives it no terminal), CI, a pipe: those only warn, as the block did."""
     s = next((s for s in board.sections if s.key.get("cmd") == "callboard setup" and s.state in ("warn", "fail")), None)
     if s is None or not (board.stdin_tty and board.tty) or os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS") or os.environ.get("CALLBOARD_GATE"):
         return
     cwd = s.key.get("cwd") or s.cwd
-    sys.stdout.write("\nSomething the checks or tests need isn't on this computer. What callboard setup would do:\n")
+    got = subprocess.run(["bash", "-c", f"{s.key['cmd']} --dry-run"], cwd=cwd, capture_output=True, text=True)
+    said = "".join((got.stdout or "").splitlines(keepends=True)[1:])   # (its first line, "Setting up …", left out)
+    if got.returncode in SETUP_NOTHING:
+        sys.stdout.write("\nThe Environment block warned that something the checks or tests need is missing. callboard setup checked again:\n"
+                         + said + ("" if got.returncode == SETUP_NOTHING[1] else
+                                   "So nothing is missing now: the block looked before this run's tests had finished, and its warning goes on the next run.\n"))
+        return
+    if got.returncode != 0:   # (setup couldn't say: its own words, and nothing asked)
+        sys.stdout.write("\ncallboard setup couldn't work out what's missing:\n" + said + (got.stderr or ""))
+        return
+    sys.stdout.write("\nSome things the checks or tests need aren't on this computer. callboard setup can put them here.\n" + said
+                     + "\n  y: it does each thing under \"What it would do\", and nothing else. Your code, settings and git are left alone.\n"
+                     "  N: nothing changes. Tests that need these are skipped, and the Environment block keeps warning.\n"
+                     "     Run callboard setup (or press i on the board) whenever you like.\n")
     sys.stdout.flush()
-    subprocess.run(["bash", "-c", f"{s.key['cmd']} --dry-run | tail -n +2"], cwd=cwd)
     try:
         yes = input("Install now? [y/N] ").strip().lower() in ("y", "yes")
     except (EOFError, KeyboardInterrupt):
@@ -1041,8 +1056,7 @@ def offer_setup(board: Board) -> None:
     if yes:
         subprocess.run(["bash", "-c", s.key["cmd"]], cwd=cwd)
     else:
-        sys.stdout.write("Left as it is: callboard setup (or i on the board) installs it whenever you like.\n")
-
+        sys.stdout.write("Nothing installed. callboard setup (or i on the board) does it whenever you like.\n")
 
 if __name__ == "__main__":
     sys.exit(main())

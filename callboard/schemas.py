@@ -25,6 +25,8 @@ TESTS = Schema("tests", "Tests", {
     # (each runner's own settings, as callboard/toolsettings.py has them: shown under the runner, read layer by layer)
     **{o["name"]: Setting("list" if o["kind"] == "list" else "text", o["label"] + ": " + o["sub"], tool="unittests", grade="union", of=t)
        for t, options in toolsettings.OPTIONS.items() if toolsettings.RUNNER[t] == "unittests" for o in options},
+    **{o["name"] + toolsettings.DROP: Setting("list", o["label"] + ": taken away from the project's", tool="unittests", grade="union", of=t)
+       for t, options in toolsettings.OPTIONS.items() if toolsettings.RUNNER[t] == "unittests" for o in options if o["rule"] == "skips"},
     "node": Setting("toggle", "the Node tests: npm test, package.json's test script (counted as one: it says no more)", tool="unittests", lang="node"),
     "jvm": Setting("toggle", "the Java and Kotlin tests: Maven's or Gradle's test task (the project's wrapper where it has one), counted from their JUnit reports",
                    tool="unittests", lang="jvm"),
@@ -55,6 +57,12 @@ I18N = Schema("i18n", "Translations", {
     "targets": Setting("targets", "each language's share of the texts translated (a code, a group, or \"*\" for the rest)", unit="%", label="Share translated"),
     "unused": Setting("level", "catalog entries the code no longer uses, and texts the catalogs haven't got yet (what sync fixes)", label="Catalogs out of step with the code"),
     "present": Setting("level", "a text added since the gate's base not translated in every catalog (diff mode)", label="A new text isn't in every catalog"),
+    "plurals": Setting("level", "a translated plural without every form its language's CLDR plural rules have (French's \"many\", for exact millions), or with one they haven't",
+                       label="A plural lacks a CLDR form"),
+    "codes": Setting("level", "a language code that isn't a well-formed BCP 47 tag (an ISO 639 language, then a script or region, cased as the standard has them), "
+                     "or a catalog for no language the app offers", label="A language code isn't BCP 47"),
+    "quality": Setting("level", "a translation that differs from its English where it shouldn't: spaces at either end, a doubled space, line breaks, "
+                       "the closing punctuation, the English left as it is, or far longer", label="A translation needs a look"),
 }, "How far the translation catalogs are, and whether they're in step with the code.")
 
 RELEASE = Schema("release", "Release checks", {

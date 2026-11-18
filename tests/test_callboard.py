@@ -50,6 +50,14 @@ os.environ["CALLBOARD_STANDARD"] = os.path.join(TMP, "no-standard.toml")   # (ne
 os.environ["CALLBOARD_MYSTANDARDS"] = ""   # (nor their MyStandards checkout's templates)
 
 
+def bare_env() -> dict[str, str]:
+    """This environment as a fresh run of callboard gets it, none of callboard's or the app's own settings (CALLBOARD_*,
+    PLEXCACHE_*), but still never the person's own standard nor their MyStandards checkout (beside the install, it's
+    found without a setting: its [everywhere] tables would add integrations and requirements to every test project)."""
+    return {k: v for k, v in os.environ.items() if not k.startswith(("CALLBOARD_", "PLEXCACHE_"))} | {
+        "CALLBOARD_STANDARD": os.environ["CALLBOARD_STANDARD"], "CALLBOARD_MYSTANDARDS": ""}
+
+
 def tearDownModule():
     shutil.rmtree(_TMP_BASE, ignore_errors=True)
 
@@ -100,6 +108,39 @@ def _policy_env(rules: str = "", diff: bool = False, gate: str = "", base: str =
     return {"CALLBOARD_CONTEXT": "1", "CALLBOARD_CONFIG": os.path.join(ROOT, "callboard.toml"), "CALLBOARD_CODE": "local", "CALLBOARD_BRANCH": "dev",
             "CALLBOARD_RULES": rules, "CALLBOARD_CAP": "", "CALLBOARD_INTO": "", "CALLBOARD_GITHUB": "0", "CALLBOARD_PHASE": "", "CALLBOARD_TAG": "",
             "CALLBOARD_DIFF": "1" if diff else "0", "CALLBOARD_GATE": gate, "CALLBOARD_BASE": base, **more}
+
+
+# The standard shape of a block on the board: what every board tool's output has to come to, through the shared code
+# (callboard/checks.py's run, or progress.Progress for a runner): a bar with its counts ("0 │ 2 │ 0 / 2") and a
+# result line under it. A tool that reports its own way (a result line printed, no bar) draws a block with neither.
+CAPSULE_COUNTS = re.compile(r"\d+ │ +\d+ │ +\d+ / +(\d+|-)")
+
+
+def _on_board(out: str, rc: int, title: str = "Tool") -> tuple[Any, list[str]]:
+    """A tool's output (CALLBOARD_PROGRESS=feed) and exit code as the board takes them: its Section, and its block's
+    three lines as drawn (header, bar, result line), the colours left off."""
+    from callboard import board, policy
+    s = board.Section({"id": "tool", "title": title, "cmd": "true", "warn": {"rc": policy.WARN}, "tell": {"rc": policy.INFO}}, tempfile.mkdtemp(dir=TMP))
+    s.state, s.started = "running", time.time()
+    for line in out.split("\n"):   # (never splitlines(): the feed's record separator, \x1e, is a line break to it)
+        s.line(line)
+    s.finished(rc)
+    s.out.close()
+    return s, [board.ANSI.sub("", x).rstrip() for x in s.lines(120)]
+
+
+def _assert_standard_block(test: unittest.TestCase, out: str, rc: int, total: int | None = None, title: str = "Tool") -> list[str]:
+    """That a tool's output draws the standard block: a bar (the shared code's) with its counts, ``total`` of them where
+    given, and a result line under it said through the shared code (progress.said). Fails loudly, naming what's
+    missing, for a tool that reports its own way. Returns the block's lines."""
+    s, lines = _on_board(out, rc, title)
+    test.assertTrue(lines[1].strip(), f"{title}: no progress bar — it reports outside the shared code (callboard/checks.py's run)\n{out}")
+    test.assertRegex(lines[1], CAPSULE_COUNTS, f"{title}: its bar has no counts\n" + "\n".join(lines))
+    if total is not None:
+        test.assertRegex(lines[1], rf"/ +{total}\b", f"{title}: its bar doesn't count {total}\n" + "\n".join(lines))
+    test.assertTrue(s.said, f"{title}: no result line said through the shared code (progress.said)\n{out}")
+    test.assertTrue(lines[2].strip(), f"{title}: nothing under its bar\n" + "\n".join(lines))
+    return lines
 
 
 class BoardTests(unittest.TestCase):
@@ -871,6 +912,81 @@ class UITests(unittest.TestCase):
         for want in (".logo{", ".logo .name{", ':root[data-theme="dionysus"] .logo .name{', ".logo .edge{", ".logo .edge .g{"):
             self.assertIn(want, css)
 
+    def test_the_menu_and_the_tab_say_which_project_the_page_is_for(self):
+        """Each project has a callboard of its own open, told apart by the project: its name ([config] name, else its folder's)
+        and its icon ([config] icon, inside the project, else its own favicon: an SVG before a PNG before an ICO, the
+        nearest its top, never in a hidden folder or one of what's built or installed; else an app's icon, the Dock's) under the logo, the logo as it
+        always is. The page has them put in (data:, as its CSP takes pictures), its tab's title starts with the name, and
+        the tab icon, callboard's own, gets the project's icon as a badge on its corner."""
+        from callboard import devui, policy
+        d = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        root = os.path.join(d, "Ghostlight")
+        for rel in ("web/favicon.ico", "internal/page/icon/favicon.svg", "node_modules/x/favicon.svg", ".cache/favicon.svg", "a/b/c/d/e/f/favicon.svg"):
+            os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+            with open(os.path.join(root, rel), "w", encoding="utf-8") as fh:
+                fh.write("<svg/>")
+        self.assertEqual(devui.find_icon(root), os.path.join(root, "internal", "page", "icon", "favicon.svg"))   # (an SVG first, wherever it is)
+        got = devui.project(root)
+        self.assertEqual(got["name"], "Ghostlight")
+        self.assertEqual(got["icon"], "data:image/svg+xml;base64,PHN2Zy8+")
+        os.remove(os.path.join(root, "internal", "page", "icon", "favicon.svg"))
+        self.assertTrue(devui.project(root)["icon"].startswith("data:image/x-icon;base64,"))
+        with open(os.path.join(root, policy.FILE), "w", encoding="utf-8") as fh:   # (named: the file's word stands)
+            fh.write('[config]\nversion = 2\nname = "Ghostlight (Go)"\nicon = "web/logo.png"\n')
+        with open(os.path.join(root, "web", "logo.png"), "wb") as fh:
+            fh.write(b"png")
+        self.assertEqual(devui.project(root), {"name": "Ghostlight (Go)", "icon": "data:image/png;base64,cG5n"})
+        with open(os.path.join(d, "secret.png"), "wb") as fh:
+            fh.write(b"x")
+        for named in ("../secret.png", os.path.join(d, "secret.png"), "web/missing.svg"):   # (never a file outside the project; none there, no icon)
+            with open(os.path.join(root, policy.FILE), "w", encoding="utf-8") as fh:
+                fh.write(f'[config]\nversion = 2\nicon = "{named}"\n')
+            self.assertEqual(devui.project(root), {"name": "Ghostlight", "icon": ""})
+        with open(os.path.join(root, "web", "logo.png"), "wb") as fh:   # (too big for a tab icon)
+            fh.write(b"x" * (devui.ICON_MAX + 1))
+        with open(os.path.join(root, policy.FILE), "w", encoding="utf-8") as fh:
+            fh.write('[config]\nversion = 2\nicon = "web/logo.png"\n')
+        self.assertEqual(devui.project(root)["icon"], "")
+        empty = os.path.join(d, "Pentoniq")
+        os.makedirs(empty)
+        self.assertEqual(devui.project(empty), {"name": "Pentoniq", "icon": ""})   # (the page draws its first letter)
+        # an app's icon where there's no favicon: a Mac app's Dock icon (its asset catalogue's sizes: the smallest of at
+        # least ICON_PX pixels), an Android app's launcher icon
+        def png(path: str, px: int) -> None:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as fh:
+                fh.write(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + px.to_bytes(4, "big") + px.to_bytes(4, "big"))
+        app = os.path.join(d, "MacApp")
+        icons = os.path.join(app, "MacApp", "MacApp", "Assets.xcassets", "AppIcon.appiconset")
+        for name, px in (("A_16.png", 16), ("A_32@2x.png", 64), ("A_128.png", 128), ("A_512@2x.png", 1024)):
+            png(os.path.join(icons, name), px)
+        self.assertEqual(devui.find_icon(app), os.path.join(icons, "A_32@2x.png"))
+        self.assertEqual(devui.app_icon(icons, ["A_16.png"]), os.path.join(icons, "A_16.png"))   # (none big enough: the biggest)
+        png(os.path.join(app, "web", "favicon.png"), 32)
+        self.assertEqual(devui.find_icon(app), os.path.join(app, "web", "favicon.png"))   # (a favicon first)
+        droid = os.path.join(d, "Droid")
+        png(os.path.join(droid, "app", "src", "main", "res", "mipmap-hdpi", "ic_launcher.png"), 72)
+        self.assertEqual(devui.find_icon(droid), os.path.join(droid, "app", "src", "main", "res", "mipmap-hdpi", "ic_launcher.png"))
+        with open(os.path.join(empty, "favicon.svg"), "w", encoding="utf-8") as fh:
+            fh.write("<svg></script>")
+        page = devui.page(empty)
+        self.assertIn('const PROJECT = {"name": "Pentoniq", "icon": "data:image/svg+xml;base64,', page)
+        self.assertNotIn("/*PROJECT*/", page)
+        with open(os.path.join(empty, "favicon.svg"), "w", encoding="utf-8") as fh:
+            fh.write("x")
+        with open(os.path.join(empty, policy.FILE), "w", encoding="utf-8") as fh:
+            fh.write('[config]\nversion = 2\nname = "</script><b>"\n')
+        self.assertIn('"name": "<\\/script><b>"', devui.page(empty))   # (the name can't end the page's script)
+        html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
+        brand = html[html.index('<div class="brand">'):html.index("</aside>")]
+        self.assertIn('<div class="proj" id="proj"><span class="pico" id="projicon" aria-hidden="true"></span><span class="pn" id="projname"></span></div><small id="brandsub">', brand)
+        self.assertIn('[PROJECT.name, named[WHERE]', html)   # (the tab's title: the project first)
+        for want in ("async function showProject()", "showProject();", 'document.querySelectorAll(\'link[rel="icon"]\')', "const BADGE = 0.522;"):
+            self.assertIn(want, html)
+        css = _read(os.path.join(DEVLIB, "devui.css"), encoding="utf-8")
+        for want in (".proj{", ".proj .pico{", ".proj .pico.mono{", ".proj .pn{"):
+            self.assertIn(want, css)
+
     def test_the_ui_wears_the_theme_kit_as_sync_wrote_it(self):
         """The UI's themes are the theme kit, never edited by hand: every file as its manifest has it, none added or gone
         (callboard tool themekit check). Taking it again (ui/refresh.py) is the one way it changes."""
@@ -930,6 +1046,14 @@ class UITests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(themekit.main(["check", kit, "--from", src]), 4)
         self.assertIn("1 file behind Dionysus", out.getvalue())
+        # on the board, its block is every check's (callboard/checks.py's run): a bar counting the kits and how many are
+        # current, and the result line under it
+        with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed", "CALLBOARD_DETAIL": ""}), contextlib.redirect_stdout(io.StringIO()) as out:
+            rc = themekit.check([kit, bare], src)
+        self.assertEqual(rc, 4)
+        lines = _assert_standard_block(self, out.getvalue(), rc, total=2, title="Theme Kit")
+        self.assertRegex(lines[1], r"0 │ +1 │ +1 / +2\b")   # (one behind: a warning; the other current)
+        self.assertIn("KIT BEHIND DIONYSUS", lines[0])
 
     def toy(self):
         """A small project callboard can run on: a NAS that's a folder here (a fake ssh, which notes each call), checks
@@ -1933,7 +2057,8 @@ class MyStandardTests(unittest.TestCase):
     """My standard (callboard/standard.py): the person's own rules, in their home folder; [everywhere] in any project,
     [mine] only in the projects that are theirs (a git remote under one of [standard] owners, or marked so), [others] only
     in the rest. In one that isn't theirs it's laid over the project's add only, a bump on what judges the changes (the
-    merge gate's); in their own it changes nothing, and the My standard block warns where the project falls short."""
+    merge gate's); in their own it's laid over too, every gate's rules (the cascade: the stricter holds), and the My
+    standard block checks only what can't be laid over: that the integrations it asks for are there."""
 
     def _project(self, remote: str) -> str:
         folder = tempfile.mkdtemp(dir=TMP)
@@ -1980,11 +2105,10 @@ class MyStandardTests(unittest.TestCase):
             own = policy.Config(os.path.join(self._project("git@github.com:drsass/app.git"), "callboard.toml"))
             other = policy.Config(os.path.join(self._project("git@github.com:someone/app.git"), "callboard.toml"))
             gated = policy.Config(own.path, local=False)
-        self.assertEqual(own.rules("coverage", merge).bars("changed"), {"fail": 90})     # (their own: nothing changed…)
-        self.assertEqual(own.rules("unit", push).level("warnings"), "info")
-        self.assertEqual(own.short, ["[coverage.merge.changed] fail: the project says 90, your standard asks 98",   # (…it's checked)
-                                     "[coverage.release.changed] fail: the project doesn't set it, your standard asks 98",
-                                     "[unit.push] warnings: the project says info, your standard asks fail"])
+        self.assertEqual(own.rules("coverage", merge).bars("changed"), {"fail": 98})     # (their own: laid over, the stricter holds…)
+        self.assertEqual(own.rules("coverage", policy.Context(rules="release")).bars("changed"), {"fail": 98})   # (…at every gate…)
+        self.assertEqual(own.rules("unit", push).level("warnings"), "fail")              # (…[mine] too)
+        self.assertEqual((own.short, own.missing), ([], []))   # (nothing of its rules left to check: they hold)
         self.assertTrue(own.is_local("mystandard") and not other.is_local("mystandard"))   # (the My standard block, theirs alone)
         self.assertEqual(other.rules("coverage", merge).bars("changed"), {"fail": 98})   # (everywhere: what judges the changes)
         self.assertEqual(other.rules("unit", push).level("warnings"), "info")            # (not theirs: [mine] doesn't hold)
@@ -1998,9 +2122,9 @@ class MyStandardTests(unittest.TestCase):
         folder = self._project("git@github.com:drsass/app.git")
         env = {**os.environ, "CALLBOARD_STANDARD": where, "CALLBOARD_GATE": "", "GITHUB_ACTIONS": "", "CALLBOARD_LOCAL": ""}
         got = subprocess.run([sys.executable, os.path.join(ROOT, "callboard", "standard.py")], cwd=folder, env=env, capture_output=True, text=True)
-        self.assertEqual(got.returncode, 4, got.stdout + got.stderr)   # (a warning: never a failure, never a change)
+        self.assertEqual(got.returncode, 4, got.stdout + got.stderr)   # (a warning: never a failure)
         self.assertIn("Page checks (pages): your standard asks for it, and the project hasn't got it", got.stdout)
-        self.assertIn("[unit.push] warnings: the project says info, your standard asks fail", got.stdout)
+        self.assertNotIn("[unit.push] warnings", got.stdout)   # (a rule isn't checked: it holds, laid over the project's)
         with open(os.path.join(folder, "callboard.toml"), "a", encoding="utf-8") as fh:   # (set in the project: met)
             fh.write('\n[integrations.pages]\ntitle = "Page checks"\nkind = "checks"\ncmd = "callboard tool webcheck pages"\n')
         with open(os.path.join(folder, "callboard.toml"), encoding="utf-8") as fh:
@@ -2009,7 +2133,46 @@ class MyStandardTests(unittest.TestCase):
             fh.write(text)
         got = subprocess.run([sys.executable, os.path.join(ROOT, "callboard", "standard.py")], cwd=folder, env=env, capture_output=True, text=True)
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
-        self.assertIn("meet your standard", got.stdout)
+        self.assertIn("1 integration your standard asks for is here", got.stdout)
+
+    def test_its_block_is_every_checks_block(self):
+        """The My standard block is drawn as every check's is, through the same shared code (callboard/checks.py's run):
+        a bar counting the integrations my standard asks for and how many the project has ("0 │ 1 │ 0 / 1": one missing, a warning), the
+        result line under it — never a status and a line of its own with no bar or counts. However it comes out: short
+        of my standard, meeting it, a project of mine with no callboard.toml, a project that isn't mine."""
+        where = self._standard({"standard": {"owners": ["drsass"]}, "mine": {"unit": {"push": {"warnings": "fail"}},
+                                "integrations": {"pages": {"title": "Page checks", "kind": "checks", "cmd": "callboard tool webcheck pages"}}}})
+        env = {**os.environ, "CALLBOARD_STANDARD": where, "CALLBOARD_GATE": "", "GITHUB_ACTIONS": "", "CALLBOARD_LOCAL": "", "CALLBOARD_PROGRESS": "feed", "CALLBOARD_DETAIL": ""}
+
+        def run(folder: str, **more: str) -> tuple[str, int]:
+            got = subprocess.run([sys.executable, os.path.join(ROOT, "callboard", "standard.py")], cwd=folder, env={**env, **more}, capture_output=True, text=True)
+            self.assertEqual(got.stderr, "")
+            return got.stdout, got.returncode
+
+        mine = self._project("git@github.com:drsass/app.git")
+        out, rc = run(mine, CALLBOARD_INTEGRATION="mystandard")
+        self.assertEqual(rc, 4, out)
+        lines = _assert_standard_block(self, out, rc, total=1, title="My standard")
+        self.assertRegex(lines[1], r"0 │ +1 │ +0 / +1\b")   # (the one it asks for isn't here: a warning)
+        self.assertIn("integrations my standard asks for", lines[1])
+        self.assertIn("SHORT OF MY STANDARD", lines[0])
+        self.assertIn("1 integration missing", lines[2])
+        with open(os.path.join(mine, "callboard.toml"), encoding="utf-8") as fh:   # (set in the project: met)
+            text = fh.read().replace('warnings = "info"', 'warnings = "fail"')
+        with open(os.path.join(mine, "callboard.toml"), "w", encoding="utf-8") as fh:
+            fh.write(text + '\n[integrations.pages]\ntitle = "Page checks"\nkind = "checks"\ncmd = "callboard tool webcheck pages"\n')
+        out, rc = run(mine, CALLBOARD_INTEGRATION="mystandard")
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(_assert_standard_block(self, out, rc, total=1, title="My standard")[1], r"0 │ +0 │ +1 / +1\b")
+        bare = tempfile.mkdtemp(dir=TMP)   # (a project of mine with no callboard.toml: the file is the one requirement)
+        subprocess.run(["git", "init", "-q", bare], check=True)
+        subprocess.run(["git", "-C", bare, "remote", "add", "origin", "git@github.com:drsass/new.git"], check=True)
+        out, rc = run(bare)
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(_assert_standard_block(self, out, rc, total=1, title="My standard")[1], r"1 │ +0 │ +0 / +1\b")
+        out, rc = run(self._project("git@github.com:someone/app.git"))   # (not mine: nothing to count, the bar all the same)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Not your project", _assert_standard_block(self, out, rc, title="My standard")[2])
 
     def test_it_never_loosens_the_project(self):
         from callboard import policy
@@ -2108,7 +2271,7 @@ class InstallTests(unittest.TestCase):
         def press(k: bytes) -> None:   # (as a person does: after the prompt, so the key is read as it's pressed)
             threading.Timer(0.2, os.write, (main, k)).start()
         try:
-            with open(side, "r", encoding="utf-8", closefd=False) as term, mock.patch("sys.stdin", term), \
+            with open(side, encoding="utf-8", closefd=False) as term, mock.patch("sys.stdin", term), \
                     mock.patch.dict(os.environ, {"XDG_STATE_HOME": os.path.join(folder, "state")}), \
                     mock.patch("builtins.input", side_effect=AssertionError("waited for Enter")), contextlib.redirect_stdout(io.StringIO()):
                 press(b"j")
@@ -2167,7 +2330,9 @@ class InstallTests(unittest.TestCase):
             self.assertEqual([k for k in table if k != "github"], [], (i, g))
         cfg = policy.Config(os.path.join(root, "x.toml"), dict(data, config=dict(data["config"], defaults=root)), local=False)
         self.assertEqual(cfg.baseline("unit"), {"failures": "fail"})   # (its tests are set up: they have to pass)
-        self.assertEqual(cfg.baseline("types"), {})   # (it keeps no checker's settings: nothing holds)
+        # (it keeps no checker's settings: nothing holds — what the tools find is said as information, measured from the code)
+        self.assertEqual(cfg.baseline("types"), {"errors": "info", "warnings": "info", "information": "info"})
+        self.assertTrue(all(r.get("unset") for r in cfg.baseline_rows("types")))
         self.assertEqual(cfg.baseline("env"), {"errors": "fail", "warnings": "warn"})   # (pyproject.toml says what it needs)
         self.assertEqual(cfg.baseline("coverage"), {"unedited_every_line": "warn", "unedited_each_file": "warn"})   # (edits held to the unedited code's shares: measured)
         # the project's own: pytest's filterwarnings = error holds warnings; fail_under is the floor under no rule of ours
@@ -2321,11 +2486,12 @@ class InstallTests(unittest.TestCase):
 
 class GuestModeTests(unittest.TestCase):
     """Guest mode (a project with no callboard.toml, run on the defaults callboard finds: callboard/install.py's
-    config_for(guest=True)) runs only what the project itself has set up: its own tests where it has some, and each check
-    tool only where the project keeps that tool's settings. callboard never runs a tool of its own choosing, with rules of
-    its own choosing, against a codebase that isn't set up for it. The one exception is my standard: in a project that
-    isn't mine, what it asks for (its [others] and [everywhere] tables) is laid over the defaults, and holds only at the
-    gate that judges the changes (merge), so only my edits are held to it, never the project's own code."""
+    config_for(guest=True)) asks nothing of the code on callboard's own account. Every check found for its files runs, and
+    what a tool finds is said, never failed: information, beside what the tool's own settings were measured to meet as the
+    code stands (callboard/measure.py: its Measured baseline, as the target browsers have theirs). What does hold is what
+    the project itself set up: its own tests, and a check tool whose settings it keeps. The one exception is my standard:
+    in a project that isn't mine, what it asks for (its [others] and [everywhere] tables) is laid over the defaults, and
+    holds only at the gate that judges the changes (merge), so only my edits are held to it, never the project's own code."""
 
     repo = InstallTests.repo
 
@@ -2352,11 +2518,21 @@ class GuestModeTests(unittest.TestCase):
                     out.add(f"{spec['id']}:{name}")
         return out
 
-    def held(self, root: str) -> set[str]:
-        """The standards the project's own settings already hold its code to (callboard/standards.py's found), as the
-        Code Validation tools they turn on: a standard of the project's own is configured, and may run."""
-        from callboard import standards
-        return {f"types:{key}" for key in standards.found(root)}
+    def levels(self, root: str) -> dict[str, dict[str, str]]:
+        """What a guest-mode run of that project holds each of its integrations to, by hand (the push gate): {id: {rule:
+        level}} for every rule its baseline sets — and whether each was measured ("measured": the rules no config of the
+        project's says, read from the code as it stands) or is the project's own ("configured")."""
+        from callboard import install, policy
+        data, _ = install.config_for(root, guest=True)
+        data["config"]["defaults"] = root
+        cfg = policy.Config(os.path.join(root, "x.toml"), data, local=False)
+        out: dict[str, dict[str, str]] = {}
+        for spec in cfg.integrations():
+            rules = cfg.rules(spec["id"], policy.Context())
+            rows = cfg.baseline_rows(spec["id"])
+            out[spec["id"]] = {r["name"]: rules.level(r["name"]) for r in rows if rules.schema.settings[r["name"]].kind == "level"}
+            out[spec["id"]] |= {"measured": ",".join(sorted(r["name"] for r in rows if r.get("unset"))), "configured": ",".join(sorted(r["name"] for r in rows if not r.get("unset")))}
+        return out
 
     # every kind of file callboard has a check for, and none of the settings that would make a check the project's own
     UNCONFIGURED = {"index.html": "<!doctype html><title>x</title><p>hi\n", "style.css": "p { colr: red }\n", "app.js": "var x = 1\n",
@@ -2364,22 +2540,41 @@ class GuestModeTests(unittest.TestCase):
                     "run.sh": "#!/bin/sh\necho $1\n", ".github__workflows__ci.yml": "on: push\njobs: {}\n", "Dockerfile": "FROM debian\n",
                     "go.mod": "module x\n", "main.go": "package main\n"}
 
-    def test_a_project_that_configures_nothing_runs_nothing(self):
+    FOUND = {"errors": "info", "warnings": "info", "information": "info", "measured": "errors,information,warnings", "configured": ""}
+
+    def test_a_project_that_configures_nothing_is_measured_and_held_to_nothing(self):
         # CSS, HTML, scripts, Python, Go, shell, a workflow, a Dockerfile: code to check, but no tests and no tool's settings
-        # in it. Nothing runs: not Stylelint, ESLint or html-validate with their recommended rules, not pyright or Ruff,
-        # not the PEP standards, not go vet, not ShellCheck, actionlint or hadolint, and no Environment check for them
+        # in it. Every check found for those files runs, each tool as it comes (its own defaults)…
         root = self.repo(**self.UNCONFIGURED)
-        self.assertEqual(self.runs(root), set())
+        self.assertLessEqual({"dhtml:stylelint", "dhtml:eslint", "dhtml:htmlvalidate", "types:ruff", "types:pyright", "types:govet", "build"}, self.runs(root))
+        # …and none of them holds the code to anything: what a tool finds is information, the rules measured from the code
+        # as it stands (Baseline's "Measured"), none configured — a finding there never fails a run, nor warns
+        got = self.levels(root)
+        for id_ in ("types", "dhtml", "build"):
+            with self.subTest(integration=id_):
+                self.assertEqual(got[id_], self.FOUND)
+        self.assertNotIn("unit", got)   # (no tests of the project's: none run)
+        # the same in a project that isn't guest (its own callboard.toml): nothing is measured, its file says what holds
+        from callboard import policy
+        cfg = policy.Config(_toml(tempfile.mkdtemp(dir=TMP), dhtml="callboard tool webcheck"), local=False)
+        self.assertEqual([r for r in cfg.baseline_rows("dhtml") if r.get("unset")], [])
 
     def test_a_project_runs_its_own_tests(self):
         # tests the project has are its own: run, each language's (and the Environment check that says whether this
-        # computer can run them) — and nothing else the files would let callboard pick
+        # computer can run them), and held — a failure of theirs fails. The checks found beside them hold nothing
         for files, tests in (({"pyproject.toml": "[project]\nname = 'p'\n", "tests__test_a.py": "import unittest\n"}, {"env", "unit:python"}),
                              ({"go.mod": "module x\n", "main.go": "package main\n", "main_test.go": "package main\n"}, {"unit:go"}),
                              ({"package.json": '{"scripts": {"test": "node --test"}}', "a.js": ""}, {"unit:node"})):
             with self.subTest(tests=sorted(tests)):
                 root = self.repo(**(self.UNCONFIGURED | files))
-                self.assertEqual(self.runs(root), tests)
+                got = self.runs(root)
+                self.assertLessEqual(tests, got)
+                self.assertEqual({x for x in got if x.startswith("unit")}, {x for x in tests if x.startswith("unit")})   # (that language's alone)
+                # a failing test of the project's own fails: its tests are its rule, configured, never measured
+                held = self.levels(root)
+                self.assertEqual((held["unit"]["failures"], held["unit"]["measured"]), ("fail", ""))
+                for id_ in ("types", "dhtml", "build"):   # (the checks beside them: still held to nothing)
+                    self.assertEqual(held[id_], self.FOUND, id_)
         # a go.mod with no test in it has no tests to run
         self.assertNotIn("unit:go", self.runs(self.repo(**{"go.mod": "module x\n", "main.go": "package main\n"})))
 
@@ -2409,33 +2604,36 @@ class GuestModeTests(unittest.TestCase):
             with self.subTest(files=sorted(files)):
                 self.assertEqual({x for x in self.runs(self.repo(**files)) if x.startswith("unit")}, set())
 
-    def test_each_check_runs_only_where_the_project_keeps_its_settings(self):
-        # a tool's own settings in the project are what make it the project's: that tool runs (with Environment, for a
-        # Python one), and no other check its files would let callboard pick
-        py = {"env"}
-        for files, want in (
-                ({"mypy.ini": "[mypy]\nwarn_unused_ignores = True\n"}, {"types:mypy", *py}),
-                ({"pyproject.toml": "[project]\nname = 'p'\n[tool.mypy]\nwarn_unused_ignores = true\n"}, {"types:mypy", *py}),
-                ({"ruff.toml": "line-length = 100\n"}, {"types:ruff", *py}),
-                ({"pyproject.toml": "[project]\nname = 'p'\n[tool.ruff]\nline-length = 100\n"}, {"types:ruff", *py}),
-                ({"pyrightconfig.json": '{"typeCheckingMode": "basic"}'}, {"types:pyright", *py}),
-                ({"pyproject.toml": "[project]\nname = 'p'\n[tool.pyright]\ntypeCheckingMode = 'basic'\n"}, {"types:pyright", *py}),
-                ({".flake8": "[flake8]\nmax-line-length = 100\n"}, {"types:flake8", *py}),
-                ({".stylelintrc.json": '{"rules": {}}'}, {"dhtml:stylelint"}),
-                ({"package.json": '{"stylelint": {"rules": {}}}'}, {"dhtml:stylelint"}),
-                ({"eslint.config.js": "export default [];\n"}, {"dhtml:eslint"}),
-                ({"package.json": '{"eslintConfig": {"rules": {}}}'}, {"dhtml:eslint"}),
-                ({".htmlvalidate.json": '{"rules": {}}'}, {"dhtml:htmlvalidate"}),
-                ({"package.json": '{"htmlvalidate": {"rules": {}}}'}, {"dhtml:htmlvalidate"}),
-                ({"jsconfig.json": '{"compilerOptions": {"checkJs": true}}'}, {"dhtml:typescript"}),
-                ({".shellcheckrc": "disable=SC2086\n"}, {"build"}),
-                ({".hadolint.yaml": "ignored: []\n"}, {"build"}),
-                ({".github__actionlint.yaml": "self-hosted-runner:\n  labels: []\n"}, {"build"})):
+    def test_a_check_is_held_only_where_the_project_keeps_its_tools_settings(self):
+        # a tool's own settings in the project are what make it the project's: what that tool calls an error fails (the
+        # project's own rule: configured), its warnings and notes still only said. Every other check runs all the same,
+        # and holds nothing
+        for files, id_, tool in (
+                ({"mypy.ini": "[mypy]\nwarn_unused_ignores = True\n"}, "types", ""),
+                ({"pyproject.toml": "[project]\nname = 'p'\n[tool.mypy]\nwarn_unused_ignores = true\n"}, "types", ""),
+                ({"ruff.toml": "line-length = 100\n"}, "types", "types:ruff"),
+                ({"pyproject.toml": "[project]\nname = 'p'\n[tool.ruff]\nline-length = 100\n"}, "types", "types:ruff"),
+                ({"pyrightconfig.json": '{"typeCheckingMode": "basic"}'}, "types", "types:pyright"),
+                ({"pyproject.toml": "[project]\nname = 'p'\n[tool.pyright]\ntypeCheckingMode = 'basic'\n"}, "types", "types:pyright"),
+                ({".flake8": "[flake8]\nmax-line-length = 100\n"}, "types", ""),
+                ({".stylelintrc.json": '{"rules": {}}'}, "dhtml", "dhtml:stylelint"),
+                ({"package.json": '{"stylelint": {"rules": {}}}'}, "dhtml", "dhtml:stylelint"),
+                ({"eslint.config.js": "export default [];\n"}, "dhtml", "dhtml:eslint"),
+                ({"package.json": '{"eslintConfig": {"rules": {}}}'}, "dhtml", "dhtml:eslint"),
+                ({".htmlvalidate.json": '{"rules": {}}'}, "dhtml", "dhtml:htmlvalidate"),
+                ({"package.json": '{"htmlvalidate": {"rules": {}}}'}, "dhtml", "dhtml:htmlvalidate"),
+                ({"jsconfig.json": '{"compilerOptions": {"checkJs": true}}'}, "dhtml", "dhtml:typescript"),
+                ({".shellcheckrc": "disable=SC2086\n"}, "build", "build"),
+                ({".hadolint.yaml": "ignored: []\n"}, "build", "build"),
+                ({".github__actionlint.yaml": "self-hosted-runner:\n  labels: []\n"}, "build", "build")):
             with self.subTest(files=sorted(files)):
                 root = self.repo(**(self.UNCONFIGURED | files))
-                got = self.runs(root)
-                self.assertLessEqual(want - py, got, "the project's own tool doesn't run")
-                self.assertEqual(got - want - self.held(root), set(), "a check the project hasn't set up runs")
+                if tool:
+                    self.assertIn(tool, self.runs(root), "the project's own tool doesn't run")
+                got = self.levels(root)
+                self.assertEqual(got[id_], self.FOUND | {"errors": "fail", "measured": "information,warnings", "configured": "errors"})
+                for other in {"types", "dhtml", "build"} - {id_}:
+                    self.assertEqual(got[other], self.FOUND, f"{other}: a check the project hasn't set up holds its code")
 
     def test_my_standard_holds_only_my_edits_in_someone_elses_project(self):
         # my standard asks for DHTML everywhere I work: in a guest project that isn't mine it's brought, its tools on as
@@ -2464,8 +2662,186 @@ class GuestModeTests(unittest.TestCase):
                 ctx = policy.Context(rules=gate)
                 if not policy.GATE_DIFF[gate]:
                     self.assertFalse(cfg.runs("dhtml", ctx) and cfg.rules("dhtml", ctx).level("errors") == "fail", gate)
-        # without my standard, the same project runs no DHTML at all
-        self.assertNotIn("dhtml", {r.split(":")[0] for r in self.runs(root)})
+            self.assertEqual([n for n in cfg.notes if "dhtml" in n], [])   # (none of it left out: DHTML there was callboard's own find, not the project's)
+        # without my standard, the same project's DHTML is found, run by hand and at the push gate alone, and holds nothing
+        self.assertEqual(self.levels(root)["dhtml"], self.FOUND)
+        data, _ = install.config_for(root, guest=True)
+        data["config"]["defaults"] = root
+        alone = policy.Config(os.path.join(root, "x.toml"), data, local=False)
+        self.assertEqual(alone.gates_of("dhtml"), ["push"])
+        # and in a project with a callboard.toml, my standard still can't add a gate to an integration the project lists
+        said = policy.stricter({"integrations": {"dhtml": {"title": "DHTML", "kind": "checks", "cmd": "callboard tool webcheck"}}, "dhtml": {"push": {}}},
+                               {"dhtml": {"merge": rules}})
+        self.assertNotIn("merge", said[0]["dhtml"])
+        self.assertIn("can't add a gate to a project's integration", said[1][0])
+
+    def test_a_trial_run_lays_its_settings_over_every_layer(self):
+        # a run that tries a tool with other settings (CALLBOARD_TRIAL: callboard/measure.py's) has them as a layer of
+        # its own over the project's: the stricter holds, as any layer's; what isn't a value the option takes is left out
+        from callboard import install, policy, toolsettings
+        root = self.repo(**(self.UNCONFIGURED | {"ruff.toml": "line-length = 100\n"}))
+        data, _ = install.config_for(root, guest=True)
+        data["config"]["defaults"] = root
+        cfg = policy.Config(os.path.join(root, "x.toml"), data, local=False)
+
+        def effect() -> dict:
+            got = toolsettings.in_effect(toolsettings.layers(cfg, "types", toolsettings.files(root)))
+            return {k: v["value"] for k, v in got.items()}
+
+        self.assertEqual(effect(), {"ruff_line": 100})
+        with mock.patch.dict(os.environ, {"CALLBOARD_TRIAL": json.dumps({"ruff_line": 79, "ruff_preview": True, "pyright_mode": "nonsense", "no_such": 1})}):
+            self.assertEqual(toolsettings.trial(), {"ruff_line": 79, "ruff_preview": True})
+            self.assertEqual(effect(), {"ruff_line": 79, "ruff_preview": True})
+        with mock.patch.dict(os.environ, {"CALLBOARD_TRIAL": json.dumps({"ruff_line": 120})}):
+            self.assertEqual(effect(), {"ruff_line": 100})   # (looser than the project's own: the project's stands)
+        with mock.patch.dict(os.environ, {"CALLBOARD_TRIAL": "not json"}):
+            self.assertEqual((toolsettings.trial(), effect()), ({}, {"ruff_line": 100}))
+
+    def test_the_strictest_setting_the_code_meets_is_what_is_measured(self):
+        # each setting with a stricter way is tried from its strictest down, to the first that costs the code nothing: no
+        # error and no finding more than it has as it stands. A list, or a fact about the code, has nothing to try
+        from callboard import measure, toolsettings
+        by = toolsettings.BY_NAME
+        self.assertEqual(measure.rungs(by["ruff_line"][1], 88), [79])
+        self.assertEqual(measure.rungs(by["ruff_line"][1], 120), [79, 88, 100])
+        self.assertEqual(measure.rungs(by["pyright_mode"][1], "standard"), ["strict"])
+        self.assertEqual(measure.rungs(by["pyright_mode"][1], "strict"), [])
+        self.assertEqual(measure.rungs(by["flake8_complexity"][1], None), [7, 10, 15, 20])   # (nothing set: every stop is stricter)
+        self.assertEqual(measure.rungs(by["ruff_preview"][1], False), [True])
+        self.assertEqual(measure.rungs(by["typescript_strict"][1], True), [])
+        for name in ("ruff_rules", "ruff_skip", "ruff_target"):
+            self.assertEqual(measure.rungs(by[name][1], None), [], name)
+        base = {"errors": 1, "findings": 3}
+        asked: list = []
+
+        def trial(found: dict):
+            def run(values: dict):
+                asked.append(values)
+                return found.get(next(iter(values.values())))
+            return run
+
+        # 7 and 10 each find more, 15 no more than the code has today: 15 is met, and 20 is never tried
+        got = measure.option(by["flake8_complexity"][1], None, base, trial({7: {"errors": 4, "findings": 6}, 10: {"errors": 1, "findings": 4}, 15: {"errors": 1, "findings": 3}}))
+        self.assertEqual((got["value"], got["from"], [t[0] for t in got["tried"]]), (15, None, [7, 10, 15]))
+        self.assertEqual(asked, [{"flake8_complexity": 7}, {"flake8_complexity": 10}, {"flake8_complexity": 15}])
+        # nothing stricter is met (more findings, or the tool couldn't run with it): it stays where it stood
+        got = measure.option(by["pyright_mode"][1], "standard", base, trial({"strict": {"errors": 9, "findings": 9}}))
+        self.assertEqual((got["value"], got["tried"]), ("standard", [["strict", {"errors": 9, "findings": 9}]]))
+        got = measure.option(by["ruff_preview"][1], False, base, trial({}))
+        self.assertEqual((got["value"], got["tried"]), (False, [[True, None]]))
+        # the same findings held as errors where they were warnings isn't met: more errors than the code has
+        self.assertFalse(measure.meets(base, {"errors": 2, "findings": 3}))
+        # every tool with settings of its own is measured by the one code, its check tool's run: none is left out
+        self.assertEqual({r for r in toolsettings.RUNNER.values() if r != "unittests"}, set(measure.RUNNERS))
+
+    def test_a_guest_run_measures_each_tool_and_says_what_the_code_meets(self):
+        # a guest run of a check tool: what it finds is said as information (never a failure), each of its settings is
+        # measured against the code as it stands, the run says what the code meets, and the measure is kept as the
+        # tool's baseline — tried again only once the code, the tool or what it finds has changed
+        from callboard import baseline, checks, install, measure, policy
+        from callboard.checks import Check, Finding, Outcome
+        root = self.repo(**{"pyproject.toml": "[project]\nname = 'p'\n", "pkg__a.py": "import os\n"})
+        cache = tempfile.mkdtemp(dir=TMP)
+        found = [Finding("Ruff", os.path.join(root, "pkg/a.py"), 1, 8, "error", "`os` imported but unused", "F401"),
+                 Finding("Ruff", os.path.join(root, "pkg/a.py"), 1, 1, "warning", "a warning", "W000")]
+        tried: list = []
+
+        def trial(tool: str, id_: str, where: str, values: dict):
+            tried.append((tool, id_, values))
+            return {"errors": 1, "findings": 2 if values == {"ruff_line": 79} else 5}   # (line length 79 costs nothing; preview rules would)
+
+        def run(cfg):
+            out = io.StringIO()
+            todo = [Check("Ruff", lambda: Outcome("Ruff", "0.9.0", [Finding(**f.__dict__) for f in found]), lambda: ["pkg/a.py"])]
+            rc = checks.run(todo, stream=out, rules=cfg.rules("types", policy.Context()))
+            return rc, out.getvalue()
+
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache, "CALLBOARD_STANDARD": os.path.join(cache, "none.toml"), "CALLBOARD_GATE": "", "GITHUB_ACTIONS": "",
+                                          "CALLBOARD_LOCAL": "", "PLEXCACHE_PROGRESS": "", "CALLBOARD_PROGRESS": "", "CALLBOARD_DETAIL": os.path.join(cache, "detail.json"), "CALLBOARD_ONLY_TOOL": "", "CALLBOARD_TRIAL": ""}), \
+                mock.patch.object(checks, "ROOT", root), mock.patch.object(measure, "tried", trial):
+            os.environ.pop("CALLBOARD_CACHE", None)
+            path, _ = install.write_defaults(root)
+            os.environ["CALLBOARD_CONFIG"] = path
+            self.assertEqual(baseline.rows(root)["checks"][-1]["source"], "measured on the first run")
+            rc, said = run(policy.Config(path))
+            self.assertEqual(rc, policy.INFO, said)   # (said, never failed)
+            self.assertIn("pkg/a.py:1:8 - information: `os` imported but unused (Ruff F401)", said)
+            self.assertIn("  measured: Ruff: 2 findings as the code stands, and it meets Line length: 79\n", said)
+            self.assertEqual(tried, [("ruff", "types", {"ruff_line": 79}), ("ruff", "types", {"ruff_preview": True})])
+            # the run's page is told the tool's measure (its detail: CALLBOARD_DETAIL), beside what it has always said
+            plain = {"name", "tool", "version", "ran", "why", "fix", "facts", "failed", "level", "findings"}
+
+            def told() -> dict:
+                with open(os.environ["CALLBOARD_DETAIL"], encoding="utf-8") as fh:
+                    return json.load(fh)["tools"][0]
+
+            self.assertEqual(set(told()), plain | {"measured"})
+            self.assertEqual(told()["measured"]["options"]["ruff_line"]["value"], 79)
+            kept = measure.read(root, "typecheck")["ruff"]
+            self.assertEqual((kept["errors"], kept["findings"], kept["version"]), (1, 2, "0.9.0"))
+            self.assertEqual(kept["options"]["ruff_line"], {"value": 79, "from": 88, "tried": [[79, {"errors": 1, "findings": 2}]]})
+            self.assertEqual(kept["options"]["ruff_preview"]["value"], False)
+            self.assertTrue(measure.file(root, "typecheck").startswith(os.path.dirname(path)))   # (in this computer's cache: nothing written in the project)
+            # Baseline says where its measured rows are from
+            rows = [r for r in policy.Config(path).baseline_rows("types") if r.get("unset")]
+            self.assertEqual({(r["name"], r["level"], r["source"]) for r in rows},
+                             {(n, "info", "as the code stands · Ruff 2 findings") for n in ("errors", "warnings", "information")})
+            # nothing changed: the next run says the same and tries nothing
+            del tried[:]
+            rc, again = run(policy.Config(path))
+            self.assertEqual((tried, rc), ([], policy.INFO))
+            self.assertIn("measured: Ruff: 2 findings as the code stands, and it meets Line length: 79", again)
+            # the code changed (one finding fewer): measured again
+            found.pop()
+            run(policy.Config(path))
+            self.assertEqual(len(tried), 2)
+            self.assertEqual(measure.read(root, "typecheck")["ruff"]["findings"], 1)
+            # a trial run itself measures nothing, and neither does one tool run alone
+            del tried[:]
+            for name in ("CALLBOARD_TRIAL", "CALLBOARD_ONLY_TOOL"):
+                with mock.patch.dict(os.environ, {name: '{"ruff_preview": true}' if name == "CALLBOARD_TRIAL" else "ruff"}):
+                    found.append(Finding("Ruff", os.path.join(root, "pkg/a.py"), 2, 1, "error", "another", "E000"))
+                    self.assertNotIn("measured:", run(policy.Config(path))[1])
+                    # (a trial's detail says its whole count, what measure.tried reads; one tool run alone says nothing more)
+                    self.assertEqual(set(told()), plain | ({"counts"} if name == "CALLBOARD_TRIAL" else set()))
+            self.assertEqual(tried, [])
+            # a project with a callboard.toml: held to what its file says, nothing measured
+            project = _toml(tempfile.mkdtemp(dir=TMP), types="callboard tool typecheck")
+            os.environ["CALLBOARD_CONFIG"] = project
+            rc, said = run(policy.Config(project, local=False))
+            self.assertEqual(tried, [])
+            self.assertNotIn("measured:", said)
+            self.assertEqual(set(told()), plain)   # (a run that measures nothing: its detail is as it always was, no key more)
+
+    def test_a_setting_is_tried_by_running_its_tool_again_alone(self):
+        # measure.tried: the check tool run again in the project as its integration's own run goes, that one tool alone
+        # (CALLBOARD_ONLY_TOOL), the value laid over its settings (CALLBOARD_TRIAL), and what it found counted whole —
+        # every finding, whatever the rules hold it as. Here a stand-in for callboard/typecheck.py, through the real
+        # shared run (callboard/checks.py)
+        from callboard import home, install, measure
+        root = self.repo(**{"pyproject.toml": "[project]\nname = 'p'\n", "pkg__a.py": "import os\n"})
+        cache, lib = tempfile.mkdtemp(dir=TMP), tempfile.mkdtemp(dir=TMP)
+        with open(os.path.join(lib, "typecheck.py"), "w", encoding="utf-8") as fh:
+            fh.write("import sys\n"
+                     "from callboard import checks, toolsettings\n"
+                     "from callboard.checks import Check, Finding, Outcome\n"
+                     "rules = checks.tool_rules('typecheck')\n"
+                     "effect = toolsettings.in_effect(toolsettings.run_layers(rules, checks.ROOT))\n"
+                     "n = 4 if (effect.get('ruff_preview') or {}).get('value') else 1\n"
+                     "def ruff():\n"
+                     "    return Outcome('Ruff', '0.9.0', [Finding('Ruff', 'pkg/a.py', 1, 1, 'error', 'x', 'E1')] + [Finding('Ruff', 'pkg/a.py', 1, 1, 'warning', 'y', 'W1') for _ in range(n)])\n"
+                     "def pyright():\n"
+                     "    return Outcome('pyright', '1.0', None, 'pyright did not run')\n"
+                     "sys.exit(checks.run([Check('Ruff', ruff), Check('pyright', pyright)], rules=rules))\n")
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache, "CALLBOARD_STANDARD": os.path.join(cache, "none.toml"), "CALLBOARD_GATE": "", "GITHUB_ACTIONS": "",
+                                          "CALLBOARD_LOCAL": "", "CALLBOARD_PROJECT": root, "CALLBOARD_ONLY_TOOL": "", "CALLBOARD_TRIAL": ""}):
+            os.environ.pop("CALLBOARD_CACHE", None)
+            os.environ["CALLBOARD_CONFIG"] = install.write_defaults(root)[0]
+            with mock.patch.object(home, "LIB", lib):   # (the stand-in, where the check tools are)
+                self.assertEqual(measure.tried("ruff", "types", root, {"ruff_line": 79}), {"errors": 1, "findings": 2})
+                self.assertEqual(measure.tried("ruff", "types", root, {"ruff_preview": True}), {"errors": 1, "findings": 5})
+                self.assertIsNone(measure.tried("pyright", "types", root, {"pyright_mode": "strict"}))   # (it couldn't run: nothing to say of the setting)
+            self.assertEqual(measure.read(root, "typecheck"), {})   # (a trial keeps no measure of its own)
 
     def test_a_tool_that_cant_run_is_a_notice_in_guest_mode_and_a_failure_otherwise(self):
         # guest mode (neither callboard.toml nor callboard.local.toml): a check tool that can't run here isn't the
@@ -2706,6 +3082,53 @@ class CheckToolTests(unittest.TestCase):
     # held to that by its own tests)
     PROJECTS_OWN = ("trivy",)
 
+    # (the board tools that aren't checks, each by its kind: a runner whose bar is its own work, drawn by the shared bar
+    # (progress.Progress) and its result line said by the shared code (progress.said). Every other kind is a check)
+    RUNNERS = {"tests": "a run of tests: its bar the tests", "previews": "a build: its bar the steps"}
+
+    def test_every_board_tool_draws_the_standard_block(self):
+        """Every tool callboard puts on the board — whatever its kind: a checks integration, My standard, the Theme Kit,
+        Coverage, one in the catalogue, the starter, or found by ``callboard init`` — reports through the shared code, so
+        its block is every block's: a bar with its counts and the result line under it. A check reports through
+        callboard/checks.py's run (``met``: requirements, counted as they're met); a runner (RUNNERS) through the shared
+        bar and result line. The list is what callboard sets up, not one typed here, so a tool added tomorrow is held to
+        this the day it's added, and one that prints its own result with no bar fails here, naming itself."""
+        import tomllib
+
+        from callboard import install, standard
+        found: dict[str, str] = {}   # (tool module: its kind)
+
+        def add(cmd: object, kind: object):
+            m = re.search(r"\bcallboard tool ([a-z][a-z0-9_]*)\b", str(cmd or ""))
+            if m:
+                found.setdefault(f"{m.group(1)}.py", str(kind or ""))
+        with open(os.path.join(DEVLIB, "catalog.toml"), "rb") as fh:
+            for e in tomllib.load(fh).values():
+                if isinstance(e, dict):
+                    add(e.get("cmd"), e.get("kind"))
+        with open(os.path.join(DEVLIB, "starter.toml"), "rb") as fh:
+            for i in tomllib.load(fh)["integrations"].values():
+                add(i.get("cmd"), i.get("kind"))
+        folder = tempfile.mkdtemp(dir=TMP)
+        for rel, text in {"pyproject.toml": "[tool.mypy]\n", "a.py": "", "tests/test_a.py": "", "run.sh": "#!/bin/sh\n", ".github/workflows/ci.yml": "on: push\n",
+                          "Dockerfile": "FROM scratch\n", "web/app.css": "", "web/index.html": ""}.items():
+            os.makedirs(os.path.dirname(os.path.join(folder, rel)) or folder, exist_ok=True)
+            with open(os.path.join(folder, rel), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        for i in install.detect(folder):
+            add(i["cmd"], i["kind"])
+        add(standard.CHECK["cmd"], standard.CHECK["kind"])   # (callboard brings it to my own projects: no file's)
+        self.assertIn("standard.py", found)
+        self.assertIn("themekit.py", found)
+        for name, kind in sorted(found.items()):
+            text = _read(os.path.join(DEVLIB, name), encoding="utf-8")
+            if kind in self.RUNNERS:
+                for call in ("Progress(", "said("):
+                    self.assertTrue(call in text, f"callboard/{name} ({kind}, {self.RUNNERS[kind]}) doesn't report through the shared code ({call})")
+                continue
+            self.assertTrue("checks.run(" in text, f"callboard/{name} ({kind}) doesn't report through callboard/checks.py's run: its block would have no bar or counts")
+            self.assertNotRegex(text, r"(?<![\w.])said\(", f"callboard/{name} ({kind}) says its own result line: checks.run says it")
+
     def test_every_check_tool_runs_through_the_shared_code(self):
         """Every check tool callboard sets up (a checks integration that runs ``callboard tool <name>``, in the starter or
         as ``callboard init`` finds one) is on callboard/checks.py: fetched by it at its version in tools.toml, its findings
@@ -2765,17 +3188,18 @@ class CheckToolTests(unittest.TestCase):
                 continue
             if s.of:   # (an outside tool's own setting: read layer by layer, and laid over the tool's config for its run — callboard/toolsettings.py)
                 from callboard import toolsettings
-                self.assertEqual(toolsettings.BY_NAME[opt][0], s.of, opt)
+                self.assertEqual(toolsettings.BY_NAME[toolsettings.DROPS.get(opt, opt)][0], s.of, opt)
                 self.assertEqual(s.tool, toolsettings.RUNNER[s.of], opt)
                 tool = _read(os.path.join(DEVLIB, f"{s.tool}.py"), encoding="utf-8")
-                if toolsettings.BY_NAME[opt][1].get("flag"):   # (a linter's: said as its own flags)
-                    self.assertTrue(f'toolsettings.flags("{s.of}", tool_layers)' in tool or ("toolsettings.flags(t, tool_layers) for t in LINTERS" in tool and f'LAID.get("{s.of}", [])' in tool), opt)
-                    continue
-                if s.of == "pages":   # (the page checks': the two the run here takes, read from the layers together)
-                    self.assertIn(f'toolsettings.in_effect(tool_layers).get("{opt}")', tool, opt)
-                    continue
-                how = "toolsettings.settings(k, package.get(k), tool_layers)" if s.of in toolsettings.PACKAGE_KEY else f'toolsettings.overrides("{s.of}", tool_layers)'
-                self.assertIn(how, tool, opt)
+                name = toolsettings.DROPS.get(opt, opt)   # (a skips list's take-aways: read with the list they're taken from)
+                flagged = f'toolsettings.flags("{s.of}", tool_layers)' in tool or ("toolsettings.flags(t, tool_layers) for t in LINTERS" in tool and f'LAID.get("{s.of}", [])' in tool)
+                # (a file of the run's own, where the tool's flags could only add to its file: made by the shared code, handed over, taken away)
+                filed = s.of in toolsettings.LAID_FILE and (f'toolsettings.laid_file(ROOT, t, tool_layers) for t in (*(["{s.of}"]' in tool or "toolsettings.laid_file(ROOT, t, tool_layers) for t in" in tool
+                                                             or ("toolsettings.laid_file(ROOT, t, tool_layers)" in tool and "for t in LINTERS" in tool))
+                ways = [flagged if toolsettings.BY_NAME[name][1].get("flag") or toolsettings.BY_NAME[name][1].get("flag_off") else False, filed,
+                        f'effect.get("{name}")' in tool and "effect = toolsettings.in_effect(tool_layers)" in tool, f'toolsettings.in_effect(tool_layers).get("{name}")' in tool,
+                        s.of in toolsettings.PACKAGE_KEY and "toolsettings.settings(k, package.get(k), tool_layers)" in tool, f'toolsettings.overrides("{s.of}", tool_layers)' in tool]
+                self.assertTrue(any(ways), f"{opt}: {s.tool}.py doesn't read it through callboard/toolsettings.py's layers")
                 continue
             if s.tool and s.kind in ("text", "list"):   # (a tool's own setting that isn't a tick box: where DHTML's files are — read through the shared code too)
                 self.assertIn(f"{s.tool}.py", tools, opt)
@@ -3189,9 +3613,9 @@ class UnitTestsToolTests(unittest.TestCase):
                 fh.write(text)
         return folder
 
-    def run_tool(self, folder: str, feed: bool) -> tuple[int, list[str]]:
+    def run_tool(self, folder: str, feed: bool, config: str = "") -> tuple[int, list[str]]:
         import subprocess
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("CALLBOARD_", "PLEXCACHE_"))}
+        env = bare_env() | ({"CALLBOARD_CONFIG": config} if config else {})   # (``config``: the file it runs on, where it isn't the folder's)
         env.update({"CALLBOARD_PROGRESS": "feed"} if feed else {})
         env["XDG_CACHE_HOME"] = os.path.join(folder, "cache")   # (what a whole run keeps, its own: never the cache of the run these tests are in)
         got = subprocess.run([sys.executable, os.path.join(DEVLIB, "unittests.py")], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
@@ -3271,7 +3695,7 @@ class UnitTestsToolTests(unittest.TestCase):
             fh.write("def used():\n    return 1\n\n\ndef unused():\n    return 2\n")
         cache = os.path.join(folder, "cache")
         saved = os.path.join(cache, "callboard", "coverage.json")
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("CALLBOARD_", "PLEXCACHE_"))}
+        env = bare_env()
         env["XDG_CACHE_HOME"] = cache
 
         def run(*args: str) -> None:
@@ -3301,7 +3725,7 @@ class UnitTestsToolTests(unittest.TestCase):
                               "    @needs(package='no_such_package_here')\n    def test_b(self):\n        pass\n\n"
                               "    @unittest.skip('later')\n    def test_c(self):\n        pass\n")
         cache = os.path.join(folder, "cache")
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("CALLBOARD_", "PLEXCACHE_"))} | {"XDG_CACHE_HOME": cache}
+        env = bare_env() | {"XDG_CACHE_HOME": cache}
         with open(os.path.join(folder, "callboard.toml"), encoding="utf-8") as fh:
             unset = fh.read()
         with open(os.path.join(folder, "callboard.toml"), "a", encoding="utf-8") as fh:
@@ -3310,7 +3734,8 @@ class UnitTestsToolTests(unittest.TestCase):
         self.assertEqual(got.returncode, 4, got.stdout + got.stderr)
         self.assertIn("1 test not run: no_such_package_here not on this computer (callboard setup puts it here)", got.stdout)
         self.assertRegex(got.stdout.rstrip().splitlines()[-1], r"^3 passed · 0 failed · 0 warnings · 3 total · Python \S+ · 1 test needs no_such_package_here")   # (a skip ends as run, as ever)
-        with open(os.path.join(cache, "callboard", "needs.json"), encoding="utf-8") as fh:
+        from callboard.needs import saved_name
+        with open(os.path.join(cache, "callboard", "needs", saved_name(folder)), encoding="utf-8") as fh:   # (the project's own record)
             self.assertEqual(json.load(fh)["missing"], [{"what": "no_such_package_here", "kind": "package", "tests": ["T.test_b"]}])
         with open(os.path.join(folder, "callboard.toml"), "w", encoding="utf-8") as fh:
             fh.write(unset)   # (not set: no config says so, and nothing in the project does — it holds nothing)
@@ -3342,7 +3767,7 @@ class UnitTestsToolTests(unittest.TestCase):
             fh.write('\n[unit]\nworkers = 3\n\n[config]\npackage = "pkg"\n\n[integrations.coverage]\ntitle = "Coverage"\nkind = "coverage"\n'
                      'cmd = "callboard tool coverage --callboard"\nafter = ["unit"]\n')
         cache = os.path.join(folder, "cache")
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("CALLBOARD_", "PLEXCACHE_"))} | {"XDG_CACHE_HOME": cache}
+        env = bare_env() | {"XDG_CACHE_HOME": cache}
         got = subprocess.run([sys.executable, os.path.join(DEVLIB, "unittests.py")], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
         self.assertRegex(got.stdout.rstrip().splitlines()[-1], r"^6 passed · 0 failed · 0 warnings · 6 total · Python \S+ \(\d+ s, 3 workers\)$")
@@ -3436,7 +3861,7 @@ class UnitTestsToolTests(unittest.TestCase):
                 self.assertEqual((s.kind, s.tool, s.lang), ("toggle", "unittests", key))
                 self.assertIn(key, unit["runners"])
                 self.assertTrue(key in ("python", "go", "node") or callable(unittests.OTHERS[key]))
-        self.assertEqual(set(install.test_languages(tempfile.mkdtemp(dir=TMP))), {*install.UNIT_RUNNERS, "gomod"})
+        self.assertEqual(set(install.test_languages(tempfile.mkdtemp(dir=TMP))), {*install.UNIT_RUNNERS, "gomod", "swiftcode"})   # (and two linters' own: go vet's, swift-format's)
 
     def test_each_runners_results_are_read_as_it_gives_them(self):
         """The reports the other runners write (JUnit XML: Maven, Gradle, PHPUnit, swift test, CTest; dotnet test's TRX;
@@ -3591,6 +4016,27 @@ class UnitTestsToolTests(unittest.TestCase):
         rc, lines = self.run_tool(folder, feed=False)
         self.assertEqual(rc, 2, lines)
         self.assertIn("No tests to run", "\n".join(lines))
+
+    def test_no_tests_in_a_guest_project_is_a_warning(self):
+        """Guest mode (no callboard.toml: callboard runs on the defaults it found): a project with no tests is the guest's
+        own codebase, respected as it is. It's said as a warning (exit 4, in the board's Issues), never a failure."""
+        from callboard import install, policy
+        from callboard.progress import FEED, record
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        with open(os.path.join(folder, "App.swift"), "w", encoding="utf-8") as fh:   # (code, and no tests of any kind)
+            fh.write("let x = 1\n")
+        data, _ = install.config_for(folder, guest=True)
+        data["config"]["defaults"] = folder
+        data.setdefault("integrations", {}).setdefault("unit", {"title": "Unit Tests", "kind": "tests", "cmd": "callboard tool unittests"})
+        defaults = os.path.join(tempfile.mkdtemp(dir=TMP), policy.FILE)
+        with open(defaults, "w", encoding="utf-8") as fh:
+            fh.write(policy.dumps(data))
+        rc, lines = self.run_tool(folder, feed=True, config=defaults)
+        self.assertEqual(rc, policy.WARN, lines)
+        recs = [record(x) for x in lines if x.startswith(FEED)]
+        self.assertIn({"level": "warning", "text": "no tests to run: none set up here. This project has no callboard.toml, so that's a warning, "
+                                                   "not a failure", "fix": ""}, [r["issue"] for r in recs if r and "issue" in r])
+        self.assertIn({"status": "no tests"}, recs)
 
 class TypeCheckTests(unittest.TestCase):
     """Python Validation (callboard/typecheck.py): pyright's and Ruff's findings, said through the check tools' shared code."""
@@ -3908,8 +4354,8 @@ class WebCheckTests(unittest.TestCase):
                                                                        ("mine", ["ie 11"]), ("standard", ["last 2 years"])])
         self.assertEqual(browsers.in_effect(found), [["> 1%"], ["defaults", "not op_mini all"], ["ie 11"], ["last 2 years"]])
         self.assertEqual(browsers.in_effect([]), [["defaults"]])
-        cfg.local_only, cfg.is_mine = True, True   # (set up on this computer only, a project of mine: the file is Local's, my standard doesn't hold)
-        self.assertEqual([x["layer"] for x in browsers.layers(cfg, "dhtml", {})], ["mine"])
+        cfg.local_only, cfg.is_mine = True, True   # (set up on this computer only, a project of mine: the file is Local's, my standard over it all the same)
+        self.assertEqual([x["layer"] for x in browsers.layers(cfg, "dhtml", {})], ["mine", "standard"])
         self.assertEqual(browsers.layers(None, "dhtml", {"browserslist": ["a", "b"]}), [{"layer": "baseline", "queries": ["a", "b"]}])
         for queries, shape in ((["defaults", "not op_mini all"], {"preset": "defaults", "leave": ["op_mini"], "also": []}),
                                (["last 2 years", "Firefox ESR", "ie 11", "not ie > 0"], {"preset": "modern", "leave": ["ie"], "also": ["ie 11"]}),
@@ -3989,18 +4435,19 @@ class EnvironmentTests(unittest.TestCase):
 
     def project(self, pyproject: str) -> tuple[str, dict]:
         folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        from callboard.needs import saved_name
         cache = os.path.join(folder, "cache")
-        os.makedirs(os.path.join(cache, "callboard"))
+        os.makedirs(os.path.join(cache, "callboard", "needs"))
         files = {"pyproject.toml": pyproject,
                  "callboard.toml": '[config]\nversion = 2\n\n[integrations.env]\ntitle = "Environment"\nkind = "checks"\ncmd = "callboard tool envcheck"\n\n'
                                    '[integrations.web]\ntitle = "Web"\nkind = "checks"\ncmd = "true"\nrequires = ["no-such-command-here"]\n\n'
                                    '[env.push]\nerrors = "fail"\nwarnings = "warn"\ninformation = "info"\n',
-                 os.path.join("cache", "callboard", "needs.json"): json.dumps({"missing": [{"what": "json", "kind": "package", "tests": ["T.test_here"]},
+                 os.path.join("cache", "callboard", "needs", saved_name(folder)): json.dumps({"missing": [{"what": "json", "kind": "package", "tests": ["T.test_here"]},
                                                                                          {"what": "no_such_package_here", "kind": "package", "tests": ["T.test_a", "T.test_b"]}]})}
         for rel, text in files.items():
             with open(os.path.join(folder, rel), "w", encoding="utf-8") as fh:
                 fh.write(text)
-        return folder, {k: v for k, v in os.environ.items() if not k.startswith(("CALLBOARD_", "PLEXCACHE_"))} | {"XDG_CACHE_HOME": cache}
+        return folder, bare_env() | {"XDG_CACHE_HOME": cache}
 
     def test_the_environment_block_says_what_is_missing_and_what_fixes_it(self):
         import subprocess
@@ -4021,15 +4468,56 @@ class EnvironmentTests(unittest.TestCase):
         self.assertRegex(got.stdout, r"pyproject\.toml:7:0 - error: Python \S+ runs the project here .*but it supports >=99: install a Python that does, then callboard setup")
 
     def test_setup_says_what_it_will_put_here(self):
+        """A dry run says, in plain words, each thing it would do and where it puts it, what it can't do (the person's to
+        install), and what's worth knowing; nothing is changed."""
         import subprocess
         folder, env = self.project('[dependency-groups]\ndev = ["no-such-dist-here>=1"]\n')
+        got = subprocess.run([sys.executable, os.path.join(DEVLIB, "setup.py"), "--dry-run"], cwd=folder, env=env | {"PATH": "/usr/bin:/bin"},
+                             capture_output=True, text=True, timeout=120)
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        lines = got.stdout.splitlines()
+        self.assertEqual(lines[1], "What it would do:")
+        self.assertIn(f"  - make a Python environment for this project in {os.path.basename(folder)}/.venv, from ", got.stdout)
+        self.assertIn("  - install these Python packages into .venv using its pip: no-such-dist-here>=1 no_such_package_here", got.stdout)   # (json: here already)
+        self.assertIn("What it can't do for you (install these yourself):\n  - install no-such-command-here (Web needs it). On a Mac: brew install no-such-command-here", got.stdout)
+        self.assertIn("Worth knowing:\n  - a test needs no_such_package_here, but pyproject.toml's [dependency-groups] dev doesn't list it: add it there", got.stdout)
+        self.assertFalse(os.path.exists(os.path.join(folder, ".venv")))   # (a dry run: nothing made)
+
+    def test_setup_with_nothing_to_do_says_so_and_why(self):
+        """Nothing it would do: a dry run says so (and why no .venv), exit 3 where nothing's missing, 4 where only what the
+        person installs is; another project's record, in the same cache, is never read as this one's."""
+        import subprocess
+        from callboard.needs import saved_name
+        folder, env = self.project("")
+        with open(os.path.join(folder, "callboard.toml"), encoding="utf-8") as fh:
+            toml = fh.read()
+        with open(os.path.join(folder, "callboard.toml"), "w", encoding="utf-8") as fh:
+            fh.write(toml.replace('requires = ["no-such-command-here"]\n', ""))
+        needs_dir = os.path.join(folder, "cache", "callboard", "needs")
+        os.replace(os.path.join(needs_dir, saved_name(folder)), os.path.join(needs_dir, saved_name(folder + "-other")))   # (another project's)
+        run = [sys.executable, os.path.join(DEVLIB, "setup.py"), "--dry-run"]
+        got = subprocess.run(run, cwd=folder, env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(got.returncode, 3, got.stdout + got.stderr)
+        self.assertEqual(got.stdout.splitlines()[1:],
+                         [f"Nothing for it to install here: {os.path.basename(folder)} lists no Python development packages, so it needs no .venv."])
+        with open(os.path.join(folder, "callboard.toml"), "w", encoding="utf-8") as fh:
+            fh.write(toml)
+        got = subprocess.run(run, cwd=folder, env=env | {"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, timeout=120)
+        self.assertEqual(got.returncode, 4, got.stdout + got.stderr)
+        self.assertIn("What it can't do for you (install these yourself):\n  - install no-such-command-here (Web needs it)", got.stdout)
+
+    def test_setup_makes_a_broken_venv_again_with_nothing_to_install(self):
+        """A .venv whose Python is gone is the Environment block's error: setup makes it again even where there are no
+        packages to install."""
+        import subprocess
+        folder, env = self.project("")
+        os.makedirs(os.path.join(folder, ".venv", "bin"))
+        with open(os.path.join(folder, ".venv", "pyvenv.cfg"), "w", encoding="utf-8") as fh:
+            fh.write("home = /no/such/python\n")
         got = subprocess.run([sys.executable, os.path.join(DEVLIB, "setup.py"), "--dry-run"], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
-        self.assertIn("making .venv: ", got.stdout)
-        self.assertIn("installing into .venv: no-such-dist-here>=1 no_such_package_here", got.stdout)   # (json: here already)
-        self.assertIn("(no_such_package_here: a test needs it, but pyproject.toml's [dependency-groups] dev doesn't list it: add it there)", got.stdout)
-        self.assertIn("no-such-command-here isn't on this computer, and Web needs it", got.stdout)
-        self.assertFalse(os.path.exists(os.path.join(folder, ".venv")))   # (a dry run: nothing made)
+        self.assertIn(f"  - make {os.path.basename(folder)}/.venv again, from ", got.stdout)
+        self.assertIn("(the Python it was made from is gone)", got.stdout)
 
     def test_setup_installs_a_missing_command_with_homebrew_on_a_mac(self):
         """A command the tests need is installed with Homebrew on a Mac that has it: docker as Colima, docker and Compose,
@@ -4052,17 +4540,39 @@ class EnvironmentTests(unittest.TestCase):
         self.assertNotIn("i", got["letters"].values())   # (no page takes the board's own key)
 
     def test_after_a_run_on_a_terminal_it_asks_to_install(self):
-        """The board done, its Environment block warned: what setup would do, then "Install now? [y/N]" — on a terminal
-        only; a gate, CI, a hook or a pipe only warn."""
-        from callboard import board
+        """The board done, its Environment block warned: what setup would do (its dry run), what y and N each do, then
+        "Install now? [y/N]" — only where setup has something to do, and on a terminal only; a gate, CI, a hook or a pipe
+        only warn."""
+        from callboard import board, setup
+        self.assertEqual(board.SETUP_NOTHING, (setup.NOTHING_MISSING, setup.YOURS_ONLY))
         env_block = types.SimpleNamespace(key={"key": "i", "cmd": "callboard setup", "cwd": "/p"}, cwd="/p", state="warn")
         fake = types.SimpleNamespace(sections=[env_block], stdin_tty=True, tty=True)
         quiet = {"CI": "", "GITHUB_ACTIONS": "", "CALLBOARD_GATE": ""}
-        for answer, ran in (("y", ["callboard setup --dry-run | tail -n +2", "callboard setup"]), ("", ["callboard setup --dry-run | tail -n +2"])):
-            with mock.patch.object(board.subprocess, "run") as run, mock.patch("builtins.input", return_value=answer), \
-                    mock.patch.dict(os.environ, quiet), contextlib.redirect_stdout(io.StringIO()):
+        plan = "Setting up p (dry run: nothing changed)\nWhat it would do:\n  - install cargo with Homebrew (brew install cargo): the tests need it\n"
+
+        def dry(rc: int, out: str) -> Any:
+            return lambda *a, **k: types.SimpleNamespace(returncode=rc if k.get("capture_output") else 0, stdout=out if k.get("capture_output") else "", stderr="")
+        for answer, ran in (("y", ["callboard setup --dry-run", "callboard setup"]), ("", ["callboard setup --dry-run"])):
+            out = io.StringIO()
+            with mock.patch.object(board.subprocess, "run", side_effect=dry(0, plan)) as run, mock.patch("builtins.input", return_value=answer) as asked, \
+                    mock.patch.dict(os.environ, quiet), contextlib.redirect_stdout(out):
                 board.offer_setup(cast(Any, fake))
             self.assertEqual([c.args[0][2] for c in run.call_args_list], ran)
+            self.assertEqual(asked.call_args.args[0], "Install now? [y/N] ")
+            said = out.getvalue()
+            self.assertNotIn("Setting up p", said)
+            self.assertIn("What it would do:\n  - install cargo with Homebrew (brew install cargo): the tests need it\n", said)
+            self.assertIn('y: it does each thing under "What it would do", and nothing else.', said)
+            self.assertIn("N: nothing changes. Tests that need these are skipped, and the Environment block keeps warning.", said)
+        # setup has nothing it would do: what it said, and no question
+        for rc, stale in ((setup.NOTHING_MISSING, True), (setup.YOURS_ONLY, False)):
+            out = io.StringIO()
+            with mock.patch.object(board.subprocess, "run", side_effect=dry(rc, "Setting up p\nNothing for it to install here.\n")) as run, \
+                    mock.patch("builtins.input") as asked, mock.patch.dict(os.environ, quiet), contextlib.redirect_stdout(out):
+                board.offer_setup(cast(Any, fake))
+            self.assertEqual((run.call_count, asked.call_count), (1, 0))
+            self.assertIn("Nothing for it to install here.", out.getvalue())
+            self.assertEqual("the block looked before this run's tests had finished" in out.getvalue(), stale)
         for fake2, env in ((types.SimpleNamespace(sections=[env_block], stdin_tty=False, tty=True), quiet),   # (a hook, a pipe: no terminal)
                            (fake, quiet | {"CI": "true"}), (fake, quiet | {"CALLBOARD_GATE": "push"}),
                            (types.SimpleNamespace(sections=[types.SimpleNamespace(key=env_block.key, cwd="/p", state="pass")], stdin_tty=True, tty=True), quiet)):
@@ -4659,7 +5169,9 @@ class CatalogTests(unittest.TestCase):
         self.assertIn('viewing() === "effect" ? e.tools.filter(t => t.runs) : viewing() === "baseline" ? e.tools.filter(t => t.own) : e.tools', html)
         from callboard import baseline, catalog, policy
         bare = baseline.rows(tempfile.mkdtemp(dir=TMP))
-        self.assertEqual((bare["tests"], bare["checks"], bare["previews"]), ([], [], []))
+        self.assertEqual((bare["tests"], [r for r in bare["checks"] if not r.get("unset")], bare["previews"]), ([], [], []))
+        # (a check tool's findings where no callboard.toml says: measured from the code as it stands, said and never failed)
+        self.assertEqual({(r["tool"], r["level"], r["source"]) for r in bare["checks"]}, {(t, "info", "measured on the first run") for t in ("webcheck", "typecheck", "buildcheck")})
         kept = self.project(self.BASE, **{"tests__test_a.py": "", "ruff.toml": "", "mypy.ini": "[mypy]\n"})
         rows = baseline.rows(kept)
         self.assertEqual([(r["name"], r["source"]) for r in rows["tests"]], [("failures", "the project's tests · Python")])
@@ -4709,8 +5221,8 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("reattachInfo();", html[html.index("function render()"):html.index("const ICONS")])
         self.assertIn(".infopop[popover]{", _read(os.path.join(DEVLIB, "ui", "theme", "static", "app.css"), encoding="utf-8"))
         probes = _read(os.path.join(DEVLIB, "templates", "pagechecks", "pagechecks.js"), encoding="utf-8")
-        for said in ('info_popovers: "has an info button that doesn\'t open a browser popover (the popover attribute)"', 'const SETTING_CHECKS = ["info_buttons", "info_popovers", "revert_buttons", "no_default_words"];',
-                     'x.matches(":popover-open")', '(await opensPopover(p, r.n)) === false) say("info_popovers"'):
+        for said in ('info_popovers: "has an info button that doesn\'t open a browser popover (the popover attribute)"', 'const SETTING_CHECKS = ["info_buttons", "info_popovers", "info_paragraphs", "revert_buttons", "no_default_words"];',
+                     'x.matches(":popover-open")', 'if (want.has("info_popovers") && opened === false) say("info_popovers"'):
             self.assertIn(said, probes)
         # every builder of an option's row goes through it: none draws a row with a field and no info button
         for row in ('const row = (what, sub, body, pill) => withInfo(h("div", {class: "brow"}', 'const srow = (what, det, field) => withInfo(h("div", {class: "row"}',
@@ -4724,6 +5236,133 @@ class CatalogTests(unittest.TestCase):
             self.assertIn('"' + name + '": "', html[html.index("const BROW_INFO"):html.index("const SPEC_INFO")], name)
         for rule in (".info{", ".rule.ib{", ".brow.ib{"):
             self.assertIn(rule, css)
+
+    def test_every_info_bubble_says_its_parts_in_labeled_paragraphs(self):
+        """Every info bubble the page makes (withInfo, its one maker) says each of its parts in a paragraph of its own,
+        led by its label in bold with a colon after it: Content first (what the option is), then, where they apply,
+        what a rule's finding counts as (Failure, Warning, Note or Off), which way is stricter (Strictness) and where
+        it's kept (Saved as). No bubble runs its parts together, and no option's own words carry a part of another
+        (a label of their own); the page checks' template holds every project's bubbles to the same (info_paragraphs)."""
+        html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
+        css = _read(os.path.join(DEVLIB, "devui.css"), encoding="utf-8")
+        labels = ["Content", "Failure", "Warning", "Note", "Off", "Strictness", "Saved as"]
+        self.assertIn("const INFO_LABELS = " + json.dumps(labels) + ";", html)
+        self.assertIn('h("p", {class: "ipara"}, h("b", {class: "ilabel"}, label + ":"), " ", ...words.filter(has))', html)
+        self.assertIn("INFO.set(key, infoParas(parts));", html)
+        # each option's words said as a sentence: a capital first, a full stop last (where the words have neither)
+        self.assertIn('return s ? s[0].toUpperCase() + s.slice(1) + (/[.!?]$/.test(s) ? "" : ".") : s;', html)
+        for at in [m.start() for m in re.finditer(r'\["Content", (?!")', html)]:   # (each bubble's Content part; not INFO_LABELS)
+            said = html[at:html.index("]", at + 12) + 1]
+            self.assertRegex(said, r'^\["Content", (sentence\(|SPEC_INFO\[)', said)   # (made a sentence, or one already: SPEC_INFO's)
+        for k, v in re.findall(r'^\s+"([^"]+)": "((?:[^"\\]|\\.)*)",$', html[html.index("const SPEC_INFO = {"):html.index("\n};", html.index("const SPEC_INFO = {"))], re.M):
+            self.assertRegex(v, r"^[A-Z].*\.$", k)
+        self.assertIn(".infopop .ipara{margin:0}.infopop .ipara+.ipara{margin-top:", css)
+
+        def args(at):   # the top-level arguments of the call whose "(" is at ``at``
+            out, depth, start, i, quote = [], 0, at + 1, at, ""
+            while True:
+                c = html[i]
+                if quote:
+                    if c == "\\":
+                        i += 1
+                    elif c == quote:
+                        quote = ""
+                elif c in "\"'`":
+                    quote = c
+                elif html.startswith("//", i):   # (a comment: to its line's end)
+                    i = html.index("\n", i) - 1
+                elif c in "([{":
+                    depth += 1
+                elif c in ")]}":
+                    depth -= 1
+                    if depth == 0:
+                        out.append(html[start:i].strip())
+                        return out
+                elif c == "," and depth == 1:
+                    out.append(re.sub(r"^(//[^\n]*\n\s*)+", "", html[start:i].strip()))
+                    start = i + 1
+                i += 1
+
+        part = re.compile(r'^\[\s*"(%s)",' % "|".join(labels))
+        calls = [m.end() - 1 for m in re.finditer(r"(?<!function )\bwithInfo\(", html)]
+        self.assertGreaterEqual(len(calls), 10)
+        for at in calls:
+            parts = args(at)[3:]
+            said = html[at - 40:at + 60]
+            self.assertTrue(parts, said)   # (a bubble that says something)
+            self.assertRegex(parts[0], r'^\[\s*"Content",', said)   # (what the option is, first)
+            for p in parts:
+                self.assertTrue(part.match(p) or re.fullmatch(r"LEVEL_SAYS\[[^\]]+\]", p), f"{p[:80]}: not a labeled part ({said})")
+        # a rule's: its content, what its finding counts as, and where it's saved, in that order
+        rule = [args(at) for at in calls if args(at)[1].startswith('"r:" + key')]
+        self.assertEqual(len(rule), 1)
+        self.assertEqual([re.match(r'^\[\s*"([^"]+)"|^(LEVEL_SAYS)', p).group(1) or "LEVEL_SAYS" for p in rule[0][3:]], ["Content", "LEVEL_SAYS", "Saved as"])
+        # what a finding counts as: its own label, then its words alone (none says its label again, or runs on)
+        says = html[html.index("const LEVEL_SAYS = {"):]
+        says = json.loads(re.sub(r"(\w+): \[", r'"\1": [', says[len("const LEVEL_SAYS = "):says.index("};") + 1]))
+        self.assertEqual(says["fail"], ["Failure", "Shown in red, and the gate stops it."])
+        self.assertEqual(says["warn"], ["Warning", "Shown in yellow, and the gate lets it through."])
+        self.assertEqual(sorted(says), ["fail", "info", "off", "warn"])
+        run_on = re.compile(r"\b(%s)\s*:|\bsaved as\b|shown in (red|yellow)|the gate (stops|lets)" % "|".join(labels), re.I)
+        for label, words in says.values():
+            self.assertIn(label, labels)
+            self.assertRegex(words, r"^[A-Z][^:]*\.$")   # (a sentence: its capital and its full stop)
+        # the options' own words (each bubble's Content): none empty, none carrying another part with it
+        from callboard import policy, toolsettings
+        docs = [(f"{k}.{n}", s.doc) for k in policy.KIND_FILES for n, s in policy.schema(k).settings.items()]
+        docs += [(f"{t}.{o['name']}", o.get("info", "")) for t, opts in toolsettings.OPTIONS.items() for o in opts]
+        for table in ("BROW_INFO", "SPEC_INFO"):
+            block = html[html.index(f"const {table} = {{"):]
+            docs += [(f"{table}.{k}", v) for k, v in re.findall(r'^\s+"([^"]+)": "((?:[^"\\]|\\.)*)",$', block[:block.index("\n};")], re.M)]
+        self.assertGreater(len(docs), 100)
+        for name, doc in docs:
+            self.assertTrue((doc or "").strip(), f"{name}: says nothing")
+            self.assertNotRegex(doc, run_on, f"{name}: runs another part on in its own words")
+        probes = _read(os.path.join(DEVLIB, "templates", "pagechecks", "pagechecks.js"), encoding="utf-8")
+        for said in ('info_paragraphs: "has an info bubble that doesn\'t say each part in a paragraph of its own, led by its label and a colon"',
+                     "if (want.has(\"info_paragraphs\") && parts) say(\"info_paragraphs\"", "if (look) await look();"):
+            self.assertIn(said, probes)
+        self.assertNotIn("info_paragraphs", re.search(r"const PROBE_SEVERITY = \{[^}]*\}", probes).group(0))   # (an error: a test fails on it)
+
+    def test_the_page_checks_find_a_bubble_that_runs_its_parts_together(self):
+        """info_paragraphs, on a page drawn in Chromium: a bubble whose parts are each a labeled paragraph passes; one
+        that runs them together, has a paragraph with no label, a label with no colon, or a sentence with no capital
+        first, is found."""
+        import html
+        needs(command="node")()
+        needs(tool="pages")()
+        from callboard import checks
+        folder, why = checks.packages("pages")
+        if folder is None:
+            self.fail(f"the page checks didn't run: {why}")
+        good = '<p><b>Content:</b> The share of lines run.</p><p><b>Warning:</b> Shown in yellow, and the gate lets it through.</p><p><b>Saved as:</b> <span>[coverage.merge] x</span></p>'
+        bubbles = {"Good": good, "Together": "<p><b>Content:</b> the share of lines run. Warning: shown in yellow. Saved as: x</p>",
+                   "Loose": "the share of lines run.", "Unlabeled": "<p>the share of lines run.</p>", "Colonless": "<p><b>Content</b> the share.</p>",
+                   "Twice": "<p><b>Content:</b> The share. <b>Saved as:</b> x</p>", "Small": "<p><b>Content:</b> the share of lines run.</p>"}
+        rows = "".join(f'<div class="row"><button class="info" aria-label="About {n}" onclick="show(this, {html.escape(json.dumps(b))})">i</button>'
+                       f'<label>{n} <input type="text" aria-label="{n}"></label><button aria-label="Revert {n}">↺</button></div>' for n, b in bubbles.items())
+        with tempfile.TemporaryDirectory() as tmp:
+            page = os.path.join(tmp, "page.html")
+            with open(page, "w", encoding="utf-8") as fh:
+                fh.write('<!doctype html><html lang="en"><body><div id="pop" popover="manual"></div>' + rows
+                         + '<script>function show(b, t) { const p = document.getElementById("pop"); if (p.matches(":popover-open")) { p.hidePopover(); return; } p.innerHTML = t; p.showPopover(); }'
+                         + 'document.addEventListener("keydown", (e) => { const p = document.getElementById("pop"); if (e.key === "Escape" && p.matches(":popover-open")) p.hidePopover(); });</script></body></html>')
+            plan = os.path.join(tmp, "plan.json")
+            with open(plan, "w", encoding="utf-8") as fh:
+                json.dump({"pages": [{"url": "file://" + page, "label": "page"}], "probes": ["info_paragraphs"]}, fh)
+            env = dict(os.environ, NODE_PATH=os.pathsep.join(p for p in (os.path.join(folder, "node_modules"), os.environ.get("NODE_PATH", "")) if p))
+            got = subprocess.run(["node", os.path.join(DEVLIB, "templates", "pagechecks", "pagechecks.js"), plan, "--json"], capture_output=True, text=True, timeout=300, env=env)
+        said = json.loads(got.stdout)
+        self.assertNotIn("error", said, said)
+        found = {re.match(r'"(\w+)', f["message"]).group(1): f for f in said["findings"]}
+        self.assertEqual(sorted(found), ["Colonless", "Loose", "Small", "Together", "Twice", "Unlabeled"], said)
+        self.assertTrue(all(f["severity"] == "error" and f["code"] == "info_paragraphs" for f in found.values()))
+        self.assertIn("runs a second part on", found["Together"]["message"])
+        self.assertIn("isn't in paragraphs", found["Loose"]["message"])
+        self.assertIn("no bold label first", found["Unlabeled"]["message"])
+        self.assertIn('the label "Content" with no colon', found["Colonless"]["message"])
+        self.assertIn("runs a second part on", found["Twice"]["message"])
+        self.assertIn('starts the "Content:" sentence with a small letter', found["Small"]["message"])
 
     def test_a_tools_own_settings_are_set_layer_by_layer(self):
         """A tool's own settings (callboard/toolsettings.py): each one of the tool's real settings. The project's are
@@ -4747,17 +5386,25 @@ class CatalogTests(unittest.TestCase):
         own_files = toolsettings.files(repo, ("", package))
         self.assertEqual(own_files["stylelint"], (package["stylelint"], "package.json \u203a stylelint"))
         found = toolsettings.layers(cfg, "dhtml", own_files)
-        self.assertEqual([x["layer"] for x in found], ["baseline", "standard", "mine"])
+        self.assertEqual([x["layer"] for x in found], ["baseline", "mine", "standard"])   # (lowest first: the stricter of each holds, a tie the later's)
         eff = toolsettings.in_effect(found)
-        self.assertEqual((eff["stylelint_rules"], eff["eslint_scripts"], eff["stylelint_skip"]["from"]),
-                         ({"value": "stylelint-config-recommended", "from": "standard"}, {"value": "script", "from": "mine"}, "baseline"))
+        # the project's Standard is stricter than my standard's Recommended, so it stands (mine's "not-one" is no value at
+        # all); a fact about the code the project doesn't say is the first page's that says one
+        self.assertEqual([(eff[k]["value"], eff[k]["from"], eff[k]["overruled"]) for k in ("stylelint_rules", "eslint_scripts")],
+                         [("stylelint-config-standard", "baseline", ["standard"]), ("script", "mine", ["standard"])])
+        self.assertEqual(eff["stylelint_skip"]["from"], "baseline")
         # what the run hands the tool: the project's own config with the layers over it; nothing made up where none speaks
-        self.assertEqual(toolsettings.settings("stylelint", package["stylelint"], found), {"extends": ["stylelint-config-recommended"], "ignoreFiles": ["web/vendor/**"]})
+        self.assertEqual(toolsettings.settings("stylelint", package["stylelint"], found), package["stylelint"])
         self.assertEqual(toolsettings.settings("eslint", None, found), {"sourceType": "script"})
+        stricter = types.SimpleNamespace(is_mine=False, local_only=False, own={}, local={"dhtml": {"stylelint_skip_drop": ["web/vendor/**"], "stylelint_needless": True}},
+                                         standard={"dhtml": {"stylelint_skip": ["more/**"]}})   # (a skips list of a page's own is no say: a page only takes away)
+        over = toolsettings.layers(stricter, "dhtml", own_files)
+        self.assertEqual(toolsettings.settings("stylelint", package["stylelint"], over), {"extends": ["stylelint-config-standard"], "ignoreFiles": [], "reportNeedlessDisables": True})
+        self.assertEqual(toolsettings.in_effect(over)["stylelint_skip"]["removed"], {"web/vendor/**": "mine"})
         self.assertIsNone(toolsettings.settings("htmlvalidate", None, found))
         self.assertEqual(toolsettings.settings("stylelint", package["stylelint"], found[:1]), package["stylelint"])
         mine = types.SimpleNamespace(is_mine=True, local_only=False, own={}, standard=cfg.standard, local={})
-        self.assertEqual([x["layer"] for x in toolsettings.layers(mine, "dhtml", own_files)], ["baseline"])   # (a project of mine: my standard is checked, not laid over)
+        self.assertEqual([x["layer"] for x in toolsettings.layers(mine, "dhtml", own_files)], ["baseline", "standard"])   # (a project of mine: my standard laid over it, as over anyone's)
         # taken out again: the tool's table goes with its last setting
         toolsettings.write(repo, "", "stylelint_rules", None)
         toolsettings.write(repo, "", "stylelint_skip", [])
@@ -4772,7 +5419,7 @@ class CatalogTests(unittest.TestCase):
         self.assertIn('"stylelint-config-standard" = "41.0.0"', _read(os.path.join(DEVLIB, "tools.toml"), encoding="utf-8"))
         html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
         sets = html[html.index("function toolArrow("):html.index("function toolList(")]
-        for said in ('"aria-label": t.name + " settings"', 'api("/api/tool-setting"', "put(o.name, v === null ? \"\" : v)", '"Advanced"', "t.settings_file", "withInfo("):
+        for said in ('"aria-label": t.name + " settings"', 'api("/api/tool-setting"', "put(o.name, none ? \"\" : v)", '"Advanced"', "t.settings_file", "withInfo(", 'class: "revert"', 'role: "slider"', 'put(o.name + "_drop"'):
             self.assertIn(said, sets)
         self.assertIn("if (isRule(s) || s.of ||", html)
 
@@ -4800,16 +5447,16 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(toolsettings.write(repo, "", "ruff_line", 100), "ruff.toml")
         toolsettings.write(repo, "", "ruff_rules", ["E", "F", "I"])
         toolsettings.write(repo, "", "ruff_skip", ["vendor"])
-        self.assertEqual(tomllib.loads(_read(os.path.join(repo, "ruff.toml"), encoding="utf-8")), {"line-length": 100, "extend-exclude": ["vendor"], "lint": {"select": ["E", "F", "I"]}})
+        self.assertEqual(tomllib.loads(_read(os.path.join(repo, "ruff.toml"), encoding="utf-8")), {"line-length": 100, "extend-exclude": ["vendor"], "lint": {"extend-select": ["E", "F", "I"]}})
         with self.assertRaises(ValueError):
             toolsettings.write(repo, "", "ruff_line", "wide")
         toolsettings.write(repo, "", "ruff_line", None)
         self.assertNotIn("line-length", _read(os.path.join(repo, "ruff.toml"), encoding="utf-8"))
         # pyproject.toml's [tool.ruff] where it keeps them there; rules said the older way (at the top) stay where they are
-        py = self.project(self.BASE, **{"pyproject.toml": '[project]\nname = "x"\n\n[tool.ruff]\nselect = ["E"]   # old\n'})
+        py = self.project(self.BASE, **{"pyproject.toml": '[project]\nname = "x"\n\n[tool.ruff]\nextend-select = ["E"]   # old\n'})
         self.assertEqual(toolsettings.write(py, "", "ruff_rules", ["E", "B"]), "pyproject.toml")
         toolsettings.write(py, "", "ruff_line", 99)
-        self.assertEqual(tomllib.loads(_read(os.path.join(py, "pyproject.toml"), encoding="utf-8")), {"project": {"name": "x"}, "tool": {"ruff": {"select": ["E", "B"], "line-length": 99}}})
+        self.assertEqual(tomllib.loads(_read(os.path.join(py, "pyproject.toml"), encoding="utf-8")), {"project": {"name": "x"}, "tool": {"ruff": {"extend-select": ["E", "B"], "line-length": 99}}})
         # pyright's: pyrightconfig.json (made where there's none), and one with comments is never rewritten
         self.assertEqual(toolsettings.write(repo, "", "pyright_mode", "strict"), "pyrightconfig.json")
         toolsettings.write(repo, "", "pyright_skip", ["build"])
@@ -4819,20 +5466,27 @@ class CatalogTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             toolsettings.write(py, "", "pyright_mode", "strict")
         self.assertEqual(toolsettings.files(py)["pyright"], ({"typeCheckingMode": "basic"}, "pyrightconfig.json"))
-        # the layers: the project's files, my standard's, this computer's; what callboard's two say is laid over for a run
-        cfg = types.SimpleNamespace(is_mine=False, local_only=False, own={}, standard={"types": {"ruff_line": 120, "pyright_mode": "basic"}}, local={"types": {"ruff_rules": ["E", "W"], "ruff_line": "wide"}})
+        # the layers: the project's files, this computer's, my standard's; the stricter of each holds, and what callboard's
+        # two change is laid over for a run. Rules add up; a longer line and a looser mode than the project's are saved and
+        # don't hold (overruled); a skip is only ever taken away
+        cfg = types.SimpleNamespace(is_mine=False, local_only=False, own={}, standard={"types": {"ruff_line": 120, "pyright_mode": "basic", "ruff_rules": ["B"]}},
+                                    local={"types": {"ruff_rules": ["E", "W"], "ruff_line": "wide", "ruff_skip_drop": ["vendor"]}})
         found = toolsettings.layers(cfg, "types", toolsettings.files(repo))
         eff = toolsettings.in_effect(found)
-        self.assertEqual((eff["ruff_rules"], eff["ruff_line"], eff["ruff_skip"]["from"], eff["pyright_mode"]["value"]),
-                         ({"value": ["E", "W"], "from": "mine"}, {"value": 120, "from": "standard"}, "baseline", "basic"))
-        self.assertEqual(toolsettings.overrides("ruff", found), {"line-length": 120, "lint.select": ["E", "W"]})
-        self.assertEqual(toolsettings.overrides("pyright", found), {"typeCheckingMode": "basic"})
+        self.assertEqual((eff["ruff_rules"]["value"], eff["ruff_rules"]["sources"]), (["E", "F", "I", "W", "B"], {"E": "baseline", "F": "baseline", "I": "baseline", "W": "mine", "B": "standard"}))
+        self.assertEqual([(eff[k]["value"], eff[k]["from"], eff[k]["overruled"]) for k in ("ruff_line", "pyright_mode")], [(88, "default", ["standard"]), ("strict", "baseline", ["standard"])])   # (88: Ruff's own, with the file saying none)
+        self.assertEqual((eff["ruff_skip"]["value"], eff["ruff_skip"]["removed"]), ([], {"vendor": "mine"}))
+        self.assertEqual(toolsettings.overrides("ruff", found), {"lint.extend-select": ["E", "F", "I", "W", "B"], "extend-exclude": []})
+        self.assertEqual(toolsettings.overrides("pyright", found), {})
+        shorter = types.SimpleNamespace(is_mine=False, local_only=False, own={"types": {"ruff_line": 60}}, standard={"types": {"ruff_line": 79}}, local={})
+        # (callboard.toml's own say of a tool that has a file of its own is no layer: the project's is the tool's file)
+        self.assertEqual(toolsettings.overrides("ruff", toolsettings.layers(shorter, "types", toolsettings.files(repo))), {"line-length": 79})
         self.assertEqual([toolsettings.toml_value(v) for v in (120, "a", ["E", "W"])], ["120", '"a"', '["E", "W"]'])
         tool = _read(os.path.join(DEVLIB, "typecheck.py"), encoding="utf-8")
-        for said in ('("--config", f"{k} = {toolsettings.toml_value(v)}")', 'if on["ruff"] or k != "lint.select"', '{"extends": "./" + base}', '["--project", laid]', "os.unlink(laid)"):
+        for said in ('extra += ["--config", f"{k} = {toolsettings.toml_value(v)}"]', '{"extends": "./" + base}', '["--project", laid]', "os.unlink(laid)"):
             self.assertIn(said, tool)
         html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
-        self.assertIn('o.kind === "number" ? h("input", {type: "number"', html)
+        self.assertIn('o.kind === "number" ? h("input", {type: "number"', html)   # (a fact that's a number: typed)
         # ShellCheck's: .shellcheckrc, a line for each key (every other line left as it was); laid over as its own flags
         with open(os.path.join(repo, ".shellcheckrc"), "w", encoding="utf-8") as fh:
             fh.write("# ours\ndisable=SC1091\nsource-path=SCRIPTDIR\ndisable=SC2034 # two\n")
@@ -4843,7 +5497,8 @@ class CatalogTests(unittest.TestCase):
         toolsettings.write(repo, "", "shellcheck_disable", None)
         self.assertEqual(_read(os.path.join(repo, ".shellcheckrc"), encoding="utf-8"), "# ours\nsource-path=SCRIPTDIR\nshell=sh\n")
         cfg = types.SimpleNamespace(is_mine=False, local_only=False, own={}, standard={}, local={"build": {"shellcheck_shell": "bash", "shellcheck_enable": ["require-variable-braces"]}})
-        self.assertEqual(toolsettings.overrides("shellcheck", toolsettings.layers(cfg, "build", toolsettings.files(repo))), {"shell": "bash", "enable": ["require-variable-braces"]})
+        # (the shell is a fact, and the project's stands; a check turned on is added)
+        self.assertEqual(toolsettings.overrides("shellcheck", toolsettings.layers(cfg, "build", toolsettings.files(repo))), {"enable": ["require-variable-braces"]})
         # actionlint's: .github/actionlint.yaml, by an editor that changes the one list and leaves every other line; a
         # shape it isn't sure of is never rewritten. Callboard's layers are added to the project's lists for a run
         src = "# ours\nself-hosted-runner:\n  # mine\n  labels:\n    - linux.big   # the big one\n    - \"gpu\"\n\npaths:\n  a/**:\n    ignore:\n      - 'x.+'\n"
@@ -4865,16 +5520,17 @@ class CatalogTests(unittest.TestCase):
         # the Project tab's), and callboard.toml's own say of any tool's is a layer over the tool's file
         with self.assertRaises(ValueError):
             toolsettings.write(repo, "", "govet_skip", ["printf"])
-        cfg = types.SimpleNamespace(is_mine=True, local_only=False, defaults=False, own={"types": {"govet_skip": ["printf"], "ruff_line": 90}}, standard={}, local={"types": {"govet_tags": ["e2e"]}})
+        cfg = types.SimpleNamespace(is_mine=True, local_only=False, defaults=False, own={"types": {"govet_skip": ["printf", "copylocks"], "ruff_line": 90}}, standard={},
+                                    local={"types": {"govet_tags": ["e2e"], "govet_skip_drop": ["printf"]}})
         found = toolsettings.layers(cfg, "types", toolsettings.files(repo))
         self.assertEqual([x["layer"] for x in found], ["baseline", "project", "mine"])
-        self.assertEqual((toolsettings.overrides("govet", found), toolsettings.overrides("ruff", found)), ({"skip": ["printf"], "tags": ["e2e"]}, {"line-length": 90}))
+        self.assertEqual((toolsettings.overrides("govet", found), toolsettings.overrides("ruff", found)), ({"skip": ["copylocks"], "tags": ["e2e"]}, {}))
         for said in ('f"-tags={\',\'.join(over[\'tags\'])}"', 'f"-{name}=false" for name in over.get("skip") or []'):
             self.assertIn(said, tool)
-        self.assertIn('own = now === "project" && !t.settings_held', html)
+        self.assertIn('const own = now === "project" && !o.held;', html)
         build = _read(os.path.join(DEVLIB, "buildcheck.py"), encoding="utf-8")
-        self.assertIn('["-config-file", laid] if laid else []', build)
-        for said in ('f"--shell={over[\'shell\']}"', "--exclude={','.join(over['disable'])}", "--enable={','.join(over['enable'])}"):
+        # (ShellCheck's own flags only add to its file, so a layer is laid over as a file of the run's, taken away after)
+        for said in ('["-config-file", laid] if laid else []', 'toolsettings.LAID_FILE["shellcheck"].format(files["shellcheck"])', 'toolsettings.flags("shellcheck", tool_layers)'):
             self.assertIn(said, build)
 
     def test_the_linters_own_settings_are_written_where_each_keeps_them(self):
@@ -4894,24 +5550,39 @@ class CatalogTests(unittest.TestCase):
         found = toolsettings.in_effect(toolsettings.layers(None, "types", own))
         self.assertEqual({k: v["value"] for k, v in found.items()}, {"flake8_line": 100, "flake8_ignore": ["E203", "W503"], "pylint_line": 120, "isort_profile": "black", "pydocstyle_convention": "google"})
         for name, value in (("flake8_line", 90), ("flake8_ignore", ["E501"]), ("pylint_disable", ["C0114", "R"]), ("pylint_line", 99), ("black_line", 100), ("isort_skip", ["mig/*"]),
-                            ("pydocstyle_ignore", ["D100", "D107"]), ("bandit_skips", ["B101"]), ("mypy_strict", True), ("mypy_missing", True), ("hadolint_ignored", ["DL3008"])):
+                            ("pydocstyle_ignore", ["D100", "D107"]), ("bandit_skips", ["B101"]), ("mypy_strict", True), ("mypy_report_missing", False), ("hadolint_ignored", ["DL3008"]),
+                            ("hadolint_fails", "info"), ("flake8_complexity", 10), ("pylint_score", 8)):
             toolsettings.write(repo, "", name, value)
         self.assertEqual(_read(os.path.join(repo, "setup.cfg"), encoding="utf-8"),
-                         "[metadata]\nname = x\n\n[flake8]\n# ours\nmax-line-length = 90\nextend-ignore = E501\n\n[isort]\nprofile = black\nextend_skip_glob = mig/*\n")
+                         "[metadata]\nname = x\n\n[flake8]\n# ours\nmax-line-length = 90\nextend-ignore = E501\nmax-complexity = 10\n\n[isort]\nprofile = black\nextend_skip_glob = mig/*\n")
         self.assertEqual(tomllib.loads(_read(os.path.join(repo, "pyproject.toml"), encoding="utf-8"))["tool"],
-                         {"pylint": {"format": {"max-line-length": 99}, "messages_control": {"disable": ["C0114", "R"]}}, "pydocstyle": {"convention": "google", "add-ignore": "D100,D107"}, "black": {"line-length": 100}})
+                         {"pylint": {"format": {"max-line-length": 99}, "messages_control": {"disable": ["C0114", "R"]}, "main": {"fail-under": 8}}, "pydocstyle": {"convention": "google", "add-ignore": "D100,D107"}, "black": {"line-length": 100}})
         self.assertEqual((_read(os.path.join(repo, "mypy.ini"), encoding="utf-8"), _read(os.path.join(repo, ".bandit"), encoding="utf-8"), _read(os.path.join(repo, ".hadolint.yaml"), encoding="utf-8")),
-                         ("[mypy]\nstrict = true\nignore_missing_imports = true\n", "[bandit]\nskips = B101\n", 'ignored:\n  - "DL3008"\n'))
+                         ("[mypy]\nstrict = true\nignore_missing_imports = true\n", "[bandit]\nskips = B101\n", 'ignored:\n  - "DL3008"\nfailure-threshold: info\n'))
         toolsettings.write(repo, "", "mypy_strict", None)
         self.assertEqual(toolsettings.files(repo)["mypy"][0], {"ignore_missing_imports": "true"})
         with self.assertRaises(ValueError):
             toolsettings.write(repo, "", "isort_profile", "mine")
-        cfg = types.SimpleNamespace(is_mine=True, local_only=False, defaults=False, own={}, standard={},
-                                    local={"types": {"flake8_line": 60, "isort_skip": ["a/*", "b/*"], "mypy_strict": True, "pylint_disable": ["C", "R"]}, "build": {"hadolint_ignored": ["DL1", "DL2"]}})
+        # the layers over them: a flag where the tool's flag takes the file's place (flake8's, isort's: a list emptied is
+        # the flag with nothing after it), a settings file of the run's own where its flags could only add (mypy, pylint,
+        # hadolint). Local's longer pylint line is looser than the project's: saved, said, and not what holds
+        cfg = types.SimpleNamespace(is_mine=True, local_only=False, defaults=False, own={"types": {"bandit_severity": "medium"}}, standard={},
+                                    local={"types": {"flake8_line": 60, "flake8_ignore_drop": ["E501"], "isort_skip_drop": ["mig/*"], "mypy_strict": True, "mypy_report_missing": True,
+                                                     "pylint_disable_drop": ["R"], "pylint_line": 130},
+                                           "build": {"hadolint_ignored_drop": ["DL3008"], "hadolint_fails": "style"}})
         laid = toolsettings.layers(cfg, "types", toolsettings.files(repo))
         self.assertEqual({t: toolsettings.flags(t, laid) for t in toolsettings.HOMES if t != "python"},
-                         {"mypy": ["--strict"], "flake8": ["--max-line-length=60"], "pylint": ["--disable=C,R"], "black": [], "isort": ["--extend-skip-glob=a/*", "--extend-skip-glob=b/*"], "pydocstyle": [], "bandit": []})
-        self.assertEqual(toolsettings.flags("hadolint", toolsettings.layers(cfg, "build", toolsettings.files(repo))), ["--ignore=DL1", "--ignore=DL2"])
+                         {"mypy": [], "flake8": ["--max-line-length=60", "--extend-ignore="], "pylint": [], "black": [], "isort": ["--extend-skip-glob="], "pydocstyle": [], "bandit": ["--severity-level=medium"]})
+        self.assertEqual(toolsettings.looser(cfg, "types", toolsettings.files(repo)), [("pylint_line", "it's looser than 99, which holds: a setting can only be made stricter")])
+        made = {}
+        for tool, layers_ in (("mypy", laid), ("pylint", laid), ("hadolint", toolsettings.layers(cfg, "build", toolsettings.files(repo)))):
+            rel = toolsettings.laid_file(repo, tool, layers_)
+            made[tool] = (rel, _read(os.path.join(repo, rel), encoding="utf-8"))
+            os.unlink(os.path.join(repo, rel))
+        self.assertEqual(made["mypy"], (f".callboard-mypy-{os.getpid()}.ini", "[mypy]\nignore_missing_imports = false\nstrict = true\n"))
+        self.assertEqual(tomllib.loads(made["pylint"][1])["tool"]["pylint"], {"format": {"max-line-length": 99}, "messages_control": {"disable": ["C0114"]}, "main": {"fail-under": 8}})
+        self.assertEqual(made["hadolint"], (f".callboard-hadolint-{os.getpid()}.yaml", "failure-threshold: style\n"))
+        self.assertEqual(toolsettings.laid_file(repo, "mypy", laid[:1]), "")   # (no layer changes anything: the run goes as the project has it)
 
     def test_the_rest_of_the_tools_have_their_own_settings_too(self):
         """TypeScript's (the project's jsconfig.json or tsconfig.json, laid over as tsc's flags), axe-core's (no file of
@@ -4922,17 +5593,17 @@ class CatalogTests(unittest.TestCase):
 
         from callboard import checks, schemas, toolsettings
         repo = self.project(self.BASE, **{"jsconfig.json": '{\n  "include": ["web/*.js"]\n}\n', "pytest.ini": "[pytest]\ntestpaths = tests other\n"})
-        self.assertEqual(toolsettings.write(repo, "", "typescript_strict", True), "jsconfig.json")
-        self.assertEqual(json.loads(_read(os.path.join(repo, "jsconfig.json"), encoding="utf-8")), {"include": ["web/*.js"], "compilerOptions": {"strict": True}})
+        self.assertEqual(toolsettings.write(repo, "", "typescript_strict", False), "jsconfig.json")   # (on, as TypeScript has it unset: the project's to turn off)
+        self.assertEqual(json.loads(_read(os.path.join(repo, "jsconfig.json"), encoding="utf-8")), {"include": ["web/*.js"], "compilerOptions": {"strict": False}})
         toolsettings.write(repo, "", "typescript_strict", None)
         self.assertEqual(json.loads(_read(os.path.join(repo, "jsconfig.json"), encoding="utf-8")), {"include": ["web/*.js"]})
         with open(os.path.join(repo, "jsconfig.json"), "w", encoding="utf-8") as fh:
             fh.write('{\n  // ours\n  "include": ["web/*.js"]\n}\n')
         with self.assertRaises(ValueError):   # (a file with comments is never rewritten)
             toolsettings.write(repo, "", "typescript_strict", True)
-        self.assertEqual(toolsettings.write(repo, "", "pages_probes", ["info_buttons", "info_popovers"]), os.path.join("tests", "pagechecks.json"))
+        self.assertEqual(toolsettings.write(repo, "", "pages_skip", ["info_buttons", "info_popovers"]), os.path.join("tests", "pagechecks.json"))
         toolsettings.write(repo, "", "pages_wait", 6000)
-        self.assertEqual(json.loads(_read(os.path.join(repo, "tests", "pagechecks.json"), encoding="utf-8")), {"probes": ["info_buttons", "info_popovers"], "live_wait": 6000})
+        self.assertEqual(json.loads(_read(os.path.join(repo, "tests", "pagechecks.json"), encoding="utf-8")), {"skip": ["info_buttons", "info_popovers"], "live_wait": 6000})
         for held in ("axe_standard", "gotest_race"):   # (no file of their own)
             with self.assertRaises(ValueError):
                 toolsettings.write(repo, "", held, None if held == "axe_standard" else True)
@@ -4943,22 +5614,29 @@ class CatalogTests(unittest.TestCase):
         # pytest's: its lists as pytest splits them (folders by spaces, a filter a line)
         self.assertEqual(toolsettings.files(repo)["python"], ({"testpaths": "tests other"}, "pytest.ini [pytest]"))
         toolsettings.write(repo, "", "pytest_paths", ["tests"])
-        toolsettings.write(repo, "", "pytest_warnings", ["error::DeprecationWarning", "ignore::UserWarning"])
-        self.assertEqual(_read(os.path.join(repo, "pytest.ini"), encoding="utf-8"), "[pytest]\ntestpaths = tests\nfilterwarnings = error::DeprecationWarning\n    ignore::UserWarning\n")
-        cfg = types.SimpleNamespace(is_mine=True, local_only=False, defaults=False, own={"dhtml": {"axe_standard": "wcag2aa"}}, standard={},
-                                    local={"unit": {"pytest_paths": ["other"], "pytest_warnings": ["error"], "gotest_race": True, "gotest_tags": ["slow", "e2e"]},
-                                           "dhtml": {"typescript_checkjs": True, "axe_skip": ["region"], "pages_wait": 9000}})
+        toolsettings.write(repo, "", "pytest_warnings", "deprecations")   # (the warnings that fail a test: a rung; the ones let through: a list; one key of pytest's)
+        toolsettings.write(repo, "", "pytest_ignores", ["ignore::UserWarning"])
+        toolsettings.write(repo, "", "pytest_markers", True)
+        self.assertEqual(_read(os.path.join(repo, "pytest.ini"), encoding="utf-8"), "[pytest]\ntestpaths = tests\nfilterwarnings =\n    error::DeprecationWarning\n    ignore::UserWarning\naddopts = --strict-markers\n")
+        cfg = types.SimpleNamespace(is_mine=True, local_only=False, defaults=False, standard={},
+                                    own={"dhtml": {"axe_standard": "wcag2aa", "axe_skip": ["region", "color-contrast"]}, "unit": {"gotest_long": False}},
+                                    local={"unit": {"pytest_paths": ["other"], "pytest_warnings": "all", "pytest_ignores_drop": ["ignore::UserWarning"], "gotest_race": True, "gotest_tags": ["slow", "e2e"]},
+                                           "dhtml": {"typescript_checkjs": True, "axe_skip_drop": ["region"], "axe_standard": "wcag2a", "pages_wait": 9000, "pages_skip_drop": ["info_popovers"]}})
         unit = toolsettings.layers(cfg, "unit", toolsettings.files(repo))
-        self.assertEqual((toolsettings.flags("python", unit), toolsettings.flags("python", unit, positional=False), toolsettings.flags("go", unit)),
-                         (["other", "-Werror"], ["-Werror"], ["-race", "-tags=slow,e2e"]))
+        # (where the tests are is a fact, the project's: Local's other folder doesn't hold; every warning fails, none let through)
+        self.assertEqual((toolsettings.flags("python", unit), toolsettings.flags("go", unit)), (["-o", "filterwarnings=error"], ["-short", "-race", "-tags=slow,e2e"]))
+        cfg.local["unit"]["gotest_long"] = True   # (the long tests run again: stricter than the project's quick path)
+        self.assertEqual(toolsettings.flags("go", toolsettings.layers(cfg, "unit", toolsettings.files(repo))), ["-race", "-tags=slow,e2e"])
         web = toolsettings.layers(cfg, "dhtml", toolsettings.files(repo))
-        self.assertEqual((toolsettings.flags("typescript", web), toolsettings.overrides("axe", web), toolsettings.in_effect(web)["pages_wait"], toolsettings.in_effect(web)["pages_probes"]["from"]),
-                         (["--checkJs"], {"standard": "wcag2aa", "skip": ["region"]}, {"value": 9000, "from": "mine"}, "baseline"))
+        eff = toolsettings.in_effect(web)
+        self.assertEqual((toolsettings.flags("typescript", web), toolsettings.overrides("axe", web)), (["--checkJs"], {"standard": "wcag2aa", "skip": ["color-contrast"]}))
+        self.assertEqual([(eff[k]["value"], eff[k]["from"], eff[k]["overruled"]) for k in ("pages_wait", "pages_skip", "axe_standard")],
+                         [(9000, "mine", []), (["info_buttons"], "mine", []), ("wcag2aa", "project", ["mine"])])
         # the test runners' are the tests' schema's; every other tool's the checks'
-        self.assertEqual(sorted(k for k, s in schemas.TESTS.settings.items() if s.of), ["gotest_race", "gotest_short", "gotest_tags", "pytest_paths", "pytest_warnings"])
+        self.assertEqual(sorted(k for k, s in schemas.TESTS.settings.items() if s.of), ["gotest_fresh", "gotest_long", "gotest_race", "gotest_shuffle", "gotest_tags", "pytest_config", "pytest_ignores", "pytest_ignores_drop", "pytest_markers", "pytest_paths", "pytest_warnings"])
         self.assertFalse([k for k, s in checks.SCHEMA.settings.items() if s.of in ("python", "go")])
         harness = _read(os.path.join(DEVLIB, "webcheck.js"), encoding="utf-8")
-        for said in ("...((JOB.flags || {}).typescript || [])", "window.axe.run(document, opts)", 'opts.runOnly = { type: "tag", values: AXE_TAGS[said.standard] }', "[id, { enabled: false }]"):
+        for said in ("...((JOB.flags || {}).typescript || [])", "globalThis.axe.run(globalThis.document, opts)", 'opts.runOnly = { type: "tag", values: AXE_TAGS[said.standard] }', "[id, { enabled: false }]"):
             self.assertIn(said, harness)
         runner = _read(os.path.join(DEVLIB, "unittests.py"), encoding="utf-8")
         for said in ('toolsettings.flags("python", tool_layers, positional=not args) if install.uses_pytest(ROOT) else []', 'toolsettings.flags("go", tool_layers)', "*laid, \"./...\"]"):
@@ -5020,12 +5698,8 @@ class CatalogTests(unittest.TestCase):
         # only what applies here is taken on, or asked: TypeScript, where the project keeps no jsconfig.json, is neither
         # written into the new file nor a shortfall of my standard (a tool that has something here to check still is)
         self.assertIn('if t.get("applies") is False:', ui)
-        self.assertIn("short = standard.applying(self._cfg(), self.root, short) if short else short", ui)
-        cfg = policy.Config(os.path.join(web, "callboard.toml"), local=False)
-        lines = ["[dhtml] typescript: the project doesn't set it, your standard asks on", "[dhtml] htmlvalidate_rules: the project doesn't set it, your standard asks html-validate:standard",
-                 "[types] govet: the project doesn't set it, your standard asks on", "[dhtml] htmlvalidate: the project says off, your standard asks on"]
-        self.assertEqual(standard.applying(cfg, web, lines), [lines[1], lines[3]])
-        self.assertIn("short = applying(cfg, cfg.root, cfg.short)", _read(os.path.join(DEVLIB, "standard.py"), encoding="utf-8"))
+        # (my standard's rules and its tools' settings aren't checked in my own projects: they hold, laid over the project's)
+        self.assertIn("short, missing = ([], standard.shortfalls(self._under(), standard.overlay(self.root, got))[1]) if mine else ([], [])", ui)
         made = html[html.index("function makeProject()"):html.index("function unsetBanner()")]
         self.assertNotIn("confirm(", made)   # (one step, on the page: no browser box, then another, to click through)
         for said in ("makeCard(),",):
@@ -5171,7 +5845,7 @@ class PreviewsTests(unittest.TestCase):
         return fake, name
 
     def run_tool(self, folder: str, *args: str, path: str = "", feed: bool = False) -> tuple[int, list[str]]:
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("CALLBOARD_", "PLEXCACHE_"))}
+        env = bare_env()
         env.update({"CALLBOARD_PROGRESS": "feed"} if feed else {})
         env["XDG_CACHE_HOME"] = os.path.join(folder, "cache")
         if path:
@@ -5698,23 +6372,123 @@ class PinTests(unittest.TestCase):
         self.assertIn('api("/api/pins", {id: t.id})', page)
 
 
+# Each setting that can be made stricter, proven against its real tool at its pin: (setting, tool, the project's
+# files, what the project's own settings say, what callboard.local.toml lays over them). The page over the project's
+# makes the tool say something it didn't.
+P_LONG = "X = '" + "a" * 95 + "'\n"
+P_CPLX = "def f(a):\n" + "".join(f"    if a == {n}:\n        return {n}\n" for n in range(9)) + "    return 0\n"
+P_PY = '"""M."""\n'
+SETTING_PROOFS: list[tuple] = [
+    ("ruff_rules", "ruff", {"a.py": P_PY + "print(1)\n"}, {}, {"ruff_rules": ["T20"]}),
+    ("ruff_line", "ruff", {"a.py": P_PY + P_LONG}, {"ruff_rules": ["E501"], "ruff_line": 120}, {"ruff_line": 79}),
+    ("ruff_skip", "ruff", {"a.py": P_PY, "gen/b.py": "import os\n"}, {"ruff_skip": ["gen"]}, {"ruff_skip_drop": ["gen"]}),
+    ("pyright_mode", "pyright", {"a.py": P_PY + "def f(x):\n    return x\n"}, {"pyright_mode": "basic"}, {"pyright_mode": "strict"}),
+    ("pyright_skip", "pyright", {"a.py": P_PY, "gen/b.py": "x: int = 'a'\n"}, {"pyright_skip": ["gen"]}, {"pyright_skip_drop": ["gen"]}),
+    ("pyright_needless", "pyright", {"a.py": P_PY + "X: int = 1  # type: ignore\n"}, {}, {"pyright_needless": True}),
+    ("mypy_strict", "mypy", {"a.py": P_PY + "def f(x):\n    return x\n"}, {}, {"mypy_strict": True}),
+    ("mypy_report_missing", "mypy", {"a.py": P_PY + "import nosuchpkg_zz\n"}, {"mypy_report_missing": False}, {"mypy_report_missing": True}),
+    ("mypy_unused_ignores", "mypy", {"a.py": P_PY + "X: int = 1  # type: ignore\n"}, {}, {"mypy_unused_ignores": True}),
+    ("mypy_typed_defs", "mypy", {"a.py": P_PY + "def f(x):\n    return x\n"}, {}, {"mypy_typed_defs": True}),
+    ("flake8_line", "flake8", {"a.py": P_PY + P_LONG}, {"flake8_line": 120}, {"flake8_line": 79}),
+    ("flake8_ignore", "flake8", {"a.py": P_PY + "import os\n"}, {"flake8_ignore": ["F401"]}, {"flake8_ignore_drop": ["F401"]}),
+    ("flake8_skip", "flake8", {"a.py": P_PY, "gen/b.py": "import os\n"}, {"flake8_skip": ["gen"]}, {"flake8_skip_drop": ["gen"]}),
+    ("flake8_complexity", "flake8", {"a.py": P_PY + P_CPLX}, {}, {"flake8_complexity": 7}),
+    ("pylint_disable", "pylint", {"a.py": P_PY + "import os\n"}, {"pylint_disable": ["unused-import"]}, {"pylint_disable_drop": ["unused-import"]}),
+    ("pylint_line", "pylint", {"a.py": P_PY + P_LONG}, {"pylint_line": 120}, {"pylint_line": 79}),
+    ("pylint_score", "pylint", {"a.py": P_PY + "import os\n"}, {}, {"pylint_score": 10}),
+    ("pydocstyle_ignore", "pydocstyle", {"a.py": "X = 1\n"}, {"pydocstyle_ignore": ["D100"]}, {"pydocstyle_ignore_drop": ["D100"]}),
+    ("bandit_skips", "bandit", {"a.py": P_PY + "assert True\n"}, {"bandit_skips": ["B101"]}, {"bandit_skips_drop": ["B101"]}),
+    ("bandit_severity", "bandit", {"a.py": P_PY + "assert True\n"}, {"bandit_severity": "high"}, {"bandit_severity": "low"}),
+    ("bandit_confidence", "bandit", {"a.py": P_PY + "import subprocess\nsubprocess.call('ls', shell=True)\nPASSWORD = 'hunter2'\n"}, {"bandit_confidence": "high"}, {"bandit_confidence": "low"}),
+    ("isort_skip", "isort", {"a.py": P_PY, "gen/b.py": "import sys\nimport os\n"}, {"isort_skip": ["gen/*"]}, {"isort_skip_drop": ["gen/*"]}),
+    ("shellcheck_disable", "shellcheck", {"run.sh": "#!/bin/sh\necho $1\n"}, {"shellcheck_disable": ["SC2086"]}, {"shellcheck_disable_drop": ["SC2086"]}),
+    ("shellcheck_enable", "shellcheck", {"run.sh": "#!/bin/sh\necho \"$1\"\nx=1\necho \"$x\"\n"}, {}, {"shellcheck_enable": ["require-variable-braces"]}),
+    ("shellcheck_severity", "shellcheck", {"run.sh": "#!/bin/sh\necho $1\n"}, {"shellcheck_severity": "error"}, {"shellcheck_severity": "style"}),
+    ("hadolint_ignored", "hadolint", {"Dockerfile": "FROM debian:12\nRUN apt-get install -y foo\n"}, {"hadolint_ignored": ["DL3008"]}, {"hadolint_ignored_drop": ["DL3008"]}),
+    ("hadolint_registries", "hadolint", {"Dockerfile": "FROM ghcr.io/x/y:1\nRUN echo hi\n"}, {"hadolint_registries": ["docker.io", "ghcr.io"]}, {"hadolint_registries_drop": ["ghcr.io"]}),
+    ("hadolint_fails", "hadolint", {"Dockerfile": "FROM debian:12\nRUN apt-get install -y foo\n"}, {}, {"hadolint_fails": "style"}),
+    ("stylelint_rules", "stylelint", {"a.css": "a { color: #FFFFFF; }\n"}, {"stylelint_rules": "stylelint-config-recommended"}, {"stylelint_rules": "stylelint-config-standard"}),
+    ("stylelint_skip", "stylelint", {"a.css": "a { color: red; }\n", "vendor/b.css": "a { colr: red; }\n"}, {"stylelint_skip": ["vendor/**"]}, {"stylelint_skip_drop": ["vendor/**"]}),
+    ("stylelint_needless", "stylelint", {"a.css": "/* stylelint-disable color-named */\na { color: #fff; }\n"}, {}, {"stylelint_needless": True}),
+    ("eslint_unused_disables", "eslint", {"a.js": "// eslint-disable-next-line no-undef\nvar x = 1;\nx += 1;\n"}, {}, {"eslint_unused_disables": True}),
+    ("htmlvalidate_rules", "htmlvalidate", {"index.html": '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>T</title></head><body><p style="color: red">hi</p><button>x</button></body></html>\n'}, {}, {"htmlvalidate_rules": "html-validate:recommended"}),
+    ("htmlvalidate_document", "htmlvalidate", {"index.html": '<html lang="en"><head><meta charset="utf-8"><title>T</title></head><body><p>hi</p></body></html>\n'}, {}, {"htmlvalidate_document": True}),
+    ("typescript_strict", "typescript", {"a.js": "/** @param {string|null} s */\nexport function f(s) { return s.length; }\n", "jsconfig.json": '{"include": ["*.js"], "compilerOptions": {"checkJs": true}}\n'}, {"typescript_strict": False}, {"typescript_strict": True}),
+    ("typescript_checkjs", "typescript", {"a.js": "export const x = 1;\nx.nope();\n"}, {}, {"typescript_checkjs": True}),
+    ("typescript_index", "typescript", {"a.js": "/** @type {string[]} */\nexport const a = [];\nexport const n = a[0].length;\n", "jsconfig.json": '{"include": ["*.js"], "compilerOptions": {"checkJs": true, "strict": true}}\n'}, {}, {"typescript_index": True}),
+    ("typescript_override", "typescript", {"a.js": "export class A { f() { return 1; } }\nexport class B extends A { f() { return 2; } }\n", "jsconfig.json": '{"include": ["*.js"], "compilerOptions": {"checkJs": true}}\n'}, {}, {"typescript_override": True}),
+    ("axe_standard", "axe", {"index.html": '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>T</title></head><body><h1>T</h1><p>hi</p></body></html>\n'}, {"axe_standard": "wcag2a"}, {"axe_standard": "all"}),
+    ("axe_skip", "axe", {"index.html": '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>T</title></head><body><h1>T</h1><p>hi</p></body></html>\n'}, {"axe_skip": ["region"]}, {"axe_skip_drop": ["region"]}),
+    ("pytest_warnings", "python", {"tests/test_a.py": "import warnings\n\n\ndef test_a():\n    warnings.warn('x', DeprecationWarning)\n"}, {}, {"pytest_warnings": "deprecations"}),
+    ("pytest_ignores", "python", {"tests/test_a.py": "import warnings\n\n\ndef test_a():\n    warnings.warn('x', UserWarning)\n"}, {"pytest_warnings": "all", "pytest_ignores": ["ignore::UserWarning"]}, {"pytest_ignores_drop": ["ignore::UserWarning"]}),
+    ("pytest_markers", "python", {"tests/test_a.py": "import pytest\n\n\n@pytest.mark.slwo\ndef test_a():\n    assert True\n"}, {}, {"pytest_markers": True}),
+    ("pytest_config", "python", {"pytest.ini": "[pytest]\nnosuchkey = 1\n"}, {}, {"pytest_config": True}),
+    ("gotest_long", "go", {"x_test.go": 'package x\n\nimport "testing"\n\nfunc TestA(t *testing.T) {\n\tif !testing.Short() {\n\t\tt.Fatal("long")\n\t}\n}\n'}, {"gotest_long": False}, {"gotest_long": True}),
+]
+
+P_FORM = '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>T</title></head><body><main><h1>T</h1><label>Name <input type="text" name="n"></label></main></body></html>\n'
+P_SLOW = ('<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>T</title></head><body><main><h1>T</h1><details id="d"><summary>More</summary><p>hi</p></details>'
+        '<script>setTimeout(function () { document.getElementById("d").open = false; }, 2500);</script></main></body></html>\n')
+P_GOMOD = "module example.com/x\n\ngo 1.22\n"
+P_RACY = 'package x\n\nimport (\n\t"sync"\n\t"testing"\n)\n\nfunc TestA(t *testing.T) {\n\tn := 0\n\tvar wg sync.WaitGroup\n\tfor i := 0; i < 50; i++ {\n\t\twg.Add(1)\n\t\tgo func() { n++; wg.Done() }()\n\t}\n\twg.Wait()\n\t_ = n\n}\n'
+P_ORDERED = 'package x\n\nimport "testing"\n\nvar n int\n\n' + "".join(f"func Test{chr(65 + i)}(t *testing.T) {{\n\tif n != {i} {{\n\t\tt.Fatal(\"out of order\")\n\t}}\n\tn++\n}}\n\n" for i in range(8))
+P_TAGGED = '//go:build integration\n\npackage x\n\nimport "testing"\n\nfunc TestB(t *testing.T) { t.Fatal("integration") }\n'
+P_ONCE = 'package x\n\nimport (\n\t"os/exec"\n\t"testing"\n)\n\nfunc TestA(t *testing.T) {\n\tif exec.Command("sh", "-c", "test -e MARK").Run() == nil {\n\t\tt.Fatal("second run")\n\t}\n\t_ = exec.Command("sh", "-c", "touch MARK").Run()\n}\n'
+P_VET = 'package x\n\nimport "fmt"\n\n// F prints.\nfunc F() { fmt.Printf("%d\\n", "x") }\n'
+P_VETTAG = '//go:build integration\n\npackage x\n\nimport "fmt"\n\n// G prints.\nfunc G() { fmt.Printf("%d\\n", "x") }\n'
+SETTING_PROOFS += [
+    # (S404, an import of subprocess: a rule Ruff holds in preview at this pin — once it's settled, pick another that is)
+    ("ruff_preview", "ruff", {"a.py": P_PY + "import subprocess\n\nsubprocess.run([\"ls\"], check=True)\n"}, {"ruff_rules": ["S404"]}, {"ruff_preview": True}),
+    ("pages_skip", "pages", {"index.html": P_FORM}, {"pages_skip": ["info_buttons", "revert_buttons"]}, {"pages_skip_drop": ["info_buttons"]}),
+    ("pages_wait", "pages", {"index.html": P_SLOW}, {"pages_wait": 1000}, {"pages_wait": 8000}),
+    ("gotest_race", "go", {"go.mod": P_GOMOD, "x_test.go": P_RACY}, {}, {"gotest_race": True}),
+    ("gotest_tags", "go", {"go.mod": P_GOMOD, "y_test.go": P_TAGGED}, {}, {"gotest_tags": ["integration"]}),
+    ("gotest_shuffle", "go", {"go.mod": P_GOMOD, "x_test.go": P_ORDERED}, {}, {"gotest_shuffle": True}),
+    ("gotest_fresh", "go", {"go.mod": P_GOMOD, "x_test.go": P_ONCE}, {}, {"gotest_fresh": True}),
+    ("govet_skip", "govet", {"go.mod": P_GOMOD, "x.go": P_VET}, {"govet_skip": ["printf"]}, {"govet_skip_drop": ["printf"]}),
+    ("govet_tags", "govet", {"go.mod": P_GOMOD, "x.go": "package x\n\n// X is one.\nconst X = 1\n", "y.go": P_VETTAG}, {}, {"govet_tags": ["integration"]}),
+]
+
+# Each key of a tool's own file that may undo what a stricter page sets (an option's "undo"): the same case as its
+# proof, with the file saying that key too — the page's finding is gone again, and the page says "May be overridden".
+P_HTMLP = '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>T</title></head><body><p style="color: red">hi</p><button>x</button></body></html>\n'
+SETTING_UNDOS: list[tuple] = [
+    ("stylelint_rules", "rules", "stylelint", {"a.css": "a { color: #FFFFFF; }\n", "package.json": '{"stylelint": {"rules": {"color-hex-length": null}}}\n'}, {"stylelint_rules": "stylelint-config-recommended"}, {"stylelint_rules": "stylelint-config-standard"}),
+    ("htmlvalidate_rules", "rules", "htmlvalidate", {"index.html": P_HTMLP, "package.json": '{"htmlvalidate": {"rules": {"no-inline-style": "off", "no-implicit-button-type": "off"}}}\n'}, {}, {"htmlvalidate_rules": "html-validate:recommended"}),
+    ("ruff_rules", "lint.per-file-ignores", "ruff", {"a.py": P_PY + "print(1)\n", "ruff.toml": '[lint.per-file-ignores]\n"a.py" = ["T201"]\n'}, {}, {"ruff_rules": ["T20"]}),
+    ("pyright_skip", "exclude", "pyright", {"a.py": P_PY, "gen/b.py": "x: int = 'a'\n", "pyrightconfig.json": '{"exclude": ["gen"]}\n'}, {"pyright_skip": ["gen"]}, {"pyright_skip_drop": ["gen"]}),
+    ("shellcheck_enable", "disable", "shellcheck", {"run.sh": "#!/bin/sh\necho \"$1\"\nx=1\necho \"$x\"\n", ".shellcheckrc": "disable=SC2250\n"}, {}, {"shellcheck_enable": ["require-variable-braces"]}),
+    *[("mypy_strict", key, "mypy", {"a.py": P_PY + body, "mypy.ini": f"[mypy]\n{key} = {value}\n"}, {}, {"mypy_strict": True}) for key, value, body in (
+        ("disable_error_code", "no-untyped-def", "def f(x):\n    return x\n"), ("allow_untyped_defs", "true", "def f(x):\n    return x\n"),
+        ("allow_untyped_calls", "true", "def g(x):  # type: ignore[no-untyped-def]\n    return x\n\n\ndef f() -> None:\n    g(1)\n"),
+        ("allow_any_generics", "true", "def f(x: list) -> None:\n    x.clear()\n"), ("ignore_errors", "true", "def f(x):\n    return x\n"))],
+    ("flake8_ignore", "ignore", "flake8", {"a.py": P_PY + "import os\n", ".flake8": "[flake8]\nignore = F401\n"}, {"flake8_ignore": ["F401"]}, {"flake8_ignore_drop": ["F401"]}),
+    ("flake8_ignore", "per-file-ignores", "flake8", {"a.py": P_PY + "import os\n", ".flake8": "[flake8]\nper-file-ignores = a.py:F401\n"}, {"flake8_ignore": ["F401"]}, {"flake8_ignore_drop": ["F401"]}),
+    *[("isort_skip", key, "isort", {"a.py": P_PY, "gen/b.py": "import sys\nimport os\n", ".isort.cfg": f"[settings]\n{key} = {value}\n"}, {"isort_skip": ["gen/*"]}, {"isort_skip_drop": ["gen/*"]})
+      for key, value in (("skip", "gen"), ("skip_glob", "gen/*"), ("extend_skip", "gen"))],
+    ("pydocstyle_ignore", "ignore", "pydocstyle", {"a.py": "X = 1\n", ".pydocstyle": "[pydocstyle]\nignore = D100\n"}, {"pydocstyle_ignore": ["D100"]}, {"pydocstyle_ignore_drop": ["D100"]}),
+    ("pydocstyle_ignore", "select", "pydocstyle", {"a.py": "X = 1\n", ".pydocstyle": "[pydocstyle]\nselect = D101\n"}, {"pydocstyle_ignore": ["D100"]}, {"pydocstyle_ignore_drop": ["D100"]}),
+    ("bandit_skips", "tests", "bandit", {"a.py": P_PY + "assert True\n", ".bandit": "[bandit]\ntests = B102\n"}, {"bandit_skips": ["B101"]}, {"bandit_skips_drop": ["B101"]}),
+]
+
+
 class ToolSettingsAtPinTests(unittest.TestCase):
     """The tools' own settings against the tools themselves (callboard/settingcheck.py): every setting callboard offers
     run at each tool's pin, so a pin moved to a version that no longer takes one fails here; a saved setting a tool
     doesn't take said as that setting and its fix, never a crash; and a pin moved only once the new version has started
     with the project's settings (callboard/pins.py's try_pin)."""
 
-    # A value each list and number setting is run with (a choice runs with each of its choices in turn): a setting with
-    # none here fails test_every_setting_has_a_sample, so a new one is run at its pin the day it's offered.
+    # A value each list and number setting is run with (a choice runs with each of its choices in turn, a switch on): a
+    # setting with none here fails test_every_setting_has_a_sample, so a new one is run at its pin the day it's offered.
     SAMPLES: dict[str, object] = {
         "stylelint_skip": ["vendor/**"], "ruff_rules": ["E", "F", "I"], "ruff_line": 100, "ruff_skip": ["build"],
         "pyright_skip": ["build"], "shellcheck_disable": ["SC2086"], "shellcheck_enable": ["require-variable-braces"],
         "actionlint_runners": ["gpu"], "actionlint_variables": ["DEPLOY_ENV"], "govet_skip": ["composites"],
-        "govet_tags": ["integration"], "flake8_line": 100, "flake8_ignore": ["E203"], "flake8_skip": ["build"],
-        "pylint_disable": ["missing-module-docstring"], "pylint_line": 100, "black_line": 100, "isort_line": 100,
+        "govet_tags": ["integration"], "flake8_line": 100, "flake8_ignore": ["E203"], "flake8_skip": ["build"], "flake8_complexity": 15,
+        "pylint_disable": ["missing-module-docstring"], "pylint_line": 100, "pylint_score": 5, "black_line": 100, "isort_line": 100,
         "isort_skip": ["build/*"], "pydocstyle_ignore": ["D100"], "bandit_skips": ["B101"], "hadolint_ignored": ["DL3008"],
-        "hadolint_registries": ["docker.io"], "axe_skip": ["region"], "pages_probes": ["info_popovers"], "pages_wait": 500,
-        "pytest_paths": ["tests"], "pytest_warnings": ["error::DeprecationWarning"], "gotest_tags": ["integration"],
+        "hadolint_registries": ["docker.io"], "axe_skip": ["region"], "pages_skip": ["info_popovers"], "pages_wait": 500,
+        "pytest_paths": ["tests"], "pytest_ignores": ["ignore::DeprecationWarning"], "gotest_tags": ["integration"],
     }
     # A setting each tool is run with that it doesn't take, and what's said of it: "crash", where the tool itself stops on
     # it (said as the setting and its fix, not as the tool's last words), or "left out", where callboard's own reading
@@ -5724,7 +6498,7 @@ class ToolSettingsAtPinTests(unittest.TestCase):
         "stylelint": ("stylelint_rules", "stylelint-config-nosuch", "left out"), "eslint": ("eslint_scripts", "nosuch", "left out"),
         "htmlvalidate": ("htmlvalidate_rules", "html-validate:nosuch", "left out"), "typescript": ("typescript_strict", "yes", "left out"),
         "axe": ("axe_standard", "wcag9", "left out"), "pages": ("pages_wait", "soon", "left out"),
-        "python": ("pytest_warnings", ["error::NoSuchWarning"], "crash"), "go": ("gotest_race", "yes", "left out"),
+        "python": ("pytest_ignores", ["ignore::NoSuchWarning"], "crash"), "go": ("gotest_race", "yes", "left out"),
         "ruff": ("ruff_rules", ["E", "NOPE999"], "crash"), "pyright": ("pyright_mode", "nosuch", "left out"),
         "shellcheck": ("shellcheck_shell", "nosuch", "left out"), "actionlint": ("actionlint_runners", "gpu", "left out"),
         "govet": ("govet_skip", ["nosuchanalyzer"], "crash"), "mypy": ("mypy_strict", "yes", "left out"),
@@ -5748,23 +6522,34 @@ class ToolSettingsAtPinTests(unittest.TestCase):
     PY = {"pkg/__init__.py": '"""A package."""\n\nX = 1\n'}
     NEEDS = {"pyright": "node", "stylelint": "node", "eslint": "node", "htmlvalidate": "node", "govet": "go", "typescript": "node", "axe": "node", "pages": "node", "go": "go"}
 
-    def project(self, tool: str, values: dict[str, object] | None = None) -> str:
-        """A project whose integration runs ``tool`` with ``values`` saved in its callboard.toml, and a file it reads."""
+    def project(self, tool: str, values: dict[str, object] | None = None, own: dict[str, object] | None = None, local: dict[str, object] | None = None,
+                files: dict[str, str] | None = None, rules: bool = False) -> str:
+        """A project whose integration runs ``tool``, and a file it reads (``files``: more of them): ``values`` saved in
+        its callboard.toml, ``own`` written into the tool's own settings file (the Project tab's; callboard.toml for
+        what has no place in one), ``local`` in its callboard.local.toml (laid over the project's). ``rules``: its
+        findings held (an error fails, a warning warns), so the run's detail lists each one."""
         from callboard import toolsettings
         runner = toolsettings.RUNNER[tool]
         id_ = self.INTEGRATION[runner]
         folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
-        said = "".join(f"{k} = {toolsettings.toml_value(v)}\n" for k, v in (values or {}).items())
+        held = {k: v for k, v in (own or {}).items() if toolsettings.is_held(*toolsettings.BY_NAME[k])}
+        said = "".join(f"{k} = {toolsettings.toml_value(v)}\n" for k, v in {**(values or {}), **held}.items())
         on = f"{tool} = true\n" if (runner in ("typecheck", "unittests") and tool not in ("ruff", "pyright")) or tool in ("typescript", "axe", "pages") else ""
         kind = "tests" if runner == "unittests" else "checks"
-        files = {"callboard.toml": f'[config]\nversion = 2\n\n[integrations.{id_}]\ntitle = "T"\nkind = "{kind}"\ncmd = "callboard tool {runner}"\n\n[{id_}]\n{on}{said}',
-                 **(self.FILES.get(tool) or self.PY)}
+        held_at = f'\n[{id_}.push]\nerrors = "fail"\nwarnings = "warn"\ninformation = "info"\n' if rules and kind == "checks" else ""
+        made = {"callboard.toml": f'[config]\nversion = 2\n\n[integrations.{id_}]\ntitle = "T"\nkind = "{kind}"\ncmd = "callboard tool {runner}"\n\n[{id_}]\n{on}{said}{held_at}',
+                **(self.FILES.get(tool) or self.PY), **(files or {})}
+        if local:
+            made["callboard.local.toml"] = f"[{id_}]\n" + "".join(f"{k} = {toolsettings.toml_value(v)}\n" for k, v in local.items())
         if runner == "webcheck":
-            files["package.json"] = "{}\n"
-        for rel, text in files.items():
+            made.setdefault("package.json", "{}\n")
+        for rel, text in made.items():
             os.makedirs(os.path.join(folder, os.path.dirname(rel)), exist_ok=True)
             with open(os.path.join(folder, rel), "w", encoding="utf-8") as fh:
                 fh.write(text)
+        for name, v in (own or {}).items():
+            if name not in held:
+                toolsettings.write(folder, "", name, v)
         subprocess.run(["git", "init", "-q", folder], check=True)
         return folder
 
@@ -5781,7 +6566,7 @@ class ToolSettingsAtPinTests(unittest.TestCase):
             out = got.stdout + got.stderr
             line = next((x for x in reversed(out.splitlines()) if " passed · " in x), out.strip()[-500:])
             broken = "didn't run" in line or "couldn't start" in line or got.returncode not in (0, 1)
-            return {"ran": not broken, "why": line if broken else "", "findings": [{"code": "settings", "message": x} for x in out.splitlines() if " was left out of this run" in x]}
+            return {"ran": not broken, "why": line if broken else "", "said": line, "findings": [{"code": "settings", "message": x} for x in out.splitlines() if " was left out of this run" in x]}
         detail = os.path.join(folder, ".detail.json")
         env = {k: v for k, v in os.environ.items() if not k.startswith("CALLBOARD_")} | {
             "CALLBOARD_HOME": CALLBOARD, "CALLBOARD_CONFIG": os.path.join(folder, "callboard.toml"), "CALLBOARD_DETAIL": detail,
@@ -5860,7 +6645,7 @@ class ToolSettingsAtPinTests(unittest.TestCase):
         from callboard import toolsettings
         for tool, options in toolsettings.OPTIONS.items():
             for o in options:
-                if o["kind"] != "choice":
+                if o["kind"] in ("list", "number"):
                     self.assertIn(o["name"], self.SAMPLES, f"{tool}: {o['name']} has no sample value to run it with at its pin")
                     self.assertIsNotNone(toolsettings._value(o, self.SAMPLES[o["name"]]), o["name"])
 
@@ -5868,16 +6653,16 @@ class ToolSettingsAtPinTests(unittest.TestCase):
         """What each tool says of a setting it doesn't take (its own words, at its pin) read back as that setting: the
         option, its value and where it's saved, and the fix; a tool that stopped for any other reason is left as it said."""
         from callboard import settingcheck as sc
-        layers = [{"layer": "baseline", "values": {"ruff_line": 100}}, {"layer": "project", "values": {"ruff_rules": ["E", "NOPE999"], "govet_skip": ["nosuchanalyzer"]}},
-                  {"layer": "mine", "values": {"isort_profile": "black"}}]
+        layers = [{"layer": "baseline", "values": {"ruff_line": 100}}, {"layer": "project", "values": {"govet_skip": ["nosuchanalyzer"]}},
+                  {"layer": "mine", "values": {"ruff_rules": ["E", "NOPE999"], "isort_profile": "black"}}]
         files = {"ruff": ({"line-length": 100, "lint": {"selectt": ["E"]}}, "ruff.toml"), "black": ({"line-length": "x"}, "pyproject.toml [tool.black]"),
                  "stylelint": ({"extends": ["stylelint-config-nosuch"]}, "package.json \u203a stylelint"), "pydocstyle": ({"convention": "nosuch"}, ".pydocstyle [pydocstyle]")}
         ruff = sc.explain("ruff", "Ruff didn't run:   Cause: Unknown rule selector `NOPE999` in `select` from the CLI", layers, files, "types")
         assert ruff is not None and ruff.option is not None
-        self.assertEqual((ruff.option["name"], ruff.layer, ruff.where()), ("ruff_rules", "project", "callboard.toml"))
-        self.assertEqual(ruff.notice("0.17.5"), "Ruff 0.17.5 couldn't start with its setting Rules it checks (lint.select = E, NOPE999, saved in callboard.toml): "
+        self.assertEqual((ruff.option["name"], ruff.layer, ruff.where()), ("ruff_rules", "mine", "callboard.local.toml"))
+        self.assertEqual(ruff.notice("0.17.5"), "Ruff 0.17.5 couldn't start with its setting Rules it checks (lint.extend-select = E, NOPE999, saved in callboard.local.toml): "
                          "Unknown rule selector `NOPE999` in `select` from the CLI. To fix: change or clear it on the Integrations page (Ruff \u203a Rules it checks), "
-                         "or [types] ruff_rules in callboard.toml")
+                         "or [types] ruff_rules in callboard.local.toml")
         govet = sc.explain("govet", "flag provided but not defined: -nosuchanalyzer\nusage: go vet [build flags]\nRun 'go tool vet -help' for an overview.", layers, files)
         self.assertEqual((govet and govet.option and govet.option["name"]), "govet_skip")
         black = sc.explain("black", "Error: Invalid value for '-l' / '--line-length': 'x' is not a valid integer.", layers, files)   # (a value its own file says, the page doesn't offer)
@@ -5892,8 +6677,9 @@ class ToolSettingsAtPinTests(unittest.TestCase):
         assert own is not None
         self.assertEqual((own.option, own.said, own.where()), (None, "unknown field `selectt`", "ruff.toml"))
         self.assertIn("To fix: correct it in ruff.toml", own.notice())
-        # select isn't extend-select: a key is never matched inside another
-        other = sc.explain("ruff", "error: invalid value 'UP045' for '--extend-select <RULE_CODE>'", [{"layer": "project", "values": {"ruff_rules": ["E"]}}], {})
+        # a value it names that isn't the list's own: its key is run with more than the list (the standards' rules), so
+        # it isn't said as the list's
+        other = sc.explain("ruff", "error: invalid value 'UP045' for '--extend-select <RULE_CODE>'", [{"layer": "mine", "values": {"ruff_rules": ["E"]}}], {})
         self.assertEqual((other and other.option, other and other.notice("0.1.0")), (None, "Ruff 0.1.0 couldn't start with the settings it was run with: invalid value 'UP045' for "
                          "'--extend-select <RULE_CODE>'. To fix: check what Ruff is run with (its settings files, and the standards it's held to): a newer Ruff may have renamed "
                          "or removed one of them, and its release notes say"))
@@ -5907,40 +6693,52 @@ class ToolSettingsAtPinTests(unittest.TestCase):
         out of the run (the tool never sees it) and said beside what the tool found, at warn whatever the rules hold
         warnings at; a tool that didn't start said as its setting, through checks.run."""
         from callboard import checks, policy, settingcheck
-        folder = self.project("ruff", {"ruff_line": "abc", "ruff_rules": "E", "isort_profile": "nosuch", "ruff_skip": ["build"]})
-        cfg = policy.Config(os.path.join(folder, "callboard.toml"), local=False)
-        got = settingcheck.saved(cfg, "types")
+        folder = self.project("ruff", {"ruff_skip": ["build"], "govet_tags": "e2e"}, own={"ruff_line": 100},
+                              local={"ruff_line": "abc", "ruff_rules": "E", "isort_profile": "nosuch", "ruff_skip": ["build"], "pyright_mode": "basic"})
+        with open(os.path.join(folder, "pyrightconfig.json"), "w", encoding="utf-8") as fh:
+            fh.write('{"typeCheckingMode": "strict"}\n')
+        cfg = policy.Config(os.path.join(folder, "callboard.toml"))
+        from callboard import toolsettings
+        got = settingcheck.saved(cfg, "types", toolsettings.files(folder))   # (with the tools' own files: what a run reads)
         self.assertEqual([(p.option and p.option["name"], p.layer, p.said) for p in got],
-                         [("ruff_line", "project", "it isn't one Ruff takes (a whole number above 0 is wanted)"),
-                          ("ruff_rules", "project", "it isn't one Ruff takes (a list is wanted, such as [\"a\", \"b\"])"),
-                          ("isort_profile", "project", "it isn't one isort takes (it's one of black, google, django, pycharm)")])
-        self.assertEqual(got[0].left_out(), "The setting Line length (line-length = abc, saved in callboard.toml) was left out of this run: it isn't one Ruff "
-                         "takes (a whole number above 0 is wanted). To fix: change or clear it on the Integrations page (Ruff \u203a Line length), or [types] ruff_line in callboard.toml")
-        ctx = settingcheck.Context("types", [{"layer": "project", "values": {"ruff_rules": ["NOPE999"]}}], {}, got)
+                         # callboard.toml: the project's settings for a tool with a file of its own are that file's alone; go vet has none, so its are kept here
+                         [("ruff_skip", "project", "Ruff has a settings file of its own, and the project's settings for it are that file's alone: set extend-exclude there"),
+                          ("govet_tags", "project", "it isn't one go vet takes (a list is wanted, such as [\"a\", \"b\"])"),
+                          # this computer's: a value that isn't one; a list of skips of its own (a page over the project's only takes away); a looser value than the project's
+                          ("ruff_line", "mine", "it isn't one Ruff takes (a whole number above 0 is wanted)"),
+                          ("ruff_rules", "mine", "it isn't one Ruff takes (a list is wanted, such as [\"a\", \"b\"])"),
+                          ("isort_profile", "mine", "it isn't one isort takes (it's one of black, google, django, pycharm)"),
+                          ("ruff_skip", "mine", got[5].said),
+                          ("pyright_mode", "mine", "it's looser than Strict, which holds: a setting can only be made stricter")])
+        self.assertIn("ruff_skip_drop", got[5].said)   # (said with the name that takes one away)
+        self.assertEqual(got[2].left_out(), "The setting Line length (line-length = abc, saved in callboard.local.toml) was left out of this run: it isn't one Ruff "
+                         "takes (a whole number above 0 is wanted). To fix: change or clear it on the Integrations page (Ruff \u203a Line length), or [types] ruff_line in callboard.local.toml")
+        ctx = settingcheck.Context("types", [{"layer": "mine", "values": {"ruff_rules": ["NOPE999"]}}], {}, got)
         out = io.StringIO()
         with mock.patch.object(settingcheck, "context", lambda rules: ctx), mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "", "CALLBOARD_DETAIL": "", "CALLBOARD_ONLY_TOOL": ""}):
             rc = checks.run([checks.Check("Ruff", lambda: checks.Outcome("Ruff", "0.17.5", [])),
                              checks.Check("isort", lambda: checks.Outcome("isort", "9.0.2", None, "isort didn't run: unrecognized arguments: --profile=x"))], stream=out)
             said = out.getvalue()
             self.assertEqual(rc, 2, said)
-            self.assertIn("warning: The setting Line length (line-length = abc, saved in callboard.toml) was left out of this run", said)
+            self.assertIn("warning: The setting Line length (line-length = abc, saved in callboard.local.toml) was left out of this run", said)
             self.assertIn("isort 9.0.2 couldn't start with the settings it was run with: unrecognized arguments: --profile=x", said)
             out = io.StringIO()
             rc = checks.run([checks.Check("Ruff", lambda: checks.Outcome("Ruff", "0.17.5", None, "Ruff didn't run: Unknown rule selector `NOPE999`"))], stream=out)
-            self.assertIn("Ruff 0.17.5 couldn't start with its setting Rules it checks (lint.select = NOPE999, saved in callboard.toml)", out.getvalue())
+            self.assertIn("Ruff 0.17.5 couldn't start with its setting Rules it checks (lint.extend-select = NOPE999, saved in callboard.local.toml)", out.getvalue())
 
     def test_a_test_runners_setting_is_said_as_a_checks_is(self):
         """The unit tests' runners (pytest, go test: the project's own, not checks) held up the same way: one stopped by a
         setting said as that setting and its fix (callboard/unittests.py, through settingcheck.said_for), its words read
         on to the next line where it names what it means there; a reason that isn't a setting's left as it was."""
         from callboard import settingcheck as sc
-        ctx = sc.Context("unit", [{"layer": "project", "values": {"pytest_warnings": ["error::NoSuchWarning"], "gotest_tags": ["x"]}}], {}, [])
-        why = sc.told("ERROR: while parsing the following warning configuration:\n\n  error::NoSuchWarning\n\nThis error occurred:\n\nTraceback (most recent call last):\n"
+        ctx = sc.Context("unit", [{"layer": "baseline", "values": {"pytest_ignores": ["ignore::NoSuchWarning"]}}, {"layer": "mine", "values": {"gotest_tags": ["x"]}}],
+                         {"python": ({"filterwarnings": "ignore::NoSuchWarning"}, "pytest.ini [pytest]")}, [])
+        why = sc.told("ERROR: while parsing the following warning configuration:\n\n  ignore::NoSuchWarning\n\nThis error occurred:\n\nTraceback (most recent call last):\n"
                       "AttributeError: module 'builtins' has no attribute 'NoSuchWarning'")
-        self.assertEqual(why, "while parsing the following warning configuration: error::NoSuchWarning")
+        self.assertEqual(why, "while parsing the following warning configuration: ignore::NoSuchWarning")
         self.assertEqual(sc.said_for("python", f"the Python tests didn't run: {why}", ctx),
-                         "pytest couldn't start with its setting Warnings (filterwarnings = error::NoSuchWarning, saved in callboard.toml): while parsing the following "
-                         "warning configuration: error::NoSuchWarning. To fix: change or clear it on the Integrations page (pytest \u203a Warnings), or [unit] pytest_warnings in callboard.toml")
+                         "pytest couldn't start with its setting Warnings to ignore (filterwarnings = ignore::NoSuchWarning, saved in pytest.ini [pytest]): while parsing the following "
+                         "warning configuration: ignore::NoSuchWarning. To fix: change it on the Integrations page (pytest \u203a Warnings to ignore), or filterwarnings in pytest.ini [pytest]")
         self.assertEqual(sc.said_for("go", "the Go tests didn't run: go isn't installed", ctx), "the Go tests didn't run: go isn't installed")
         self.assertEqual(sc.said_for("node", "the Node tests didn't run: flag provided but not defined: -x", ctx), "the Node tests didn't run: flag provided but not defined: -x")
         runner = _read(os.path.join(DEVLIB, "unittests.py"), encoding="utf-8")
@@ -5957,10 +6755,180 @@ class ToolSettingsAtPinTests(unittest.TestCase):
             checks.run([check("pyright"), check("Ruff"), check("Standards"), check("go vet")], stream=io.StringIO())
         self.assertEqual(sorted(ran), ["Ruff", "go vet"])
 
+    PROOFS, UNDOS = SETTING_PROOFS, SETTING_UNDOS
+
+    def pair(self, case: tuple, twice: bool = False) -> tuple[dict, dict]:
+        """A proof's two runs: the project as it is, and with the stricter page laid over (``twice``: each run again in
+        the same folder, the second kept — what a cached result would hide)."""
+        _name, tool, files, own, local = case
+        out = []
+        for laid in (None, local):
+            folder = self.project(tool, own=own, local=laid, files=files, rules=True)
+            got = self.run_tool(folder, tool)
+            out.append(self.run_tool(folder, tool) if twice else got)
+        return out[0], out[1]
+
+    @staticmethod
+    def says(got: dict) -> set[str]:
+        """What a run found, to tell one run from another: each finding's code and level; a test runner's failures."""
+        if "said" in got:
+            m = re.search(r"(\d+) failed", got["said"])
+            return {f"{n} failed" for n in range(1, int(m[1]) + 1)} if m else {got["said"]}
+        return {f"{f.get('code')}:{f.get('level')}" for f in got["findings"]}
+
+    def test_a_stricter_page_makes_each_tool_say_more(self):
+        """Every setting that can be made stricter (a switch, a ladder, a list that adds, a list that leaves out), at its
+        tool's pin: the project as it is says nothing of the sample; with the stricter value laid over from
+        callboard.local.toml, the real tool reports it. None is left out: a setting with no proof fails here."""
+        import concurrent.futures
+
+        from callboard import toolsettings
+        from callboard.needs import reason
+        proven = {c[0] for c in self.PROOFS}
+        for tool, options in toolsettings.OPTIONS.items():
+            for o in options:
+                if o["rule"] != "fact":
+                    self.assertIn(o["name"], proven, f"{tool}: {o['name']} has no proof that a stricter page holds")
+        for name, tool, _files, own, local in self.PROOFS:   # (each goes from looser to stricter, as the option's own order has it)
+            o = toolsettings.BY_NAME[name][1]
+            self.assertEqual(toolsettings.BY_NAME[name][0], tool, name)
+            if o["rule"] in ("toggle", "ladder"):
+                self.assertGreater(toolsettings.rank(o, local[name]), toolsettings.rank(o, own.get(name, toolsettings.default(o))), name)
+            else:
+                self.assertIn(name + (toolsettings.DROP if o["rule"] == "skips" else ""), local, name)
+        ready = []
+        for case in self.PROOFS:
+            try:
+                self.needs_tool(case[1])
+                ready.append(case)
+            except unittest.SkipTest as e:
+                with self.subTest(setting=case[0]):
+                    raise e
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            for case, (was, now) in zip(ready, pool.map(lambda c: self.pair(c, twice=c[0] == "gotest_fresh"), ready), strict=True):
+                with self.subTest(setting=case[0]):
+                    for got in (was, now):
+                        if not got["ran"] and "Chromium won't start" in (got["why"] or ""):
+                            raise unittest.SkipTest(reason("chromium", "command"))
+                    self.assertTrue(was["ran"], was["why"])
+                    self.assertTrue(now["ran"] or toolsettings.RUNNER[case[1]] == "unittests", now["why"])
+                    self.assertEqual([f for f in now["findings"] if f.get("code") == "settings"], [], case[0])   # (laid over, never left out)
+                    self.assertTrue(self.says(now) - self.says(was), f"{case[0]}: the stricter page changed nothing ({sorted(self.says(was))} both times)")
+
+    def test_a_key_that_may_undo_a_stricter_page_is_proven_and_said(self):
+        """Each key of a tool's own file that the page says may undo a stricter page's setting (an option's "undo": "May
+        be overridden"), at the tool's pin: with the key in the project's file, what the stricter page made the tool
+        report is gone again, and the page's note names that key. Every such key has a case; each tool's list says the
+        release it was tried against (toolsettings.UNDO_AT), and a pin moved to another major release fails here until
+        the keys are tried again."""
+        import concurrent.futures
+
+        from callboard import checks, policy, toolsettings
+        from callboard.needs import reason
+        listed = {(o["name"], k) for options in toolsettings.OPTIONS.values() for o in options for k in o.get("undo") or ()}
+        self.assertEqual({(c[0], c[1]) for c in self.UNDOS}, listed)
+        tools = checks.tools()
+        self.assertEqual(set(toolsettings.UNDO_AT), {toolsettings.BY_NAME[name][0] for name, _ in listed})
+        for tool, at in toolsettings.UNDO_AT.items():
+            width = int(tools[tool].get("major", 1))
+            self.assertEqual(".".join(str(tools[tool]["version"]).split(".")[:width]), at,
+                             f"{tool} is pinned at another major release than its undo keys were tried against: try them (this test's cases) and move toolsettings.UNDO_AT")
+        proofs = {c[0]: c for c in self.PROOFS}
+        ready = []
+        for case in self.UNDOS:
+            try:
+                self.needs_tool(case[2])
+                ready.append(case)
+            except unittest.SkipTest as e:
+                with self.subTest(setting=case[0], key=case[1]):
+                    raise e
+
+        def one(case):
+            name, _key, tool, files, own, local = case
+            folder = self.project(tool, own=own, local=local, files=files, rules=True)
+            package = json.loads(_read(os.path.join(folder, "package.json"), encoding="utf-8")) if os.path.isfile(os.path.join(folder, "package.json")) else None
+            own_files = toolsettings.files(folder, ("", package) if package is not None else None)
+            found = toolsettings.layers(policy.Config(os.path.join(folder, "callboard.toml")), self.INTEGRATION[toolsettings.RUNNER[tool]], own_files)
+            base = self.project(tool, own=own, files=files, rules=True)   # (the same without the page over it)
+            return self.run_tool(base, tool), self.run_tool(folder, tool), toolsettings.undone(tool, own_files[tool][0], found)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            for case, (was, now, noted) in zip(ready, pool.map(one, ready), strict=True):
+                with self.subTest(setting=case[0], key=case[1]):
+                    for got in (was, now):
+                        if not got["ran"] and "Chromium won't start" in (got["why"] or ""):
+                            raise unittest.SkipTest(reason("chromium", "command"))
+                    self.assertTrue(was["ran"] and now["ran"], (was["why"], now["why"]))
+                    self.assertFalse(self.says(now) - self.says(was), f"{case[1]} didn't undo it: it's no key for the note")
+                    self.assertIn(case[1] if not case[1].endswith("*") else noted.get(case[0], [""])[0], noted.get(case[0], []), noted)
+                    self.assertIn(case[0], proofs)   # (the setting it undoes is one that's proven to hold without the key)
+
+    def test_the_stricter_of_each_setting_holds(self):
+        """callboard/toolsettings.py's rule, each kind of setting: a switch and a ladder take the strictest any page
+        picks (a tie is the later page's); a list that adds takes every page's; a list that leaves out is the project's,
+        less what a page takes away (an allow list keeps its last); a fact is the project's, else the first page's.
+        Ladders run looser to stricter: a number's stops in its own direction, and what the tool does unset is a rung."""
+        from callboard import toolsettings as ts
+        o = ts.BY_NAME
+        t = ts.together(o["ruff_preview"][1], {"mine": True, "standard": False})
+        self.assertEqual((t["value"], t["from"], t["overruled"]), (True, "mine", ["standard"]))
+        t = ts.together(o["mypy_report_missing"][1], {"mine": False})   # (on unless the project turns it off: a page over it can't)
+        self.assertEqual((t["value"], t["from"], t["overruled"]), (True, "default", ["mine"]))
+        t = ts.together(o["mypy_report_missing"][1], {"baseline": False, "standard": True})
+        self.assertEqual((t["value"], t["from"]), (True, "standard"))
+        t = ts.together(o["ruff_line"][1], {"baseline": 100, "mine": 120, "standard": 88})
+        self.assertEqual((t["value"], t["from"], t["overruled"]), (88, "standard", ["mine"]))
+        t = ts.together(o["ruff_line"][1], {"baseline": 100, "mine": 100})
+        self.assertEqual((t["from"], t["overruled"]), ("mine", []))   # (a tie: the later page's)
+        t = ts.together(o["bandit_severity"][1], {"project": "high", "mine": "medium"})   # (callboard.toml's, of what has no file)
+        self.assertEqual((t["value"], t["from"]), ("medium", "mine"))
+        t = ts.together(o["ruff_rules"][1], {"baseline": ["E"], "mine": ["E", "B"], "standard": ["UP"]})
+        self.assertEqual((t["value"], t["sources"]), (["E", "B", "UP"], {"E": "baseline", "B": "mine", "UP": "standard"}))
+        t = ts.together(o["ruff_skip"][1], {"baseline": ["a", "b"], "mine": ["b", "never-skipped"]})
+        self.assertEqual((t["value"], t["removed"]), (["a"], {"b": "mine"}))
+        t = ts.together(o["hadolint_registries"][1], {"baseline": ["docker.io"], "mine": ["docker.io"]})
+        self.assertEqual((t["value"], t["overruled"]), (["docker.io"], ["mine"]))   # (none left would allow anything)
+        t = ts.together(o["ruff_target"][1], {"baseline": "py312", "mine": "py39"})
+        self.assertEqual((t["value"], t["overruled"]), ("py312", ["mine"]))
+        t = ts.together(o["ruff_target"][1], {"mine": "py39", "standard": "py311"})
+        self.assertEqual((t["value"], t["from"], t["overruled"]), ("py39", "mine", ["standard"]))
+        for options in ts.OPTIONS.values():
+            for x in options:
+                with self.subTest(setting=x["name"]):
+                    self.assertIn(x["rule"], ("toggle", "ladder", "adds", "skips", "fact"))
+                    self.assertEqual(x["kind"], {"toggle": "toggle", "adds": "list", "skips": "list"}.get(x["rule"], x["kind"]))
+                    self.assertTrue(ts.caption(x))
+                    if x["rule"] == "ladder" and x["kind"] == "number":
+                        self.assertIn(x.get("stricter"), ("higher", "lower"))
+                        ranks = [ts.rank(x, v) for v in x["stops"]]
+                        self.assertEqual(ranks, sorted(ranks), "its stops run looser to stricter")
+                        self.assertTrue(x.get("default") is None or x["default"] in x["stops"])
+                    elif x["rule"] == "ladder":
+                        self.assertIn(x.get("default"), [c[0] for c in x["choices"]], "what the tool does unset is one of its rungs")
+        # the page draws them that way: the rungs in the option's order, stricter on the right, and Local never under what holds
+        html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
+        for said in ('o.kind === "toggle" ? [[false, "Off"], [true, "On"]]', 'const least = now === "mine" && !ground.mine ? fl : 0;', '"May be overridden: "', 'class: "band"'):
+            self.assertIn(said, html)
+        # and the page's save of this computer's file refuses a looser value
+        self.assertIn("self._no_looser(cfg, data, q.get(\"file\") == \"local\")", _read(os.path.join(DEVLIB, "devui.py"), encoding="utf-8"))
+
+    def over(self, o: dict) -> tuple[object, object]:
+        """A setting as two pages say it, the second stricter than the first: (the project's own, None where it says
+        nothing; what callboard.local.toml lays over it) — a switch turned on, a ladder's strictest rung, a list added
+        to, an item taken away from what's left out, a fact the project doesn't state."""
+        name, rule = o["name"], o["rule"]
+        if o["kind"] == "toggle":
+            return (False if o.get("default") else None), True
+        if rule == "ladder":
+            return None, (o["choices"][-1][0] if o["kind"] == "choice" else o["stops"][-1])
+        if rule == "skips":   # (an allow list keeps its last: one of two taken away)
+            return ([*cast(list, self.SAMPLES[name]), "ghcr.io"], ["ghcr.io"]) if o.get("open") else (self.SAMPLES[name], self.SAMPLES[name])
+        return None, (o["choices"][0][0] if o["kind"] == "choice" else self.SAMPLES[name])
+
     def test_every_setting_at_its_pin(self):
-        """Every setting callboard offers, run at its tool's pin: saved in callboard.toml (laid over the tool's own
-        settings, as its flags or its config) and written into the tool's own file (the Project tab's), each choice in
-        turn. A pin moved to a version that no longer takes one fails here, said as that setting."""
+        """Every setting callboard offers, run at its tool's pin: written into the tool's own file (the Project tab's;
+        callboard.toml for what has no place in one), each choice in turn, and laid over the project's from
+        callboard.local.toml (as the tool's flags, or a settings file of the run's), each one stricter than the
+        project's. A pin moved to a version that no longer takes one fails here, said as that setting."""
         import concurrent.futures
 
         from callboard import toolsettings
@@ -5969,18 +6937,15 @@ class ToolSettingsAtPinTests(unittest.TestCase):
         for tool, options in toolsettings.OPTIONS.items():
             rounds = max([len(o["choices"]) for o in options if o["kind"] == "choice"] or [1])
             for n in range(rounds):
-                values = {o["name"]: o["choices"][n % len(o["choices"])][0] if o["kind"] == "choice" else self.SAMPLES[o["name"]] for o in options}
-                jobs += [(tool, n, "callboard.toml", values), *([(tool, n, "its own file", values)] if tool not in toolsettings.HELD else [])]
+                values = {o["name"]: o["choices"][n % len(o["choices"])][0] if o["kind"] == "choice" else (n % 2 == 0) if o["kind"] == "toggle" else self.SAMPLES[o["name"]] for o in options}
+                jobs.append((tool, n, "its own file", values, {}))
+            both = {o["name"]: self.over(o) for o in options}
+            jobs.append((tool, 0, "laid over", {k: v[0] for k, v in both.items() if v[0] is not None},
+                         {k + (toolsettings.DROP if toolsettings.BY_NAME[k][1]["rule"] == "skips" else ""): v[1] for k, v in both.items()}))
 
         def one(job):
-            tool, _n, where, values = job
-            if where == "callboard.toml":
-                folder = self.project(tool, values)
-            else:
-                folder = self.project(tool)
-                for name, v in values.items():
-                    toolsettings.write(folder, "", name, v)
-            return job, self.run_tool(folder, tool)
+            tool, _n, _where, own, local = job
+            return job, self.run_tool(self.project(tool, own=own, local=local), tool)
         ready = []
         for job in jobs:
             try:
@@ -5990,12 +6955,12 @@ class ToolSettingsAtPinTests(unittest.TestCase):
                 with self.subTest(tool=job[0], round=job[1], saved=job[2]):
                     raise e
         with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-            for (tool, n, where, values), got in pool.map(one, ready):
+            for (tool, n, where, own, local), got in pool.map(one, ready):
                 with self.subTest(tool=tool, round=n, saved=where):
                     if not got["ran"] and "Chromium won't start" in (got["why"] or ""):   # (axe-core and the page checks draw the page: no browser here)
                         raise unittest.SkipTest(reason("chromium", "command"))
-                    self.assertTrue(got["ran"], f"{tool} with {values} saved in {where}: {got['why']}")
-                    self.assertEqual([f["message"] for f in got["findings"] if f["code"] == "settings"], [], values)
+                    self.assertTrue(got["ran"], f"{tool} with {own} in {where}, {local} laid over: {got['why']}")
+                    self.assertEqual([f["message"] for f in got["findings"] if f["code"] == "settings"], [], (own, local))
 
     def test_every_tool_has_a_bad_setting_said(self):
         """Every tool, run with a setting it doesn't take (BAD): said as that setting and its fix — the tool's own words
@@ -6014,7 +6979,11 @@ class ToolSettingsAtPinTests(unittest.TestCase):
 
         def one(job):
             tool, name, value, _how = job
-            return job, self.run_tool(self.project(tool, {name: value}), tool)
+            # (saved where a page's own say of it is kept: callboard.toml for a tool with no file of its own, the tool's
+            # own file for pytest's list — a page over it only takes away from that —, else this computer's file)
+            held = toolsettings.is_held(tool, toolsettings.BY_NAME[name][1])
+            folder = self.project(tool, {name: value}) if held else self.project(tool, own={name: value}) if tool == "python" else self.project(tool, local={name: value})
+            return job, self.run_tool(folder, tool)
         with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
             for (tool, name, value, how), got in pool.map(one, ready):
                 label = toolsettings.BY_NAME[name][1]["label"]
@@ -6026,20 +6995,20 @@ class ToolSettingsAtPinTests(unittest.TestCase):
                         self.assertFalse(got["ran"], f"{tool} took {value!r}: pick a value it stops on")
                         self.assertIn(f"{settingcheck.NAMES[tool]}", got["why"])
                         self.assertIn(f"couldn't start with its setting {label} (", got["why"])
-                        self.assertIn("To fix: change or clear it on the Integrations page", got["why"])
+                        self.assertRegex(got["why"], "To fix: change (or clear )?it on the Integrations page")
                     else:
                         self.assertTrue(got["ran"], got["why"])
                         self.assertTrue([f for f in got["findings"] if f["code"] == "settings" and f"The setting {label} (" in f["message"]], got["findings"])
 
     def test_a_setting_its_pin_doesnt_take_is_named(self):
-        """At Ruff's pin: a rule selector it doesn't know, saved in callboard.toml, is said as the setting it is and its
+        """At Ruff's pin: a rule selector it doesn't know, saved in callboard.local.toml, is said as the setting it is and its
         fix, not as Ruff's crash; a line length that isn't a number is left out of the run and said."""
         self.needs_tool("ruff")
-        got = self.run_tool(self.project("ruff", {"ruff_rules": ["E", "NOPE999"]}), "ruff")
+        got = self.run_tool(self.project("ruff", local={"ruff_rules": ["E", "NOPE999"]}), "ruff")
         self.assertFalse(got["ran"])
-        self.assertRegex(got["why"], r"^Ruff [\d.]+ couldn't start with its setting Rules it checks \(lint\.select = E, NOPE999, saved in callboard\.toml\): "
-                                     r".*NOPE999.*\. To fix: change or clear it on the Integrations page \(Ruff \u203a Rules it checks\), or \[types\] ruff_rules in callboard\.toml$")
-        got = self.run_tool(self.project("ruff", {"ruff_line": "abc"}), "ruff")
+        self.assertRegex(got["why"], r"^Ruff [\d.]+ couldn't start with its setting Rules it checks \(lint\.extend-select = E, NOPE999, saved in callboard\.local\.toml\): "
+                                     r".*NOPE999.*\. To fix: change or clear it on the Integrations page \(Ruff \u203a Rules it checks\), or \[types\] ruff_rules in callboard\.local\.toml$")
+        got = self.run_tool(self.project("ruff", local={"ruff_line": "abc"}), "ruff")
         self.assertTrue(got["ran"], got["why"])
         self.assertEqual([(f["code"], f["level"]) for f in got["findings"]], [("settings", "warn")])
 
@@ -6088,17 +7057,17 @@ class ToolSettingsAtPinTests(unittest.TestCase):
         project itself is never touched."""
         from callboard import pins
         self.needs_tool("ruff")
-        folder = self.project("ruff", {"ruff_rules": ["E", "NOPE999"]})
+        folder = self.project("ruff", own={"ruff_rules": ["E", "NOPE999"]})   # (the project's own file for Ruff)
         with open(os.path.join(folder, "callboard.local.toml"), "w", encoding="utf-8") as fh:   # (mine: copied with the project, read in the trial)
-            fh.write("[types]\nruff_line = 120\n")
-        before = {rel: _read(os.path.join(folder, rel), encoding="utf-8") for rel in ("callboard.toml", "callboard.local.toml")}
+            fh.write("[types]\nruff_line = 79\n")
+        before = {rel: _read(os.path.join(folder, rel), encoding="utf-8") for rel in ("callboard.toml", "callboard.local.toml", "ruff.toml")}
         version = pins.checks.version("ruff")
         got = pins.try_pin(folder, "ruff", version, lambda scratch: None)
-        self.assertRegex(got, r"^Ruff [\d.]+ couldn't start with its setting Rules it checks \(lint\.select = E, NOPE999, saved in callboard\.toml\)")
+        self.assertRegex(got, r"^Ruff [\d.]+ couldn't start with its setting Rules it checks \(lint\.extend-select = E, NOPE999, saved in ruff\.toml\)")
         self.assertEqual({rel: _read(os.path.join(folder, rel), encoding="utf-8") for rel in before}, before)
         self.assertFalse([n for n in os.listdir(folder) if n.startswith(".callboard-trial")])
-        with open(os.path.join(folder, "callboard.toml"), "w", encoding="utf-8") as fh:
-            fh.write(before["callboard.toml"].replace(', "NOPE999"', ""))
+        with open(os.path.join(folder, "ruff.toml"), "w", encoding="utf-8") as fh:
+            fh.write(before["ruff.toml"].replace(', "NOPE999"', ""))
         self.assertEqual(pins.try_pin(folder, "ruff", version, lambda scratch: None), "")
 
 
@@ -6345,11 +7314,38 @@ class CoverageReportTests(unittest.TestCase):
         path = self.report(folder, "1.json", json.dumps({f"{folder}/src/m.x": [None, 1, 0, None, 2], "/usr/lib/ruby/x.rb": [1]}))
         self.assertEqual(covreport.lines_json(path, folder), self.WANT)
 
+    def test_llvm_covs_export_as_swift_test_wrote_it_on_a_mac(self):
+        # (swift test --enable-code-coverage's own export of a sample, on macOS with Swift 6.3: llvm-cov said 9 lines,
+        # 5 of them run — a line inside a region that ran is code that ran, though a region of nothing begins on it)
+        from callboard import covreport
+        folder = self.project({"Sources/Sample/Sample.swift": ""})
+        segs = [[1, 44, 1, True, True, False], [2, 8, 1, True, True, False], [2, 15, 1, True, False, False], [2, 16, 0, True, True, False], [4, 6, 1, True, True, False],
+                [5, 17, 1, True, False, False], [6, 2, 0, False, False, False], [8, 28, 0, True, True, False], [10, 2, 0, False, False, False]]
+        path = self.report(folder, "Sample.json", json.dumps({"data": [{"files": [{"filename": f"{folder}/Sources/Sample/Sample.swift", "segments": segs}]}]}))
+        self.assertEqual(covreport.llvm_json(path, folder), {"Sources/Sample/Sample.swift": {"code": [1, 2, 3, 4, 5, 6, 8, 9, 10], "ran": [1, 2, 4, 5, 6]}})
+
+    def test_xccovs_report_of_an_xcresult(self):
+        # (xcrun xccov view --archive --json of an Xcode test run: by file, each line executable or not and its count;
+        # the project's tests and what's outside it left out)
+        from callboard import covreport
+        folder = self.project({"Sources/Sample/Sample.swift": "", "Tests/SampleTests/SampleTests.swift": ""})
+        sample = [{"executionCount": 2, "isExecutable": True, "line": 1}, {"executionCount": 2, "isExecutable": True, "line": 2},
+                  {"executionCount": 0, "isExecutable": True, "line": 3}, {"executionCount": 2, "isExecutable": True, "line": 4},
+                  {"executionCount": 2, "isExecutable": True, "line": 5}, {"executionCount": 2, "isExecutable": True, "line": 6},
+                  {"isExecutable": False, "line": 7}, {"executionCount": 0, "isExecutable": True, "line": 8},
+                  {"executionCount": 0, "isExecutable": True, "line": 9}, {"executionCount": 0, "isExecutable": True, "line": 10}]
+        path = self.report(folder, "xccov.json", json.dumps({f"{folder}/Sources/Sample/Sample.swift": sample,
+                                                              f"{folder}/Tests/SampleTests/SampleTests.swift": [{"executionCount": 1, "isExecutable": True, "line": 3}],
+                                                              "/Applications/Xcode.app/x.swift": [{"executionCount": 1, "isExecutable": True, "line": 1}]}))
+        want = {"Sources/Sample/Sample.swift": {"code": [1, 2, 3, 4, 5, 6, 8, 9, 10], "ran": [1, 2, 4, 5, 6]}}
+        self.assertEqual(covreport.xccov_json(path, folder), want)
+        self.assertEqual(covreport.read("xccov_json", [path], folder), want)
+
     def test_llvm_covs_export(self):
         # (a line is code where a region starts on it, or one that runs over it has a count; the largest count is its)
         from callboard import covreport
         folder = self.project({"src/m.x": ""})
-        segs = [[2, 1, 1, True, True, False], [2, 20, 0, True, False, False], [3, 5, 0, True, True, False], [4, 1, 0, False, False, False], [5, 1, 4, True, True, False], [5, 9, 0, False, False, False]]
+        segs = [[2, 1, 1, True, True, False], [2, 20, 0, True, False, False], [3, 5, 0, True, True, False], [4, 1, 0, False, True, False], [5, 1, 4, True, True, False], [5, 9, 0, False, False, False]]   # (line 4: a region never compiled)
         path = self.report(folder, "export.json", json.dumps({"data": [{"files": [{"filename": f"{folder}/src/m.x", "segments": segs}]}]}))
         self.assertEqual(covreport.llvm_json(path, folder), self.WANT)
 
@@ -6475,11 +7471,117 @@ class LanguageLintTests(unittest.TestCase):
         self.assertEqual(set(named), {o for linted in install.LINTED.values() for *_, o in linted})
         for tool, lang in named.items():
             s = checks.SCHEMA.settings[tool]
-            self.assertEqual((s.kind, s.tool, s.lang), ("toggle", "typecheck", lang), tool)
+            self.assertEqual((s.kind, s.tool, s.lang), ("toggle", "typecheck", "swiftcode" if lang == "swift" else lang), tool)   # (Swift's: wherever there's Swift)
             self.assertTrue(tool in checks.TOOLCHAIN or tool in checks.tools(), f"{tool}: a toolchain's own, or pinned")
             self.assertIn(tool, catalog.catalog()["types"]["tools"], tool)
             self.assertIn(tool, [t for ts in catalog.APPLIES["types"].values() for t in ts], tool)
             self.assertIn(tool, [x[3] for x in install.LINTED[lang]], tool)
+
+    def test_swift_format_is_on_for_an_xcode_project_too(self):
+        # (Pentoniq's shape: an Xcode project, no Package.swift and no tests: swift-format reads its Swift all the same)
+        from callboard import checks, install, policy
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        files = ["App/App.xcodeproj/project.pbxproj", "App/App/ContentView.swift"]
+        for rel in files:
+            os.makedirs(os.path.dirname(os.path.join(folder, rel)), exist_ok=True)
+            with open(os.path.join(folder, rel), "w", encoding="utf-8") as fh:
+                fh.write("import SwiftUI\n")
+        self.assertTrue(install.test_languages(folder, files)["swiftcode"])
+        policy._LANGS[folder] = install.test_languages(folder, files)
+        self.assertTrue(policy.toggle_default(checks.SCHEMA.settings["swiftformat"], folder))
+        types = {t["option"]: t for t in install.evidence(folder, files).get("types", [])}
+        self.assertEqual((types["swiftformat"]["what"], types["swiftformat"]["from"]), ("Swift", "1 .swift file"))
+
+    def test_swift_test_without_xcode_is_given_what_it_needs(self):
+        # (a Mac with only the Command Line Tools: Swift Testing found and linked, built for a macOS its macros run on —
+        # unless the package names its own; with Xcode, or off a Mac, nothing added)
+        from callboard import unittests
+        with mock.patch.object(unittests.sys, "platform", "darwin"):
+            got = unittests.swift_without_xcode(unittests.CLT, "let p = Package(name: \"S\")\n")
+            fw = unittests.CLT + "/Library/Developer/Frameworks"
+            self.assertEqual(got[:12], ["-Xswiftc", "-F", "-Xswiftc", fw, "-Xlinker", "-rpath", "-Xlinker", fw, "-Xlinker", "-rpath", "-Xlinker", unittests.CLT + "/Library/Developer/usr/lib"])
+            self.assertRegex(" ".join(got[12:]), r"^-Xswiftc -target -Xswiftc (arm64|x86_64)-apple-macosx14\.0$")
+            self.assertEqual(len(unittests.swift_without_xcode(unittests.CLT, "platforms: [.macOS(.v15)]\n")), 12)
+            self.assertEqual(unittests.swift_without_xcode("/Applications/Xcode.app/Contents/Developer", ""), [])
+        with mock.patch.object(unittests.sys, "platform", "linux"):
+            self.assertEqual(unittests.swift_without_xcode(unittests.CLT, ""), [])
+
+    def test_an_xcode_project_with_a_unit_test_target_has_swift_tests(self):
+        # (no Package.swift: an .xcodeproj whose project has a unit-test bundle is Xcode's tests; one without, as
+        # Pentoniq's, has none)
+        from callboard import install
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        files = ["App/App.xcodeproj/project.pbxproj", "App/App/ContentView.swift"]
+        for rel, text in {files[0]: "productType = \"com.apple.product-type.application\";\n", files[1]: "import SwiftUI\n"}.items():
+            os.makedirs(os.path.dirname(os.path.join(folder, rel)), exist_ok=True)
+            with open(os.path.join(folder, rel), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        self.assertNotIn("swift", install.unit_found(folder, files))
+        with open(os.path.join(folder, files[0]), "a", encoding="utf-8") as fh:
+            fh.write("productType = \"com.apple.product-type.bundle.unit-test\";\n")
+        self.assertEqual(install.unit_found(folder, files)["swift"], {"what": "Swift", "from": "App.xcodeproj · Xcode's tests", "needs": "xcodebuild"})
+
+    def test_xcodes_tests_are_counted_from_the_xcresult(self):
+        # (xcodebuild test on the scheme named as the project, its .xcresult read by xcresulttool: each Test Case one
+        # test, a failure told with its message and where; and a scheme with no tests said so, not failed)
+        from callboard import unittests
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        files = ["App.xcodeproj/project.pbxproj", "Sources/App.swift"]
+        for rel in files:
+            os.makedirs(os.path.dirname(os.path.join(folder, rel)), exist_ok=True)
+            with open(os.path.join(folder, rel), "w", encoding="utf-8") as fh:
+                fh.write("com.apple.product-type.bundle.unit-test\n")
+        tree = {"testNodes": [{"nodeType": "Test Plan", "name": "App", "children": [{"nodeType": "Unit test bundle", "name": "AppTests", "children": [
+            {"nodeType": "Test Suite", "name": "AppTests", "children": [
+                {"nodeType": "Test Case", "name": "testAdds()", "result": "Passed", "durationInSeconds": 0.01},
+                {"nodeType": "Test Case", "name": "testBreaks()", "result": "Failed", "durationInSeconds": 0.02, "children": [
+                    {"nodeType": "Failure Message", "name": "XCTAssertEqual failed: (\"3\") is not equal to (\"4\")",
+                     "sourceLocation": {"filePath": f"{folder}/Tests/AppTests.swift", "lineNumber": 9}}]}]}]}]}]}
+        with mock.patch.object(unittests, "ROOT", folder):
+            self.assertEqual(unittests.xcresult(tree), [("AppTests.AppTests.testAdds()", "passed", ""),
+                                                        ("AppTests.AppTests.testBreaks()", "failed", 'Tests/AppTests.swift:9: XCTAssertEqual failed: ("3") is not equal to ("4")')])
+        self.assertEqual(unittests.xcresult({"testNodes": [{"nodeType": "Unit test bundle", "name": "B", "children": [
+            {"nodeType": "Test Case", "name": "s()", "result": "Skipped"}, {"nodeType": "Test Case", "name": "e()", "result": "Expected Failure"}]}]}),
+            [("B.s()", "skipped", ""), ("B.e()", "passed", "")])
+        seen: list[list[str]] = []
+
+        def run(cmd, **kw):
+            seen.append(cmd)
+            if cmd[:2] == ["xcodebuild", "-list"]:
+                return subprocess.CompletedProcess(cmd, 0, 'note: junk first\n{"project": {"name": "App", "schemes": ["Other", "App"]}}', "")
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(tree), "")
+
+        def stream(t, label, cmd, on_line=None, cwd="", env=None):
+            seen.append(cmd)
+            os.makedirs(cmd[cmd.index("-resultBundlePath") + 1])
+            return 65, "** TEST FAILED **\n"
+
+        t = unittests.Tally()
+        with mock.patch.object(unittests, "ROOT", folder), mock.patch.object(unittests.subprocess, "run", run), mock.patch.object(unittests, "stream", stream), \
+                mock.patch.object(unittests, "xcode_env", lambda: {}), mock.patch.object(unittests.install, "tracked", lambda root: files):
+            unittests.run_swift(t)
+        test = next(c for c in seen if c[:2] == ["xcodebuild", "test"])
+        self.assertEqual(test[2:6], ["-project", "App.xcodeproj", "-scheme", "App"])
+        self.assertIn("CODE_SIGNING_ALLOWED=NO", test)
+        self.assertEqual((t.progress.total if t.progress else 0, t.failed, t.skipped), (2, 1, 0))
+        self.assertEqual(t.failures, [{"test": "AppTests.AppTests.testBreaks()", "text": 'Tests/AppTests.swift:9: XCTAssertEqual failed: ("3") is not equal to ("4")'}])
+        self.assertEqual(t.ran, ["xcodebuild test · App"])
+
+        t = unittests.Tally()
+        with mock.patch.object(unittests, "ROOT", folder), mock.patch.object(unittests.subprocess, "run", run), \
+                mock.patch.object(unittests, "stream", lambda *a, **k: (66, "xcodebuild: error: Scheme App is not currently configured for the test action.\n")), \
+                mock.patch.object(unittests, "xcode_env", lambda: {}), mock.patch.object(unittests.install, "tracked", lambda root: files):
+            unittests.run_swift(t)
+        self.assertEqual((t.failed, t.skipped, t.skips), (0, 1, [{"test": "xcodebuild test · App", "why": "no tests in scheme App"}]))
+
+    def test_xcode_is_found_for_xcodebuild_only_on_a_mac_with_the_command_line_tools(self):
+        from callboard import unittests
+        with mock.patch.object(unittests.sys, "platform", "linux"):
+            self.assertEqual(unittests.xcode_env(), {})
+            self.assertEqual(unittests.xcode_env(unittests.CLT), {})
+        with mock.patch.object(unittests.sys, "platform", "darwin"), mock.patch.object(unittests.os.path, "isdir", lambda p: p == unittests.XCODE):
+            self.assertEqual(unittests.xcode_env(unittests.CLT), {"DEVELOPER_DIR": "/Applications/Xcode.app/Contents/Developer"})
+            self.assertEqual(unittests.xcode_env("/Applications/Xcode.app/Contents/Developer"), {})
 
     def test_a_project_with_rust_tests_has_clippy_on_and_says_so(self):
         from callboard import install, policy
@@ -6624,7 +7726,7 @@ class LanguageLintTests(unittest.TestCase):
                "pmd": ({"Bad.java": "public class Bad {\n    public int f(int a) {\n        if (a == 1) {\n        }\n        return a;\n    }\n}\n"}, "Bad.java", 3),
                "dotnetformat": ({"m.csproj": '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n',
                                  "M.cs": "public static class M {   public static int A() { return 1; } }\n"}, "M.cs", 1),
-               "swiftformat": ({"M.swift": "func f() {\n  return\n}\n"}, "M.swift", 2)}
+               "swiftformat": ({"M.swift": "func f() {\n      return\n}\n"}, "M.swift", 2)}   # (over-indented: swift-format's default is 2 spaces)
         cache = os.path.join(home.cache(TMP, own=False), "tools")
         for key, _name, run, _ in typecheck.LANG_LINTERS:
             with self.subTest(tool=key):

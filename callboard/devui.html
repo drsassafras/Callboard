@@ -15,7 +15,7 @@
   <aside class="side">
     <!-- the name, on the stage: the tab icon's tile (icon-128.svg) beside it, standing as tall as the name and its stage edge
          and a little more (fitLogo); the edge under the name carries the footlights -->
-    <div class="brand"><div class="logo"><svg class="mark" id="logotile" viewBox="0 0 16 16" width="34" height="34" aria-hidden="true" focusable="false"><defs><clipPath id="logoclip"><rect width="16" height="16" rx="3"/></clipPath></defs><g clip-path="url(#logoclip)"><rect width="16" height="16" fill="#f6e7c8"/><g><path d="M0 0h5.4c0 6-1.3 10.5-5.4 13z" fill="#a8232c"/><path d="M1.05 0C1.05 4.0 0.87 7.5 0 10C1.53 7.5 2.15 4.0 2.15 0z" fill="#7a1820"/><path d="M2.98 0C2.98 3.4 2.63 6.4 1.4 9C3.37 6.4 4.22 3.4 4.22 0z" fill="#7a1820"/></g><g transform="matrix(-1 0 0 1 16 0)"><path d="M0 0h5.4c0 6-1.3 10.5-5.4 13z" fill="#a8232c"/><path d="M1.05 0C1.05 4.0 0.87 7.5 0 10C1.53 7.5 2.15 4.0 2.15 0z" fill="#7a1820"/><path d="M2.98 0C2.98 3.4 2.63 6.4 1.4 9C3.37 6.4 4.22 3.4 4.22 0z" fill="#7a1820"/></g><path d="M0 0h16v2.2a2 2 0 0 1-4 0a2 2 0 0 1-4 0a2 2 0 0 1-4 0a2 2 0 0 1-4 0z" fill="#7a1820"/><rect y="13.6" width="16" height="2.4" fill="#8a6a3c"/><circle cx="4.0" cy="13.6" r="1.25" fill="#dc9a8c"/><circle cx="7.5" cy="13.6" r="1.25" fill="#ead795"/><circle cx="11.8" cy="13.4" r="2.0" fill="#3fb060" opacity=".38"/><circle cx="11.8" cy="13.4" r="1.35" fill="#3fb060"/><path d="M6.9 5.5l3 2.65-3 2.65" fill="none" stroke="#2a2620" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></g></svg><span class="stage"><span class="name" id="logoname">call<span class="b">board</span></span><span class="edge" aria-hidden="true"><i class="r"></i><i class="y"></i><i class="g"></i></span></span></div><small id="brandsub">the board, in the browser</small></div>
+    <div class="brand"><div class="logo"><svg class="mark" id="logotile" viewBox="0 0 16 16" width="34" height="34" aria-hidden="true" focusable="false"><defs><clipPath id="logoclip"><rect width="16" height="16" rx="3"/></clipPath></defs><g clip-path="url(#logoclip)"><rect width="16" height="16" fill="#f6e7c8"/><g><path d="M0 0h5.4c0 6-1.3 10.5-5.4 13z" fill="#a8232c"/><path d="M1.05 0C1.05 4.0 0.87 7.5 0 10C1.53 7.5 2.15 4.0 2.15 0z" fill="#7a1820"/><path d="M2.98 0C2.98 3.4 2.63 6.4 1.4 9C3.37 6.4 4.22 3.4 4.22 0z" fill="#7a1820"/></g><g transform="matrix(-1 0 0 1 16 0)"><path d="M0 0h5.4c0 6-1.3 10.5-5.4 13z" fill="#a8232c"/><path d="M1.05 0C1.05 4.0 0.87 7.5 0 10C1.53 7.5 2.15 4.0 2.15 0z" fill="#7a1820"/><path d="M2.98 0C2.98 3.4 2.63 6.4 1.4 9C3.37 6.4 4.22 3.4 4.22 0z" fill="#7a1820"/></g><path d="M0 0h16v2.2a2 2 0 0 1-4 0a2 2 0 0 1-4 0a2 2 0 0 1-4 0a2 2 0 0 1-4 0z" fill="#7a1820"/><rect y="13.6" width="16" height="2.4" fill="#8a6a3c"/><circle cx="4.0" cy="13.6" r="1.25" fill="#dc9a8c"/><circle cx="7.5" cy="13.6" r="1.25" fill="#ead795"/><circle cx="11.8" cy="13.4" r="2.0" fill="#3fb060" opacity=".38"/><circle cx="11.8" cy="13.4" r="1.35" fill="#3fb060"/><path d="M6.9 5.5l3 2.65-3 2.65" fill="none" stroke="#2a2620" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></g></svg><span class="stage"><span class="name" id="logoname">call<span class="b">board</span></span><span class="edge" aria-hidden="true"><i class="r"></i><i class="y"></i><i class="g"></i></span></span></div><div class="proj" id="proj"><span class="pico" id="projicon" aria-hidden="true"></span><span class="pn" id="projname"></span></div><small id="brandsub">the board, in the browser</small></div>
     <nav id="nav" aria-label="Pages"></nav>
     <div class="sidepick">
       <div class="seg small" role="tablist" aria-label="Theme" id="themepick"></div>
@@ -28,6 +28,7 @@
 <script>
 /*THEME_JS*/
 const TOKEN = "__TOKEN__";
+const PROJECT = /*PROJECT*/null || {name: "", icon: ""};   // (the project this page is for: devui.py's project)
 const STATES = {pass: "b-pass", warn: "b-warn", fail: "b-fail", running: "b-running", waiting: "b-waiting", stopped: "b-stopped",
                 skipped: "b-info", notrun: "b-info", info: "b-info"};
 const DOTS = {pass: "ok", warn: "warn", fail: "fail", stopped: "warn", running: "run", waiting: "wait"};
@@ -134,8 +135,9 @@ function render() {
              : block(WHERE);
   main.className = ["main", page.className].filter(Boolean).join(" ");
   main.replaceChildren(...Array.from(page.childNodes));
-  const named = {hub: "callboard", runs: "Runs", integrations: "Integrations", gates: "Gates"};
-  document.title = (named[WHERE] || (VIEW.blocks.find(b => b.id === WHERE) || {title: WHERE}).title) + " · callboard";
+  const named = {hub: "Hub", runs: "Runs", integrations: "Integrations", gates: "Gates"};
+  // the project first, so each callboard's tab is told apart from the others open, then the page, then callboard
+  document.title = [PROJECT.name, named[WHERE] || (VIEW.blocks.find(b => b.id === WHERE) || {title: WHERE}).title, "callboard"].filter(Boolean).join(" · ");
   reattachInfo();   // (an info bubble that's open stays on its button, drawn anew)
 }
 // each place's icon in the sidebar (drawn as the app's menu draws its own: a 24-square stroke, the block's dot on its corner)
@@ -188,6 +190,45 @@ function fitLogo() {
   const base = probe.getBoundingClientRect().bottom; probe.remove();
   const px = Math.round((edge.getBoundingClientRect().bottom - (base - ink)) * 1.15 * 10) / 10;
   if (px > 0) { tile.setAttribute("width", px); tile.setAttribute("height", px); }
+}
+// The project this page is for (devui.py's project), so each callboard open is told apart: its icon and name under the logo
+// (the logo itself as it always is), and its icon as a badge on the tab icon's corner, about half its size, drawn on each
+// size of the tab icon (devpage.py's icons) and put back as a PNG. Where it has no icon, or one that won't load, its name's
+// first letter on a colour of its own (MONO, picked by the name) stands in, in both places.
+const MONO = ["#2F6F8F", "#7A4E9C", "#3F7F55", "#A0522D", "#8C3B4B", "#4E5D94"];
+const BADGE = 0.522;   // (the badge's share of the tab icon's side)
+function monoColor(name) { let n = 0; for (const c of name) n = (n * 31 + c.codePointAt(0)) >>> 0; return MONO[n % MONO.length]; }
+function initial(name) { return ([...name.trim()][0] || "?").toUpperCase(); }
+function picture(src) { return new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = src; }); }
+function monoTile(name, px) {   // (the stand-in, as a picture: the tab icon's badge)
+  const c = document.createElement("canvas"); c.width = c.height = px;
+  const g = c.getContext("2d");
+  g.fillStyle = monoColor(name); g.beginPath(); g.roundRect(0, 0, px, px, px * 0.19); g.fill();
+  g.fillStyle = "#fff"; g.font = `700 ${Math.round(px * 0.62)}px system-ui, sans-serif`; g.textAlign = "center"; g.textBaseline = "middle";
+  g.fillText(initial(name), px / 2, px * 0.55);
+  return c.toDataURL();
+}
+async function showProject() {
+  const name = PROJECT.name || "", box = document.getElementById("projicon");
+  document.getElementById("projname").textContent = name;
+  document.getElementById("proj").title = name;
+  let badge = null;
+  if (PROJECT.icon) {
+    try { badge = await picture(PROJECT.icon); box.replaceChildren(h("img", {src: PROJECT.icon, alt: ""})); } catch { badge = null; }
+  }
+  if (!badge) {
+    box.className = "pico mono"; box.textContent = initial(name); box.style.background = monoColor(name);
+    badge = await picture(monoTile(name, 64));
+  }
+  for (const link of document.querySelectorAll('link[rel="icon"]')) {
+    try {
+      const px = parseInt(link.getAttribute("sizes"), 10) || 32, tile = await picture(link.href);
+      const c = document.createElement("canvas"); c.width = c.height = px;
+      const g = c.getContext("2d"), s = Math.round(px * BADGE);
+      g.drawImage(tile, 0, 0, px, px); g.drawImage(badge, px - s, px - s, s, s);
+      link.type = "image/png"; link.href = c.toDataURL("image/png");
+    } catch { /* (that size of the tab icon stays callboard's own) */ }
+  }
 }
 function actions(extra) {
   return h("div", {class: "acts"}, runBtn("Run the checks again", () => api("/api/scan", {}), true), ...(extra || []));
@@ -536,7 +577,7 @@ function layerPick(localOnly, localName, defaults) {
     mine: defaults ? "This project has no callboard setup: these are the defaults callboard found here, holding it to what the project itself requires. Change anything and it's saved as callboard.local.toml: yours alone, never committed, no gate."
         : localOnly ? "This project is set up on this computer only: never committed, no gate. It can add to the baseline and make it stricter, never looser."
                     : "Only on this computer, never committed. It can add to the project's rules and make them stricter, never looser.",
-    standard: "Your minimum for every project, kept in your home folder (" + ((CONFIG && CONFIG.standard) || {}).path + "). In your own projects it changes nothing: the My standard block on the board warns where the project falls short, so nothing runs differently by surprise. In others' projects it pushes rules up, only on the lines you change. Each integration says where it applies."}[now]
+    standard: "Your minimum for every project, kept in your home folder (" + ((CONFIG && CONFIG.standard) || {}).path + "). It's laid over each project's rules and settings, and the stricter of the two holds. In your own projects, every rule; the My standard block on the board checks only that the integrations it asks for are there. In others' projects, only on the lines you change. A gate and GitHub hold what's committed alone. Each integration says where it applies."}[now]
     + (now !== "mine" && now !== "standard" ? ""
       : localOnly || defaults ? " Best to start the project's config first (the card above): rules set there are committed, so everyone gets them."
       : " Set rules in Project first where you can: they're committed, so everyone gets them.")
@@ -622,8 +663,18 @@ function reattachInfo() {   // (the page is drawn again under an open bubble: it
   b.setAttribute("aria-expanded", "true"); b.setAttribute("aria-describedby", "infopop");
   placeInfo(b);
 }
-function withInfo(row, key, name, ...text) {
-  INFO.set(key, text.flat().filter(t => t !== null && t !== undefined && t !== false));
+// What a bubble says, each part a paragraph of its own led by its label in bold with a colon after it: Content (what
+// the option is), then where they apply what a rule's finding counts as (Failure, Warning, Note or Off), which way is
+// stricter (Strictness) and where it's kept (Saved as). Every bubble is made here, from [label, ...words] parts: none
+// runs its parts together in one paragraph, and each sentence starts with a capital.
+const INFO_LABELS = ["Content", "Failure", "Warning", "Note", "Off", "Strictness", "Saved as"];
+function sentence(t) { if (t && t.nodeType) return t; const s = String(t || "").trim(); return s ? s[0].toUpperCase() + s.slice(1) + (/[.!?]$/.test(s) ? "" : ".") : s; }   // (a sentence: its capital, its full stop)
+function infoParas(parts) {
+  const has = (x) => x !== "" && x !== null && x !== undefined && x !== false;
+  return parts.filter(p => Array.isArray(p) && p.slice(1).some(has)).map(([label, ...words]) => h("p", {class: "ipara"}, h("b", {class: "ilabel"}, label + ":"), " ", ...words.filter(has)));
+}
+function withInfo(row, key, name, ...parts) {
+  INFO.set(key, infoParas(parts));
   row.classList.add("ib");
   row.prepend(h("button", {type: "button", class: "info", "aria-expanded": String(POPFOR === key), "aria-controls": "infopop", "aria-label": "About " + name, "data-info": key, "data-place": "info:" + key,
     onclick: (ev) => { ev.preventDefault(); ev.stopPropagation(); if (POPFOR === key && POPPIN) hideInfo(); else showInfo(ev.currentTarget, true); }}, "i"));
@@ -637,7 +688,7 @@ document.addEventListener("focusout", (ev) => { const b = !POPPIN && ev.target.c
 document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && POPFOR) hideInfo(); });
 document.addEventListener("click", (ev) => { if (POPPIN && !(ev.target.closest && ev.target.closest(".infopop, .info"))) hideInfo(); });
 window.addEventListener("resize", reattachInfo);
-const LEVEL_SAYS = {fail: "Failure: it's shown in red and the gate stops there.", warn: "Warning: it's shown in yellow and the gate lets it through.", info: "Note: it's shown and nothing is held up.", off: "Off: it isn't checked."};
+const LEVEL_SAYS = {fail: ["Failure", "Shown in red, and the gate stops it."], warn: ["Warning", "Shown in yellow, and the gate lets it through."], info: ["Note", "Shown, and nothing is held up."], off: ["Off", "Not checked."]};
 const BROW_INFO = {
   "How far back": "The code must work in every version of the main browsers released in that time. Further back reaches more people and lets the code use fewer new features. Don't check turns the browser checks off.",
   "Limited browsers": "Browsers that lack many ordinary features whatever their release date. Supporting them makes the checks flag most modern CSS and JavaScript. Left off, the years count full-featured browsers alone.",
@@ -722,7 +773,7 @@ function whoseBar() {
   };
   return h("div", {class: "whose"},
     h("div", {class: "whoseline"}, h("span", {class: "tag " + (st.mine ? "t-ok" : "t-plain")}, st.mine ? "Your project" : "Not your project"),
-      h("span", {class: "muted"}, st.why + (st.mine ? ": your standard is checked here, and changes nothing. " + shortSay(st) : ": what's set for everywhere and for others' projects holds, only on the lines you change.")),
+      h("span", {class: "muted"}, st.why + (st.mine ? ": your standard's rules hold here, the stricter of its and the project's. " + shortSay(st) : ": what's set for everywhere and for others' projects holds, only on the lines you change.")),
       ro ? null : h("button", {class: "linkbtn small", onclick: () => mark(st.marked === undefined || st.marked === null ? !st.mine : null)},
         st.marked === undefined || st.marked === null ? (st.mine ? "It's not mine" : "It's mine") : "Go by its remote again")),
     st.mine && (st.short || []).length + (st.missing || []).length ? h("ul", {class: "short"}, ...[...(st.missing || []), ...(st.short || [])].map(x => h("li", {}, x))) : null,
@@ -731,7 +782,7 @@ function whoseBar() {
 // What the My standard block says of this project (callboard/standard.py's shortfalls)
 function shortSay(st) {
   const n = (st.short || []).length + (st.missing || []).length;
-  return n ? "It falls short in " + n + (n === 1 ? " place" : " places") + ": set " + (n === 1 ? "it" : "them") + " in Project." : "The project meets it.";
+  return n ? n + (n === 1 ? " integration it asks for is" : " integrations it asks for are") + " missing: add " + (n === 1 ? "it" : "them") + " in Project." : "Every integration it asks for is here.";
 }
 const STD_TREES = ["everywhere", "mine", "others"];
 // Where an integration of my standard applies: [everywhere] (any project, only the lines I change where it isn't mine) or [mine]
@@ -1012,41 +1063,166 @@ function templateLine(st) {
 // (none on a tool that always runs), and "+ More tools" for the rest, what the project has a use for first ("Found
 // here": the files that say so), the rest under them dimmed ("Not found in this project": still there to turn on).
 // A tool's own settings (callboard/toolsettings.py), opened by the arrow beside its name: the few it's most often told,
-// each one of the tool's real settings. The Project tab's are the project's file for the tool, written there at once (its
-// own runs of the tool hold the same); Local's and my standard's are this tab's file's, laid over the project's when
-// callboard runs the tool. In effect and Baseline show what's set, and where from. Advanced names the tool's file.
+// each one of the tool's real settings. A stricter setting always holds, as at the gates: no page loosens what one
+// before it set. The Project tab's are the project's file for the tool, written there at once (its own runs of the tool
+// hold the same); Local's and my standard's are this tab's file's, laid over the project's when callboard runs the tool.
+// Each is drawn by its rule (toolRow): a ladder as a slider that runs looser to stricter, left to right, a switch as a
+// ladder of two; a list that adds as chips in each page's colour; a list that leaves things out with what a page takes
+// away struck through; a fact about the code with the page it's from. Advanced names the tool's file.
 let TSET = "";   // (the tool whose settings are open: kept while the page is, whatever is read again)
+let TADD = "", TDRAG = "";   // (the list whose "+ Add" is open to type in; the slider being dragged)
+const TPAGES = ["project", "mine", "standard"];
+document.addEventListener("pointerup", () => { TDRAG = ""; });
 function toolArrow(e, t) {
   if (!(t.settings || []).length) return null;
   const key = e.id + ":" + t.id, open = TSET === key;
   return h("button", {type: "button", class: "tset", "aria-expanded": String(open), "aria-label": t.name + " settings", title: (open ? "Close " : "Open ") + t.name + "'s settings", "data-place": "tset:" + key,
-    onclick: (ev) => { ev.preventDefault(); ev.stopPropagation(); steady("tset:" + key, () => { TSET = open ? "" : key; render(); }); }}, h("span", {class: "chev", "aria-hidden": "true"}, "\u203a"));
+    onclick: (ev) => { ev.preventDefault(); ev.stopPropagation(); steady("tset:" + key, () => { TSET = open ? "" : key; render(); }); }}, h("span", {class: "chev", "aria-hidden": "true"}, "›"));
+}
+function tdot(page, glow) { return h("i", {class: "tdot " + page + (glow ? " glow" : ""), title: LAYER_NAMES[page]}); }
+function lockIcon() {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "lock"); svg.setAttribute("viewBox", "0 0 12 12"); svg.setAttribute("aria-hidden", "true");
+  svg.innerHTML = '<rect x="2" y="5.5" width="8" height="5.5" rx="1.2" fill="currentColor"/><path d="M4 5.5V4a2 2 0 0 1 4 0v1.5" stroke="currentColor" stroke-width="1.4" fill="none"/>';
+  return svg;
+}
+function refocus(id) { const el = document.getElementById(id); if (el) el.focus({preventScroll: true}); }
+// What each page says of one setting, as the row draws it: the project's (its file's, or callboard.toml's of what has no
+// file), Local's, my standard's — the page in hand's from its draft, the rest as saved. ``drop``: a skips list's take-aways.
+function toolSaid(o, now, draft, ground) {
+  const said = (o.effect || {}).said || {}, drop = o.rule === "skips";
+  const out = {project: o.project, mine: said.mine, standard: said.standard};
+  if (o.rule === "skips") { out.mine = undefined; out.standard = undefined; }
+  const takes = {mine: drop && !ground.mine ? said.mine || [] : [], standard: drop ? said.standard || [] : []};
+  if (ground.mine) { out.project = undefined; out.mine = said.mine; }   // (set up on this computer only: Local stands in for the project's)
+  if (draft && now !== "project") {
+    if (drop && !ground[now]) takes[now] = draft[o.name + "_drop"] || []; else out[now] = draft[o.name];
+  } else if (draft && o.held) out.project = draft[o.name];
+  return {said: out, takes};
+}
+function toolRow(e, t, o, draft, put) {
+  const now = layer(CONFIG.local_only), view = viewing(), alone = !!(CONFIG.local_only || CONFIG.defaults);
+  const own = now === "project" && !o.held;   // (this tab writes the tool's own file)
+  const ground = {project: true, mine: alone && !!o.held};   // (the page whose say is the project's: nothing under it to hold to)
+  const can = !RO() && !!draft, key = e.id + ":" + o.name, page = view ? "" : now;
+  const {said, takes} = toolSaid(o, page, view ? null : draft, ground), eff = view === "baseline" ? {custom: (o.effect || {}).custom} : o.effect || {};
+  if (view === "baseline") { said.mine = said.standard = undefined; if (ground.mine) return null; }   // (Baseline: the project's own file alone)
+  if (view === "baseline" && (o.project === undefined || o.project === null) && eff.custom === undefined) return null;   // (Baseline: only what the project's file says)
+  if (view === "effect" && !Object.keys(eff.said || {}).length && eff.custom === undefined) return null;   // (In effect: only what's set)
+  const write = async (v) => {
+    const none = v === null || v === undefined || v === "" || (Array.isArray(v) && !v.length);
+    if (!own) { put(o.name, none ? "" : v); render(); return; }
+    try { const got = await api("/api/tool-setting", {id: e.id, name: o.name, value: none ? null : v}); toast(t.name + ": wrote " + got.path + ". Commit it to keep it"); askConfig(true); } catch (err) { toast(err.message, true); }
+  };
+  const mine = page ? said[page] : undefined, has = (v) => v !== undefined && v !== null && v !== "" && !(Array.isArray(v) && !v.length);
+  const floor = page && !ground[page] ? ((o.under || {})[page] || {}).value : undefined;
+  const pages = TPAGES.filter(p => has(said[p]));
+  let body, set = has(mine), revert = () => write(null);
+  const custom = eff.custom !== undefined && eff.custom !== null;
+  if (custom) {   // (set by hand in the tool's file to something the page doesn't offer: left as it is)
+    body = h("div", {class: "tfact"}, tdot("project", true), h("span", {class: "mono"}, typeof eff.custom === "string" ? eff.custom : JSON.stringify(eff.custom)), lockIcon(),
+      h("span", {class: "from"}, "set by hand in " + (t.settings_file || "the project's file") + ": it stands as it is"));
+    set = false;
+  } else if (o.rule === "ladder" || o.rule === "toggle") {
+    // the rungs, loosest first: a switch's two, a choice's own, a number's stops with whatever a page says beside them
+    const strict = (a, b) => o.stricter === "higher" ? a - b : b - a;
+    const rungs = o.kind === "toggle" ? [[false, "Off"], [true, "On"]]
+      : o.kind === "choice" ? o.choices.map(c => [c[0], c[1]])
+      : [...new Set([...(o.stops || []), ...TPAGES.map(p => said[p]), floor, o.unset].filter(v => typeof v === "number"))].sort(strict).map(v => [v, String(v)]);
+    if (o.unset === null || o.unset === undefined) rungs.unshift([null, o.kind === "number" ? "No limit" : "Not set"]);
+    const at = (v) => { const n = rungs.findIndex(r => r[0] === v); return n < 0 ? 0 : n; };
+    const fl = has(floor) || floor === false ? at(floor) : 0, rest = ground[page] || !page ? at(o.unset) : fl;
+    const where = Object.fromEntries(pages.map(p => [p, at(said[p])]));
+    const top = pages.length ? Math.max(...pages.map(p => where[p]), view || !page ? 0 : fl) : -1;
+    const winner = [...pages].reverse().find(p => where[p] === top && (ground[p] || where[p] >= (p === page ? fl : 0)));
+    const pos = set ? where[page] : rest;
+    const sl = h("div", {class: "sl" + (can ? "" : " ro")});
+    sl.style.setProperty("--n", String(rungs.length));
+    if (fl > 0 && page && !ground[page]) { const band = h("span", {class: "band", title: "Ruled out by " + ((o.under[page] || {}).from === "default" ? t.name + " itself" : "a page before this one")}); band.style.width = "calc(var(--col) * " + fl + ")"; sl.append(band); }
+    sl.append(h("span", {class: "rail"}));
+    rungs.forEach((r, n) => {
+      const mk = h("span", {class: "mk"}, ...pages.filter(p => where[p] === n).map(p => tdot(p, p === page || p === winner)));
+      mk.style.left = "calc(var(--col) * " + n + " + var(--half))";
+      if (mk.childNodes.length) sl.append(mk);
+      const tick = h("span", {class: "tick"}), word = h("span", {class: "rung"}, r[1]);
+      tick.style.gridColumn = String(n + 1); word.style.gridColumn = String(n + 1);
+      sl.append(tick, word);
+    });
+    if (page) {
+      const least = now === "mine" && !ground.mine ? fl : 0;   // (Local never goes under what holds; my standard may, and is shown overruled)
+      const move = (n) => { n = Math.max(least, Math.min(rungs.length - 1, n)); if (set && where[page] === n) return; write(rungs[n][0] === null ? null : rungs[n][0]); if (!own) refocus("knob-" + key); };
+      const knob = h("span", {class: "knob" + (set ? "" : " unset"), id: "knob-" + key, role: "slider", tabindex: can ? "0" : null, "aria-disabled": can ? null : "true", "aria-label": o.label + ", " + LAYER_NAMES[now],
+        "aria-valuemin": String(least), "aria-valuemax": String(rungs.length - 1), "aria-valuenow": String(pos), "aria-valuetext": set ? rungs[pos][1] : "Not set",
+        onkeydown: can ? (ev) => { const d = {ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1}[ev.key]; if (d) { ev.preventDefault(); move(pos + d); } } : null});
+      knob.style.left = "calc(var(--col) * " + pos + " + var(--half))";
+      sl.append(knob);
+      if (can) {
+        const pick = (ev) => { const b = sl.getBoundingClientRect(), col = b.width / rungs.length; return Math.round((ev.clientX - b.left - col / 2) / col); };
+        sl.addEventListener("pointerdown", (ev) => { ev.preventDefault(); TDRAG = key; move(pick(ev)); });
+        sl.addEventListener("pointermove", (ev) => { if (TDRAG === key) move(pick(ev)); });
+      }
+    }
+    const lost = page && set && !ground[page] && where[page] < fl;   // (my standard's, under what the project holds: saved, and not what holds)
+    body = [sl, lost ? h("div", {class: "tnote"}, "Not in use here: " + rungs[fl][1] + " holds in this project.") : null];
+  } else if (o.rule === "adds" || o.rule === "skips") {
+    const drop = o.rule === "skips", over = drop && !!page && !ground[page];
+    const gone = Object.assign({}, eff.removed || {});   // (a skip a page takes away: {item: the page})
+    if (drop && page) { for (const k of Object.keys(gone)) if (gone[k] === page) delete gone[k]; for (const x of takes[page] || []) gone[x] = page; }
+    const chips = h("div", {class: "tchips"});
+    const before = (p) => !!page && TPAGES.indexOf(p) < TPAGES.indexOf(page);
+    const left = pages.reduce((n, p) => n + said[p].filter(x => !gone[x]).length, 0);
+    for (const p of pages) for (const x of said[p]) {
+      const struck = drop && gone[x];
+      const chip = h("span", {class: "tchip" + (struck ? " gone" : before(p) ? " held" : "")}, tdot(p), x);
+      if (struck && can && gone[x] === page) chip.append(h("button", {type: "button", class: "x", "aria-label": "Skip " + x + " again", title: "Skip it again", onclick: () => { put(o.name + "_drop", takes[page].filter(y => y !== x)); render(); }}, "+"));
+      else if (struck) chip.title = "Checked all the same: " + LAYER_NAMES[gone[x]] + " takes it away";
+      if (struck && gone[x] === page) { /* (this page's own take-away: its button is above) */ }
+      else if (can && p === page) chip.append(h("button", {type: "button", class: "x", "aria-label": "Remove " + x, onclick: () => write(said[p].filter(y => y !== x))}, "×"));
+      else if (struck) { /* (gone already: a page before this one took it away) */ }
+      else if (can && over && before(p)) {
+        const last = !!o.open && left <= 1;   // (an allow list with none left would allow anything: its last stays)
+        chip.append(h("button", {type: "button", class: "x", disabled: last ? true : null, "aria-label": "Check " + x + " on " + LAYER_NAMES[now], title: last ? "The last one stays: a list with none left would allow anything" : "Check it here",
+          onclick: () => { put(o.name + "_drop", [...(takes[page] || []), x]); render(); }}, "×"));
+      } else if (before(p)) chip.append(lockIcon());
+      chips.append(chip);
+    }
+    if (can && TADD === key) {
+      const done = (ev) => { const got = ev.target.value.split(",").map(x => x.trim()).filter(Boolean); TADD = ""; if (got.length) write([...new Set([...(mine || []), ...got])]); else render(); };
+      chips.append(h("input", {type: "text", class: "mono tadd", id: "add-" + key, placeholder: "one, another", "aria-label": "Add to " + o.label, onkeydown: (ev) => { if (ev.key === "Enter") { ev.preventDefault(); ev.target.blur(); } else if (ev.key === "Escape") { ev.target.value = ""; ev.target.blur(); } }, onblur: done}));
+    } else if (can) chips.append(over ? h("button", {type: "button", class: "tchip add", "aria-disabled": "true", title: "After Project, a page can only leave out fewer"}, "+ Add")
+      : h("button", {type: "button", class: "tchip add", id: "addbtn-" + key, onclick: () => { TADD = key; render(); refocus("add-" + key); }}, "+ Add"));
+    if (!chips.childNodes.length) chips.append(h("span", {class: "muted small"}, "none"));
+    body = [chips];
+    if (over) { set = (takes[page] || []).length > 0; revert = () => { put(o.name + "_drop", ""); render(); }; }
+  } else {   // a fact about the code: the project's, else the first page's that says one
+    const from = pages[0], held = !!page && !ground[page] && has(floor), locked = !can || held;
+    const words = (v) => o.kind === "choice" ? ((o.choices.find(c => c[0] === v) || [0, v])[1]) : Array.isArray(v) ? v.join(", ") : v + (o.unit ? " " + o.unit : "");
+    if (locked) {
+      const v = held ? floor : from ? said[from] : undefined, whose = held ? ((o.under[page] || {}).from === "mine" ? "mine" : "project") : from;
+      body = [has(v) ? h("div", {class: "tfact"}, tdot(whose, true), h("b", {}, words(v)), page && whose !== page ? lockIcon() : null,
+        h("span", {class: "from"}, "from " + LAYER_NAMES[whose] + (whose === "project" && !o.held && t.settings_file ? " (" + t.settings_file + ")" : ""))) : h("span", {class: "muted small"}, "not set"),
+        held && set && mine !== floor ? h("div", {class: "tnote"}, "Not in use here: " + LAYER_NAMES[now] + " says " + words(mine) + ", and the project's stands.") : null];
+    } else {
+      body = [o.kind === "choice" ? h("div", {class: "bchips", role: "group", "aria-label": o.label}, ...o.choices.map(c => h("button", {type: "button", class: "btn sm" + (mine === c[0] ? " pri" : ""), "aria-pressed": String(mine === c[0]),
+            title: mine === c[0] ? "Set here: click to leave it unset" : "", onclick: () => write(mine === c[0] ? null : c[0])}, c[1])))
+        : o.kind === "number" ? h("input", {type: "number", class: "mono num", min: "1", step: "1", value: set ? String(mine) : "", placeholder: "unset", "aria-label": o.label + (o.unit ? ", in " + o.unit : ""),
+            onchange: (ev) => { const n = parseInt(ev.target.value, 10); write(n > 0 ? n : null); }})
+        : h("input", {type: "text", class: "mono", value: set ? mine.join(", ") : "", placeholder: "one, another", "aria-label": o.label, onchange: (ev) => write(ev.target.value.trim() ? ev.target.value.split(",").map(x => x.trim()).filter(Boolean) : null)})];
+    }
+  }
+  const may = (o.undone || []).length && !view ? h("div", {class: "tmaybe"}, h("span", {class: "bang", "aria-hidden": "true"}, "!"),
+    h("span", {}, "May be overridden: " + (t.settings_file || "the project's file") + " sets ", ...o.undone.flatMap((k, n) => [n ? ", " : "", h("code", {}, k)]), ".")) : null;
+  const rv = page ? h("button", {type: "button", class: "revert", id: "revert-" + key, disabled: can && set ? null : true, "aria-label": "Revert " + o.label + " on " + LAYER_NAMES[now], title: "Revert: " + LAYER_NAMES[now] + " says nothing of it",
+    onclick: () => { revert(); if (!own) refocus("revert-" + key); }}, "↺") : null;
+  return withInfo(h("div", {class: "brow trow"}, h("div", {class: "tlab"}, h("div", {class: "what"}, h("span", {}, o.label), rv), h("div", {class: "gsub"}, o.sub)),
+    h("div", {class: "tctl"}, body, may)), "t:" + e.id + ":" + o.name, o.label, ["Content", sentence(o.info)], ["Strictness", sentence(o.caption)]);   // (which way is stricter: said in the bubble)
 }
 function toolSettings(e, t, draft, put) {
   if (!(t.settings || []).length || TSET !== e.id + ":" + t.id) return null;
-  // (own: this tab writes the tool's own file. A tool with no file of its own — go vet: flags alone — is set in
-  // callboard's files on every tab, the Project tab's in callboard.toml)
-  const now = layer(CONFIG.local_only), view = viewing(), own = now === "project" && !t.settings_held, can = !RO() && !!draft;
-  const write = async (o, v) => {
-    if (!own) { put(o.name, v === null ? "" : v); render(); return; }
-    try { const got = await api("/api/tool-setting", {id: e.id, name: o.name, value: v}); toast(t.name + ": wrote " + got.path + ". Commit it to keep it"); askConfig(true); } catch (err) { toast(err.message, true); }
-  };
-  const said = (o, v) => o.kind === "choice" ? ((o.choices.find(c => c[0] === v) || [0, v])[1]) : o.kind === "number" ? v + (o.unit ? " " + o.unit : "") : (v || []).join(", ");
-  const rows = t.settings.map(o => {
-    const v = view === "effect" ? (o.effect || {}).value : view || own ? o.project : draft ? draft[o.name] : undefined, has = v !== undefined && v !== null && v !== "";
-    if (view && !has) return null;   // (In effect, Baseline: only what's set)
-    const body = !can ? h("div", {}, h("b", {}, said(o, v)))
-      : o.kind === "choice" ? h("div", {class: "bchips", role: "group", "aria-label": o.label}, ...o.choices.map(c => h("button", {type: "button", class: "btn sm" + (v === c[0] ? " pri" : ""), "aria-pressed": String(v === c[0]),
-          title: v === c[0] ? "Set here: click to leave it unset" : "", onclick: () => write(o, v === c[0] ? null : c[0])}, c[1])))
-      : o.kind === "number" ? h("input", {type: "number", class: "mono num", min: "1", step: "1", value: has ? String(v) : "", placeholder: "unset", "aria-label": o.label + (o.unit ? ", in " + o.unit : ""),
-          onchange: (ev) => { const n = parseInt(ev.target.value, 10); write(o, n > 0 ? n : null); }})
-      : h("input", {type: "text", class: "mono", value: has ? v.join(", ") : "", placeholder: "one, another", "aria-label": o.label, onchange: (ev) => write(o, ev.target.value.trim() ? ev.target.value.split(",").map(x => x.trim()).filter(Boolean) : null)});
-    const eff = o.effect, other = !view && !has && eff && eff.from !== (own ? "baseline" : now) ? h("span", {class: "lyr " + eff.from, title: "What holds when callboard runs " + t.name + ": " + said(o, eff.value) + ", from " + (eff.from === "baseline" ? "the project's file" : LAYER_NAMES[eff.from])}, said(o, eff.value)) : null;
-    const pill = view === "effect" ? h("span", {class: "lyr " + eff.from, title: "From " + (eff.from === "baseline" ? "the project's own file" : LAYER_NAMES[eff.from])}, eff.from === "baseline" ? "Project's file" : LAYER_NAMES[eff.from]) : view === "baseline" ? basePill({}) : other;
-    return withInfo(h("div", {class: "brow"}, h("div", {}, h("div", {class: "what"}, o.label), h("div", {class: "gsub"}, o.sub)), body, pill || h("span", {})), "t:" + e.id + ":" + o.name, o.label, o.info);
-  }).filter(Boolean);
+  const now = layer(CONFIG.local_only), view = viewing();
+  const rows = t.settings.map(o => toolRow(e, t, o, draft, put)).filter(Boolean);
   const whose = t.settings_of || t.name;   // (whose settings these are, where the row is named for more: pytest's, on Python's)
-  const where = own || view ? "" : " " + LAYER_NAMES[now] + "'s settings here are laid over it when callboard runs " + whose + ".";
+  const where = now === "project" || view ? "" : " " + LAYER_NAMES[now] + "'s settings here are laid over it when callboard runs " + whose + ": the stricter of each holds.";
   return h("div", {class: "tsub"}, ...rows, view && !rows.length ? h("div", {class: "addr muted"}, view === "baseline" ? "The project's file sets none of these." : "None of these is set: " + whose + " runs as it starts.") : null,
     h("div", {class: "adv"}, h("span", {class: "what"}, "Advanced"), t.settings_held
       ? h("span", {class: "gsub"}, whose + " has no settings file of its own, only flags: these are kept in " + (now === "project" || view ? "callboard.toml" : LAYER_NAMES[now] + "'s file") + " and passed to it when callboard runs it.")
@@ -1130,7 +1306,7 @@ function browserBase(e, got, head) {
   const pct = (c) => c && typeof c[""] === "number" ? c[""].toFixed(1) + "%" : "–";
   const set = (got.layers || []).find(x => x.layer === "baseline"), m = got.measured;
   const box = h("div", {class: "btargets"}, head(h("span", {class: "srcl"}, "from ", h("b", {}, set ? (got.from || "package.json") + " › browserslist" : "the code as it stands"))));
-  const row = (what, sub, body, pill) => withInfo(h("div", {class: "brow"}, h("div", {}, h("div", {class: "what"}, what), h("div", {class: "gsub"}, sub)), body, pill || h("span", {})), "b:" + e.id + ":" + what, what, BROW_INFO[what] || sub);
+  const row = (what, sub, body, pill) => withInfo(h("div", {class: "brow"}, h("div", {}, h("div", {class: "what"}, what), h("div", {class: "gsub"}, sub)), body, pill || h("span", {})), "b:" + e.id + ":" + what, what, ["Content", sentence(BROW_INFO[what] || sub)]);
   const limited = (got.limited || []).join(", "), years = (n) => n ? n + (n === 1 ? " year" : " years") : "Under a year";
   if (!set && !m) {
     if (CONFIG.has_project) { box.append(h("p", {class: "hint"}, "No config of the project's names any browsers, so the code isn't held to any here. Name them on the Project tab to hold it to them.")); return box; }
@@ -1190,7 +1366,7 @@ function browserTargets(e, draft, put) {
           h("div", {class: "gsub"}, (here ? "In effect, every layer together: " + pct(eff.coverage) + ". " : own ? LAYER_NAMES[now] + " names no browsers of its own yet. " : "")
             + "Usage data: caniuse-lite " + (data.version || "?") + (data.date ? ", " + new Date(data.date * 1000).toLocaleDateString(undefined, {month: "short", year: "numeric"}) : "") + (data.own ? " (the project's own install)" : " (installed with the tools)") + ".",
             age > 6 ? h("span", {class: "tag t-warn", title: "Browserslist warns at six months: " + (data.own ? "npx update-browserslist-db in the project" : "it's renewed when Stylelint's pin moves")}, Math.round(age) + " months old") : null)));
-  const row = (what, sub, body, pill) => withInfo(h("div", {class: "brow"}, h("div", {}, h("div", {class: "what"}, what), h("div", {class: "gsub"}, sub)), body, pill || h("span", {})), "b:" + e.id + ":" + what, what, BROW_INFO[what] || sub);
+  const row = (what, sub, body, pill) => withInfo(h("div", {class: "brow"}, h("div", {}, h("div", {class: "what"}, what), h("div", {class: "gsub"}, sub)), body, pill || h("span", {})), "b:" + e.id + ":" + what, what, ["Content", sentence(BROW_INFO[what] || sub)]);
   const plain = (x) => x.off ? "Don't check" : x.said.preset === "years" ? x.said.years + (x.said.years === 1 ? " year" : " years") + " back, " + (x.said.limited ? "with" : "without") + " the limited browsers" : x.queries.join(", ");
   const byYears = !!here && shape.preset === "years", off = !!here && !!here.off;
   const more = !!(DRAFT._bmore || {})[e.id] || (!!here && !off && !byYears);   // (a list said another way: its own controls, open)
@@ -1362,7 +1538,7 @@ function catPanel(e) {
   const put = (k, v) => { if (v === "" || v === undefined || v === null) delete draft[k]; else draft[k] = v; EDITED(); };
   const sput = (k, v) => { if (v === "" || v === undefined || v === null || (Array.isArray(v) && !v.length)) delete spec[k]; else spec[k] = v; EDITED(); };
   const local = ownLocal && !overlay && !std;
-  if (std) panel.append(id === MYCHECK ? h("p", {class: "hint"}, "callboard adds this check in each project of yours: it says where the project's own rules fall short of your standard. Its gates here say how hard that's held; with none set, it's a warning.")
+  if (std) panel.append(id === MYCHECK ? h("p", {class: "hint"}, "callboard adds this check in each project of yours: it says where the project hasn't got an integration your standard asks for (its rules and settings hold through the cascade). Its gates here say how hard that's held; with none set, it's a warning.")
     : scopePick(id, tree, EDITED));   // (my standard: where it applies)
   // (first what it's held to, its gates; then, folded, what it runs and how: its tools, its settings, its place on the board)
   if (!local) panel.append(gatesSec(e, i, draft, floored, overlay || std || CONFIG.local_only));   // (a local config: GitHub never reads it, no On GitHub ticks)
@@ -1383,7 +1559,7 @@ function catPanel(e) {
     h("div", {class: "multilist"}, ...(others.length ? others.map(x => h("label", {}, h("input", {type: "checkbox", checked: after.includes(x.id) ? true : null,
       onchange: (ev) => { const now = (spec.after || []).filter(a => a !== x.id); if (ev.target.checked) now.push(x.id); sput("after", now); render(); }}), x.title))
       : [h("span", {class: "muted small"}, "no other integration")])));
-  const srow = (what, det, field) => withInfo(h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, what), h("div", {class: "det"}, det)), field), "s:" + id + ":" + what, what, SPEC_INFO[what] || det);
+  const srow = (what, det, field) => withInfo(h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, what), h("div", {class: "det"}, det)), field), "s:" + id + ":" + what, what, ["Content", sentence(SPEC_INFO[what] || det)]);
   const waitsFor = after.map(a => (others.find(x => x.id === a) || {title: a}).title).join(", ");
   if (!local && !floored && !(std && id === MYCHECK)) panel.append(fold(id, "board", "On the board", "its name, key and command, and what it waits for",
     [spec.title || id, "key " + (spec.letter || e.letter || "none"), waitsFor ? "waits for " + waitsFor : "", (spec.branches || []).length ? "on " + spec.branches.join(", ") : ""].filter(Boolean).join(" · "),
@@ -1415,13 +1591,13 @@ function addIntegration() {
   return h("div", {class: "catdetail one"}, h("div", {class: "catsec"},
     h("div", {class: "fields"},
       withInfo(h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, "title"), h("div", {class: "det"}, "the block's name on the board and in the menu")),
-        h("input", {type: "text", value: f.title, "aria-label": "title", oninput: (e) => { f.title = e.target.value; if (!f.idTyped) { f.id = f.title.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^[^a-z]+|_+$/g, ""); const el = document.getElementById("new-id"); if (el) el.value = f.id; } }})), "n:title", "title", SPEC_INFO["title"]),
+        h("input", {type: "text", value: f.title, "aria-label": "title", oninput: (e) => { f.title = e.target.value; if (!f.idTyped) { f.id = f.title.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^[^a-z]+|_+$/g, ""); const el = document.getElementById("new-id"); if (el) el.value = f.id; } }})), "n:title", "title", ["Content", SPEC_INFO["title"]]),
       withInfo(h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, "id"), h("div", {class: "det"}, "lowercase letters, digits and _ (the file's [integrations.<id>] and [<id>] tables)")),
-        h("input", {type: "text", id: "new-id", value: f.id, "aria-label": "id", oninput: (e) => { f.id = e.target.value.trim(); f.idTyped = true; EDITED(); }})), "n:id", "id", SPEC_INFO["id"]),
+        h("input", {type: "text", id: "new-id", value: f.id, "aria-label": "id", oninput: (e) => { f.id = e.target.value.trim(); f.idTyped = true; EDITED(); }})), "n:id", "id", ["Content", SPEC_INFO["id"]]),
       withInfo(h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, "kind"), h("div", {class: "det"}, "which rules its findings follow")),
-        h("select", {"aria-label": "kind", onchange: (e) => { f.kind = e.target.value; }}, ...CONFIG.kinds.map(k => h("option", {value: k, selected: f.kind === k ? true : null}, named(k))))), "n:kind", "kind", SPEC_INFO["kind"]),
+        h("select", {"aria-label": "kind", onchange: (e) => { f.kind = e.target.value; }}, ...CONFIG.kinds.map(k => h("option", {value: k, selected: f.kind === k ? true : null}, named(k))))), "n:kind", "kind", ["Content", SPEC_INFO["kind"]]),
       withInfo(h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, "command"), h("div", {class: "det"}, "what callboard runs for it, with its arguments, from the project's root")),
-        h("input", {type: "text", class: "mono", value: f.cmd, "aria-label": "command", oninput: (e) => { f.cmd = e.target.value; EDITED(); }})), "n:command", "command", SPEC_INFO["command"])),
+        h("input", {type: "text", class: "mono", value: f.cmd, "aria-label": "command", oninput: (e) => { f.cmd = e.target.value; EDITED(); }})), "n:command", "command", ["Content", SPEC_INFO["command"]])),
     h("div", {class: "acts catacts"}, h("button", {class: "btn pri", onclick: async () => {
       const ok = /^[a-z][a-z0-9_]*$/.test(f.id) && !CONFIG.integrations.some(x => x.id === f.id) && f.cmd.trim();   // (as typed now, not as last drawn)
       if (!ok) return toast(!f.cmd.trim() ? "A command is needed" : "An id is lowercase letters, digits and _, and not taken", true);
@@ -1582,7 +1758,7 @@ function ruleList(e, i, g, table, sch, key, inherit, base, opts) {
     out.push(withInfo(h("div", {class: "rule"}, h("div", {}, h("div", {class: "lbl"}, ...line)),
       under, gh, vs ? (opts.mode === "effect" ? h("span", {class: "lyr " + vs.from, title: "From " + LAYER_NAMES[vs.from]}, LAYER_NAMES[vs.from]) : basePill(vs))
         : eff && r.level !== "off" ? lyrPill(now, r, eff) : h("span", {}), h("span", {class: "racts"}, pen || h("span", {}), x || h("span", {}))),   // (two slots, so every row's ✎ and × line up)
-      "r:" + key + ":" + ruleKey(r), words, (s.doc ? s.doc.replace(/\.?$/, ". ") : ""), LEVEL_SAYS[r.level] || "", " Saved as ", h("span", {class: "mono"}, "[" + key + "] " + r.name), "."));
+      "r:" + key + ":" + ruleKey(r), words, ["Content", sentence(s.doc)], LEVEL_SAYS[r.level], ["Saved as", h("span", {class: "mono"}, "[" + key + "] " + r.name)]));
   }
   function editRow(r, isNew) {   // the row open to change: what's typed is kept in DRAFT._edit.w until Save
     const s = r.s, w = ed.w, words = s.label || r.name.replace(/_/g, " "), unit = unitOf(s);
@@ -1691,6 +1867,20 @@ function gateCard(e, i, draft, g, sch, floored, noGh) {
   const opened = DRAFT._gopen || (DRAFT._gopen = {});
   const rows = viewRows(table, sch, false, opts.floor).filter(r => !r.ghost), flip = () => steady("gate:" + key, () => { opened[key] = !opened[key]; if (DRAFT._pick && DRAFT._pick.startsWith(key)) DRAFT._pick = ""; render(); });
   const keyed = (ev) => { if ((ev.key === "Enter" || ev.key === " ") && ev.target === ev.currentTarget) { ev.preventDefault(); flip(); } };
+  // ✎ moves the gate's rules whole to a gate it isn't at yet (shown only when there's one): what the other gate can't
+  // hold stays behind (another branch's rules are the Merge gate's own; a rule of the whole code's isn't kept where only
+  // what changed is looked at)
+  const free = CONFIG.gates.filter(x => x.id !== g.id && !(draft[x.id] && typeof draft[x.id] === "object")), moving = DRAFT._gmove === key;
+  const leftBehind = (to) => [...(to.id !== "merge" ? Object.keys(table.into || {}).map(b => "its own rules for pull requests into " + b) : []),
+    ...(to.diff ? Object.entries(sch.settings).filter(([n, s]) => s.full_only && table[n] !== undefined).map(([n, s]) => s.label || n.replace(/_/g, " ")) : [])];
+  const move = (to) => {
+    const t = JSON.parse(JSON.stringify(table));
+    if (to.id !== "merge") delete t.into;
+    if (to.diff) for (const [n, s] of Object.entries(sch.settings)) if (s.full_only) delete t[n];
+    draft[to.id] = t; delete draft[g.id];
+    delete opened[key]; opened[id + "." + to.id] = true; DRAFT._gmove = ""; EDITED(); render();
+    toast("Moved to " + GATE_NAMES[to.id] + ": Save to keep it");
+  };
   if (!opened[key] && !view) {   // (shown only: every gate open, as it reads)
     const on = rows.filter(r => r.gh).length, into = Object.keys(table.into || {});
     return h("div", {class: "gate", "data-place": "gate:" + key}, h("div", {class: "gclosed", role: "button", tabindex: "0", "aria-expanded": "false", onclick: flip, onkeydown: keyed},
@@ -1700,7 +1890,13 @@ function gateCard(e, i, draft, g, sch, floored, noGh) {
   }
   const card = h("div", {class: "gate open", "data-place": "gate:" + key}, h("div", {class: "ghead"},
     h("span", {class: "gname", role: "button", tabindex: "0", "aria-expanded": "true", onclick: flip, onkeydown: keyed}, name), h("span", {class: "gsub"}, gateSays(g)),
+    floored || ro || view || !free.length ? null : h("button", {class: "rx pen", title: "Move these rules to another gate", "aria-label": "Move the " + name + " gate's rules", "aria-expanded": String(moving), onclick: () => { DRAFT._gmove = moving ? "" : key; render(); }}, "✎"),
     floored ? h("span", {class: "pv"}, "the project's gate") : ro ? null : h("button", {class: "rx", title: "Take " + e.title + " off the " + name + " gate", "aria-label": "Remove the " + name + " gate", onclick: () => { delete draft[g.id]; EDITED(); render(); }}, "×")),
+    moving && free.length ? h("div", {class: "picker"}, h("div", {class: "mi pickhead"}, "Move its rules to"), ...free.map(to => {
+      const left = leftBehind(to);
+      return h("button", {class: "mi", onclick: () => move(to)}, h("span", {class: "gname"}, GATE_NAMES[to.id]), h("span", {class: "gsub"}, gateSays(to)),
+        left.length ? h("span", {class: "gsub"}, "Stays behind: " + left.join(" · ") + ".") : null);
+    })) : null,
     ...ruleList(e, i, g, table, sch, key, false, null, opts));
   if (g.id === "merge" && !floored) {   // a pull request into one branch held to its own: [<id>.merge.into."<branch>"], over the gate's rules
     const def = table.github === true, into = table.into || {};
@@ -1763,7 +1959,7 @@ function fields(table, sch, i) {
     else field = h("input", {type: "text", value: v === undefined ? "" : String(v), "aria-label": name, onchange: (e) => put(name, e.target.value.trim())});
     const said = s.label || name.replace(/_/g, " ");
     rows.push(withInfo(h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, said), h("div", {class: "det"}, (s.doc || "").split(/[;:] /)[0])), field), "f:" + (i ? i.id : "") + ":" + name, said,
-      (s.doc || said) + ". Saved as ", h("span", {class: "mono"}, name), i ? " under [" + i.id + "]." : "."));
+      ["Content", sentence(s.doc || said)], ["Saved as", h("span", {class: "mono"}, (i ? "[" + i.id + "] " : "") + name)]));
   }
   return h("div", {class: "fields"}, ...rows);
 }
@@ -1935,6 +2131,7 @@ WHERE = (location.hash || "#hub").slice(1) || "hub";
 if (WHERE.startsWith("config:")) { OPEN = WHERE.slice(7); WHERE = "integrations"; }   // (an old link to a Config tab: its panel now)
 pickers();
 fitLogo(); if (document.fonts) document.fonts.ready.then(fitLogo);
+showProject();
 if (window.ResizeObserver) new ResizeObserver(fitLogo).observe(document.getElementById("logoname"));   // (a theme's font)
 poll();
 TIMER = setInterval(poll, 1000);

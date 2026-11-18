@@ -6,7 +6,9 @@ under callboard.toml's rules (callboard/policy.py lays them under every gate an 
 callboard.toml's are the floor under callboard.local.toml's. Nothing here is set in callboard: a row goes when its
 tool, or the tool's setting, goes from the project.
 
-    rows(root)   {kind: [{"name", "level", "n"?, "source", "tool"?}]}: by kind of integration, a row per rule the tools hold
+    rows(root)   {kind: [{"name", "level", "n"?, "source", "tool"?, "unset"?}]}: by kind of integration, a row per rule the
+                 tools hold, and per thing measured where no callboard.toml says (``unset``: coverage before the edits, a
+                 check tool's findings as the code stands — callboard/measure.py)
     held(...)    the rows one integration is held to: the one list the page, the runs and guest mode all read
     table(rows)  the rows as a gate's table would say them ({"failures": "fail", "every_line": {"fail": 80}})
 """
@@ -79,7 +81,7 @@ OWN = {"ruff": (".ruff.toml",), "mypy": ("mypy.ini", ".mypy.ini"), "pyright": ()
        "stylelint": (".stylelintrc", ".stylelintrc.json", ".stylelintrc.js", ".stylelintrc.cjs", ".stylelintrc.yml", "stylelint.config.js", "stylelint.config.mjs", "stylelint.config.cjs"),
        "htmlvalidate": (".htmlvalidate.json", ".htmlvalidate.js", ".htmlvalidate.cjs"), "typescript": ("tsconfig.json",),
        "shellcheck": (".shellcheckrc",), "actionlint": (".github/actionlint.yaml", ".github/actionlint.yml")}
-PACKAGE_KEYS = {"eslint": "eslintConfig", "stylelint": "stylelint", "htmlvalidate": "html-validate"}
+PACKAGE_KEYS = {"eslint": ("eslintConfig",), "stylelint": ("stylelint",), "htmlvalidate": ("htmlvalidate", "html-validate")}   # (html-validate's: as callboard/webcheck.py reads it, and by the tool's own name)
 SECTIONS = {"flake8": "flake8"}   # (in tox.ini or setup.cfg: only with its section)
 REQUIRES = ("pyproject.toml", "requirements.txt", "requirements-dev.txt", "setup.cfg", "setup.py", "package.json", "go.mod")
 
@@ -98,7 +100,7 @@ def own_settings(root: str, tool: str, config: str = "") -> str:
                     data = json.load(fh)
             except (OSError, ValueError):
                 data = {}
-            if isinstance(data, dict) and PACKAGE_KEYS.get(tool, tool) in data:
+            if isinstance(data, dict) and any(key in data for key in PACKAGE_KEYS.get(tool, (tool,))):
                 return name
             continue
         if name in ("tox.ini", "setup.cfg"):
@@ -145,6 +147,15 @@ def rows(root: str) -> dict[str, list[dict]]:
     if needs:   # (what the project says it needs to run: this computer without it is the project's own finding)
         out["checks"].append({"name": "errors", "level": "fail", "tool": "envcheck", "source": " · ".join(needs)})
         out["checks"].append({"name": "warnings", "level": "warn", "tool": "envcheck", "source": " · ".join(needs)})
+    # a check tool's findings, for a project with no callboard.toml (``unset``): nothing asks them of the code, so they're
+    # said, never failed — information, beside what its settings were measured to meet (callboard/measure.py). Only
+    # where no settings of the project's own hold the tool's errors already
+    from callboard import measure
+    for tool in measure.RUNNERS:
+        said = measure.summary(root, tool)
+        for name in ("errors", "warnings", "information"):
+            if not any(r["name"] == name and r.get("tool") == tool for r in out["checks"]):
+                out["checks"].append({"name": name, "level": "info", "tool": tool, "source": said, "unset": True})
     # coverage: the project's own bar where it sets one; and, for a project with no callboard.toml (``unset``: one that
     # has it holds coverage to that file's rules, so its bar doesn't creep up with each run), edits never under what its
     # own tests reached before them (callboard/coverage.py's unedited: every line's share, and each file's)

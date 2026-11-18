@@ -65,9 +65,23 @@ def pyright_findings(got: dict) -> list[Finding]:
     return out
 
 
-# What callboard's layers (mine, my standard's, callboard.toml's own) say of each linter, as that linter's own flags:
-# laid over its settings file for this run (main fills it in: toolsettings.flags)
+# What callboard's layers (mine, my standard's, callboard.toml's own) change of each linter, laid over its settings
+# file for this run (main fills these in): as the linter's own flags (toolsettings.flags), or, for one whose flags can
+# only add to its file, as a settings file of the run's own (toolsettings.laid_file: LAID_FILES, taken away after).
+# SCORE: the lowest score pylint may give the code (its fail-under, with the layers), where one's set.
 LAID: dict[str, list[str]] = {}
+LAID_FILES: dict[str, str] = {}
+SCORE: list[float] = []
+SKIPPED: dict[str, list[str]] = {}   # (the files each tool is told to skip, with the layers: flake8's, which callboard holds it to itself)
+
+
+def skipped_by(path: str, pattern: str) -> bool:
+    """Whether a file (from the project's root) is one a tool's skip pattern takes in, as the linters read theirs: the
+    path itself, any folder it's in, or any one name on the way to it."""
+    import fnmatch
+    parts = path.replace(os.sep, "/").split("/")
+    pattern = pattern.rstrip("/")
+    return any(fnmatch.fnmatch(p, pattern) for p in parts) or any(fnmatch.fnmatch("/".join(parts[:n]), pattern) for n in range(1, len(parts) + 1))
 LINTERS = ("mypy", "flake8", "pylint", "black", "isort", "pydocstyle", "bandit")
 
 
@@ -247,7 +261,8 @@ def flake8() -> Outcome:
     cmd, why = checks.command("flake8", *theirs("flake8"))
     if not cmd:
         return Outcome("flake8", version, None, why)
-    files = _py_files()
+    # (its extend-exclude, held here: flake8 only skips what it finds for itself, and it's handed each file by name)
+    files = [f for f in _py_files() if not any(skipped_by(checks.rel(f), p) for p in SKIPPED.get("flake8", []))]
     if not files:
         return Outcome("flake8", version, [])
     run = checks.call([*cmd, "--exit-zero", "--format=%(path)s:%(row)d:%(col)d:%(code)s:%(text)s", *LAID.get("flake8", []), *files], cwd=ROOT,
@@ -291,7 +306,11 @@ def pylint() -> Outcome:
     got, run = checks.json_out([*cmd, "--output-format=json2", "--exit-zero", *LAID.get("pylint", []), *files], env=dict(os.environ, PYTHONPATH=path))
     if not isinstance(got, dict):
         return Outcome("pylint", version, None, f"pylint didn't run: {checks.last_line(run)}")
-    return Outcome("pylint", version, pylint_findings(got))
+    found = pylint_findings(got)
+    score = (got.get("statistics") or {}).get("score")
+    if SCORE and isinstance(score, (int, float)) and score < SCORE[0]:   # (its fail-under: said as a finding, since its own exit isn't read)
+        found.append(Finding("pylint", "", 0, 0, "error", f"pylint scores the code {score:.2f} out of 10, under the {SCORE[0]:g} it's held to (fail-under)", "fail-under"))
+    return Outcome("pylint", version, found)
 
 
 def diff_findings(out: str, tool: str, after: str = "") -> list[Finding]:
@@ -390,6 +409,8 @@ def bandit() -> Outcome:
         return Outcome("bandit", version, [])
     where = standards.linter_setting(ROOT, "bandit")
     config = ["-c", "pyproject.toml"] if where.startswith("pyproject.toml") else ["--ini", ".bandit"] if where == ".bandit" else []
+    if LAID_FILES.get("bandit"):   # (the project's settings with callboard's layers laid over them: a file of the run's)
+        config = ["-c" if LAID_FILES["bandit"].endswith(".toml") else "--ini", LAID_FILES["bandit"]]
     got, run = checks.json_out([*cmd, "-f", "json", "-q", *config, *LAID.get("bandit", []), *files])
     if not isinstance(got, dict) or run.returncode not in (0, 1):
         return Outcome("bandit", version, None, f"bandit didn't run: {checks.last_line(run)}")
@@ -956,11 +977,37 @@ def main() -> int:
     # (the tools' own settings mine and my standard's set, over the project's files for them: Ruff's as --config, its
     # rules only where its own lint is on; pyright's in a settings file of the run's)
     tool_layers = own_layers(rules)
-    extra = extra + [a for k, v in toolsettings.overrides("ruff", tool_layers).items() if on["ruff"] or k != "lint.select" for a in ("--config", f"{k} = {toolsettings.toml_value(v)}")]
+    for k, v in toolsettings.overrides("ruff", tool_layers).items():
+        if k != "lint.extend-select":
+            extra += ["--config", f"{k} = {toolsettings.toml_value(v)}"]
+        elif on["ruff"] and "--extend-select" in extra:   # (with the standards' rules, in the one flag: Ruff takes the last it's given)
+            at = extra.index("--extend-select") + 1
+            extra[at] = ",".join(dict.fromkeys([*extra[at].split(","), *(str(x) for x in v)]))  # type: ignore[union-attr]
+        elif on["ruff"]:
+            extra += ["--extend-select", ",".join(str(x) for x in v)]  # type: ignore[union-attr]
     pyright_over_ = toolsettings.overrides("pyright", tool_layers)
     govet_over = toolsettings.overrides("govet", tool_layers)
     LAID.clear()
     LAID.update({t: toolsettings.flags(t, tool_layers) for t in LINTERS})
+    LAID_FILES.clear()
+    SCORE.clear()
+    SKIPPED.clear()
+    effect = toolsettings.in_effect(tool_layers)
+    SKIPPED["flake8"] = [str(x) for x in (effect.get("flake8_skip") or {}).get("value") or []]
+    # (a folder a layer takes off Ruff's skip list: Ruff adds what it's told to skip to its file's, so each of its files
+    # is named outright — one named is read whatever is skipped)
+    back = list((effect.get("ruff_skip") or {}).get("removed") or [])
+    still = [str(x) for x in (effect.get("ruff_skip") or {}).get("value") or []]
+    if back and on["ruff"]:
+        extra += [f for f in checks.project_files("*.py") if any(skipped_by(checks.rel(f), p) for p in back) and not any(skipped_by(checks.rel(f), p) for p in still)]
+    for t in LINTERS:
+        if on[t] and (laid := toolsettings.laid_file(ROOT, t, tool_layers)):
+            LAID_FILES[t] = laid
+            if toolsettings.LAID_FILE[t]:
+                LAID[t].append(toolsettings.LAID_FILE[t].format(laid))
+    bar = (effect.get("pylint_score") or {}).get("value")
+    if isinstance(bar, (int, float)):
+        SCORE.append(float(bar))
     lint = on["ruff"] or bool(extra)
     fixed = ruff(True, extra) if args.fix and lint else None
     by_check = [c for c in held if standards.catalog()[c].get("check") and c != "pep561"]
@@ -980,7 +1027,14 @@ def main() -> int:
     if not ran:
         print("Validation: every tool is turned off, or has nothing here to read ([types] pyright, ruff, mypy, govet, each language's linter, the Python linters and the standards): nothing to check")
         return 0
-    return checks.run(ran, bar="types", rules=rules)
+    try:
+        return checks.run(ran, bar="types", rules=rules)
+    finally:
+        for laid in LAID_FILES.values():
+            try:
+                os.unlink(os.path.join(ROOT, laid))
+            except OSError:
+                pass
 
 
 if __name__ == "__main__":

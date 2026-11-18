@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 // The target browsers, worked out (callboard/browsers.py): node browsers.js <job.json>, the job {"packages": a folder
 // whose node_modules has browserslist, "regions": [caniuse's region codes, "" the world], "sets": {name: [[query, …], …]}}
 // — a set is one list of Browserslist queries for each layer that sets one, and the browsers it names are every layer's
@@ -17,7 +18,7 @@ for (const [name, layers] of Object.entries(JOB.sets)) {
     const browsers = [...all].sort();
     const coverage = {};
     for (const region of JOB.regions) {
-      try { coverage[region] = Math.round(browserslist.coverage(browsers, region || undefined) * 10) / 10; } catch (e) { coverage[region] = null; }
+      try { coverage[region] = Math.round(browserslist.coverage(browsers, region || undefined) * 10) / 10; } catch { coverage[region] = null; }
     }
     out[name] = { browsers, coverage };
   } catch (e) {
@@ -31,7 +32,7 @@ try {
   let newest = 0;
   for (const a of Object.values(from("caniuse-lite").agents)) for (const t of Object.values(a.release_date || {})) if (t && t * 1000 <= Date.now() && t > newest) newest = t;
   out["data:"] = { version: from("caniuse-lite/package.json").version, date: newest };
-} catch (e) { out["data:"] = { version: "", date: 0 }; }
+} catch { out["data:"] = { version: "", date: 0 }; }
 // the day each asked version came out ("dates": ["safari 15.4", …]): caniuse's, by the version or the range that holds it
 if (JOB.dates) {
   const got = {};
@@ -50,7 +51,7 @@ if (JOB.dates) {
       }
       got[asked] = best;
     }
-  } catch (e) { /* (no data: no dates) */ }
+  } catch { /* (no data: no dates) */ }
   out["dates:"] = got;
 }
 process.stdout.write(JSON.stringify(out));

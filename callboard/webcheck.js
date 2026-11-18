@@ -34,7 +34,7 @@ function need(name) {
     return from(name);
   } catch (e) {
     if (e && e.code !== "MODULE_NOT_FOUND") throw e;
-    throw new Error(`${name} isn't installed in ${JOB.packages}`);
+    throw new Error(`${name} isn't installed in ${JOB.packages}`, { cause: e });
   }
 }
 
@@ -76,7 +76,13 @@ async function stylelint() {
   const lint = need("stylelint");
   const files = filesOf(".css");
   const found = [];
-  const config = JOB.settings.stylelint || { extends: ["stylelint-config-recommended"] };
+  // (the project's settings; where they name neither a set to start from nor rules of their own, its recommended checks)
+  const said = JOB.settings.stylelint || {};
+  const config = said.extends || said.rules ? { ...said } : { ...said, extends: ["stylelint-config-recommended"] };
+  // (its globs of files to skip are the project's, read from the project's folder: Stylelint would read them from where
+  // its settings are based, the packages' folder)
+  const root = JOB.root && fs.existsSync(JOB.root) ? fs.realpathSync(JOB.root) : "";
+  if (config.ignoreFiles && root) config.ignoreFiles = [].concat(config.ignoreFiles).map((g) => (path.isAbsolute(g) ? g : path.posix.join(root.split(path.sep).join("/"), g)));
   // as written. Each file by its real path, told by the name it was given: Stylelint's glob finds nothing at a path
   // that goes through a symlink inside a symlinked folder (a Mac's /tmp is /private/tmp)
   const given = byPath(files);
@@ -109,8 +115,9 @@ async function stylelint() {
 
 // ---------------------------------------------------------------- ESLint
 // The scripts' checks: the settings' "extends" (ESLint's recommended checks, eslint-plugin-compat's), then their own
-// language settings and rules.
-function eslintConfig() {
+// language settings and rules. A script Node runs (``node``: the patterns of those, by their #! line) is read as Node
+// reads it, a CommonJS module with Node's globals; the rest as a page's, with the browser's.
+function eslintConfig(node = []) {
   const own = { extends: ["@eslint/js:recommended", "eslint-plugin-compat:flat/recommended"], ecmaVersion: "latest", sourceType: "script", ...(JOB.settings.eslint || {}) };
   if (JOB.nocompat) own.extends = own.extends.filter((name) => !name.startsWith("eslint-plugin-compat"));
   const presets = { "@eslint/js:recommended": () => need("@eslint/js").configs.recommended,
@@ -121,10 +128,26 @@ function eslintConfig() {
       if (!presets[name]) throw new Error(`eslint settings: no such preset: ${name} (${Object.keys(presets).join(", ")})`);
       return presets[name]();
     }),
-    { languageOptions: { ecmaVersion: own.ecmaVersion, sourceType: own.sourceType, globals: { ...globals.browser, ...(own.globals || {}) } },
+    { languageOptions: { ecmaVersion: own.ecmaVersion, sourceType: own.sourceType },
+      ...(own.reportUnusedDisableDirectives === undefined ? {} : { linterOptions: { reportUnusedDisableDirectives: own.reportUnusedDisableDirectives ? "error" : "off" } }),
       settings: { browserslistOpts: { path: JOB.packages }, lintAllEsApis: true }, rules: own.rules || {} },
+    { ...(node.length ? { ignores: node } : {}), languageOptions: { globals: { ...globals.browser, ...(own.globals || {}) } } },
+    ...(node.length ? [{ files: node, languageOptions: { sourceType: "commonjs", globals: { ...globals.node, ...(own.globals || {}) } } }] : []),
   ];
 }
+
+// A script Node runs: its first line is a #! that names node ("#!/usr/bin/env node")
+const NODE_SCRIPT = /^#!\S*(?:\/env(?:\s+-\S+)*\s+|\/)node(?:\s|$)/;
+function forNode(file) {
+  try {
+    return NODE_SCRIPT.test(fs.readFileSync(file, "utf8").split("\n", 1)[0]);
+  } catch {
+    return false;
+  }
+}
+
+// A file's own path as a pattern of ESLint's (from ``cwd``, its glob characters taken as they are)
+const asPattern = (cwd, file) => path.relative(cwd, file).split(path.sep).join("/").replace(/[\\*?[\]{}()!+@]/g, "\\$&");
 
 // The folder that holds every file named (ESLint passes over a file outside its own folder)
 function common(files) {
@@ -142,7 +165,9 @@ async function eslint() {
   const found = [];
   if (files.length) {
     const paths = [...given.keys()];
-    const linter = new ESLint({ cwd: common(paths), overrideConfigFile: true, overrideConfig: eslintConfig(), errorOnUnmatchedPattern: true });
+    const cwd = common(paths);
+    const node = paths.filter(forNode).map((p) => asPattern(cwd, p));
+    const linter = new ESLint({ cwd, overrideConfigFile: true, overrideConfig: eslintConfig(node), errorOnUnmatchedPattern: true });
     for (const r of await linter.lintFiles(paths)) {
       for (const m of r.messages) found.push(finding(given.get(r.filePath), m.line, m.column, SEVERITY[m.severity] || "error", m.message, m.ruleId || ""));
     }
@@ -311,7 +336,8 @@ async function axe() {
         if (plan.wait_for) await p.waitForSelector(plan.wait_for, { timeout: 30000 }).catch(() => {});
         if (plan.settle) await p.waitForTimeout(plan.settle);
         await p.addScriptTag({ content: source });
-        const got = await p.evaluate(async (opts) => (await window.axe.run(document, opts)).violations
+        // (run in the page, not here: what it reads is the page's, through globalThis)
+        const got = await p.evaluate(async (opts) => (await globalThis.axe.run(globalThis.document, opts)).violations
           .map((v) => ({ id: v.id, impact: v.impact, help: v.help, nodes: v.nodes.map((n) => n.target.join(" ")) })), axeOptions());
         for (const v of got) for (const el of v.nodes) {
           const key = `${v.id}\t${el}`;
@@ -342,7 +368,7 @@ async function axe() {
 // job's "a11y" pages too, for a project that has no copy (someone else's: what a person's standard holds them to there)
 async function probes() {
   const { run } = require(JOB.template || path.join(__dirname, "templates", "pagechecks", "pagechecks.js"));
-  const got = await run(JOB.a11y || {}, { root: JOB.root, probes: JOB.probes, chromium: JOB.chromium, playwright: need("playwright") });
+  const got = await run(JOB.a11y || {}, { root: JOB.root, skip: JOB.skip, chromium: JOB.chromium, playwright: need("playwright") });
   return got.error ? got : { version: versionOf("playwright"), pages: got.pages, findings: got.findings.map((f) => ({ path: "", line: 0, col: 0, ...f })) };
 }
 
@@ -365,7 +391,7 @@ async function main() {
     try {
       for (const queries of JOB.layers) for (const b of need("browserslist")(queries, { path: JOB.packages })) all.add(b);
       JOB.targets = [...all].sort();
-    } catch (e) { /* (a tool that never reads the targets, installed without Browserslist: TypeScript) */ }
+    } catch { /* (a tool that never reads the targets, installed without Browserslist: TypeScript) */ }
   }
   process.env.BROWSERSLIST = JOB.targets.join(", ");
   let got;

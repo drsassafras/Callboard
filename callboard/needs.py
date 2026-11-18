@@ -83,7 +83,15 @@ class needs:   # (lowercase: used as a decorator, named as one)
         return checked
 
 
+def saved_name(root: str) -> str:
+    """The file a project's record is kept in: named for that project (its folder's name, and a hash of its whole path),
+    so two projects that share a cache folder (both on the default, "callboard") never read each other's."""
+    import hashlib
+    real = os.path.realpath(root)
+    return f"{os.path.basename(real) or 'project'}-{hashlib.sha1(real.encode('utf-8')).hexdigest()[:12]}.json"
+
+
 def saved_path(root: str) -> str:
-    """Where the last whole run of the tests keeps what they were missing (the project's cache, needs.json)."""
+    """Where the last whole run of the tests keeps what they were missing (the project's cache, needs/<project>.json)."""
     from callboard import home
-    return os.path.join(home.cache(root), "needs.json")
+    return os.path.join(home.cache(root), "needs", saved_name(root))

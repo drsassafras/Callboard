@@ -286,10 +286,10 @@ def main() -> int:
                "package": package, "folder": folder, "scratch": scratch,   # (the last four: this tool's, not the job Node reads)
                "lacks": lacks if measuring else None,
                # (the tools that take theirs another way: TypeScript's as tsc's own flags, axe-core's — it has no file — as
-               # its run's options, the page checks' when they're run here: the checks to run, how long each page is watched)
+               # its run's options, the page checks' when they're run here: the checks to leave out, how long each page is watched)
                "flags": {"typescript": toolsettings.flags("typescript", tool_layers)},
                "axe": toolsettings.overrides("axe", tool_layers),
-               "probes": (toolsettings.in_effect(tool_layers).get("pages_probes") or {}).get("value")}
+               "skip": (toolsettings.in_effect(tool_layers).get("pages_skip") or {}).get("value")}
         waits = (toolsettings.in_effect(tool_layers).get("pages_wait") or {}).get("value")
         if waits:
             job["a11y"] = dict(a11y, live_wait=waits)
@@ -325,7 +325,7 @@ def main() -> int:
         if plan_why:   # (the plan that couldn't say: said as a check that couldn't run, never passed over)
             ran.insert(0, Check("Plan", lambda: Outcome("The plan", "", None, plan_why), lambda: []))
         done = checks.run(ran, bar="dhtml", rules=rules, facts=None if ran else ["no CSS, script or page to check"])
-        if measuring and rules is not None and any(k in ("stylelint", "eslint", "htmlvalidate") and v for k, v in on.items()):
+        if measuring and rules is not None and not toolsettings.trial() and any(k in ("stylelint", "eslint", "htmlvalidate") and v for k, v in on.items()):
             try:
                 kept = browsers.measure(lacks, browsers.packages(ROOT, folder))
                 os.makedirs(os.path.dirname(browsers.measure_file(ROOT, rules.id)), exist_ok=True)

@@ -14,7 +14,10 @@ are given. On callboard's board (CALLBOARD_PROGRESS=feed) the bar is the files c
 The exit code: 0 clean, 1 something found, 2 a tool couldn't run (not installed, no network for its download…). In
 guest mode (a project with neither callboard.toml nor callboard.local.toml: nothing of the project's asks for the tool) a
 tool that couldn't run is a notice instead (``unchecked``): that part of the project's status isn't known, and how to fix
-that — never a failure. Where either file is there, it fails as before.
+that — never a failure. Where either file is there, it fails as before. With no callboard.toml nothing a tool finds
+fails either: it's said as information (callboard/baseline.py's measured rows), and each tool's own settings are measured
+against the code as it stands — the strictest of each it meets already, kept as the tool's baseline and said by the run
+(callboard/measure.py, from ``run``: the one way every check tool is measured).
 """
 
 import errno
@@ -64,7 +67,7 @@ SCHEMA = policy.Schema("checks", "Checks", {
     "dotnetformat": policy.Setting("toggle", "dotnet format's check of the C#: its layout and the analyzers' rules the project's .editorconfig turns on, checked, never written (it comes with the .NET SDK)", tool="typecheck", lang="dotnet"),
     "phplint": policy.Setting("toggle", "php -l on every PHP file: each one parses (it comes with PHP)", tool="typecheck", lang="php"),
     "perlwarn": policy.Setting("toggle", "perl -cw on every Perl file: each one compiles, with Perl's warnings on (it comes with Perl)", tool="typecheck", lang="perl"),
-    "swiftformat": policy.Setting("toggle", "swift-format's lint of the Swift, never written (it comes with Swift 6; its settings: .swift-format)", tool="typecheck", lang="swift"),
+    "swiftformat": policy.Setting("toggle", "swift-format's lint of the Swift, never written (it comes with Swift 6; its settings: .swift-format). On wherever there's Swift, an Xcode project's too", tool="typecheck", lang="swiftcode"),
     "rubocop": policy.Setting("toggle", "RuboCop's lint and style checks of the Ruby, never corrected (its settings: .rubocop.yml)", tool="typecheck", lang="ruby"),
     "luacheck": policy.Setting("toggle", "luacheck's lint of the Lua: unused and undefined variables, shadowing, unreachable code (its settings: .luacheckrc)", tool="typecheck", lang="lua"),
     "clangtidy": policy.Setting("toggle", "clang-tidy's checks of the C and C++, as they're built: the static analyzer's and bugprone's, or the project's own .clang-tidy", tool="typecheck", lang="c"),
@@ -93,6 +96,9 @@ SCHEMA = policy.Schema("checks", "Checks", {
     # (each outside tool's own settings, as callboard/toolsettings.py has them: shown under the tool, read layer by layer)
     **{o["name"]: policy.Setting("list" if o["kind"] == "list" else "text", o["label"] + ": " + o["sub"], tool=toolsettings.RUNNER[t], grade="union", of=t)
        for t, options in toolsettings.OPTIONS.items() if toolsettings.RUNNER[t] != "unittests" for o in options},   # (the test runners': the tests' schema's)
+    # (and what a layer over the project's takes away from each of their lists of what's left out: <name>_drop)
+    **{o["name"] + toolsettings.DROP: policy.Setting("list", o["label"] + ": taken away from the project's", tool=toolsettings.RUNNER[t], grade="union", of=t)
+       for t, options in toolsettings.OPTIONS.items() if toolsettings.RUNNER[t] != "unittests" for o in options if o["rule"] == "skips"},
     "plan": policy.Setting("text", "a command of the project's that says what else to check, as JSON: files it makes (a page as the app draws it) and the pages the accessibility check draws", tool="webcheck"),
     # the standards (callboard/standards.toml): the PEPs the Python is held to, the recommended ones on
     **standards.settings(),
@@ -617,6 +623,9 @@ class Outcome:
     # over eleven lines that each say error when the rules fail a warning. ``facts`` follow it.
     by_level: bool = False
     fix: str = ""   # (guest mode's notice for a tool that couldn't run: how to fix it — ``unchecked``)
+    # what it found as the code stands, before the rules and the change narrow it: {"errors": the findings it calls an
+    # error, "findings": all of them} — what a measure is made from (callboard/measure.py); {} where it couldn't say
+    counts: dict = field(default_factory=dict)
 
     def said(self) -> list[str]:
         """Its part of the result line: what it found, by level where it counts them so, or that it didn't run."""
@@ -775,8 +784,13 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
     if only:
         checks = [c for c in checks if tool_key(c.name) in only]
     held_up = settingcheck.context(rules)   # (the tools' saved settings, held up against each tool: said with what it found)
+    from callboard import measure
+    trying = bool(toolsettings.trial())   # (a trial run, measuring what the code meets with a setting: the whole code, every finding counted)
+    measuring = measure.wanted(rules)
     changed = None   # (diff mode, for the checks: the lines changed since the gate's base, per file)
-    if rules is not None and rules.ctx.diff and rules.ctx.base and rules.schema.kind == "checks":
+    if trying:
+        pass
+    elif rules is not None and rules.ctx.diff and rules.ctx.base and rules.schema.kind == "checks":
         changed = policy.changed_lines(rules.ctx.base, ROOT)
     elif rules is not None and rules.schema.kind == "checks" and not rules.ctx.gate and "changed_only" in rules.schema.settings and rules.on("changed_only"):
         changed = policy.changed_lines(changed_base(), ROOT)   # (by hand, held to the change alone: as the push gate's diff)
@@ -812,6 +826,8 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
         if got.findings is None and rules is not None and getattr(rules, "guest", False):
             got = unchecked(got)   # (guest mode: nothing of the project's asks for the tool — a notice, never a failure)
         if got.findings is not None:   # (each finding held at its level; one held off isn't a finding)
+            own = [f for f in got.findings if f.code != "settings"]   # (what the tool itself found: not callboard's word on a saved setting)
+            got.counts = {"errors": sum(1 for f in own if f.severity == "error"), "findings": len(own)}
             for f in got.findings:
                 f.level = held(f, rules)
             got.findings = [f for f in got.findings if f.level != "off"]
@@ -844,6 +860,23 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
     for i, o in enumerate(outcomes):
         if o is not None and not told[i]:
             stream.write(found(o))
+    # (no callboard.toml asks anything of the code: each tool's settings measured against it as it stands, and kept —
+    # callboard/measure.py, the one way every check tool is measured)
+    measured: dict = {}
+    if measuring and rules is not None:
+        runner = next((toolsettings.RUNNER[k] for k in (tool_key(c.name) for c in checks) if k in toolsettings.RUNNER), "")
+        if runner in measure.RUNNERS:
+            def measuring_now(name: str) -> None:
+                if progress:
+                    progress.show(f"measuring what the code meets: {name}", ticking=True)
+            ran = [(tool_key(c.name), o, list(c.files()) if c.files else []) for c, o in zip(checks, outcomes, strict=True) if o is not None]
+            try:
+                measured = measure.run(ROOT, runner, rules.id, ran, held_up.found or [], tell=measuring_now)
+            except (OSError, ValueError):
+                measured = {}
+            for key, _, _ in ran:
+                if key in measured:
+                    stream.write(f"  measured: {measure.said(measured[key])}\n")
     if progress and met:   # (each requirement: met, or missed at its level)
         missed = [o.level() if o.findings else ("fail" if o.findings is None else "") for o in done]
         progress.warned = sum(1 for lv in missed if lv == "warn")
@@ -875,7 +908,10 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
             "tools": [
         {"name": checks[i].name, "tool": o.tool, "version": o.version, "ran": o.findings is not None and not o.fix, "why": o.why, "fix": o.fix,
          "facts": [f for f in o.said() if f.strip()],
-         "failed": o.bad(), "level": o.level(), "findings": [asdict(f) for f in o.findings or []]}
+         "failed": o.bad(), "level": o.level(), "findings": [asdict(f) for f in o.findings or []],
+         # (only where there's one to say, so every other run's detail is as its page has always read it: a trial run's
+         # whole count — what callboard/measure.py reads —, and the tool's measure in the run that measured it)
+         **({"counts": o.counts} if trying else {}), **({"measured": measured[key]} if (key := tool_key(checks[i].name)) in measured else {})}
         for i, o in enumerate(outcomes) if o is not None], **(more or {})})
     return rc
 

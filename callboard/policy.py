@@ -39,7 +39,9 @@ in this computer's cache, ``defaults_file``, no gate). A gate reads callboard.to
 that does what callboard did before it):
 
     [config]              version (2), read_only (the UI may show but not save it), version_file (the code's version:
-                          a pre-release tag of another version puts the code in no phase)
+                          a pre-release tag of another version puts the code in no phase), name and icon (the project as
+                          the UI shows it, beside its logo and on its tab: unset, the folder's name and the project's
+                          own favicon — callboard/devui.py's project)
     [branches]            release = "main" (where releases are cut), development = "dev" (where the work is merged):
                           a pull request goes into the development branch, the development branch's into the release
                           one. Neither set: the repository's default branch is both
@@ -140,7 +142,7 @@ class Setting:
     on: bool = False          # a toggle's state where the file doesn't set it (a tool a check runs unless told not to)
     lang: str = ""            # a toggle on where the file doesn't set it only if the project has code (tests) in that
                               # language: a Unit Tests runner's (python, go, node, jvm…: callboard/install.py's test_languages,
-                              # where the project has those tests set up), or gomod (a go.mod: go vet's)
+                              # where the project has those tests set up), gomod (a go.mod: go vet's) or swiftcode (any Swift: swift-format's)
     label: str = ""           # a rule's few words, as a gate's row says it ("Changed lines covered": "… below 90%")
     grade: str = ""           # how a setting two layers both say is taken: "" the project's stands; "union" each layer's
                               # counts together (the target browsers: read layer by layer, callboard/browsers.py)
@@ -277,13 +279,15 @@ def laid(under: dict, over: dict) -> dict:
     return out
 
 
-def stricter(shared: dict, local: dict) -> tuple[dict, list[str]]:
+def stricter(shared: dict, local: dict, found: bool = False) -> tuple[dict, list[str]]:
     """callboard.local.toml laid over callboard.toml, add only: what the two say together, and what of the local file was
     left out (a line each, to say). The local file may bring integrations of its own (taken whole), turn on one the project
     has off, set a rule the project doesn't, and make a project's rule stricter (a level nearer fail; a threshold's bar
     higher, a count's lower; a target higher) — and [tour], which is this computer's. It may never turn off, loosen or
     change anything else the project says (an integration's command, its settings, its gates, the branches, the tags):
-    where it tries, the project's stands and it's said. So a contributor's own bar is the project's and more."""
+    where it tries, the project's stands and it's said. So a contributor's own bar is the project's and more.
+    ``found``: what's under it is what callboard found in a project with no file (defaults mode), never the project's
+    own say — an integration listed there has no gates of the project's choosing, so the layer may add one."""
     import copy
     out = copy.deepcopy(shared)
     notes: list[str] = []
@@ -308,7 +312,7 @@ def stricter(shared: dict, local: dict) -> tuple[dict, list[str]]:
                         notes.append(f"[integrations.{id_}] {key}: the project's ({FILE}) stands: {LOCAL} can't change a project's integration")
         elif k in own and isinstance(v, dict) and isinstance(own.get(k), dict):
             had = out.get(k)
-            out[k] = _stricter_tables(k, own[k], had if isinstance(had, dict) else {}, v, notes)
+            out[k] = _stricter_tables(k, own[k], had if isinstance(had, dict) else {}, v, notes, found)
         elif k in own or k in ("config", "branches", "tags", "github", "gates"):
             if out.get(k) != v:
                 notes.append(f"[{k}]: the project's ({FILE}) stands: {LOCAL} may only add to it")
@@ -319,7 +323,7 @@ def stricter(shared: dict, local: dict) -> tuple[dict, list[str]]:
     return out, notes
 
 
-def _stricter_tables(id_: str, spec: dict, shared: dict, local: dict, notes: list[str]) -> dict:
+def _stricter_tables(id_: str, spec: dict, shared: dict, local: dict, notes: list[str], found: bool = False) -> dict:
     """A project integration's tables ([<id>], [<id>.<gate>]) with the local file's laid over, add only (``stricter``)."""
     kind = str(spec.get("kind") or id_)
     try:
@@ -331,7 +335,9 @@ def _stricter_tables(id_: str, spec: dict, shared: dict, local: dict, notes: lis
     for key, val in local.items():
         where = f"[{id_}]"
         if key in GATES:
-            if not isinstance(shared.get(key), dict):
+            if not isinstance(shared.get(key), dict) and found and isinstance(val, dict):
+                out[key] = _stricter_gate(sch, {}, val, f"[{id_}.{key}]", notes)   # (callboard's own find: no gate of the project's to keep to)
+            elif not isinstance(shared.get(key), dict):
                 notes.append(f"[{id_}.{key}]: the project doesn't run {id_} at the {key} gate, and {LOCAL} can't add a gate to a project's integration "
                              f"(by hand its nearest gate would change): give it a rule at a gate it has")
             elif isinstance(val, dict):
@@ -591,8 +597,9 @@ class Config:
         # add only, so each layer only pushes a rule up — the stricter of the project's, mine and my standard holds
         # my standard, last (callboard/standard.py), read where the local file would be. In a project that isn't mine it's
         # laid over everything under it add only, a bump: the stricter of the project's, mine and my standard holds. In
-        # mine it changes nothing (my projects carry their own settings): it's checked against them instead, the My
-        # standard block (``short``, ``missing``; callboard tool standard), brought as the local file brings one
+        # mine it's laid over the same way, every gate's rules (the settings cascade: stricter wins), all but the
+        # integrations it asks for: those aren't added here, they're checked for — the My standard block (``missing``;
+        # callboard tool standard), brought as the local file brings one
         self.is_mine = False
         self.unset_up = False   # (a project they call theirs that has no callboard.toml: callboard/standard.py's unset)
         self.short: list[str] = []
@@ -605,7 +612,9 @@ class Config:
             self.standard = standard.overlay(self.root, std)
             self.is_mine = bool(std) and standard.mine(self.root, std)[0]
             if self.is_mine:
-                self.short, self.missing = standard.shortfalls(self.data, self.standard)
+                _, self.missing = standard.shortfalls(self.data, self.standard)   # (the integrations it asks for: checked for, never added)
+                self.data, notes = stricter(self.data, {k: v for k, v in self.standard.items() if k not in ("integrations", standard.CHECK_ID)})
+                self.notes += [n.replace(LOCAL, "my standard").replace(f"the project's ({FILE})", "what's under it") for n in notes if ": looser than " not in n]
                 if standard.CHECK_ID not in self.table("integrations"):
                     self.brought = {standard.CHECK_ID: dict(standard.CHECK)}
                     # (how hard it's held: as my standard says, its [mine.mystandard] or [everywhere.mystandard]; a warning where it doesn't)
@@ -614,7 +623,7 @@ class Config:
                     self.data = laid(self.data, {"integrations": self.brought, standard.CHECK_ID: said or standard.CHECK_RULES})
             elif self.standard:
                 self.brought = dict(self.standard.get("integrations") or {})
-                self.data, notes = stricter(self.data, self.standard)
+                self.data, notes = stricter(self.data, self.standard, found=self.defaults)
                 # (a rule of mine a project already holds higher isn't news: it's met; the rest is said)
                 self.notes += [n.replace(LOCAL, "my standard").replace(f"the project's ({FILE})", "what's under it") for n in notes if ": looser than " not in n]
             # a project they call theirs with no callboard.toml: held as anyone's (above), and the My standard check
@@ -1201,7 +1210,8 @@ class Rules:
                  gate: str = "", on_github: bool = False, guest: bool = False):
         """An integration's rules (``held``: each rule as its gate says it) and settings, in the context ``ctx``: capped
         at ``cap``, only GitHub's where GitHub runs it. ``guest``: guest mode's (defaults mode: a project with neither
-        callboard.toml nor callboard.local.toml), where a check tool that can't run is a notice, never a failure."""
+        callboard.toml nor callboard.local.toml), where a check tool that can't run is a notice and no tests to run a
+        warning, never a failure."""
         self.id, self.schema, self.ctx, self.cap, self.gate = id_, sch, ctx, cap, gate
         self.guest = guest
         self.on_github = on_github          # (its gate's table says github = true)

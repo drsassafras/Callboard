@@ -9,8 +9,8 @@
 //
 // pagechecks.json: {"servers": {name: {"cmd": [...], "env": {...}, "ready": "/path"}} (each given a free port as
 // {port}), "pages": [{"url"} or {"server", "path"}, with "label", "scheme": "light" | "dark", "storage": {key: value}],
-// "wait_for": a selector the page has once it's drawn, "settle": ms after it, "live_wait", "settings", "probes": the
-// checks to run (all of them, not set)}. It prints each finding, or with --json one object: {"pages", "findings":
+// "wait_for": a selector the page has once it's drawn, "settle": ms after it, "live_wait", "settings", "skip": the
+// checks to leave out (none, not set; "probes": the only ones to run, where a project names them that way)}. It prints each finding, or with --json one object: {"pages", "findings":
 // [{"severity", "message", "code"}]} or {"error"}. Exit 0 nothing found (warnings only too), 1 an error found, 2 it
 // couldn't run. Playwright is the project's own (its node_modules), or NODE_PATH's.
 "use strict";
@@ -38,8 +38,8 @@ async function startServer(name, spec, root) {
 }
 
 // How each page behaves for the person using it, drawn in Chromium by Playwright as axe-core's are (the same "a11y":
-// its servers, pages, wait_for and settle), each check on a fresh copy of the page. The job's "probes" are the ones the
-// project has on. "a11y" may also say "live_wait" (ms: how long the page's own updates are waited for; 4000) and
+// its servers, pages, wait_for and settle), each check on a fresh copy of the page. Every check runs but the job's "skip"
+// (and only its "probes", where it names some). "a11y" may also say "live_wait" (ms: how long the page's own updates are waited for; 4000) and
 // "settings" ({"row", "info", "revert"}: selectors for a setting's row and its buttons where the page's own don't match
 // the usual words; "default_ok": texts a setting's row may say "default" in).
 //
@@ -55,6 +55,10 @@ async function startServer(name, spec, root) {
 //   info_buttons        each setting has a button that tells what it is (info, help, ?)
 //   info_popovers       an info button opens a popover of the browser's own (the popover attribute: the top layer, so
 //                       nothing covers or clips it; older browsers get it from a polyfill, or the page's own bubble)
+//   info_paragraphs     an info button's bubble says each of its parts in a paragraph of its own (a <p>), led by its
+//                       label in bold with a colon after it (Content: …, Warning: …, Saved as: …): no words outside a
+//                       paragraph, none that runs a second label on after its own words, and a sentence starts
+//                       with a capital
 //   revert_buttons      each setting has a button that puts it back (revert, reset, ↺)
 //   no_default_words    a setting's own words don't say what its default is: its revert button does
 const PROBE_SAYS = {
@@ -63,6 +67,7 @@ const PROBE_SAYS = {
   focus_holds: "lost the focus while the page updated", no_surprise_scroll: "moved while nobody touched the page",
   keeps_selection: "lost the selection while the page updated", info_buttons: "has no info button",
   info_popovers: "has an info button that doesn't open a browser popover (the popover attribute)",
+  info_paragraphs: "has an info bubble that doesn't say each part in a paragraph of its own, led by its label and a colon",
   revert_buttons: "has no revert button", no_default_words: "says its default in its own words",
 };
 const PROBE_SEVERITY = { info_buttons: "warning", info_popovers: "warning", revert_buttons: "warning", no_default_words: "warning" };
@@ -86,7 +91,8 @@ function inPage() {
 }
 
 async function run(plan, opts = {}) {
-  const want = new Set(opts.probes || plan.probes || Object.keys(PROBE_SAYS));
+  const skip = new Set(opts.skip || plan.skip || []);
+  const want = new Set((opts.probes || plan.probes || Object.keys(PROBE_SAYS)).filter((name) => !skip.has(name)));
   const live = Number(plan.live_wait) || 4000;
   const root = opts.root || process.cwd();
   if (!(plan.pages || []).length) return { pages: 0, findings: [] };   // (no page named: nothing to draw, no browser started)
@@ -227,19 +233,42 @@ async function run(plan, opts = {}) {
   // Whether a setting's info button, clicked, shows its words in a popover of the browser's (an element with the
   // popover attribute, open: :popover-open). null where it can't be told (the page drew the button anew, or a popover
   // was open already); the bubble is closed again after (Escape, else the button once more).
-  async function opensPopover(p, n) {
+  async function opensPopover(p, n, look) {
     const open = () => p.evaluate(() => [...document.querySelectorAll("[popover]")].some((x) => { try { return x.matches(":popover-open"); } catch { return false; } }));
     const mark = p.locator(`[data-cb-info="${n}"]`).first();
     if (!(await mark.count()) || (await open())) return null;
     try { await mark.click({ timeout: 2000 }); } catch { return null; }
     await p.waitForTimeout(150);
     const ok = await open();
+    if (look) await look();
     await p.keyboard.press("Escape");
     await p.waitForTimeout(50);
     if ((await open()) && (await mark.count())) { try { await mark.click({ timeout: 2000 }); } catch { /* gone: nothing to close */ } }
     return ok;
   }
-  const SETTING_CHECKS = ["info_buttons", "info_popovers", "revert_buttons", "no_default_words"];
+  // What's wrong with the open bubble's parts (info_paragraphs), "" for nothing, null where no bubble is open: the
+  // browser popover open, else the page's own (role=tooltip) shown
+  const bubbleParts = (p) => p.evaluate(() => {
+    const open = (x) => { try { return x.matches(":popover-open"); } catch { return false; } };
+    const pop = [...document.querySelectorAll("[popover]")].find(open) || [...document.querySelectorAll('[role="tooltip"]')].find((x) => window.__cb.shown(x));
+    if (!pop) return null;
+    const said = (x) => x.textContent.replace(/\s+/g, " ").trim();
+    const paras = [...pop.querySelectorAll("p")];
+    if (!paras.length) return said(pop) ? "isn't in paragraphs" : null;
+    const loose = (el) => [...el.childNodes].some((x) => x.nodeType === 3 ? x.textContent.trim() : x.nodeType === 1 && x.tagName !== "P" && (x.querySelector("p") ? loose(x) : said(x)));
+    if (loose(pop)) return "has words outside its paragraphs";
+    for (const para of paras) {
+      const text = said(para), lead = para.firstElementChild, label = lead ? said(lead) : "";
+      if (!lead || !/^(B|STRONG)$/.test(lead.tagName) || !label || !text.startsWith(label)) return `has a paragraph with no bold label first ("${text.slice(0, 40)}")`;
+      if (!/^[^:]+:$/.test(label)) return `has the label "${label}" with no colon after it`;
+      const rest = text.slice(label.length);
+      if ([...para.querySelectorAll("b, strong")].slice(1).some((x) => /:$/.test(said(x))) || /[.!?]\s+[A-Z][A-Za-z]*( [a-z]+)?:\s/.test(rest))
+        return `runs a second part on in the "${label}" paragraph`;
+      if (/[.!?]$/.test(rest.trim()) && /^\s*[a-z]/.test(rest)) return `starts the "${label}" sentence with a small letter`;
+    }
+    return "";
+  });
+  const SETTING_CHECKS = ["info_buttons", "info_popovers", "info_paragraphs", "revert_buttons", "no_default_words"];
   async function settings(p, label) {
     const s = plan.settings || {};
     const rows = await p.evaluate(([s]) => {
@@ -267,7 +296,12 @@ async function run(plan, opts = {}) {
     const ok = (plan.settings || {}).default_ok || [];
     for (const r of rows) {
       if (!r.info && want.has("info_buttons")) say("info_buttons", `"${r.name}"`, label);
-      if (r.info && want.has("info_popovers") && (await opensPopover(p, r.n)) === false) say("info_popovers", `"${r.name}"`, label);
+      if (r.info && (want.has("info_popovers") || want.has("info_paragraphs"))) {
+        let parts = null;
+        const opened = await opensPopover(p, r.n, async () => { parts = await bubbleParts(p); });
+        if (want.has("info_popovers") && opened === false) say("info_popovers", `"${r.name}"`, label);
+        if (want.has("info_paragraphs") && parts) say("info_paragraphs", `"${r.name}" (${parts})`, label);
+      }
       if (!r.revert && want.has("revert_buttons")) say("revert_buttons", `"${r.name}"`, label);
       if (want.has("no_default_words") && /\bdefaults?\b/i.test(r.said) && !ok.some((t) => r.said.includes(t))) say("no_default_words", `"${r.name}"`, label);
     }

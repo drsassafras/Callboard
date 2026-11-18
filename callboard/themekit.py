@@ -48,7 +48,7 @@ HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # (the call
 if HOME not in sys.path:
     sys.path.insert(0, HOME)
 from callboard import copies, policy  # noqa: E402 — a copy kept as written (callboard/copies.py); the rules (callboard.toml)
-from callboard.progress import counted, result, said, status  # noqa: E402 — the result line every dev tool says, and its counts
+from callboard.progress import counted, result  # noqa: E402 — the result line every dev tool says, and its counts
 
 # The rules (callboard.toml's [themekit.push] and the other gates): what a kit not as sync wrote it, and one behind
 # Dionysus's committed themes, are held as.
@@ -223,13 +223,16 @@ def check(folders: list[str], src: str) -> int:
         rules = checks.levels("themekit")   # (else a project that hasn't the integration: as outside one)
     level = {k: rules.level(k) if rules else UNRULED[k] for k in UNRULED}
     bad, late = [], []
+    units = []   # (each kit a requirement of the shared code's: current, or what's wrong with it)
     for folder in folders:
         name = os.path.relpath(folder)
-        bad += [f"{name}/{line}" for line in edited(folder)]
-        if src and not edited(folder):
-            late += [f"{name}/{rel}: Dionysus has moved on" for rel in behind(folder, src)]
-    for line in bad + late:
-        print(f"  {line}")
+        mine = [(f"{name}/{line}", "edited") for line in edited(folder)]
+        if src and not mine:
+            mine += [(f"{name}/{rel}: Dionysus has moved on", "behind") for rel in behind(folder, src)]
+        bad += [line for line, kind in mine if kind == "edited"]
+        late += [line for line, kind in mine if kind == "behind"]
+        got = [checks.Finding("Theme Kit", "", 0, 0, "warning", line, level=level[kind]) for line, kind in mine]
+        units.append(checks.Check(name, lambda got=got: checks.Outcome("Theme Kit", "", got)))
     facts = [counted(len(folders), "kit") + " checked"]
     if bad:
         facts.append(counted(len(bad), "file") + " not as sync wrote " + ("it" if len(bad) == 1 else "them"))
@@ -241,14 +244,10 @@ def check(folders: list[str], src: str) -> int:
         facts.append("no Dionysus checkout to compare with")
     else:
         facts.append(f"current with Dionysus {manifest(folders[0])['from']['commit'][:7]}" if folders else "")
-    line = result(*facts)
-    print(line)
-    said(line)
-    levels = ([level["edited"]] if bad else []) + ([level["behind"]] if late else [])
-    rc = policy.exit_code(levels)
-    if rc != policy.PASS:
-        status("kit edited by hand" if bad else "kit behind Dionysus")
-    return rc
+    # (through the shared code every check tool reports by: callboard/checks.py's run — its bar the kits, and how many
+    # are current; its result line, its exit code)
+    note = "kit edited by hand" if bad else "kit behind Dionysus"
+    return checks.run(units, bar="themekit", rules=rules, met="kits current", facts=facts, notes=dict.fromkeys(policy.LEVELS, note))
 
 
 def main(args: list[str]) -> int:

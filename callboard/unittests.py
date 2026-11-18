@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Unit Tests, for a project that brings no test runner of its own: one bar, whatever languages its tests are in — its
-Python suite (pytest's, or unittest's discovery where it has no pytest), go test ./..., npm test, and each other language
-Ghostlight reads tests in: Java and Kotlin (Maven, Gradle), C# (dotnet test), Ruby (RSpec, rake test), PHP (PHPUnit),
-Rust (cargo test), Swift (swift test), C and C++ (CTest, make test), Perl (prove), Lua (busted), shell (Bats) — each
-runner one after another into the bar every run of tests has on callboard's board. Each runs where the project has its
-tests in that language set up itself (callboard/install.py's unit_found: the runner's or build's settings, and test files
-where it looks), unless callboard.toml says ([unit] python, go, node, jvm… = true or false: the Integrations page's
-checkboxes).
+Python suite (pytest's, or unittest's discovery where it has no pytest), go test ./..., npm test, and each other
+language Ghostlight reads tests in: Java and Kotlin (Maven, Gradle), C# (dotnet test), Ruby (RSpec, rake test), PHP
+(PHPUnit), Rust (cargo test), Swift (swift test, or an Xcode project's xcodebuild test), C and C++ (CTest, make test),
+Perl (prove), Lua (busted), shell (Bats) — each runner one after another into the bar every run of tests has on
+callboard's board. Each runs where the project has its tests in that language set up itself (callboard/install.py's
+unit_found: the runner's or build's settings, and test files where it looks), unless callboard.toml says ([unit] python,
+go, node, jvm… = true or false: the Integrations page's checkboxes).
 
     callboard tool unittests              # the suite, as callboard init sets it up for a Python project
     callboard tool unittests -k export    # what follows is the runner's own (pytest's -k, -x…; unittest's start folder)
@@ -24,8 +24,10 @@ one every run of tests says, with what it ran on ("Python 3.15.2 · pytest 9.0.1
 a skipped test are held as is the integration's rules in callboard.toml ([unit] failures, warnings, skipped); the exit
 code is callboard/policy.py's from them. A test skipped because something it needs isn't on this computer
 (callboard/needs.py) isn't a skip of its own: it's held to [unit] missing (callboard init sets it to warn), and a
-whole run keeps what was missing (needs.json in the project's cache) for the Environment block and callboard setup. Exit 2 when the runner couldn't run at all (pytest not installed, the tests
-not found).
+whole run keeps what was missing (the project's own record in its cache: callboard/needs.py's saved_path) for the
+Environment block and callboard setup. Exit 2 when the runner couldn't run at all (pytest not installed, the tests not
+found), or there are no tests to run; in guest mode (a project with no callboard.toml: nothing of its own asks for tests)
+no tests is a warning instead (exit 4), never a failure.
 """
 
 import contextlib
@@ -327,8 +329,9 @@ def run_python(t: Tally, args: list[str], cover: bool = False, n: int = 1, pytho
 
 
 def keep_missing(missing: dict[str, list[str]]) -> None:
-    """What a whole run's tests were missing, kept in the project's cache (callboard/needs.py's needs.json): each need's
-    what and kind, and the tests that needed it. Nothing missing: an empty list, so what was missing before is gone."""
+    """What a whole run's tests were missing, kept in the project's own file in its cache (callboard/needs.py's
+    saved_path): each need's what and kind, and the tests that needed it. Nothing missing: an empty list, so what was
+    missing before is gone."""
     from callboard.needs import saved_path
     path = saved_path(ROOT)
     out = []
@@ -465,9 +468,11 @@ class Counted:
     badly with nothing of its own counted is told as one failed test, not lost."""
 
     def __init__(self, t: Tally):
+        """Counting into ``t``, the run's bar: nothing ended yet, nothing failed."""
         self.t, self.ended, self.failed = t, 0, 0
 
     def grow(self, n: int) -> None:
+        """``n`` more tests to come, said by the runner (none, or fewer, changes nothing)."""
         if n > 0:
             self.t.grow(n)
 
@@ -518,7 +523,7 @@ def junit(path: str) -> list[tuple[str, str, str]]:
     passed, failed or skipped —, the failure's text)."""
     import xml.etree.ElementTree as ET
     try:
-        tree = ET.parse(path)
+        tree = ET.parse(path)  # noqa: S314 — the project's own test run wrote this report here; 3.15's expat fetches no external entity and caps entity expansion
     except (OSError, ET.ParseError):
         return []
     out = []
@@ -542,7 +547,7 @@ def trx(path: str) -> list[tuple[str, str, str]]:
     """The tests dotnet test's TRX report says, as junit() gives them."""
     import xml.etree.ElementTree as ET
     try:
-        tree = ET.parse(path)
+        tree = ET.parse(path)  # noqa: S314 — the project's own test run wrote this report here; 3.15's expat fetches no external entity and caps entity expansion
     except (OSError, ET.ParseError):
         return []
     out = []
@@ -605,23 +610,27 @@ class Tap:
     DIRECTIVE = re.compile(r"^(.*?)\s*(?<!\\)#\s*(SKIP|TODO)\b.*$", re.IGNORECASE)
 
     def __init__(self, c: Counted, files: bool = False):
+        """Reading into ``c``, the runner's count; ``files``: prove's lines name each test file."""
         self.c, self.files, self.prefix = c, files, ""
         self.planned = self.unplanned = 0   # (unplanned: tests counted on their own, ahead of a plan at the end)
         self.pending: tuple[str, list[str]] | None = None
 
     def flush(self) -> None:
+        """The failed test waiting on its diagnostics, ended with what came of them."""
         if self.pending:
             name, text = self.pending
             self.pending = None
             self.end(name, True, False, "\n".join(text).strip() or "not ok")
 
     def end(self, name: str, failed: bool, skipped: bool, text: str = "") -> None:
+        """A test ended: one of the plan's, else one counted on its own, ahead of a plan at the end."""
         over = self.planned <= 0
         self.planned -= 0 if over else 1
         self.unplanned += 1 if over else 0
         self.c.end(name, failed, skipped, text, grow=over)
 
     def line(self, line: str) -> None:
+        """One line of the TAP stream, as it comes."""
         if self.files and (m := self.FILE.match(line)):
             self.flush()
             self.prefix = m.group(1) + " "
@@ -652,6 +661,7 @@ class Tap:
             self.pending[1].append(line.lstrip("# ").rstrip())
 
     def close(self) -> None:
+        """The stream's done: a failure still waiting on its diagnostics is said."""
         self.flush()
 
 
@@ -897,13 +907,43 @@ def run_rust(t: Tally) -> None:
             os.unlink(lcov)
 
 
+CLT = "/Library/Developer/CommandLineTools"
+
+
+def swift_without_xcode(developer: str | None = None, package: str | None = None) -> list[str]:
+    """What swift test needs on a Mac with only the Command Line Tools (no Xcode): Swift Testing's framework is there,
+    but SwiftPM neither finds it (-F) nor links its runner to it (rpath), and a package that names no macOS of its own
+    builds for one older than its macros need (10.13: they need 10.15), so it's built for macOS 14. Nothing elsewhere."""
+    if sys.platform != "darwin":
+        return []
+    if developer is None:
+        try:
+            developer = subprocess.run(["xcode-select", "-p"], capture_output=True, text=True, timeout=30).stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            developer = ""
+    if developer != CLT:
+        return []
+    frameworks = f"{CLT}/Library/Developer/Frameworks"
+    flags = ["-Xswiftc", "-F", "-Xswiftc", frameworks, "-Xlinker", "-rpath", "-Xlinker", frameworks,
+             "-Xlinker", "-rpath", "-Xlinker", f"{CLT}/Library/Developer/usr/lib"]
+    if package is None:
+        package = install._text(ROOT, "Package.swift")
+    if ".macOS(" not in package:
+        flags += ["-Xswiftc", "-target", "-Xswiftc", f"{'arm64' if platform.machine() == 'arm64' else 'x86_64'}-apple-macosx14.0"]
+    return flags
+
+
 def run_swift(t: Tally) -> None:
-    """swift test, each test from the xUnit report it writes (XCTest's, and Swift Testing's beside it)."""
+    """swift test, where the project has a Package.swift: each test from the xUnit report it writes (XCTest's, and Swift
+    Testing's beside it), its coverage llvm-cov's export. Else an Xcode project's tests (run_xcode): xcodebuild test."""
     import shutil
+    if not _has("Package.swift"):
+        run_xcode(t)
+        return
     folder = tempfile.mkdtemp(prefix="callboard-swift-")
     try:
         got = stream(t, "Swift", ["swift", "test", "--parallel", "--xunit-output", os.path.join(folder, "xunit.xml"),
-                                  *(["--enable-code-coverage"] if COVERING else [])])
+                                  *(["--enable-code-coverage"] if COVERING else []), *swift_without_xcode()])
         if got is None:
             return
         t.ran.append("swift test")
@@ -913,6 +953,152 @@ def run_swift(t: Tally) -> None:
         if COVERING:   # (where SwiftPM put llvm-cov's export of it: swift test says)
             where = subprocess.run(["swift", "test", "--show-codecov-path"], cwd=ROOT, env=_env(), capture_output=True, text=True, timeout=600)
             covered("swift", "llvm_json", [where.stdout.strip()] if where.returncode == 0 else [], got[0], "swift test wrote no coverage")
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+XCODE = "/Applications/Xcode.app"
+
+
+def xcode_env(developer: str | None = None) -> dict[str, str]:
+    """What xcodebuild needs on a Mac whose selected developer folder is the Command Line Tools (they have no xcodebuild
+    of their own) but that has Xcode: Xcode's, as DEVELOPER_DIR — xcode-select left as it is. Nothing elsewhere."""
+    if sys.platform != "darwin":
+        return {}
+    if developer is None:
+        try:
+            developer = subprocess.run(["xcode-select", "-p"], capture_output=True, text=True, timeout=30).stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            developer = ""
+    if developer != CLT or not os.path.isdir(XCODE):
+        return {}
+    return {"DEVELOPER_DIR": f"{XCODE}/Contents/Developer"}
+
+
+def xcode_container(files: list[str] | None = None) -> tuple[str, str]:
+    """The Xcode project xcodebuild tests (``files``: the project's, tracked): ("-workspace", its first .xcworkspace not
+    inside an .xcodeproj), else ("-project", its .xcodeproj — one with a unit-test target first); ("", "") where it has
+    neither."""
+    files = install.tracked(ROOT) if files is None else files
+    for f in files:
+        if ".xcworkspace/" in f:
+            ws = f[:f.index(".xcworkspace/") + len(".xcworkspace")]
+            if ".xcodeproj/" not in ws + "/":
+                return "-workspace", ws
+    projs = [f[:-len("/project.pbxproj")] for f in files if f.endswith(".xcodeproj/project.pbxproj")]
+    tested = [p for p in projs if "com.apple.product-type.bundle.unit-test" in install._text(ROOT, p + "/project.pbxproj")]
+    return ("-project", (tested or projs)[0]) if projs else ("", "")
+
+
+def xcode_scheme(listed: str, name: str) -> str:
+    """The scheme to test, from what xcodebuild -list -json said (``listed``; anything said before its JSON passed
+    over): the one named as the project is (``name``), else its first; "" where it says none."""
+    at = listed.find("{")
+    try:
+        got = json.loads(listed[at:]) if at >= 0 else {}
+    except ValueError:
+        return ""
+    schemes = [str(x) for x in ((got.get("project") or got.get("workspace") or {}).get("schemes") or [])]
+    return name if name in schemes else schemes[0] if schemes else ""
+
+
+def xcresult(tree: dict) -> list[tuple[str, str, str]]:
+    """The tests xcresulttool's ``get test-results tests`` JSON says, as junit() gives them: each "Test Case" node, named
+    by its bundle and suite, passed (or an expected failure), failed (its first failure message, where it was) or skipped."""
+    out: list[tuple[str, str, str]] = []
+
+    def walk(node: dict, where: list[str]) -> None:
+        kind = node.get("nodeType") or ""
+        if kind == "Test Case":
+            name = ".".join([*where, str(node.get("name") or "?")])
+            result = node.get("result") or ""
+            if result == "Failed":
+                bad = next((x for x in node.get("children") or [] if x.get("nodeType") == "Failure Message"), {})
+                loc = bad.get("sourceLocation") or {}
+                at = f"{os.path.relpath(loc['filePath'], ROOT) if os.path.isabs(loc.get('filePath') or '') else loc.get('filePath')}:{loc.get('lineNumber')}: " \
+                    if loc.get("filePath") else ""
+                out.append((name, "failed", (at + str(bad.get("name") or "")).strip() or "failed"))
+            else:
+                out.append((name, "skipped" if result == "Skipped" else "passed", ""))
+            return
+        inner = [*where, str(node.get("name"))] if kind in ("Unit test bundle", "UI test bundle", "Test Suite") and node.get("name") else where
+        for child in node.get("children") or []:
+            walk(child, inner)
+
+    for top in tree.get("testNodes") or []:
+        walk(top, [])
+    return out
+
+
+NO_TEST_ACTION = "is not currently configured for the test action"
+
+
+def run_xcode(t: Tally) -> None:
+    """An Xcode project's tests (no Package.swift): xcodebuild test on its scheme (the one named as the project, else its
+    first) for macOS, unsigned, built in callboard's cache, with Xcode where only the Command Line Tools are selected
+    (xcode_env); each test from the .xcresult it writes (xcresulttool), its coverage xccov's. A scheme with no tests is
+    said so, not failed."""
+    import hashlib
+    import shutil
+    flag, container = xcode_container()
+    if not container:
+        t.broken.append("the Swift tests didn't run: no Package.swift, and no Xcode project")
+        return
+    env = xcode_env()
+    full = {**_env(), **env}
+    name = os.path.splitext(os.path.basename(container))[0]
+    try:
+        listed = subprocess.run(["xcodebuild", "-list", "-json", flag, container], cwd=ROOT, env=full, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, errors="replace", timeout=600)
+    except OSError:
+        t.broken.append("the Swift tests didn't run: xcodebuild isn't installed")
+        return
+    except subprocess.TimeoutExpired:
+        t.broken.append(f"the Swift tests didn't run: xcodebuild -list on {container} didn't answer")
+        return
+    scheme = xcode_scheme(listed.stdout, name)
+    if not scheme:
+        t.broken.append(f"the Swift tests didn't run: xcodebuild found no scheme in {container}"
+                        + (f" ({(listed.stderr or listed.stdout).strip()[-300:]})" if listed.returncode else ""))
+        return
+    folder = tempfile.mkdtemp(prefix="callboard-xcode-")
+    try:
+        bundle = os.path.join(folder, "r.xcresult")
+        derived = os.path.join(home.cache(ROOT), "xcode", hashlib.sha256(ROOT.encode()).hexdigest()[:12])
+        got = stream(t, "Swift", ["xcodebuild", "test", flag, container, "-scheme", scheme, "-destination", "platform=macOS",
+                                  "-resultBundlePath", bundle, "-derivedDataPath", derived, "CODE_SIGNING_ALLOWED=NO",
+                                  *(["-enableCodeCoverage", "YES"] if COVERING else [])], env=env)
+        if got is None:
+            return
+        t.ran.append(f"xcodebuild test · {scheme}")
+        if got[0] == 66 and NO_TEST_ACTION in got[1]:   # (a scheme with no tests: nothing to count, nothing failed)
+            t.grow(1)
+            t.end(f"xcodebuild test · {scheme}", skipped=True, why=f"no tests in scheme {scheme}")
+            if COVERING:
+                not_covered("swift", f"no tests in scheme {scheme}")
+            return
+        c = Counted(t)
+        tree: dict = {}
+        if os.path.isdir(bundle):
+            try:
+                read = subprocess.run(["xcrun", "xcresulttool", "get", "test-results", "tests", "--path", bundle], cwd=ROOT, env=full,
+                                      stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=600)
+                tree = json.loads(read.stdout) if read.returncode == 0 else {}
+            except (OSError, subprocess.TimeoutExpired, ValueError):
+                tree = {}
+        counted_from(c, xcresult(tree if isinstance(tree, dict) else {}))
+        c.settle(f"xcodebuild test · {scheme}", *got)
+        if COVERING:   # (xccov's report of the result bundle, written beside it)
+            report = os.path.join(folder, "xccov.json")
+            try:
+                cov = subprocess.run(["xcrun", "xccov", "view", "--archive", "--json", bundle], cwd=ROOT, env=full, stdin=subprocess.DEVNULL,
+                                     capture_output=True, text=True, errors="replace", timeout=600) if os.path.isdir(bundle) else None
+            except (OSError, subprocess.TimeoutExpired):
+                cov = None
+            if cov is not None and cov.returncode == 0:
+                with open(report, "w", encoding="utf-8") as fh:
+                    fh.write(cov.stdout)
+            covered("swift", "xccov_json", [report], got[0], "xcodebuild test wrote no coverage")
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
@@ -1116,6 +1302,14 @@ def main(argv: list[str] | None = None) -> int:
     started = time.monotonic()
     on = [lang for lang in install.UNIT_RUNNERS if wanted(held, lang)]
     t = Tally(expect(on) if not args else {})   # (a part of the suite, -k …: no guess from the whole's)
+    if not on and held is not None and held.guest:   # (guest mode: nothing of the project's asks for tests — a warning, never a failure)
+        warned = "no tests to run: none set up here. This project has no callboard.toml, so that's a warning, not a failure"
+        print("warning: " + warned)
+        issue("warning", warned)
+        print(result("no tests to run"))
+        said(result("no tests to run"))
+        status("no tests")
+        return policy.WARN
     if not on:
         print(result("no tests to run: none set up here, and none turned on ([unit] python, go, node, jvm…)"))
         said(result("no tests to run"))

@@ -3,6 +3,7 @@ version = 2
 read_only = false
 package = "callboard"
 cache = "callboard"
+icon = "callboard/icon-32.svg"
 
 [branches]
 release = "main"
@@ -48,13 +49,18 @@ title = "Theme Kit"
 kind = "themekit"
 cmd = "callboard tool themekit check"
 
+[integrations.dhtml]
+title = "DHTML"
+kind = "checks"
+cmd = "callboard tool webcheck"
+requires = ["node", "npm"]
+
 [env.push]
 errors = "fail"
 warnings = "warn"
 information = "info"
 
 [unit]
-# (each test makes its own temp folder and project: safe split across one process per CPU core)
 workers = "auto"
 
 [unit.push]
@@ -78,7 +84,6 @@ skipped = "info"
 missing = "fail"
 
 [types]
-# The standards Code Validation holds the Python to (callboard/standards.toml): the recommended ones
 pep8 = true
 pep257 = true
 pep585 = true
@@ -158,3 +163,20 @@ behind = "warn"
 github = true
 edited = "fail"
 behind = "fail"
+
+[dhtml.push]
+errors = "fail"
+warnings = "fail"
+information = "info"
+
+[dhtml.merge]
+github = true
+errors = "fail"
+warnings = "fail"
+information = "info"
+
+[dhtml.release]
+github = true
+errors = "fail"
+warnings = "fail"
+information = "info"

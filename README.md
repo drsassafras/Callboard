@@ -40,7 +40,8 @@ callboard config show     # every integration's rules as they stand for this cod
 callboard config migrate  # a callboard.toml from before the gates (roles and phases), shown in today's form; --write saves it
 callboard tool typecheck  # one of callboard's own tools, in the project you're in (buildcheck, webcheck, coverage…)
 callboard setup           # what the Environment block says is missing, put here: .venv with pyproject.toml's
-                          # [dependency-groups] dev, and the tools the last test run needed (i on the board)
+                          # [dependency-groups] dev, and the tools the last test run needed (i on the board);
+                          # --dry-run says what it would do, and where, with nothing changed
 ```
 
 Two files, either of which may say anything the other may:
@@ -57,6 +58,25 @@ may be both (`changed = {fail = 90, warn = 95}`), and `github = true` has it hol
 its rules, or on one rule). Run by hand, an integration is held to the rules of its nearest gate. The UI's Integrations
 page sets all of this; its Gates page shows the whole picture, installs the hook and switches GitHub on
 (`.github/workflows/gates.yml`, written from `callboard/gates.yml`).
+
+Each outside tool an integration runs (Ruff, pyright, Stylelint, pytest …) has a few of its own settings on that page
+too, opened by the arrow beside its name. They follow the same rule as the gates: the stricter setting holds, and no
+file loosens what another set.
+
+- The **project's** are the tool's own file (`ruff.toml`, `package.json`'s `"stylelint"`, `pytest.ini` …), which the
+  Project tab writes, so the project's own runs of the tool hold the same. A tool with no settings file of its own
+  (go vet, go test, axe-core) and a setting a tool only takes as a flag (ShellCheck's and bandit's severity) are kept
+  in `callboard.toml` instead; `callboard.toml` says nothing else of a tool.
+- **`callboard.local.toml`** and **my standard** say `[<id>] <setting>` and are laid over the project's when callboard
+  runs the tool. A switch can be turned on, a ladder moved to a stricter step (drawn looser on the left, stricter on the
+  right), a list of what's checked added to, and a list of what's left out only shortened: a page says what it takes
+  away as `<setting>_drop`. A fact about the code (its target Python, the shell its scripts are for) is the project's,
+  else the first file's that says one.
+- A value that's looser than what holds isn't used. The page won't save one to `callboard.local.toml`; my standard
+  may keep one (it's for every project) and the page shows it isn't in use here. A run says each one it leaves out.
+- Where a key of the tool's own file can undo what a stricter page asks (mypy's `allow_untyped_defs` under Strict
+  mode), the page says "May be overridden" beside the setting. Those keys are tried against each tool at its pin by the
+  suite, and tried again whenever a tool moves to a new major release.
 
 | The project… | has | hook |
 |---|---|---|
@@ -106,7 +126,7 @@ repository can't bring one). A project without a Tour runs its checks alone and 
 | `callboard/previews.py` | Previews: the project's tests on what comes next — the next Python, and the pre-releases of the packages it names (`[future] interpreter`, `prereleases`), every deprecation an error — in an environment of its own, run by the Unit Tests' runner. A project with a route of its own runs that instead: `callboard tool previews -- <its command>`. |
 | `callboard/tour.py`, `formulas/` | The Tour's formulas: what a kind of remote system is to the push (a TrueNAS app, a Home Assistant box), as data. `bin/callboard` runs the steps a formula says. |
 | `callboard/unittests.py`, `testfeed.py` | Unit Tests for a project with no test runner of its own: its pytest suite, or unittest's, with the bar every run of tests has. A whole run saves its coverage where callboard.toml has a Coverage block. |
-| `callboard/needs.py`, `envcheck.py`, `setup.py` | What a test needs from this computer (`@needs(package="pytest")`, `tool=`, `command=`): where it isn't here the test is held to `[unit] missing`, never a quiet skip. The Environment block (`callboard tool envcheck`) checks the project's Python against the version it supports, its development packages (pyproject.toml's `[dependency-groups] dev`) in its .venv, each integration's commands, and what the last test run was missing; `callboard setup` (i on the board) makes the .venv and installs or fetches it. |
+| `callboard/needs.py`, `envcheck.py`, `setup.py` | What a test needs from this computer (`@needs(package="pytest")`, `tool=`, `command=`): where it isn't here the test is held to `[unit] missing`, never a quiet skip. The Environment block (`callboard tool envcheck`) checks the project's Python against the version it supports, its development packages (pyproject.toml's `[dependency-groups] dev`) in its .venv, each integration's commands, and what the last test run was missing; `callboard setup` (i on the board) makes the .venv and installs or fetches it. Each project keeps its own record of what its tests were missing, so two projects sharing a cache never read each other's. After a run on a terminal, the board asks before installing, with setup's own plan (what it would install, and where; what it can't; what y and N do), and asks nothing when setup has nothing to do. |
 | `callboard/devui.py`, `devui.html`, `devui.css`, `devpage.py` | The UI, and what the dev tools' pages share (this computer only, the browser that opened it only). |
 | `callboard/notes.py` | Change notes and manual release items: what the Gates page shows and ticks. |
 | `callboard/schemas.py` | The rules of the kinds of check a project brings itself (its tests, its release checks…), for when its tool isn't there to say them. |

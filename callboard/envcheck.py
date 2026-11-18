@@ -175,7 +175,8 @@ def version_of(exe: str) -> str:
 
 
 def missing_last() -> list[dict]:
-    """What the last whole run of the tests was missing (callboard/needs.py's needs.json): each {"what", "kind", "tests"}."""
+    """What the last whole run of the tests was missing (this project's own record, callboard/needs.py's saved_path):
+    each {"what", "kind", "tests"}."""
     try:
         with open(needs.saved_path(ROOT), encoding="utf-8") as fh:
             got = json.load(fh).get("missing") or []

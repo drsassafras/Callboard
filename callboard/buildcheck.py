@@ -56,17 +56,14 @@ def shellcheck_findings(got: dict) -> list[Finding]:
             for c in got.get("comments") or []]
 
 
-def shellcheck(over: dict | None = None) -> Outcome:
-    """ShellCheck run over the project's shell scripts; ``over``: its settings callboard's layers set (mine, my
-    standard's), laid over the project's .shellcheckrc for this run — the shell in its place, the checks added to its."""
+def shellcheck(laid: list[str] | None = None) -> Outcome:
+    """ShellCheck run over the project's shell scripts; ``laid``: what callboard's layers change of its settings, as
+    its own flags (a .shellcheckrc of the run's, the project's with the layers laid over it; its severity)."""
     version = checks.version("shellcheck")
     cmd, why = checks.command("shellcheck")
     if not cmd:
         return Outcome("ShellCheck", version, None, why)
-    over = over or {}
-    laid = [*([f"--shell={over['shell']}"] if over.get("shell") else []), *([f"--exclude={','.join(over['disable'])}"] if over.get("disable") else []),
-            *([f"--enable={','.join(over['enable'])}"] if over.get("enable") else [])]
-    got, run = checks.json_out([*cmd, "--format=json1", "--external-sources", *laid, *SCRIPTS])
+    got, run = checks.json_out([*cmd, "--format=json1", "--external-sources", *(laid or []), *SCRIPTS])
     if not isinstance(got, dict) or run.returncode not in (0, 1):
         return Outcome("ShellCheck", version, None, f"ShellCheck didn't run: {checks.last_line(run)}")
     return Outcome("ShellCheck", version, shellcheck_findings(got))
@@ -104,24 +101,35 @@ def actionlint(over: dict | None = None) -> Outcome:
     return Outcome("actionlint", version, actionlint_findings(got))
 
 
-def hadolint_findings(got: list) -> list[Finding]:
-    """hadolint's JSON output as findings, each at its level."""
+HADOLINT_GRADES = ("error", "warning", "info", "style")   # (hadolint's own, most serious first)
+
+
+def hadolint_findings(got: list, fails: str = "warning") -> list[Finding]:
+    """hadolint's JSON output as findings. ``fails``: its failure-threshold, the least serious grade that counts
+    against the Dockerfile — one at or above it is held as a warning (an error as an error), one below it only listed."""
+    bar = HADOLINT_GRADES.index(fails) if fails in HADOLINT_GRADES else 1
+
+    def level(grade: str) -> str:
+        if grade not in HADOLINT_GRADES:
+            return "warning"
+        return "information" if HADOLINT_GRADES.index(grade) > bar else "error" if grade == "error" else "warning"
     return [Finding("hadolint", f.get("file", ""), int(f.get("line") or 0), int(f.get("column") or 0),
-                    LEVELS.get(f.get("level", ""), "warning"), str(f.get("message", "")), str(f.get("code", ""))) for f in got]
+                    level(str(f.get("level", ""))), str(f.get("message", "")), str(f.get("code", ""))) for f in got]
 
 
-def hadolint(laid: list[str] | None = None) -> Outcome:
-    """hadolint run over the project's Dockerfiles, with the project's own config where it has one; ``laid``: what
-    callboard's layers say, as its own flags."""
+def hadolint(laid: str = "", fails: str = "warning") -> Outcome:
+    """hadolint run over the project's Dockerfiles, with the project's own config where it has one; ``laid``: a config
+    of the run's in its place (the project's with callboard's layers laid over it); ``fails``: its failure-threshold,
+    with the layers."""
     version = checks.version("hadolint")
     cmd, why = checks.command("hadolint")
     if not cmd:
         return Outcome("hadolint", version, None, why)
-    config = ["--config", HADOLINT_CONFIG] if os.path.isfile(os.path.join(ROOT, HADOLINT_CONFIG)) else []
-    got, run = checks.json_out([*cmd, *config, *(laid or []), "--format", "json", "--no-color", *DOCKERFILES])
+    config = ["--config", laid] if laid else ["--config", HADOLINT_CONFIG] if os.path.isfile(os.path.join(ROOT, HADOLINT_CONFIG)) else []
+    got, run = checks.json_out([*cmd, *config, "--format", "json", "--no-color", *DOCKERFILES])
     if not isinstance(got, list) or run.returncode not in (0, 1):
         return Outcome("hadolint", version, None, f"hadolint didn't run: {checks.last_line(run)}")
-    return Outcome("hadolint", version, hadolint_findings(got))
+    return Outcome("hadolint", version, hadolint_findings(got, fails))
 
 
 def main() -> int:
@@ -129,13 +137,24 @@ def main() -> int:
     workflows = checks.project_files("*.yml", "*.yaml", under=(WORKFLOWS,))
     # (each check only where the project has something for it: a project without a Dockerfile has no hadolint to run)
     tool_layers = toolsettings.run_layers(checks.tool_rules("buildcheck"), ROOT) if SCRIPTS or workflows or DOCKERFILES else []
-    over = toolsettings.overrides("shellcheck", tool_layers)   # (mine and my standard's, over the project's .shellcheckrc)
-    todo = [Check("ShellCheck", (lambda: shellcheck(over)) if over else shellcheck, lambda: list(SCRIPTS))] if SCRIPTS else []
+    # (what mine and my standard's change of each tool's settings, laid over the project's: ShellCheck's and hadolint's
+    # as a settings file of the run's own — their flags only ever add to their files — taken away after)
+    files = {t: toolsettings.laid_file(ROOT, t, tool_layers) for t in (*(["shellcheck"] if SCRIPTS else []), *(["hadolint"] if DOCKERFILES else []))}
+    sc = [*([toolsettings.LAID_FILE["shellcheck"].format(files["shellcheck"])] if files.get("shellcheck") else []), *toolsettings.flags("shellcheck", tool_layers)]
+    todo = [Check("ShellCheck", lambda: shellcheck(sc), lambda: list(SCRIPTS))] if SCRIPTS else []
     al = toolsettings.overrides("actionlint", tool_layers)
     todo += [Check("actionlint", (lambda: actionlint(al)) if al else actionlint, lambda: workflows)] if workflows else []
-    hl = toolsettings.flags("hadolint", tool_layers)
-    todo += [Check("hadolint", (lambda: hadolint(hl)) if hl else hadolint, lambda: list(DOCKERFILES))] if DOCKERFILES else []
-    return checks.run(todo, bar="build", facts=None if todo else ["no shell script, workflow or Dockerfile to check"])
+    fails = str((toolsettings.in_effect(tool_layers).get("hadolint_fails") or {}).get("value") or "warning")
+    todo += [Check("hadolint", lambda: hadolint(files.get("hadolint", ""), fails), lambda: list(DOCKERFILES))] if DOCKERFILES else []
+    try:
+        return checks.run(todo, bar="build", facts=None if todo else ["no shell script, workflow or Dockerfile to check"])
+    finally:
+        for laid in files.values():
+            if laid:
+                try:
+                    os.unlink(os.path.join(ROOT, laid))
+                except OSError:
+                    pass
 
 
 if __name__ == "__main__":

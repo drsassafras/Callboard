@@ -30,6 +30,7 @@ in the app's own themes (plexcache/themes.py, plexcache/web/app.css; its own loo
 guide: no approval is asked for the dev tools' pages). It closes once the page is closed and no run of its own is under way.
 """
 
+import base64
 import json
 import os
 import re
@@ -450,7 +451,7 @@ class Data:
                     continue
                 floors[e["id"]] = baseline.held(held, e["kind"], e["cmd"], sch.settings, configured=not (cfg.defaults or cfg.local_only))
         # (each tool's own settings, callboard/toolsettings.py's: what the project's file says, and what holds with the layers)
-        from callboard import browsers, toolsettings
+        from callboard import browsers, measure, toolsettings
         for e in listed:
             if not any(t["id"] in toolsettings.OPTIONS for t in e["tools"]):
                 continue
@@ -458,9 +459,21 @@ class Data:
             own_files = toolsettings.files(self.root, browsers.package_of(self.root, cfg, e["id"]) if web else None)
             found = toolsettings.layers(cfg, e["id"], own_files)
             own, eff = next((x["values"] for x in found if x["layer"] == "baseline"), {}), toolsettings.in_effect(found)
+            project = next((x["values"] for x in found if x["layer"] == "project" or x.get("ground")), {})   # (callboard.toml's of what has no file; this computer's, where it stands in for it)
             for t in e["tools"]:
                 opts = toolsettings.OPTIONS.get(t["id"], []) if toolsettings.RUNNER.get(t["id"]) != "unittests" or (e["kind"] == "tests" and (t["id"] != "python" or install.uses_pytest(self.root))) else []
-                t["settings"] = [dict(o, project=own.get(o["name"]), effect=eff.get(o["name"])) for o in opts]   # (a test runner's: Unit Tests' alone, pytest's where the tests are pytest's)
+                # (a test runner's: Unit Tests' alone, pytest's where the tests are pytest's. Each as the page draws it: what the
+                # project says — its file's, or callboard.toml's of what has no file —, what holds and whose say it is, the floor
+                # under each page that's edited, which way is stricter, and the file's keys that may undo a stricter layer's)
+                may = toolsettings.undone(t["id"], own_files[t["id"]][0], found) if opts else {}
+                # (and, with no callboard.toml, what the code was measured to meet as it stands: callboard/measure.py's)
+                kept = measure.read(self.root, toolsettings.RUNNER.get(t["id"], "")).get(t["id"]) if opts and (cfg.defaults or cfg.local_only) else None
+                if kept:
+                    t["measured"] = {"errors": kept.get("errors"), "findings": kept.get("findings"), "version": kept.get("version"), "at": kept.get("at"),
+                                     "options": {name: got.get("value") for name, got in (kept.get("options") or {}).items() if isinstance(got, dict)}}
+                t["settings"] = [dict(o, held=toolsettings.is_held(t["id"], o), unset=toolsettings.default(o), caption=toolsettings.caption(o),
+                                      project=(project if toolsettings.is_held(t["id"], o) else own).get(o["name"]), effect=eff.get(o["name"]),
+                                      under=toolsettings.under(found, o["name"]), undone=may.get(o["name"]) or []) for o in opts]
                 if t["settings"]:
                     t["settings_file"] = own_files[t["id"]][1]
                     t["settings_held"] = t["id"] in toolsettings.HELD   # (no file of its own: callboard's files hold its settings, the Project tab's in callboard.toml)
@@ -487,8 +500,8 @@ class Data:
             return {"path": where, "exists": True, "error": str(e), "data": {}, "mine": False, "why": ""}
         mine, why = standard.mine(self.root, got)
         marked = ((got.get("standard") or {}).get("projects") or {}).get(os.path.realpath(self.root))
-        short, missing = standard.shortfalls(self._under(), standard.overlay(self.root, got)) if mine else ([], [])
-        short = standard.applying(self._cfg(), self.root, short) if short else short
+        # (its rules and settings hold here through the cascade, laid over the project's: only the integrations it asks for are checked for)
+        short, missing = ([], standard.shortfalls(self._under(), standard.overlay(self.root, got))[1]) if mine else ([], [])
         return {"path": where, "exists": os.path.isfile(where), "data": got, "mine": mine, "why": why, "marked": marked, "unset": standard.unset(self.root, got), "owners": (got.get("standard") or {}).get("owners") or [],
                 "short": short, "missing": missing}
 
@@ -554,6 +567,7 @@ class Data:
                 return self.save_standard(data)
             except policy.ConfigError as e:
                 raise ValueError(f"my standard: {e}") from None
+        self._no_looser(cfg, data, q.get("file") == "local")
         if cfg.defaults:   # (the defaults callboard found, changed: the first change makes them this computer's own setup)
             return self._alone(data)
         if q.get("file") == "local":   # (this computer's own: callboard.local.toml, laid over the project's add only, never committed)
@@ -568,6 +582,26 @@ class Data:
         except policy.ConfigError as e:
             raise ValueError(f"{policy.FILE}: {e}") from None
         return {"ok": True, "path": cfg.path, "text": text}
+
+    def _no_looser(self, cfg: policy.Config, data: dict, local: bool) -> None:
+        """A save of this computer's settings refused where it would newly set one of a tool's own looser than what's
+        under it (callboard/toolsettings.py's looser: a setting can only be made stricter, a fact is the project's).
+        One the file had that way already is left: the page and each run say it's left out."""
+        import types
+
+        from callboard import browsers, toolsettings
+        if not (local or cfg.local_only or cfg.defaults):
+            return
+        was = cfg.local if local else cfg.own
+        new = types.SimpleNamespace(own=cfg.own if local else data, local=data if local else {}, local_only=not local, defaults=False, is_mine=True, standard={})
+        for id_, table in data.items():
+            if id_ in ("integrations", "config", "gates") or not isinstance(table, dict) or not any(k in toolsettings.BY_NAME or k in toolsettings.DROPS for k in table):
+                continue
+            own_files = toolsettings.files(self.root, browsers.package_of(self.root, cfg, id_))
+            for name, why in toolsettings.looser(new, id_, own_files):
+                key = name + toolsettings.DROP if toolsettings.BY_NAME[name][1]["rule"] == "skips" else name
+                if table.get(key) != ((was or {}).get(id_) or {}).get(key):
+                    raise ValueError(f"{toolsettings.BY_NAME[name][1]['label']}: {why}")
 
     def switch(self, q: dict) -> dict:
         """An integration ticked on or off on the Integrations page (callboard/catalog.py's switch: a catalogue entry the
@@ -902,14 +936,90 @@ def identicon_js() -> str:
     return _ui("identicon.js").strip()
 
 
-def page() -> str:
-    """devui.html with the themes (their CSS and the script that picks one), the identicon and the UI's own looks put in."""
+# The project's own icon, found when callboard.toml doesn't name one ([config] icon): its favicon, the first of ICON_NAMES
+# (an SVG before a PNG before an ICO), else an app's icon (an Xcode asset catalogue's *.appiconset, the Dock's icon on a Mac;
+# an Android app's mipmap-*/ic_launcher.png): the one nearest the project's top, in no hidden folder or one of SKIP's (what's
+# built or installed, not the project's own), at most ICON_DEPTH folders down. Of an app's sizes, the smallest of at least
+# ICON_PX pixels (sharp at the size the page shows it, and small). One bigger than ICON_MAX isn't a tab icon.
+ICON_NAMES = ("favicon.svg", "favicon.png", "favicon.ico")
+ICON_TYPES = {".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon"}
+ICON_DEPTH = 5
+ICON_PX = 64
+ICON_MAX = 256 * 1024
+SKIP = {"node_modules", "venv", "dist", "build", "vendor", "__pycache__", "site-packages", "target", "DerivedData", "Pods"}
+
+
+def png_width(path: str) -> int:
+    """A PNG's width in pixels (its IHDR), 0 for what isn't one."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(24)
+    except OSError:
+        return 0
+    return int.from_bytes(head[16:20], "big") if head[:8] == b"\x89PNG\r\n\x1a\n" and head[12:16] == b"IHDR" else 0
+
+
+def app_icon(folder: str, names: list[str]) -> str:
+    """Of an app's icon in its sizes (the PNGs in ``folder``), the smallest of at least ICON_PX pixels, else the biggest; "" for none."""
+    sized = [(png_width(os.path.join(folder, n)), n) for n in sorted(names) if n.lower().endswith(".png")]
+    sized = [(w, n) for w, n in sized if w]
+    if not sized:
+        return ""
+    big = [(w, n) for w, n in sized if w >= ICON_PX]
+    return os.path.join(folder, min(big)[1] if big else max(sized)[1])
+
+
+def find_icon(root: str) -> str:
+    """The project's own icon (a favicon, else an app's: ICON_NAMES), its path; "" when it has none."""
+    found: list[tuple[int, int, str]] = []
+    top = root.rstrip(os.sep).count(os.sep)
+    for dirpath, dirs, names in os.walk(root):
+        depth = dirpath.rstrip(os.sep).count(os.sep) - top
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in SKIP) if depth < ICON_DEPTH else []
+        found += [(ICON_NAMES.index(n), depth, os.path.join(dirpath, n)) for n in names if n in ICON_NAMES]
+        base = os.path.basename(dirpath)
+        app = app_icon(dirpath, names) if base.endswith(".appiconset") else \
+            os.path.join(dirpath, "ic_launcher.png") if base.startswith("mipmap-") and "ic_launcher.png" in names else ""
+        if app:
+            found.append((len(ICON_NAMES), depth, app))
+    return min(found)[2] if found else ""
+
+
+def project(root: str = ROOT) -> dict:
+    """Which project this page is callboard's for, so each one open is told apart: {"name", "icon"}. The name is callboard.toml's
+    [config] name, else the project's folder's; the icon (a data: address, as the page's CSP takes pictures; "" for none)
+    the file [config] icon names, inside the project, else its own favicon (find_icon). The page draws it beside the
+    logo and on the tab icon (devui.html's showProject); where there's none, the name's first letter stands in."""
+    root = os.path.realpath(root)
+    try:
+        own = policy.Config(policy.find_file(root)).table("config")
+    except (policy.ConfigError, OSError, ValueError):
+        own = {}
+    name = own.get("name") if isinstance(own.get("name"), str) and own["name"].strip() else os.path.basename(root)
+    named = own.get("icon") if isinstance(own.get("icon"), str) else ""
+    path = os.path.realpath(os.path.join(root, named)) if named else find_icon(root)
+    kind = ICON_TYPES.get(os.path.splitext(path)[1].lower(), "")
+    icon = ""
+    if path and kind and os.path.commonpath([root, path]) == root:   # (never a file outside the project)
+        try:
+            if os.path.getsize(path) <= ICON_MAX:
+                with open(path, "rb") as fh:
+                    icon = f"data:{kind};base64," + base64.b64encode(fh.read()).decode()
+        except OSError:
+            pass
+    return {"name": str(name).strip(), "icon": icon}
+
+
+def page(root: str = ROOT) -> str:
+    """devui.html with the themes (their CSS and the script that picks one), the identicon, the UI's own looks and the
+    project it's for (project) put in."""
     with open(PAGE, encoding="utf-8") as fh:
         html = fh.read()
     with open(EXTRA, encoding="utf-8") as fh:
         extra = fh.read()
     return (html.replace("/*THEMES*/", _ui("theme/themes.css"), 1).replace("/*EXTRA*/", extra, 1)
-            .replace("/*THEME_JS*/", _ui("theme/theme.js"), 1).replace("/*IDENTICON*/", identicon_js(), 1))
+            .replace("/*THEME_JS*/", _ui("theme/theme.js"), 1).replace("/*IDENTICON*/", identicon_js(), 1)
+            .replace("/*PROJECT*/null", json.dumps(project(root)).replace("</", "<\\/"), 1))
 
 
 def files() -> dict[str, str]:
@@ -934,7 +1044,7 @@ def serve(data: Data, open_browser: bool = True, port: int = 0, ready=None, firs
             print(f"The checks couldn't be started: {e}")
     if first:
         data.wanted = first
-    html = page()
+    html = page(data.root)
 
     def served(token: str) -> str:
         return html.replace("__TOKEN__", token, 1).replace("/*BEAT*/", devpage.beat(token, 5), 1)

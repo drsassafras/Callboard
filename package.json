@@ -1,0 +1,7 @@
+{
+  "htmlvalidate": {
+    "extends": [
+      "html-validate:standard"
+    ]
+  }
+}

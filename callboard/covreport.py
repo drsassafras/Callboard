@@ -11,6 +11,7 @@ every language:
     jacoco(path, root)      JaCoCo's XML: Maven's and Gradle's (Java, Kotlin)
     lines_json(path, root)  {file: [count or null, …]} by line, from 1: Ruby's own Coverage module (callboard's hook)
     llvm_json(path, root)   llvm-cov export's JSON (its segments): swift test --enable-code-coverage
+    xccov_json(path, root)  xccov view --archive --json's {file: [{line, isExecutable, executionCount}, …]}: Xcode's tests
     luacov(path, root)      LuaCov's report (luacov.report.out): busted --coverage
     tsv(text, root)         "file<TAB>line<TAB>count" lines: Devel::Cover's database, as callboard reads it (Perl)
 
@@ -177,7 +178,8 @@ def lines_json(path: str, root: str, into: Merged | None = None) -> Lines:
 def llvm_json(path: str, root: str, into: Merged | None = None) -> Lines:
     """llvm-cov export's JSON (swift test --show-codecov-path): each file's segments ([line, col, count, has_count,
     is_region_entry, is_gap]) made lines as llvm-cov's own report makes them: a line is code where a region starts on it
-    or one that runs over it has a count; it ran where the largest of those counts is more than none."""
+    or the one it's inside has a count (unless it begins a region that was never compiled); it ran where the largest of
+    those counts is more than none."""
     m = into or Merged()
     with open(path, encoding="utf-8") as fh:
         got = json.load(fh)
@@ -201,10 +203,25 @@ def llvm_json(path: str, root: str, into: Merged | None = None) -> Lines:
                 counts = [s[2] for s in entries]
                 if wrapped is not None and wrapped[3] and not (len(wrapped) > 5 and wrapped[5]):
                     counts.append(wrapped[2])
-                if entries or (wrapped is not None and wrapped[3] and not (len(wrapped) > 5 and wrapped[5]) and not starts):
+                skipped = bool(starts) and not starts[0][3] and starts[0][4]   # (a line that begins a region never compiled: not code)
+                if not skipped and (entries or (wrapped is not None and wrapped[3] and not (len(wrapped) > 5 and wrapped[5]))):
                     m.add(rel, line, max(counts) if counts else 0)
                 if starts:
                     wrapped = starts[-1]
+    return m.lines()
+
+
+def xccov_json(path: str, root: str, into: Merged | None = None) -> Lines:
+    """xcrun xccov view --archive --json's report of an .xcresult (Xcode's tests run with coverage): {file's absolute
+    path: [{"line", "isExecutable", "executionCount"}, …]} — a line is code where it's executable, ran where it ran."""
+    m = into or Merged()
+    with open(path, encoding="utf-8") as fh:
+        got = json.load(fh)
+    for name, lines in (got or {}).items():
+        rel = inside(name, root)
+        for ln in lines or []:
+            if isinstance(ln, dict) and ln.get("isExecutable"):
+                m.add(rel, _int(ln.get("line")) or 0, _int(ln.get("executionCount")) or 0)
     return m.lines()
 
 
@@ -253,7 +270,7 @@ def tsv(text: str, root: str, into: Merged | None = None) -> Lines:
 
 
 READERS = {"lcov": lcov, "cobertura": cobertura, "clover": clover, "jacoco": jacoco, "lines_json": lines_json, "llvm_json": llvm_json,
-           "luacov": luacov}
+           "luacov": luacov, "xccov_json": xccov_json}
 
 
 def read(kind: str, paths: list[str], root: str) -> Lines:

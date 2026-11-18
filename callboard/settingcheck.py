@@ -2,9 +2,11 @@
 no longer takes as a crash: what every check tool shares (callboard/checks.py runs each check through it).
 
 A setting is saved in one of four places (callboard/toolsettings.py's layers): the tool's own file in the project
-("baseline"), callboard.toml ("project"), my standard ("standard") and callboard.local.toml ("mine"). Before a run, each
-of callboard's saved ones is held up against the option it's for (its kind, its choices): one that isn't one the tool
-takes is left out of the run (toolsettings reads only what fits) and said, never passed over quietly. After a run, a
+("baseline"), callboard.toml for what has no place in a file of the tool's ("project"), callboard.local.toml ("mine") and
+my standard ("standard"). Before a run, each of callboard's saved ones is held up against the option it's for (its kind,
+its choices): one that isn't one the tool takes is left out of the run (toolsettings reads only what fits) and said,
+never passed over quietly; so is one callboard.toml says of a tool that has a file of its own (the project's settings
+for it are that file's alone), and one this computer's file sets looser than the project's (it can only tighten). After a run, a
 tool that didn't start is asked why: where it said its settings were the reason, that's said as the setting it was
 (the option, its value, where it's saved) and how to fix it, in place of the tool's own last words.
 
@@ -56,6 +58,7 @@ class Problem:
     said: str
     file: str = ""
     id_: str = ""   # (the integration it's saved under: [<id>])
+    said_as: str = ""   # (the name it's saved under, where that isn't the option's own: <name>_drop)
 
     def where(self) -> str:
         """Where the setting is saved, as a person finds it."""
@@ -71,13 +74,13 @@ class Problem:
         page = f"the Integrations page ({name} › {self.option['label']})"
         if self.layer == "baseline":
             return f"change it on {page}, or {self.option['key']} in {self.where()}"
-        return f"change or clear it on {page}, or [{self.id_ or '<integration>'}] {self.option['name']} in {self.where()}"
+        return f"change or clear it on {page}, or [{self.id_ or '<integration>'}] {self.said_as or self.option['name']} in {self.where()}"
 
     def setting(self) -> str:
         """The setting as a person knows it: its label, the tool's key for it, its value and where it's saved."""
         if self.option is None:
             return self.where()
-        value = ", ".join(str(x) for x in self.value) if isinstance(self.value, list) else str(self.value)
+        value = ", ".join(str(x) for x in self.value) if isinstance(self.value, list) else ("true" if self.value else "false") if isinstance(self.value, bool) else str(self.value)
         return f"{self.option['label']} ({self.option['key']} = {value}, saved in {self.where()})"
 
     def notice(self, version: str = "") -> str:
@@ -101,14 +104,15 @@ def _tables(cfg) -> list[tuple[str, dict]]:
     out = []
     if not (cfg.local_only or getattr(cfg, "defaults", False)):
         out.append(("project", cfg.own))
-    if not cfg.is_mine:
-        out.append(("standard", cfg.standard))
     out.append(("mine", cfg.own if cfg.local_only else cfg.local))
+    out.append(("standard", cfg.standard))
     return out
 
 
 def _wrong(option: dict, raw: object) -> str:
     """Why a saved value isn't one the option takes (as its kind and choices say)."""
+    if option["kind"] == "toggle":
+        return "true or false is wanted"
     if option["kind"] == "choice":
         return "it's one of " + ", ".join(toolsettings.toml_value(c[0]) if isinstance(c[0], bool) else str(c[0]) for c in option["choices"])
     if option["kind"] == "number":
@@ -116,21 +120,39 @@ def _wrong(option: dict, raw: object) -> str:
     return "a list is wanted, such as [\"a\", \"b\"]"
 
 
-def saved(cfg, id_: str) -> list[Problem]:
+def saved(cfg, id_: str, own_files: dict | None = None) -> list[Problem]:
     """Each of callboard's saved settings for integration ``id_`` (callboard.toml's, my standard's, callboard.local.toml's)
-    that isn't one its tool takes: left out of the run by toolsettings, said here."""
+    that doesn't hold: one that isn't one its tool takes; one callboard.toml says of a tool with a settings file of its
+    own (set there); and, with the tools' own files given (``own_files``), one this computer's file sets looser than
+    what's under it. Each is left out of the run by toolsettings, and said here."""
     out = []
+    alone = cfg is not None and bool(cfg.local_only or getattr(cfg, "defaults", False))
     for layer, table in _tables(cfg):
         got = table.get(id_) if isinstance(table, dict) else None
         if not isinstance(got, dict):
             continue
-        for name, raw in got.items():
+        file = os.path.basename(getattr(cfg, "local_path", "") or "") if layer == "mine" and not getattr(cfg, "local_only", False) else ""
+        for said, raw in got.items():
+            name = toolsettings.DROPS.get(said, said)
             if name not in toolsettings.BY_NAME or raw in (None, "", [], False):
                 continue
             tool, option = toolsettings.BY_NAME[name]
-            if toolsettings._value(option, raw) is None:
-                file = os.path.basename(getattr(cfg, "local_path", "") or "") if layer == "mine" and not cfg.local_only else ""
-                out.append(Problem(tool, option, raw, layer, f"it isn't one {NAMES.get(tool, tool)} takes ({_wrong(option, raw)})", file, id_))
+            held = toolsettings.is_held(tool, option)
+            ground = layer == "project" or (alone and layer == "mine" and held)
+            if said != name and ground:
+                out.append(Problem(tool, option, raw, layer, f"only a file laid over the project's takes one away: here it's {name}, the list itself", file, id_, said))
+            elif layer == "project" and not held:
+                out.append(Problem(tool, option, raw, layer, f"{NAMES.get(tool, tool)} has a settings file of its own, and the project's settings for it are that file's alone: set {option['key']} there", file, id_))
+            elif said == name and option["rule"] == "skips" and not ground:
+                out.append(Problem(tool, option, raw, layer, f"a file laid over the project's can take one away ({name}_drop), never add one", file, id_))
+            elif toolsettings._value(option, raw) is None:
+                out.append(Problem(tool, option, raw, layer, f"it isn't one {NAMES.get(tool, tool)} takes ({_wrong(option, raw)})", file, id_, said))
+    if own_files is not None and cfg is not None:
+        file = os.path.basename(getattr(cfg, "local_path", "") or "") if not cfg.local_only else ""
+        for name, why in toolsettings.looser(cfg, id_, own_files):
+            tool, option = toolsettings.BY_NAME[name]
+            out.append(Problem(tool, option, toolsettings._said(option, cfg.own if cfg.local_only else cfg.local, id_, over=True), "mine", why, file, id_,
+                               name + toolsettings.DROP if option["rule"] == "skips" else ""))
     return out
 
 
@@ -169,7 +191,8 @@ def explain(tool: str, why: str, found: list[dict], own_files: dict | None = Non
     own, file = (own_files or {}).get(tool) or (None, "")
     for o in options:   # (what the tool's own file says that callboard's reading of it leaves out: a value it doesn't offer)
         raw = toolsettings._dig(own, o["key"]) if isinstance(own, dict) else None
-        if o["name"] not in effect and raw not in (None, "", []):
+        shared = any(x["key"] == o["key"] and x["name"] != o["name"] and x["name"] in effect for x in options)   # (a key two options read: the one that read it has it)
+        if (o["name"] not in effect or "custom" in effect[o["name"]]) and raw not in (None, "", []) and not shared:
             effect[o["name"]] = {"value": raw[0] if isinstance(raw, list) and len(raw) == 1 and o["kind"] == "choice" else raw, "from": "baseline"}
 
     def values(o: dict) -> list[str]:
@@ -181,14 +204,28 @@ def explain(tool: str, why: str, found: list[dict], own_files: dict | None = Non
         flag = re.match(r"^-+[\w-]+", o.get("flag") or "")
         return [o["key"], last, last.replace("-", "_"), last.replace("_", "-"), *([flag[0]] if flag else [])]
 
+    def another(o: dict) -> bool:
+        """Whether what it said names a value that isn't one of a list's own: the list's key is run with more than
+        the list (Ruff's --extend-select: the standards' rules too), so the value named is someone else's."""
+        if o["kind"] != "list":
+            return False
+        mine = {k.lower() for k in keys(o)} | {v.lower() for v in values(o)}
+        quoted = [w for w in re.findall(r"[`'\"]([^`'\"\s]+)[`'\"]", said) if not w.startswith("-")]
+        return any(w.lower() not in mine for w in quoted)
+
     # (a value it names is the surest sign; else a key, only of one that's set: an unset option can't be the reason)
     hit = next((o for o in options if any(_mentions(said, v) for v in values(o))), None) \
-        or next((o for o in options if values(o) and any(_mentions(said, k, key=True) for k in keys(o))), None)
+        or next((o for o in options if values(o) and any(_mentions(said, k, key=True) for k in keys(o)) and not another(o)), None)
     if hit is None:   # (none of the settings callboard offers: its own file's, where what it said names one, else what it was run with)
         file = file if any(_mentions(said, w, key=True) for w in _words(own)) else "callboard.toml" if tool in toolsettings.HELD else ""
         return Problem(tool, None, None, "baseline", said, file, id_)
-    layer = (effect.get(hit["name"]) or {}).get("from", "baseline")
-    return Problem(tool, hit, (effect.get(hit["name"]) or {}).get("value"), layer, said, file if layer == "baseline" else "", id_)
+    held = effect.get(hit["name"]) or {}
+    layer = held.get("from", "baseline")
+    named = next((v for v in values(hit) if _mentions(said, v)), None)
+    if named is not None and named in (held.get("sources") or {}):   # (a list every layer adds to: the layer the word it names is from)
+        layer = held["sources"][named]
+    layer = "baseline" if layer == "default" else layer
+    return Problem(tool, hit, held.get("value"), layer, said, file if layer == "baseline" else "", id_)
 
 
 def _words(config: object) -> list[str]:
@@ -225,7 +262,7 @@ def context(rules) -> Context:
         cfg = policy.Config(policy.find_file())
         from callboard import browsers, checks
         own_files = toolsettings.files(checks.ROOT, browsers.package_of(checks.ROOT, cfg, rules.id))
-        return Context(rules.id, toolsettings.layers(cfg, rules.id, own_files), own_files, saved(cfg, rules.id))
+        return Context(rules.id, toolsettings.layers(cfg, rules.id, own_files), own_files, saved(cfg, rules.id, own_files))
     except (policy.ConfigError, OSError, ValueError):
         return Context(rules.id)
 

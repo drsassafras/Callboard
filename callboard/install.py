@@ -182,10 +182,15 @@ def unit_found(root: str, files: list[str] | None = None) -> dict[str, dict]:
     rs = [f for f in files if f.endswith(".rs")]
     if "Cargo.toml" in has and rs and (any(_under(f, "tests") for f in rs) or _any_text(root, rs, (".rs",), "#[test]", "#[tokio::test]")):
         out["rust"] = {"what": "Rust", "from": "Cargo.toml · " + _n(len(rs), ".rs file"), "needs": "cargo"}
-    # Swift: a Package.swift and its Tests/
+    # Swift: a Package.swift and its Tests/, else an Xcode project's unit-test target
     sw = [f for f in files if f.endswith(".swift") and f.startswith("Tests/")]
     if "Package.swift" in has and sw:
         out["swift"] = {"what": "Swift", "from": "Package.swift · " + _n(len(sw), "test file"), "needs": "swift"}
+    elif "Package.swift" not in has:   # (else an Xcode project with a unit-test target: xcodebuild test runs it)
+        pbx = next((f for f in files if f.endswith(".xcodeproj/project.pbxproj")
+                    and "com.apple.product-type.bundle.unit-test" in _text(root, f)), "")
+        if pbx:
+            out["swift"] = {"what": "Swift", "from": os.path.basename(os.path.dirname(pbx)) + " · Xcode's tests", "needs": "xcodebuild"}
     # C and C++: the tests CMake declares (CTest's), else the Makefile's own test or check target
     if _any_text(root, files, ("CMakeLists.txt",), "add_test(", "enable_testing(", "include(CTest)", "gtest_discover_tests("):
         out["c"] = {"what": "C/C++", "from": "CMakeLists.txt's tests (CTest)", "needs": "ctest"}
@@ -210,11 +215,11 @@ def unit_found(root: str, files: list[str] | None = None) -> dict[str, dict]:
 
 def test_languages(root: str, files: list[str] | None = None) -> dict[str, bool]:
     """The languages this project's tests are in, as callboard's Unit Tests runs them (unit_found): each runner of
-    UNIT_RUNNERS, True where the project has its tests set up; and "gomod", whether it has a go.mod (go vet's: it reads
-    the code, tests or not)."""
+    UNIT_RUNNERS, True where the project has its tests set up; "gomod", whether it has a go.mod (go vet's: it reads
+    the code, tests or not); and "swiftcode", whether it has Swift (swift-format's: an Xcode project has no SwiftPM tests)."""
     files = tracked(root) if files is None else files
     found = unit_found(root, files)
-    return {**{k: k in found for k in UNIT_RUNNERS}, "gomod": "go.mod" in set(files)}
+    return {**{k: k in found for k in UNIT_RUNNERS}, "gomod": "go.mod" in set(files), "swiftcode": any(f.endswith(".swift") for f in files)}
 
 
 def _n(n: int, one: str, many: str = "") -> str:
@@ -251,7 +256,10 @@ def evidence(root: str, files: list[str] | None = None) -> dict[str, list[dict]]
             types.append({"what": cat[key]["title"] if key in cat else key, "from": where, "needs": "", "option": key})
     if "go.mod" in has:
         types.append({"what": "Go", "from": "go.mod · " + _n(sum(f.endswith(".go") for f in files), ".go file"), "needs": "go", "option": "govet"})
-    for runner in unit_found(root, files) if any(f.endswith(tuple(e for v in LINTED.values() for _, ends, _, _ in v for e in ends)) for f in files) else ():
+    linted = set(unit_found(root, files)) if any(f.endswith(tuple(e for v in LINTED.values() for _, ends, _, _ in v for e in ends)) for f in files) else set()
+    if any(f.endswith(".swift") for f in files):   # (Swift's linter reads the code, tests or not: an Xcode project's too)
+        linted.add("swift")
+    for runner in [r for r in UNIT_RUNNERS if r in linted]:
         for what, ends, needs, option in LINTED.get(runner, []):   # (each other language's linter: where its tests are set up)
             n = sum(f.endswith(ends) for f in files)
             if n:
@@ -361,7 +369,8 @@ def python_package(root: str, files: list[str] | None = None) -> str:
 # its own. What the project holds is callboard/baseline.py's rows (a failing test, a tool's error, coverage's fail_under,
 # pytest's filterwarnings = error, what it needs to run its tests, its own coverage before the edits) — the same rows the
 # Rules page's Baseline shows and every run lays under its rules, read through the same code (baseline.held). Every other
-# rule the starter would set is shown as information, and a number it would set (coverage's 98%) isn't set at all.
+# rule the starter would set is shown as information, and a number it would set (coverage's 98%) isn't set at all. What
+# a check tool finds is said as information too, and its settings measured against the code (callboard/measure.py).
 def guest_rules(rules: dict, held: set[str]) -> dict:
     """The starter's rules for one integration as guest mode holds them: none, at one gate (push: "All code" until a
     pre-push hook is in). What the project itself holds is its baseline's (laid under every run's rules), and every
@@ -506,10 +515,10 @@ def key(prompt: str) -> str:
         fd = sys.stdin.fileno()
         was = termios.tcgetattr(fd)
     except (ImportError, OSError, ValueError, TypeError, AttributeError):
-        try:
-            import msvcrt   # (Windows)
+        if sys.platform == "win32":
+            import msvcrt  # (Windows' console: a key at a time, its own way)
             got = msvcrt.getwch()
-        except ImportError:
+        else:
             try:
                 return input().strip()[:1]
             except (EOFError, KeyboardInterrupt):
