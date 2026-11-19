@@ -11,7 +11,7 @@ is judged here: a block's state, its line and its bar are the board's, and a blo
 tool wrote beside the record (callboard/progress.py's detail: CALLBOARD_DETAIL). The buttons run callboard itself (bin/callboard,
 next to this file: Run again is ``--checks-only``, a block's Run again ``--only <block>``, Push ``push <code>
 --sync-only``, Restart ``restart``), one at a time, and the page shows the record that run writes. Its Connected to says
-where callboard pushes and how the NAS stands beside the code picked (``callboard status <code>``), and which Dionysus answers
+where callboard pushes and how the NAS stands beside the code picked (``callboard status <code> --json``), and which Dionysus answers
 there: its fingerprint and identicon, as its own pages show them (its open /peer/v1/hello, at TN_WEB_PORT; the identicon
 drawn by app.js's own stIdenticon, put in the page). Opened with nothing under way, it starts a fresh scan of the checks
 (``--checks-only``, as the last run was: its code), unless --no-scan.
@@ -353,13 +353,13 @@ class Data:
         return self.start(["setup"], "installing what's missing")
 
     def status(self, q: dict) -> dict:
-        """Connected to: how the NAS stands beside the code picked (callboard status <code>), and the Dionysus that answers
+        """Connected to: how the NAS stands beside the code picked (callboard status <code> --json), and the Dionysus that answers
         at its web port (its open hello: who it is — its fingerprint and identity — and its version), each looked at now."""
         mode = str(q.get("mode") or "")
         if mode not in MODES:
             mode = self._mode({})[0]
         try:
-            got = subprocess.run([self.script, "status", mode], cwd=ROOT, capture_output=True, text=True, timeout=60,
+            got = subprocess.run([self.script, "status", mode, "--json"], cwd=ROOT, capture_output=True, text=True, timeout=60,
                                  stdin=subprocess.DEVNULL, env={k: v for k, v in os.environ.items() if k not in ("CALLBOARD_PROGRESS", "PLEXCACHE_PROGRESS", "CALLBOARD_STEP")})
             st = json.loads(got.stdout or "null")
         except subprocess.TimeoutExpired:   # (a NAS slow to answer: not known yet, rather than a failure)
@@ -542,7 +542,7 @@ class Data:
         its settings file where it has none. Nothing is committed: the change is in the folder, to look at and commit."""
         from callboard import templates
         name = str(q.get("name") or "")
-        if name not in templates.TEMPLATES:
+        if name not in templates.registry():
             raise ValueError(f"no template {name!r}")
         changed = templates.sync(self.root, name)
         return {"ok": True, "changed": changed, **templates.state(self.root, name)}
@@ -680,11 +680,11 @@ class Data:
         except policy.ConfigError as e:
             raise ValueError(f"{policy.FILE}: {e}") from None
         made = []
-        if q.get("fill"):   # (and the test templates that have something here to test: copies its own tests run)
+        if q.get("fill"):   # (and every shared test of my standard: copies its own tests run; one's left out only with a reason)
             from callboard import templates
-            for name in templates.TEMPLATES:
-                if templates.applies(self.root, name) and templates.sync(self.root, name):
-                    made.append(templates.TEMPLATES[name]["title"])
+            for name, t in templates.registry().items():
+                if not t.get("error") and templates.sync(self.root, name):
+                    made.append(t["title"])
         if cfg.local_only:   # (the local file was the whole setup: now it's the same setup again, laid over; emptied)
             with open(cfg.path, "w", encoding="utf-8") as fh:
                 fh.write(install.LOCAL_HEADER.format(what=f"Laid over {policy.FILE} table by table: what's set here wins, on this computer's board and UI."))
@@ -1099,4 +1099,6 @@ def main(args: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    from callboard import cli  # (callboard/cli.py: what every tool's command line does the same)
+    _rc = cli.front(sys.argv[1:], __doc__, "callboard tool devui", options=("--record=", "--open=", "--port=", "--no-browser", "--no-scan", "--from-board"))
+    sys.exit(main(sys.argv[1:]) if _rc is None else _rc)

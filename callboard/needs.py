@@ -88,7 +88,7 @@ def saved_name(root: str) -> str:
     so two projects that share a cache folder (both on the default, "callboard") never read each other's."""
     import hashlib
     real = os.path.realpath(root)
-    return f"{os.path.basename(real) or 'project'}-{hashlib.sha1(real.encode('utf-8')).hexdigest()[:12]}.json"
+    return f"{os.path.basename(real) or 'project'}-{hashlib.sha1(real.encode('utf-8'), usedforsecurity=False).hexdigest()[:12]}.json"
 
 
 def saved_path(root: str) -> str:

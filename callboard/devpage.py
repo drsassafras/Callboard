@@ -14,18 +14,19 @@ BASE = ("*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;b
 ICONS = (16, 32, 48, 64, 128)   # (the sizes of the tab icon: callboard/icon-<px>.svg; 128 is the one for 128 and up)
 
 
-def icons() -> str:
+def icons(name: str = "icon") -> str:
     """The tab icon each dev page has: callboard's stage (a curtain opening on a prompt, its footlights going to green),
     callboard/icon-<px>.svg, one <link> a size so the browser takes the one drawn for the size it shows (simpler the
     smaller it is: at 16 the lamps become the floor). In the page itself (data:, what each page's img-src lets in):
-    nothing more to serve."""
+    nothing more to serve. ``name`` is another set drawn the same way, callboard/<name>-<px>.svg: "wardrobe-icon" is the
+    Wardrobe's (the stage's curtains become a wardrobe's open doors, Before and After hanging inside)."""
     import base64
     import os
     here = os.path.dirname(os.path.abspath(__file__))
     out = []
     for px in ICONS:
         try:
-            with open(os.path.join(here, f"icon-{px}.svg"), "rb") as fh:
+            with open(os.path.join(here, f"{name}-{px}.svg"), "rb") as fh:
                 svg = base64.b64encode(fh.read()).decode()
         except OSError:
             continue
@@ -34,8 +35,42 @@ def icons() -> str:
 
 
 def iconed(page: str) -> str:
-    """A page with the tab icon (icons) at the start of its <head>."""
+    """A page with the tab icon (icons) at the start of its <head>, unless it has a tab icon of its own already (the
+    Wardrobe's: icons("wardrobe-icon"))."""
+    if '<link rel="icon"' in page[:page.find("</head>")]:
+        return page
     return page.replace("<head>", "<head>" + icons(), 1)
+
+
+# The Wardrobe's logo (dev/style.py's review page): its tile (callboard/wardrobe-icon-128.svg) beside its name, "ward" and
+# "robe" as callboard's "call" and "board", over a rail like callboard's stage edge, with three hangers in its footlights'
+# colours, raised so the rail runs through them. Drawn with classes only (a dev page's CSP takes no style="...").
+_HANGERS = "".join(
+    f'<path d="M{x} 8.4V6.6A1.7 1.7 0 1 0 {x - 1.7} 4.9" fill="none" stroke="{c}" stroke-width="1.6" stroke-linecap="round"/>'
+    f'<path d="M{x} 8.4L{x - 5.4} 13.4H{x + 5.4}Z" fill="none" stroke="{c}" stroke-width="1.9" stroke-linejoin="round"/>'
+    for x, c in ((7, "#dc9a8c"), (22, "#ead795"), (37, "#3fb060")))
+LOGO_CSS = (".wlogo{display:flex;align-items:flex-end;gap:10px;margin:0 0 20px;font-size:inherit}"
+            ".wlogo .tile{display:block;flex:none}.wlogo .stage{display:flex;flex-direction:column;gap:3px;width:max-content}"
+            ".wlogo .name{font-weight:700;font-size:23px;line-height:1.1;letter-spacing:-.2px;white-space:nowrap}"
+            ".wlogo .b{color:#0f5e57}.wlogo .edge{position:relative;height:4px;border-radius:2px;background:#8a6a3c}"
+            ".wlogo .edge svg{position:absolute;top:-7px;right:-4px;overflow:visible}"
+            "@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .wlogo .b{color:#3fa596}}"
+            ":root[data-theme=dark] .wlogo .b{color:#3fa596}")
+
+
+def wardrobe_logo() -> str:
+    """The Wardrobe's logo, as the page's <h1> (its look: LOGO_CSS, in the page's own <style>)."""
+    import base64
+    import os
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "wardrobe-icon-128.svg"), "rb") as fh:
+            tile = ('<img class="tile" alt="" width="40" height="40" src="data:image/svg+xml;base64,'
+                    + base64.b64encode(fh.read()).decode() + '">')
+    except OSError:
+        tile = ""
+    return (f'<h1 class="wlogo" aria-label="Wardrobe">{tile}<span class="stage"><span class="name">ward<span class="b">robe</span>'
+            '</span><span class="edge" aria-hidden="true"><svg width="46" height="24" viewBox="0 0 46 24">'
+            + _HANGERS + '</svg></span></span></h1>')
 
 
 # ---------------------------------------------------------------- their servers (127.0.0.1, a port of their own)

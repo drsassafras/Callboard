@@ -21,6 +21,8 @@
 // the page checks (pages) use each page as a person would, there too.
 "use strict";
 
+require("./cli.js").front(process.argv.slice(2), "node callboard/webcheck.js", "DHTML's checks, the part of them Node runs (callboard/webcheck.py runs this, one tool a run).",
+  ["node callboard/webcheck.js <tool> <job.json>     # the tool one of stylelint, eslint, typescript, htmlvalidate, axe, pages: its findings, as JSON on stdout"]);
 const fs = require("fs");
 const path = require("path");
 const { createRequire } = require("module");
@@ -115,8 +117,9 @@ async function stylelint() {
 
 // ---------------------------------------------------------------- ESLint
 // The scripts' checks: the settings' "extends" (ESLint's recommended checks, eslint-plugin-compat's), then their own
-// language settings and rules. A script Node runs (``node``: the patterns of those, by their #! line) is read as Node
-// reads it, a CommonJS module with Node's globals; the rest as a page's, with the browser's.
+// language settings and rules. A script Node runs (``node``: the patterns of those, by their #! line, and the modules
+// they load from the project) is read as Node reads it, a CommonJS module with Node's globals; the rest as a page's,
+// with the browser's.
 function eslintConfig(node = []) {
   const own = { extends: ["@eslint/js:recommended", "eslint-plugin-compat:flat/recommended"], ecmaVersion: "latest", sourceType: "script", ...(JOB.settings.eslint || {}) };
   if (JOB.nocompat) own.extends = own.extends.filter((name) => !name.startsWith("eslint-plugin-compat"));
@@ -136,7 +139,8 @@ function eslintConfig(node = []) {
   ];
 }
 
-// A script Node runs: its first line is a #! that names node ("#!/usr/bin/env node")
+// A script Node runs: its first line is a #! that names node ("#!/usr/bin/env node"), or it's a module one of those
+// loads from the project (require("./cli.js")), or one that module loads in turn
 const NODE_SCRIPT = /^#!\S*(?:\/env(?:\s+-\S+)*\s+|\/)node(?:\s|$)/;
 function forNode(file) {
   try {
@@ -144,6 +148,31 @@ function forNode(file) {
   } catch {
     return false;
   }
+}
+
+const REQUIRED = /\brequire\(\s*["'](\.{1,2}\/[^"']+)["']\s*\)/g;
+function forNodeAll(paths) {
+  const named = new Set(paths.map((p) => path.resolve(p)));
+  const node = new Set([...named].filter(forNode));
+  const todo = [...node];
+  while (todo.length) {
+    const file = todo.pop();
+    let text;
+    try {
+      text = fs.readFileSync(file, "utf8");
+    } catch {
+      continue;
+    }
+    for (const m of text.matchAll(REQUIRED)) {
+      const base = path.resolve(path.dirname(file), m[1]);
+      const hit = [base, base + ".js", base + ".cjs"].find((f) => named.has(f));
+      if (hit && !node.has(hit)) {
+        node.add(hit);
+        todo.push(hit);
+      }
+    }
+  }
+  return paths.filter((p) => node.has(path.resolve(p)));
 }
 
 // A file's own path as a pattern of ESLint's (from ``cwd``, its glob characters taken as they are)
@@ -166,7 +195,7 @@ async function eslint() {
   if (files.length) {
     const paths = [...given.keys()];
     const cwd = common(paths);
-    const node = paths.filter(forNode).map((p) => asPattern(cwd, p));
+    const node = forNodeAll(paths).map((p) => asPattern(cwd, p));
     const linter = new ESLint({ cwd, overrideConfigFile: true, overrideConfig: eslintConfig(node), errorOnUnmatchedPattern: true });
     for (const r of await linter.lintFiles(paths)) {
       for (const m of r.messages) found.push(finding(given.get(r.filePath), m.line, m.column, SEVERITY[m.severity] || "error", m.message, m.ruleId || ""));

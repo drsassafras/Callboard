@@ -1,0 +1,45 @@
+// What every script of callboard's that node runs does the same on its command line (callboard/cli.py, for node), so
+// each answers as a command line is expected to (GNU's options, POSIX's exit codes: the Command line checks hold them,
+// tests/callboard_clichecks):
+//
+//     -h, --help      the script's usage, on stdout: exit 0
+//     --version       the script's name and callboard's version, on stdout: exit 0
+//     an option it doesn't have: said on stderr, nothing on stdout, exit 2
+//
+// A script calls front first, with its own command line, before it loads anything that might not be installed, and
+// goes on when it comes back.
+"use strict";
+const fs = require("fs"), path = require("path");
+
+const MISUSE = 2;
+
+// callboard's version (bin/callboard's CALLBOARD_VERSION), read.
+function version() {
+  try {
+    const m = /^CALLBOARD_VERSION="([^"]+)"/m.exec(fs.readFileSync(path.join(__dirname, "..", "bin", "callboard"), "utf-8"));
+    return m ? m[1] : "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+function usage(prog, about, lines) {
+  const width = Math.max(prog.length + 14, 20);
+  return [about, "", ...lines.map((l) => "  " + l),
+    "  " + (prog + " -h, --help").padEnd(width) + "   # this help",
+    "  " + (prog + " --version").padEnd(width) + "   # the version"].join("\n");
+}
+
+// Help and the version answered and an option the script doesn't have refused (the process ends: 0 or 2); it comes back
+// where it's the script's to go on with. args: the script's command line; options: the options it takes.
+function front(args, prog, about, lines, options) {
+  const name = prog.split(" ").pop();
+  const end = (code, text) => { fs.writeSync(code ? 2 : 1, text + "\n"); process.exit(code); };
+  if (args.includes("-h") || args.includes("--help")) end(0, usage(prog, about, lines));
+  if (args.includes("--version")) end(0, "callboard " + name + " " + version());
+  for (const a of args) {
+    if (a.startsWith("-") && a !== "-" && !(options || []).includes(a)) end(MISUSE, `${name}: unknown option: ${a} (see ${prog} --help)`);
+  }
+}
+
+module.exports = { front, usage, version, MISUSE };

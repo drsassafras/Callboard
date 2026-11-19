@@ -290,4 +290,6 @@ def main(args: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    from callboard import cli  # (callboard/cli.py: what every tool's command line does the same)
+    _rc = cli.front(sys.argv[1:], __doc__, "callboard tool themekit", options=("--from=", "--rev=", "--theme=", "--mode=", "--decor="), commands=("sync", "check"))
+    sys.exit(main(sys.argv[1:]) if _rc is None else _rc)

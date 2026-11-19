@@ -954,7 +954,9 @@ LANG_LINTERS = (("clippy", "Clippy", clippy, lambda: checks.project_files("*.rs"
 
 def main() -> int:
     """``callboard tool typecheck``: the tools and standards the project has on, run, and the result said."""
-    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
+    from callboard import cli  # (callboard/cli.py: the version every tool says)
+    ap = argparse.ArgumentParser(prog="callboard tool typecheck", description=(__doc__ or "").split("\n\n")[0])
+    ap.add_argument("--version", action="version", version=f"callboard typecheck {cli.version()}")
     ap.add_argument("--fix", action="store_true", help="make Ruff's safe fixes first (in the files), then check")
     args = ap.parse_args()
     rules = checks.tool_rules("typecheck")

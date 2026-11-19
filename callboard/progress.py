@@ -23,6 +23,7 @@ import re
 import sys
 import threading
 import time
+from collections.abc import Callable
 
 BAR = 24
 GREEN, RED, DIM, OFF = "\033[32m", "\033[31m", "\033[2m", "\033[0m"
@@ -193,16 +194,17 @@ def status(text: str, stream=None):
         stream.flush()
 
 
-def tell(text: str, stream=None, feed: bool | None = None) -> bool:
+def tell(text: str, stream=None, feed: bool | None = None, where: str = "") -> bool:
     """On callboard's board, a failure as it comes, in full (a test's traceback, a check's findings): above the board at
     once on a terminal, and in the section's output (its log, the callboard UI's Output) the same, so what a section that
     fails found is never only at the end, nor only in a count. Every tool says its failures this one way. Sent only when
     feeding (``feed``: whether, for a tool that read it before it changed its environment); returns whether it was, so
-    the tool doesn't print it again at the end."""
+    the tool doesn't print it again at the end. ``where``: what it ran on when that isn't this machine (an image, another
+    Python), in the heading the board puts above it."""
     if not (feeding() if feed is None else feed) or not text.strip():
         return False
     stream = stream or sys.stdout
-    stream.write(FEED + json.dumps({"tell": text.rstrip("\n")}) + "\n")
+    stream.write(FEED + json.dumps({"tell": text.rstrip("\n"), **({"where": where} if where else {})}) + "\n")
     stream.flush()
     return True
 
@@ -210,14 +212,32 @@ def tell(text: str, stream=None, feed: bool | None = None) -> bool:
 LEVELS = ("error", "warning", "notice")   # (what an issue a tool finds is, worst first)
 
 
-def issue(level: str, text: str, fix: str = "", stream=None):
+def issue(level: str, text: str, fix: str = "", stream=None, where: str = ""):
     """On callboard's board, something a section found, for the board's Issues at the end (so nothing scrolls away above
     it): an error, a warning or a notice, what it is, and the command that fixes it when there's one (pasteable as it
-    is). Sent only when feeding."""
+    is). ``where``: what it was found on when that isn't this machine (``tell``'s). Sent only when feeding."""
     if feeding() and level in LEVELS:
         stream = stream or sys.stdout
-        stream.write(FEED + json.dumps({"issue": {"level": level, "text": text, "fix": fix}}) + "\n")
+        stream.write(FEED + json.dumps({"issue": {"level": level, "text": text, "fix": fix, **({"where": where} if where else {})}}) + "\n")
         stream.flush()
+
+
+def placed(line: str, where: str, rerun: "Callable[[str], str] | None" = None) -> str:
+    """A line of another run's output that this tool passes on (a suite run in a container, on another Python): its
+    failures told and its issues said with ``where`` they ran (unless it said that itself), and each issue's fix the
+    command that runs it again there (``rerun``: from the fix that run gave, one for this machine's shell). Any other
+    line as it was."""
+    rec = record(line)
+    if rec is None or not ("tell" in rec or isinstance(rec.get("issue"), dict)):
+        return line
+    if "tell" in rec:
+        rec.setdefault("where", where)
+    else:
+        found = rec["issue"] = dict(rec["issue"])
+        found.setdefault("where", where)
+        if rerun is not None:
+            found["fix"] = rerun(str(found.get("fix") or ""))
+    return FEED + json.dumps(rec) + ("\n" if line.endswith("\n") else "")
 
 
 def detail(data: dict) -> str:

@@ -63,12 +63,16 @@ SCHEMA = policy.Schema("mystandard", "My standard", {
     "short": policy.Setting("level", "a rule the project sets lower than your standard asks", label="A rule falls short of my standard"),
     "missing": policy.Setting("level", "an integration your standard asks for that the project hasn't got", label="An integration my standard asks for is missing"),
     "unset": policy.Setting("level", "a project of yours with no callboard.toml: it has no settings of its own to hold to your standard", label="A project of mine has no callboard.toml"),
+    "test_missing": policy.Setting("level", "a shared test of your standard that the project has no copy of", label="A shared test is missing"),
+    "test_edited": policy.Setting("level", "a shared test's copy edited by hand: it's no longer the test your standard keeps", label="A shared test's copy was edited"),
+    "test_behind": policy.Setting("level", "a shared test's copy that your MyStandards has moved on from", label="A shared test's copy is behind"),
+    "no_reason": policy.Setting("level", "a shared test, or one of its checks, left out with no reason recorded in callboard.toml", label="A shared test is left out with no reason"),
 }, "Your own projects' settings, checked against your standard: they carry it themselves.")
 UNSET = ("this project is yours and has no callboard.toml: your standard holds only on the lines you change until it has one "
          "(the Integrations page: Start Project Config)")
 CHECK_ID = "mystandard"
 CHECK = {"title": "My standard", "kind": "mystandard", "cmd": "callboard tool standard"}
-CHECK_RULES = {"push": {"short": "warn", "missing": "warn", "unset": "fail"}}   # (a warning: it says, it never changes how anything runs)
+CHECK_RULES = {"push": {"short": "warn", "missing": "warn", "unset": "fail", "test_missing": "warn", "test_edited": "fail", "test_behind": "warn", "no_reason": "fail"}}   # (a warning: it says, it never changes how anything runs)
 
 
 def checkout() -> str:
@@ -286,7 +290,7 @@ def save(std: dict, where: str = "") -> str:
 
 
 BAR = "mystandard"   # (its bar on the board: each integration my standard asks for, and how many the project has)
-MET = "integrations my standard asks for"
+MET = "requirements of my standard"
 
 
 def requirements(cfg, missing: list[str]) -> list[tuple[str, list[tuple[str, str]]]]:
@@ -301,6 +305,52 @@ def requirements(cfg, missing: list[str]) -> list[tuple[str, list[tuple[str, str
     names = [f"{spec.get('title') if isinstance(spec, dict) and spec.get('title') else id_} ({id_})" for id_, spec in asks.items()]
     names += [n for n in lines if n not in names]   # (never one left uncounted)
     return [(n, lines.get(n, [])) for n in names]
+
+
+def shared_tests(root: str) -> list[tuple[str, list[tuple[str, str]]]]:
+    """Each shared test of my standard (callboard/templates.py), as a requirement: (its title and name, [(a line that
+    says what's wrong, its kind: test_missing, test_edited, test_behind or no_reason)]). Every one is in each of my
+    projects, its copy as the template has it; one left out (or a check of it) only with the reason in callboard.toml."""
+    from callboard import templates
+    out = []
+    for name, t in templates.registry().items():
+        label = f"{t['title']} ({name})"
+        if t.get("error"):
+            out.append((label, [(f"{label}: {t['error']}", "test_missing")]))
+            continue
+        st = templates.state(root, name)
+        lines = [(f"{label}: {line}", "no_reason") for line in st["unexplained"]]
+        kind = {"missing": "test_missing", "edited": "test_edited", "behind": "test_behind"}.get(st["state"])
+        if kind:
+            fix = {"test_missing": "callboard tool standard sync writes it",
+                   "test_edited": "put it back as the template has it (callboard tool standard sync)",
+                   "test_behind": "callboard tool standard sync brings it up to date"}[kind]
+            lines += [(f"{label}: {line}: {fix}", kind) for line in st["lines"]]
+        out.append((label, lines))
+    return out
+
+
+def sync(root: str) -> int:
+    """``callboard tool standard sync``: every shared test of my standard written into the project as the template has
+    it (made, or brought back in step), but the ones callboard.toml leaves out with a reason. Nothing is committed."""
+    from callboard import templates
+    from callboard.progress import result
+    wrote, kept = [], []
+    for name, t in templates.registry().items():
+        if t.get("error"):
+            print(result(f"{name}: {t['error']}"))
+            return policy.BROKEN
+        st = templates.state(root, name)
+        if st["state"] == "opted_out":
+            kept.append(f"{t['title']}: left out ({st['opt_out']})")
+            continue
+        if st["state"] != "current":
+            changed = templates.sync(root, name)
+            wrote.append(f"{t['title']} ({st['folder']}): {st['state']}, written" + (f": {', '.join(changed)}" if changed else ""))
+    for line in wrote + kept:
+        print(line)
+    print(result(f"{len(wrote)} shared test{'s' if len(wrote) != 1 else ''} written: commit them to keep them" if wrote else "every shared test is here and current"))
+    return 0
 
 
 def check() -> int:
@@ -333,19 +383,34 @@ def check() -> int:
     if not cfg.is_mine:
         return checks.run([], bar=BAR, facts=["not your project: your standard is laid over what you change here, not checked"])
     rules = checks.levels(CHECK_ID)
-    level = {"missing": rules.level("missing") if rules else CHECK_RULES["push"]["missing"]}
-    units = [unit(name, lines, level) for name, lines in requirements(cfg, cfg.missing)]
-    facts = [counted(len(cfg.missing), "integration") + " missing", "add them in callboard.toml (the project's settings), where everyone gets them"] if cfg.missing else \
-        [counted(len(units), "integration") + " your standard asks for " + ("is" if len(units) == 1 else "are") + " here", "its rules and settings hold through the cascade"]
+    kinds = ("missing", "test_missing", "test_edited", "test_behind", "no_reason")
+    level = {k: rules.level(k) if rules else CHECK_RULES["push"][k] for k in kinds}
+    tests = shared_tests(cfg.root)
+    units = [unit(name, lines, level) for name, lines in requirements(cfg, cfg.missing)] + [unit(name, lines, level) for name, lines in tests]
+    short = [n for n, lines in tests if lines]
+    if cfg.missing or short:
+        said = ([counted(len(cfg.missing), "integration") + " missing"] if cfg.missing else []) + \
+            ([counted(len(short), "shared test") + " not as your standard keeps " + ("it" if len(short) == 1 else "them")] if short else [])
+        how = (["add them in callboard.toml (the project's settings), where everyone gets them"] if cfg.missing else []) + \
+            (["callboard tool standard sync writes the shared tests; leave one out only in callboard.toml, with the reason"] if short else [])
+        facts = [", ".join(said), "; ".join(how)]
+    else:
+        n = len(units) - len(tests)
+        facts = [counted(n, "integration") + " your standard asks for " + ("is" if n == 1 else "are") + " here" +
+                 (", and " + counted(len(tests), "shared test") + " current" if tests else ""), "its rules and settings hold through the cascade"]
     return checks.run(units, bar=BAR, rules=rules, met=MET, facts=facts, notes=dict.fromkeys(policy.LEVELS, "short of my standard"))
 
 
 def main(args: list[str]) -> int:
-    """``callboard tool standard [check]``: whether this project's settings meet my standard."""
-    if args and args != ["check"]:
-        print("usage: callboard tool standard [check]")
+    """``callboard tool standard [check | sync]``: whether this project's settings meet my standard (and has each of its
+    shared tests, as the template has it), or each shared test written into it."""
+    if args and args not in (["check"], ["sync"]):
+        print("usage: callboard tool standard [check | sync]")
         return 2
     try:
+        if args == ["sync"]:
+            found = policy.find_file()
+            return sync(os.path.dirname(found) if found else policy.ROOT)
         return check()
     except policy.ConfigError as e:
         from callboard.progress import result
@@ -354,4 +419,6 @@ def main(args: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    from callboard import cli  # (callboard/cli.py: what every tool's command line does the same)
+    _rc = cli.front(sys.argv[1:], __doc__, "callboard tool standard", options=(), commands=("check", "sync"))
+    sys.exit(main(sys.argv[1:]) if _rc is None else _rc)

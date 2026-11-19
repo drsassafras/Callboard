@@ -5,9 +5,9 @@ and a pin moved to it. The tools are the Integrations page's (callboard/catalog.
 loads that the project pins in its own package.json (DHTML's, its own install) is asked of npm like the rest, and moved
 there with npm (npm install --save-exact in that folder), so its lock and node_modules move with it.
 
-    callboard tool pins               each tool: its pin, the newest release, and how big the step is (patch, minor, major)
-    callboard tool pins --move        the patch and minor steps moved (a major is a breaking release: named, not moved)
-    callboard tool pins --move <id>   that one moved, a major too (read its changes first)
+    callboard tool pins             # each tool: its pin, the newest release, and how big the step is (patch, minor, major)
+    callboard tool pins --move      # the patch and minor steps moved (a major is a breaking release: named, not moved)
+    callboard tool pins --move <id> # that one moved, a major too (read its changes first)
 
 Before a pin is moved, the new version is tried: on a scratch copy of the project, with every setting saved for it (its
 own files, callboard.toml, callboard.local.toml, my standard), run by the check tool that runs it. Only a version that
@@ -388,4 +388,6 @@ def main(args: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(started(sys.argv[2]) if sys.argv[1:2] == ["--start"] and len(sys.argv) == 3 else main(sys.argv[1:]))
+    from callboard import cli  # (callboard/cli.py: what every tool's command line does the same)
+    _rc = cli.front(sys.argv[1:], __doc__, "callboard tool pins", options=("--move", "--start="))
+    sys.exit(started(sys.argv[2]) if sys.argv[1:2] == ["--start"] and len(sys.argv) == 3 else main(sys.argv[1:]) if _rc is None else _rc)

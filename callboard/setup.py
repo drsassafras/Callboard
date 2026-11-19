@@ -61,6 +61,7 @@ class Plan:
     not); ``yours``, what it can't do (the person's to install); ``notes``, worth knowing but nothing to do here."""
 
     def __init__(self) -> None:
+        """An empty plan: nothing to do, nothing of the person's, nothing to note, until ``plan_here`` fills them."""
         self.steps: list[tuple[str, Callable[[], str]]] = []
         self.yours: list[str] = []
         self.notes: list[str] = []
@@ -237,4 +238,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from callboard import cli  # (callboard/cli.py: what every tool's command line does the same)
+    _rc = cli.front(sys.argv[1:], __doc__, "callboard tool setup", options=("--dry-run", "-n"))
+    sys.exit(main() if _rc is None else _rc)

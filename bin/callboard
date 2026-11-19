@@ -8,7 +8,8 @@
 #   callboard push <code>      push that code: copy it to the NAS and restart the app (always: a push that leaves the app
 #                             running the code from before is no push), the checks running alongside
 #   callboard restart          restart the app, copying nothing
-#   callboard status [<code>]  how the NAS stands beside that code, as JSON (the callboard UI's Connected to): nothing run
+#   callboard status [<code>]  how the NAS stands beside that code (--json: as JSON, what the callboard UI's Connected to
+#                             reads): nothing run
 #   callboard init             set up callboard for the project you're in: its callboard.toml, to commit, from the tests and
 #                             checks found here, and the pre-push hook if you want it. --local: this computer's alone
 #                             (callboard.local.toml, never committed, no hook). Nothing is set up unless you run this
@@ -42,7 +43,9 @@
 #   --only <id>      one block alone (an integration's id in callboard.toml: unit, future, dhtml, types, build, coverage,
 #                    audit, i18n, release, upkeep, style…), nothing copied (the UI's Run again on a block)
 #   --sync-only      with push: the push alone, no checks, no dependencies (the UI's Push button)
-#   -h, --help       this help
+#   --json           with status: the answer as JSON, for a program (the callboard UI)
+#   -h, --help       this help (callboard help too)
+#   --version        callboard's version
 #
 # Everything runs at once, on a board of sections redrawn as they go (callboard/board.py):
 # the Sync block (a push: the copy to TrueNAS and the restart; a check: how the NAS stands, and p to push), and each
@@ -111,16 +114,7 @@ LIB="$CALLBOARD_HOME/callboard"
 export CALLBOARD_HOME
 GLOBAL_CONF="${CALLBOARD_CONFIG:-$HOME/.config/callboard/config}"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/callboard"   # last test result per app, and the runs' records (the UI reads them)
-# (callboard was devtools, and tnsync before that: its settings and state are read where those kept them until they're
-# moved — ~/.config/devtools/config or ~/.config/tnsync/config, ~/.local/state/devtools or tnsync, a project's .devtools
-# or .tnsync — so a rename changes nothing for a project set up before)
-for was in devtools tnsync; do
-    if [ -z "${CALLBOARD_CONFIG:-}" ] && [ ! -f "$GLOBAL_CONF" ] && [ -f "$HOME/.config/$was/config" ]; then GLOBAL_CONF="$HOME/.config/$was/config"; fi
-    if [ ! -d "$STATE_DIR" ] && [ -d "${XDG_STATE_HOME:-$HOME/.local/state}/$was" ]; then
-        mv "${XDG_STATE_HOME:-$HOME/.local/state}/$was" "$STATE_DIR" 2>/dev/null || true
-    fi
-done
-PROJECT_FILE=".callboard"   # (the project's settings: .devtools or .tnsync, where a project still has that)
+PROJECT_FILE=".callboard"   # (the project's settings)
 
 # ----------------------------------------------------------------- output
 if [ -t 1 ]; then
@@ -138,6 +132,7 @@ info() { printf '%s==>%s %s\n' "$C_BLU" "$C_OFF" "$*"; }
 ok()   { printf '%s✔%s %s\n' "$C_GRN" "$C_OFF" "$*"; }
 warn() { printf '%sWarning:%s %s\n' "$C_YEL" "$C_OFF" "$*" >&2; }
 die()  { printf '%scallboard:%s %s\n' "$C_RED" "$C_OFF" "$*" >&2; exit 1; }
+misuse() { printf '%scallboard:%s %s\n' "$C_RED" "$C_OFF" "$*" >&2; exit 2; }   # (a command line callboard can't read: exit 2, as everywhere)
 
 usage() {   # the comment at the top of this file
     awk 'NR >= 3 && /^#/ { print; next } NR >= 3 { exit }' "$0" | sed 's/^# \{0,1\}//'
@@ -175,11 +170,13 @@ DIFF=0      # (--diff: only what changed)
 NO_SAMPLE=0
 CHECKS_ONLY=0   # (--checks-only, --only: nothing copied, the NAS not asked)
 SYNC_ONLY=0
+STATUS_JSON=0   # (--json, with status: the answer for a program)
 ONLY=""
 UI_ARGS=()      # (callboard ui: what follows goes to callboard/devui.py)
 if [ "${1:-}" = "ui" ]; then MODE="ui"; shift; UI_ARGS=("$@"); set --; fi
 # (the gates, the hook and the rules: Python's, next to this script; they read callboard.toml, not .callboard)
 case "${1:-}" in
+    help) usage 0 ;;
     gate) shift; exec python3 "$LIB/gate.py" "$@" ;;
     config) shift; exec python3 "$LIB/policy.py" "${1:-show}" "${@:2}" ;;
     init|remove)   # callboard in this project, set up (callboard.toml to commit, or --local: this computer's alone) or taken out: callboard/install.py
@@ -214,9 +211,10 @@ while [ $# -gt 0 ]; do
         --checks-only)   CHECKS_ONLY=1 ;;
         --sync-only)     SYNC_ONLY=1; SKIP_TESTS=1; [ "$ACTION" = "push" ] || die "--sync-only goes with push: callboard push <code> --sync-only" ;;
         --only)          [ -n "${2:-}" ] || die "--only takes a block's id (see callboard --help)"; ONLY="$2"; CHECKS_ONLY=1; shift ;;
+        --json)          STATUS_JSON=1 ;;
         -h|--help)       usage 0 ;;
         --version)       say "callboard $CALLBOARD_VERSION"; exit 0 ;;
-        -*)              die "unknown option: $1 (see callboard --help)" ;;
+        -*)              misuse "unknown option: $1 (see callboard --help)" ;;
         *)
             [ -z "$MODE" ] || die "only one of local, master, dev, release, beta, init or ui"
             MODE="$1" ;;
@@ -227,10 +225,11 @@ case "$MODE" in
     local|master|main|dev|release|beta) [ "$ACTION" != "restart" ] || die "callboard restart restarts the app as it is: it takes no code" ;;
     ui) [ "$ACTION" = "check" ] || die "callboard $ACTION $MODE: $MODE isn't code (use local, master, dev, release or beta)" ;;
     "") [ "$ACTION" = "restart" ] || MODE="local" ;;   # (the code left out: your folder as it is)
-    *)  die "unknown command: $MODE (use local, master, dev, release, beta, push, restart, status, init or ui)" ;;
+    *)  misuse "unknown command: $MODE (use local, master, dev, release, beta, push, restart, status, init or ui)" ;;
 esac
+[ "$STATUS_JSON" = 0 ] || [ "$ACTION" = "status" ] || misuse "--json goes with status: callboard status --json"
 [ "$ACTION" != "push" ] || RESTART="yes"
-# callboard status: its JSON the only thing on stdout (what it says as it goes, git's fetch say, to stderr)
+# callboard status: its answer the only thing on stdout (what it says as it goes, git's fetch say, to stderr)
 if [ "$ACTION" = "status" ] && [ -z "${CALLBOARD_STEP:-}" ]; then exec 3>&1 1>&2; fi
 if [ "$ACTION" = "restart" ] || [ "$ACTION" = "status" ]; then SKIP_TESTS=1; SYNC_ONLY=1; fi   # (no checks, no dependencies)
 [[ "$ONLY" =~ ^[a-z0-9_]*$ ]] || die "--only $ONLY: not a block (an integration's id in callboard.toml)"
@@ -290,7 +289,7 @@ find_project_root() {
     [ -n "$top" ] || top="$here"
     case "$here/" in "$top"/*) ;; *) top="$here" ;; esac   # (not under it: this folder alone)
     while [ -n "$dir" ]; do
-        for PROJECT_FILE in .callboard .devtools .tnsync; do
+        for PROJECT_FILE in .callboard; do
             [ -f "$dir/$PROJECT_FILE" ] || continue
             perms="$(ls -ld "$dir/$PROJECT_FILE")"
             { [ -O "$dir/$PROJECT_FILE" ] && [ "${perms:5:1}" != w ] && [ "${perms:8:1}" != w ]; } \
@@ -332,7 +331,6 @@ if [ "$MODE" = "ui" ]; then   # (the UI, callboard/devui.py: the runs' records, 
 fi
 
 ROOT="$(find_project_root)" || exit 1
-for PROJECT_FILE in .callboard .devtools .tnsync; do [ ! -f "$ROOT/$PROJECT_FILE" ] || break; done   # (find_project_root's choice, made in a subshell)
 [ -n "${CALLBOARD_STEP:-}" ] || [ "$ROOT" = "$(pwd -P)" ] || info "Settings from $ROOT/$PROJECT_FILE"
 load_conf "$GLOBAL_CONF"
 load_conf "$ROOT/$PROJECT_FILE"
@@ -1192,7 +1190,8 @@ finish_board() {
 }
 
 # ----------------------------------------------------------------- callboard status
-# How the NAS stands beside this code, as JSON on stdout (the callboard UI's Connected to, callboard/devui.py): where callboard
+# How the NAS stands beside this code, on stdout: said for a person, or with --json as JSON (the callboard UI's Connected
+# to, callboard/devui.py). Where callboard
 # pushes (the Tour's formula, the host, its SSH user, the app, its web port, the folder), whether it answered, how many files are out (changed,
 # new, to delete; known false when it can't be compared), whether the app owes a restart since a copy, and callboard's last
 # push and restart there. Nothing is copied or run.
@@ -1214,8 +1213,29 @@ status_json() {
         "$(nas_get pushed_at | grep -E '^[0-9]+$' || printf null)" "$(json_str "$(nas_get pushed_mode)")" "$(json_str "$(nas_get pushed_commit)")" \
         "$(nas_get restarted_at | grep -E '^[0-9]+$' || printf null)"
 }
+status_text() {   # the same, for a person: where it pushes, the code, how far apart they are, what callboard last did there
+    local since at
+    say "Connected to: ${TOUR_TITLE:+$TOUR_TITLE, }$TN_APP on $TN_USER@$TN_HOST ($TN_DEST)"
+    say "Code: $MODE${SRC_LABEL:+ ($SRC_LABEL)}"
+    if [ -n "$UNREACHABLE" ]; then
+        say "Not reached: $(printf '%s' "$UNREACHABLE" | tail -n 1)"
+    else
+        CHANGES="$(pending_changes)" || CHANGES="?"
+        if [ "$CHANGES" = "?" ]; then say "Couldn't be compared"
+        else
+            changes_said "$CHANGES"
+            if [ "$CHANGES_N" = 0 ]; then say "In sync"; else say "$CHANGES_SAID"; fi
+        fi
+    fi
+    since="$(owed_restart)"
+    [ -z "$since" ] || say "The app owes a restart (copied $since, not restarted since)"
+    at="$(nas_get pushed_at | grep -E '^[0-9]+$' || true)"
+    if [ -n "$at" ]; then say "Last push: $(ago "$at") ($(nas_get pushed_mode))"; else say "Last push: none from this computer"; fi
+    at="$(nas_get restarted_at | grep -E '^[0-9]+$' || true)"
+    [ -z "$at" ] || say "Last restart: $(ago "$at")"
+}
 if [ "$ACTION" = "status" ]; then
-    status_json >&3
+    if [ "$STATUS_JSON" = 1 ]; then status_json >&3; else status_text >&3; fi
     exit 0
 fi
 

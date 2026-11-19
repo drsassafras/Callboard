@@ -220,6 +220,11 @@ class Section:
         running (the board loading), or done — so its page opens at any time, not only once it has warned."""
         return bool(self.key) and self.live
 
+    def heading(self, where: str = "") -> str:
+        """Whose a failure told above the board is: its section's title, and what it ran on when that isn't this machine
+        (``where``, as the tool said it: progress.tell's) — "Previews · Python 3.16.0a1 image (plex-cache:future)"."""
+        return f"{self.title} · {where}" if where else self.title
+
     @property
     def goes(self) -> bool:
         """Whether its go key works now: the board running on a terminal, the section done telling, not pressed yet."""
@@ -303,14 +308,16 @@ class Section:
             self.status_note = rec["status"]
             return
         if rec is not None and isinstance(rec.get("issue"), dict):   # (something it found: in the board's Issues at the end)
-            self.issues.append({k: str(rec["issue"].get(k) or "") for k in ("level", "text", "fix")})
+            self.issues.append({k: str(rec["issue"].get(k) or "") for k in ("level", "text", "fix", "where")})
             return
         if rec is not None and isinstance(rec.get("tell"), str):   # (a failure as it comes: above the board now, on a terminal)
+            # (headed with whose it is, and what it ran on when the tool said: above the board, no block beside it says so)
+            told = f"{self.heading(str(rec.get('where') or ''))}\n{rec['tell']}"
             if self.live_tell:
-                self.telling.append(rec["tell"])
-                self.told_above.append(rec["tell"])
+                self.telling.append(told)
+                self.told_above.append(told)
             # (and in its output as it came, the log the callboard UI shows: the same text, what's above the board is what's there)
-            self.out.write(rec["tell"] + "\n")
+            self.out.write(told + "\n")
             return
         if rec is not None and isinstance(rec.get("then"), int):   # (what its second step has to do: 0, nothing)
             self.then_work = rec["then"]
@@ -959,8 +966,8 @@ class Board:
         out = [f"\n  Issues: {head}"]
         for s, f in per:
             out.append(f"    {s.title}")
-            for i in f:
-                out.append(f"      {i['level']:<8} {i['text']}")
+            for i in f:   # (what it was found on, when that isn't this machine: its fix runs it there)
+                out.append(f"      {i['level']:<8} {i['text']}" + (f" · {i['where']}" if i.get("where") else ""))
                 if i["fix"]:
                     out.append(f"      {'':<8} {i['fix']}")
         return "\n".join(out) + "\n"
@@ -1059,4 +1066,6 @@ def offer_setup(board: Board) -> None:
         sys.stdout.write("Nothing installed. callboard setup (or i on the board) does it whenever you like.\n")
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from callboard import cli  # (callboard/cli.py: what every tool's command line does the same)
+    _rc = cli.front(sys.argv[1:], __doc__, "callboard tool board", options=())
+    sys.exit(main() if _rc is None else _rc)

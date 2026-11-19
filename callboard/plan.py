@@ -145,7 +145,7 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
         if i["stop_with"]:
             sec["stop_with"] = [a for a in i["stop_with"] if a in by]
         if i["kind"] == "audit":   # a, once it says there's code to audit and while the board runs: the audits page
-            sec["key"] = {"key": "a", "cmd": f"{i['cmd']} gui", "cwd": root, "does": "Open Audits", "opens": "the audits page",
+            sec["key"] = {"key": "a", "cmd": f"{i['cmd']} ui", "cwd": root, "does": "Open Audits", "opens": "the audits page",
                           "line": "press a to open the audits page"}
         if i["kind"] == "checks" and policy.runs_tool(i["cmd"], "envcheck"):   # i: callboard setup, on the terminal (it asks the internet); the UI's button
             sec["key"] = {"key": "i", "cmd": "callboard setup", "cwd": root, "does": "Install What's Missing", "opens": "the setup",
@@ -290,4 +290,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from callboard import cli  # (callboard/cli.py: what every tool's command line does the same)
+    _rc = cli.front(sys.argv[1:], __doc__, "callboard tool plan", options=())
+    sys.exit(main() if _rc is None else _rc)

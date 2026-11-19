@@ -1,0 +1,40 @@
+{
+ "servers": {
+  "ui": {
+   "cmd": [
+    "python3",
+    "tests/pagechecks_server.py",
+    "{port}"
+   ],
+   "ready": "/ping.png"
+  }
+ },
+ "pages": [
+  {
+   "server": "ui",
+   "path": "/#hub",
+   "label": "hub",
+   "scheme": "light"
+  },
+  {
+   "server": "ui",
+   "path": "/#runs",
+   "label": "runs",
+   "scheme": "light"
+  },
+  {
+   "server": "ui",
+   "path": "/#integrations",
+   "label": "integrations",
+   "scheme": "light"
+  },
+  {
+   "server": "ui",
+   "path": "/#gates",
+   "label": "gates",
+   "scheme": "light"
+  }
+ ],
+ "wait_for": "#main",
+ "settle": 800
+}

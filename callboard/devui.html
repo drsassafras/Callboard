@@ -134,7 +134,7 @@ function render() {
   const page = WHERE === "hub" ? hub() : WHERE === "runs" ? runs() : WHERE === "integrations" ? integrations() : WHERE === "gates" ? gates()
              : block(WHERE);
   main.className = ["main", page.className].filter(Boolean).join(" ");
-  main.replaceChildren(...Array.from(page.childNodes));
+  swap(main, page);
   const named = {hub: "Hub", runs: "Runs", integrations: "Integrations", gates: "Gates"};
   // the project first, so each callboard's tab is told apart from the others open, then the page, then callboard
   document.title = [PROJECT.name, named[WHERE] || (VIEW.blocks.find(b => b.id === WHERE) || {title: WHERE}).title, "callboard"].filter(Boolean).join(" · ");
@@ -174,10 +174,18 @@ function renderNav() {
   // the Hub's letter is the plan's (callboard/policy.py: the first free letter of its title, the menu's order), as the board's
   const on = WHERE;
   const pick = (id, label, dot) => { const a = item(id, label, dot); a.className = "nav" + (on === id ? " on" : ""); return a; };
-  nav.replaceChildren(pick("hub", lettered("Hub", VIEW.hub_key), VIEW.live ? "run" : "ok"),
+  swap(nav, h("div", {}, pick("hub", lettered("Hub", VIEW.hub_key), VIEW.live ? "run" : "ok"),
     ...VIEW.blocks.map(b => pick(b.id, lettered(b.title, b.page), DOTS[b.shown || b.state] || "wait")),
-    pick("integrations", "Integrations", ""), pick("gates", "Gates", ""), pick("runs", "Runs", ""));
-  document.getElementById("brandsub").textContent = VIEW.header && VIEW.header[0] ? VIEW.header[0] : "the board, in the browser";
+    pick("integrations", "Integrations", ""), pick("gates", "Gates", ""), pick("runs", "Runs", "")));
+  const sub = document.getElementById("brandsub"), said = VIEW.header && VIEW.header[0] ? VIEW.header[0] : "the board, in the browser";
+  if (sub.textContent !== said) sub.textContent = said;   // (set again only when it changes: text selected in it stays selected)
+}
+// A part of the page drawn anew (its children: those of ``made``), only where what's drawn differs from what's there: an
+// update that changes nothing leaves the page as it is, so text selected stays selected, and what a person was looking
+// at is still the same element (the page checks' keeps_selection, no_surprise_scroll).
+function swap(el, made) {
+  if (el.innerHTML === made.innerHTML) return;   // (what's there, as it is now: a button a click turned off is drawn anew)
+  el.replaceChildren(...Array.from(made.childNodes));
 }
 // the logo's tile: from the top of the name's letters to the bottom of its stage edge, 15% taller (its bottom kept on the edge),
 // measured in the font the theme shows the name in; again when the font comes in or the theme changes it (the name's size changes)
@@ -359,11 +367,11 @@ function block(id) {
   if (b.detail && detail === undefined) { DETAILS[id] = null; api("/api/detail?id=" + encodeURIComponent(id)).then(d => { DETAILS[id] = d; if (WHERE === id) render(); }).catch(err => { DETAILS[id] = {error: err.message, gone: !!err.gone}; if (WHERE === id) render(); }); }
   if (detail && detail.detail) page.append(...(PAGES[id] || KINDS[detail.detail.kind] || generic)(detail.detail, b));
   else if (detail && detail.error) page.append(h("div", {class: "card"}, h("h2", {}, "Detail"), h("p", {class: "hint"}, "Couldn't be read: " + detail.error)));
-  else if (!b.detail && b.cmd && /--(callboard|tnsync)\b/.test(b.cmd) === false && !/^printf/.test(b.cmd) && b.state !== "waiting" && b.state !== "notrun")
+  else if (!b.detail && b.cmd && /--callboard\b/.test(b.cmd) === false && !/^printf/.test(b.cmd) && b.state !== "waiting" && b.state !== "notrun")
     page.append(h("div", {class: "card"}, h("h2", {}, "Detail"), h("p", {class: "hint"}, "This block's tool wrote no page: it's run as “" + b.cmd + "”. The tools write their page with --callboard (callboard.toml: [integrations." + b.id + "] cmd = \"… --callboard\").")));
   if (b.issues && b.issues.length) page.append(h("div", {class: "card"}, h("h2", {}, "Issues"),
     ...b.issues.map(i => h("div", {class: "row"}, h("span", {class: "badge " + (i.level === "error" ? "b-fail" : i.level === "warning" ? "b-warn" : "b-info")}, i.level),
-      h("div", {class: "grow"}, h("div", {class: "what"}, i.text), i.fix ? h("div", {class: "fix mono"}, i.fix) : null)))));
+      h("div", {class: "grow"}, h("div", {class: "what"}, i.where ? i.text + " · " + i.where : i.text), i.fix ? h("div", {class: "fix mono"}, i.fix) : null)))));
   if (b.state === "notrun") return page;   // (ticked on the board since the last run: no output yet, Run again its first)
   const out = h("div", {class: "card"}, h("div", {class: "head"}, h("h2", {}, "Output"), h("button", {class: "link", onclick: () => { delete LOGS[id]; render(); }}, "refresh")));
   if (LOGS[id] === undefined) { LOGS[id] = null; api("/api/log?id=" + encodeURIComponent(id)).then(l => { LOGS[id] = l; if (WHERE === id) render(); }).catch(err => { LOGS[id] = {error: err.message, gone: !!err.gone}; if (WHERE === id) render(); }); }
@@ -529,7 +537,7 @@ const KINDS = {
     if (d.ran_on && d.ran_on.length) out.push(h("div", {class: "card"}, h("h2", {}, "Ran on"), h("div", {class: "chk"}, ...d.ran_on.map(x => h("span", {class: "badge b-info"}, x)))));
     if (d.failures && d.failures.length) out.push(h("div", {class: "card"}, h("h2", {}, (d.failures.length === 1 ? "The failure" : d.failures.length + " failures")),
       ...d.failures.map(f => h("details", {open: d.failures.length <= 3 ? true : null}, h("summary", {}, (f.kind || "FAIL") + ": " + f.test),
-        f.test.startsWith("tests.") ? h("div", {class: "fix mono"}, "python3 -m unittest " + f.test) : null, pre(f.text)))));
+        f.rerun ? h("div", {class: "fix mono"}, f.rerun) : f.test.startsWith("tests.") ? h("div", {class: "fix mono"}, "python3 -m unittest " + f.test) : null, pre(f.text)))));   // (rerun: the run's own, where it ran elsewhere)
     if (d.times && d.times.length) out.push(h("div", {class: "card"}, h("h2", {}, "Slowest"), h("p", {class: "hint"}, "The classes (and the tests run on their own) the workers took longest over, from this run's sharing-out."),
       h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Class or test"), h("th", {}, "Seconds"))),
         h("tbody", {}, ...d.times.map(([k, v]) => h("tr", {}, h("td", {class: "mono"}, k), h("td", {class: "nw"}, String(v)))))))));
@@ -552,7 +560,7 @@ function runs() {
 function askConfig(force) {
   if (CONFIG !== null && !force) return;
   CONFIG = null;
-  api("/api/config").then(c => { CONFIG = c; DRAFT = {}; render(); }).catch(err => { CONFIG = {error: err.message}; render(); });
+  api("/api/config").then(c => { CONFIG = c; DRAFT = DRAFT._gopen ? {_gopen: DRAFT._gopen} : {}; render(); })   // (the gates opened stay open).catch(err => { CONFIG = {error: err.message}; render(); });
 }
 // Whose rules are in view, on the Integrations and the Gates pages: the baseline's (what the project's own tools hold
 // already: read only), the project's (callboard.toml: committed, what a gate holds) or mine (callboard.local.toml: this
@@ -942,7 +950,7 @@ function makeCard() {
       h("li", {}, "The project's maintainers may not want a file of callboard's in it: for yourself alone, change a rule instead (saved as " + CONFIG.local_name + ", never committed).")),
     MAKING.can ? h("label", {class: "cbx", title: "What your standard asks of your own projects, laid over what was found here: it only adds, and makes rules stricter"},
       h("input", {type: "checkbox", checked: MAKING.fill ? true : null, onchange: (ev) => { MAKING.fill = ev.target.checked; }}),
-      h("span", {}, h("b", {}, "Fill it from my standard"), ": " + (names.length ? names.join(", ") + " with their gates and rules, its" : "its") + " rules wherever they're stricter, and my test templates that have something here to test (the page checks, where the project has pages).")) : null,
+      h("span", {}, h("b", {}, "Fill it from my standard"), ": " + (names.length ? names.join(", ") + " with their gates and rules, its" : "its") + " rules wherever they're stricter, and every shared test of my standard (a project leaves one out only in callboard.toml, with the reason).")) : null,
     h("div", {class: "acts"}, h("button", {class: "btn pri", onclick: write}, "Make callboard.toml"), h("button", {class: "btn", onclick: () => { MAKING = null; render(); }}, "Cancel")));
 }
 // A project of mine with no callboard.toml: said at the top of the page, with the way out beside it
@@ -1048,7 +1056,9 @@ function catTool(t, draft, put, id, e) {   // one tool it runs: its checkbox whe
 }
 // A tool that's a test template's (the page checks): its copy in the project as it stands, and the button that writes it
 function templateLine(st) {
-  const words = {missing: ["t-plain", "Not in this project"], edited: ["t-bad", "Edited by hand"], behind: ["t-warn", "Behind the template"], current: ["t-ok", "In this project, current"]}[st.state];
+  const words = {missing: ["t-plain", "Not in this project"], edited: ["t-bad", "Edited by hand"], behind: ["t-warn", "Behind the template"], current: ["t-ok", "In this project, current"],
+    opted_out: ["t-plain", "Left out"]}[st.state];
+  if (st.state === "opted_out") return h("div", {class: "tmpl"}, h("span", {class: "tag " + words[0]}, words[1]), h("span", {class: "muted small"}, "callboard.toml says why: " + st.opt_out));
   const write = async (ev) => {
     ev.preventDefault();
     try { const got = await api("/api/template", {name: st.name}); toast(st.title + ": wrote " + (got.changed.length ? got.changed.join(", ") : "nothing new") + ": commit it to keep it"); askConfig(true); }
@@ -2129,6 +2139,27 @@ function pickers() {
 }
 WHERE = (location.hash || "#hub").slice(1) || "hub";
 if (WHERE.startsWith("config:")) { OPEN = WHERE.slice(7); WHERE = "integrations"; }   // (an old link to a Config tab: its panel now)
+// a reload brings the page back as it was: the entry opened, the tool whose settings are open, the gates opened and the
+// place scrolled to, kept for this tab (sessionStorage) as the page goes, and put back once the page is long enough
+let KEPT = {};
+try { KEPT = JSON.parse(sessionStorage.getItem("callboard.kept") || "{}") || {}; } catch (e) { /* (no storage, or not ours) */ }
+if (!OPEN && typeof KEPT.open === "string") OPEN = KEPT.open;
+if (typeof KEPT.tset === "string") TSET = KEPT.tset;
+if (KEPT.gopen && typeof KEPT.gopen === "object") DRAFT._gopen = KEPT.gopen;
+if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+addEventListener("pagehide", () => {
+  try { sessionStorage.setItem("callboard.kept", JSON.stringify({open: OPEN, tset: TSET, gopen: DRAFT._gopen || {}, scroll: Object.assign({}, KEPT.scroll, {[WHERE]: scrollY})})); } catch (e) { /* (not kept) */ }
+});
+(function scrollBack(y, left) {
+  if (!(y > 0) || left <= 0) return;
+  const stop = () => { left = 0; };
+  for (const ev of ["wheel", "touchstart", "keydown", "pointerdown"]) addEventListener(ev, stop, {once: true, passive: true});
+  (function tryIt() {
+    if (left-- <= 0) return;
+    if (document.scrollingElement.scrollHeight - innerHeight >= y) { scrollTo(0, y); return; }
+    setTimeout(tryIt, 100);
+  })();
+})((KEPT.scroll || {})[WHERE], 50);
 pickers();
 fitLogo(); if (document.fonts) document.fonts.ready.then(fitLogo);
 showProject();

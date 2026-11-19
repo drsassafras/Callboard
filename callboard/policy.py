@@ -478,22 +478,20 @@ def _tour():
 
 
 def _tour_legacy(root: str) -> dict[str, str]:
-    """The Tour's settings from the KEY=value .callboard from before [tour] (.devtools, .tnsync), by their names now."""
+    """The Tour's settings from the KEY=value .callboard from before [tour], by their names now."""
     tour = _tour()
-    for name in (".callboard", ".devtools", ".tnsync"):
-        try:
-            with open(os.path.join(root, name), encoding="utf-8") as fh:
-                said = dict(ln.split("#", 1)[0].strip().split("=", 1) for ln in fh if "=" in ln.split("#", 1)[0])
-        except OSError:
-            continue
-        said = {k.strip(): v.strip().strip("\"'") for k, v in said.items()}
-        return {k: said[v] for k, v in tour.SHELL.items() if said.get(v)}
-    return {}
+    try:
+        with open(os.path.join(root, ".callboard"), encoding="utf-8") as fh:
+            said = dict(ln.split("#", 1)[0].strip().split("=", 1) for ln in fh if "=" in ln.split("#", 1)[0])
+    except OSError:
+        return {}
+    said = {k.strip(): v.strip().strip("\"'") for k, v in said.items()}
+    return {k: said[v] for k, v in tour.SHELL.items() if said.get(v)}
 
 
 def tour_set_up(cfg: Config) -> bool:
     """Whether the project has a Tour: its [tour] (either file) names a formula, or gives — there or in the KEY=value
-    .callboard from before it (.devtools, .tnsync) — the app and the folder a TrueNAS Tour copies into."""
+    .callboard from before it — the app and the folder a TrueNAS Tour copies into."""
     return _tour().set_up(cfg.table("tour"), _tour_legacy(cfg.root))
 
 
@@ -1462,6 +1460,8 @@ def dumps(data: dict) -> str:
             return len(path) == 1
         if path[0] in ("tags", "branches", "config", "github", "tour"):
             return False
+        if path[0] == "templates":   # ([templates.<name>], its .checks and .leave_out: callboard/templates.py's opt-outs)
+            return len(path) == 1 or (len(path) == 2 and k in ("checks", "leave_out"))
         # an integration's rules: its gates' tables, and under a gate's each branch a merge goes into
         return (len(path) == 1 and k in GATES) or (len(path) == 2 and k == "into") or (len(path) == 3 and path[2] == "into")
 
@@ -1546,7 +1546,13 @@ def _check(self: Config) -> list[str]:
                 raise ConfigError(f"[integrations.{i['id']}] after = {a!r}: no such integration")
     if self.table("tour"):
         tour_check(self.table("tour"))
-    known = {"config", "branches", "tags", "github", "gates", "integrations", "tour", *ids}
+    if "templates" in self.data:   # (the shared tests the project leaves out, each with the reason: callboard/templates.py)
+        from callboard import templates
+        try:
+            templates.check_table(self.data["templates"])
+        except ValueError as e:
+            raise ConfigError(str(e)) from None
+    known = {"config", "branches", "tags", "github", "gates", "integrations", "tour", "templates", *ids}
     for k in self.data:
         if k not in known:
             raise ConfigError(f"[{k}]: not a table of {FILE} (an integration's rules go under its id in [integrations])")
@@ -1785,4 +1791,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from callboard import cli  # (callboard/cli.py: what every tool's command line does the same)
+    _rc = cli.front(sys.argv[1:], __doc__, "callboard config", options=("--diff", "--write", "--code=", "--gate=", "--branch=", "--repo="), commands=("env", "integrations", "show", "check", "notes", "tour", "json", "migrate", "init"))
+    sys.exit(main() if _rc is None else _rc)

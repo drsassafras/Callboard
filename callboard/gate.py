@@ -196,4 +196,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from callboard import cli  # (callboard/cli.py: what every tool's command line does the same)
+    _rc = cli.front(sys.argv[1:], __doc__, "callboard gate", options=("--github", "--outputs", "--ci", "--code="), commands=tuple(GATES))
+    sys.exit(main() if _rc is None else _rc)

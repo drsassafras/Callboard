@@ -6,8 +6,7 @@ release), run by hand, by a git hook or on GitHub, and a **UI** in your browser 
 
 callboard was part of [Plex Cache](https://github.com/drsassafras/Dionysus-Media-Server-Manager) (its `dev/` folder, where it was
 called devtools, and tnsync before that) and is its own project from version 4.0.0, so every project can use one install.
-It needs Python 3.15 and bash; nothing from PyPI. A computer set up for devtools keeps working: its
-`~/.config/devtools/config`, its run records and a project's `.devtools` are still read.
+It needs Python 3.15 and bash; nothing from PyPI.
 
 The name: a callboard is the notice board by a theatre's stage door, the one place the whole company checks before the
 show — who has signed in, the day's calls, the stage manager's notes. Nothing goes on until the board says so.

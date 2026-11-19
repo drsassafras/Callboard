@@ -135,8 +135,11 @@ def found(root: str) -> set[str]:
 def _template(root: str, tool: str) -> dict | None:
     """A tool that's a test template's (callboard/templates.py: the page checks), its copy in the project as it stands."""
     from callboard import templates
-    name = next((n for n, t in templates.TEMPLATES.items() if t.get("tool") == tool), "")
-    return templates.state(root, name) if name else None
+    try:
+        name = templates.for_tool(tool)
+        return templates.state(root, name) if name else None
+    except templates.TemplateError:
+        return None   # (said by the My standard check: a template.toml it can't read)
 
 
 def entries(cfg: policy.Config, root: str) -> list[dict]:

@@ -1448,4 +1448,6 @@ def conclude(t: Tally, held: policy.Rules | None, started: float, feed: bool, wh
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from callboard import cli  # (callboard/cli.py: what every tool's command line does the same)
+    _rc = cli.front(sys.argv[1:], __doc__, "callboard tool unittests", options=("--coverage", "--workers="), runner=True)
+    sys.exit(main([a for i, a in enumerate(sys.argv[1:]) if not (a == "--" and "--" not in sys.argv[1:][:i])]) if _rc is None else _rc)

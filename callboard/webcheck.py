@@ -238,13 +238,16 @@ def page_copy(st: dict, mine: bool) -> Outcome:
     if st["state"] == "missing":
         return Outcome("Page checks", "", [Finding("Page checks", "", 0, 0, "warning", f"not in this project: add {st['folder']} (the Integrations page, DHTML's tools), and say its pages in {st['settings']}", "template")] if mine else [])
     severity = {"edited": "error", "behind": "warning"}.get(st["state"], "")
-    said = {"edited": "edited by hand: put it back as the template has it (the Integrations page: Update the copy)", "behind": "behind callboard's template: Update the copy"}
+    where = "your MyStandards" if st.get("from") == "MyStandards" else "callboard's template"
+    said = {"edited": "edited by hand: put it back as the template has it (the Integrations page: Update the copy)", "behind": f"behind {where}: Update the copy"}
     return Outcome("Page checks", "", [Finding("Page checks", line.split(":")[0], 0, 0, severity, f"{line}: {said[st['state']]}", "template") for line in st["lines"]] if severity else [])
 
 
 def main() -> int:
     """``callboard tool webcheck``: each tool the project has ticked and has files for, run, and the result said."""
-    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
+    from callboard import cli  # (callboard/cli.py: the version every tool says)
+    ap = argparse.ArgumentParser(prog="callboard tool webcheck", description=(__doc__ or "").split("\n\n")[0])
+    ap.add_argument("--version", action="version", version=f"callboard webcheck {cli.version()}")
     ap.add_argument("--only", action="append", choices=list(TOOLS), default=[], metavar="TOOL", help="that tool alone, of the ones ticked (may be given again)")
     ap.add_argument("--skip", action="append", choices=list(TOOLS), default=[], metavar="TOOL", help="every ticked tool but that one (may be given again)")
     args = ap.parse_args()
@@ -317,7 +320,9 @@ def main() -> int:
                 mine = standard.mine(ROOT, standard.load())[0]
             except ConfigError:
                 mine = False
-            if st["state"] != "missing" or mine:
+            if st["state"] == "opted_out":
+                pass   # (left out in callboard.toml, with the reason: the My standard check says it)
+            elif st["state"] != "missing" or mine:
                 ran.append(Check("Page checks", lambda: page_copy(st, mine), lambda: []))
             elif a11y.get("pages"):
                 job["template"] = os.path.join(templates.source("pagechecks")[0], "pagechecks.js")   # (the person's own, where they keep one)

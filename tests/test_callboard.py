@@ -241,6 +241,51 @@ class BoardTests(unittest.TestCase):
                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
         self.assertNotIn("Issues", got.stdout)   # (none: nothing said)
 
+    def test_a_failure_says_whose_it_is_and_where_it_ran(self):
+        """A failure told above the board is headed with its section's title, and with what it ran on when the tool said
+        (progress.tell's ``where``); its issue says that too, under its section in the Issues. A tool passing on another
+        run's output (a suite in a container: progress.placed) says where that ran, and makes each fix the command that
+        runs it again there; what that run said of itself is kept, and any other line goes through as it was."""
+        import io
+        import subprocess
+
+        from callboard import progress
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}):
+            progress.tell("FAIL: t.A.test_x", stream=out, where="Python 3.16.0a1 image (img:next)")
+            progress.issue("error", "FAIL: t.A.test_x", "python3 -m unittest t.A.test_x", stream=out, where="Python 3.16.0a1 image (img:next)")
+            progress.tell("FAIL: t.A.test_y", stream=out)
+        told, found, plain = (progress.record(x) for x in out.getvalue().rstrip("\n").split("\n"))   # (never splitlines(): \x1e is a break to it)
+        self.assertEqual(told, {"tell": "FAIL: t.A.test_x", "where": "Python 3.16.0a1 image (img:next)"})
+        self.assertEqual(found, {"issue": {"level": "error", "text": "FAIL: t.A.test_x", "fix": "python3 -m unittest t.A.test_x", "where": "Python 3.16.0a1 image (img:next)"}})
+        self.assertEqual(plain, {"tell": "FAIL: t.A.test_y"})   # (no where: this machine's, nothing more said)
+        # passed on from a run elsewhere
+        rerun = lambda fix: fix.replace("python3 -m unittest ", "run-there ")
+        inner = progress.FEED + json.dumps({"issue": {"level": "error", "text": "FAIL: t.A.test_x", "fix": "python3 -m unittest t.A.test_x"}}) + "\n"
+        self.assertEqual(progress.record(progress.placed(inner, "the image", rerun)),
+                         {"issue": {"level": "error", "text": "FAIL: t.A.test_x", "fix": "run-there t.A.test_x", "where": "the image"}})
+        self.assertTrue(progress.placed(inner, "the image", rerun).endswith("\n"))
+        told_there = progress.FEED + json.dumps({"tell": "FAIL: t.A.test_x", "where": "its own"})
+        self.assertEqual(progress.record(progress.placed(told_there, "the image")), {"tell": "FAIL: t.A.test_x", "where": "its own"})
+        for line in ("Ran 3 tests\n", progress.FEED + json.dumps({"bar": "tests", "done": 1}) + "\n"):
+            self.assertEqual(progress.placed(line, "the image", rerun), line)
+        # on the board: the heading above the failure, the issue under its section
+        s, _ = _on_board(out.getvalue().rstrip("\n"), 1, title="Previews")
+        with open(s.log, encoding="utf-8") as fh:   # (its output, the callboard UI's: the same as above the board)
+            self.assertEqual(fh.read(), "Previews · Python 3.16.0a1 image (img:next)\nFAIL: t.A.test_x\nPreviews\nFAIL: t.A.test_y\n")
+        self.assertEqual(s.issues, [{"level": "error", "text": "FAIL: t.A.test_x", "fix": "python3 -m unittest t.A.test_x", "where": "Python 3.16.0a1 image (img:next)"}])
+        folder = tempfile.mkdtemp(dir=TMP)
+        line = lambda rec: "printf '%s\\n' " + shlex.quote(progress.FEED + json.dumps(rec))
+        plan = [{"id": "future", "title": "Previews", "cmd": f"{line(found)}; {line(told)}; echo 1/9 tests failed; exit 1"}]
+        with open(os.path.join(folder, "plan.json"), "w", encoding="utf-8") as fh:
+            json.dump(plan, fh)
+        got = subprocess.run([sys.executable, os.path.join(DEVLIB, "board.py"), os.path.join(folder, "plan.json"), os.path.join(folder, "res")],
+                             capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        self.assertIn("\nPreviews · Python 3.16.0a1 image (img:next)\nFAIL: t.A.test_x\n", got.stdout)
+        self.assertEqual(got.stdout[got.stdout.index("  Issues: "):],
+                         "  Issues: 1 error\n    Previews\n      error    FAIL: t.A.test_x · Python 3.16.0a1 image (img:next)\n"
+                         "               python3 -m unittest t.A.test_x\n")
+
     def test_nothing_is_written_under_the_board_on_a_terminal(self):
         """On a terminal, everything the board says (what a section printed, its Issues) goes above it, through Board.above:
         the board is the last thing on the screen, nothing printed under it."""
@@ -796,7 +841,7 @@ class BoardTests(unittest.TestCase):
         # dependencies' check a run ends with, and the run's SSH connection kept to (never one of its own left open, which
         # would hold the JSON's pipe, nor the shared one closed under the run); a NAS that doesn't answer said in seconds
         log = os.path.join(folder, "ssh.log")
-        got = subprocess.run([os.path.join(CALLBOARD, "bin", "callboard"), "status", "local"], cwd=project, env=dict(env, SSH_LOG=log), capture_output=True,
+        got = subprocess.run([os.path.join(CALLBOARD, "bin", "callboard"), "status", "local", "--json"], cwd=project, env=dict(env, SSH_LOG=log), capture_output=True,
                              text=True, timeout=120, stdin=subprocess.DEVNULL)
         st = json.loads(got.stdout)
         self.assertNotIn("Checking the dependencies", got.stderr)
@@ -813,13 +858,34 @@ class BoardTests(unittest.TestCase):
         self.assertIsInstance(st["pushed"]["at"], int)
         with open(os.path.join(project, "app", "new.py"), "w", encoding="utf-8") as fh:
             fh.write("new\n")
-        st = json.loads(subprocess.run([os.path.join(CALLBOARD, "bin", "callboard"), "status"], cwd=project, env=env, capture_output=True,
+        st = json.loads(subprocess.run([os.path.join(CALLBOARD, "bin", "callboard"), "status", "--json"], cwd=project, env=env, capture_output=True,
                                        text=True, timeout=120, stdin=subprocess.DEVNULL).stdout)
         self.assertEqual((st["mode"], st["changes"]["total"], st["changes"]["new"], st["changes"]["changed"]), ("local", 1, 1, 0))
-        st = json.loads(subprocess.run([os.path.join(CALLBOARD, "bin", "callboard"), "status"], cwd=project, env=dict(env, NAS_DOWN="1"),
+        st = json.loads(subprocess.run([os.path.join(CALLBOARD, "bin", "callboard"), "status", "--json"], cwd=project, env=dict(env, NAS_DOWN="1"),
                                        capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL).stdout)
         self.assertEqual((st["reachable"], st["changes"]["known"]), (False, False))
         self.assertIn("timed out", st["error"])
+        # without --json it says the same for a person (the answer alone on stdout); --json goes with status only, and a
+        # command line callboard can't read exits 2
+        got = subprocess.run([os.path.join(CALLBOARD, "bin", "callboard"), "status"], cwd=project, env=env, capture_output=True, text=True,
+                             timeout=120, stdin=subprocess.DEVNULL)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertIn("Connected to: ", got.stdout)
+        self.assertIn("myapp on ", got.stdout)
+        self.assertIn("nas.example", got.stdout)
+        self.assertIn("1 file to push · 1 new", got.stdout)
+        self.assertIn("Last push: ", got.stdout)
+        self.assertFalse(got.stdout.lstrip().startswith("{"))
+        for args in (["--json"], ["push", "local", "--json"], ["--frobnicate"], ["frobnicate"]):
+            got = subprocess.run([os.path.join(CALLBOARD, "bin", "callboard"), *args], cwd=project, env=env, capture_output=True, text=True,
+                                 timeout=120, stdin=subprocess.DEVNULL)
+            self.assertEqual((got.returncode, got.stdout), (2, ""), args)
+            self.assertIn("callboard:", got.stderr)
+        for args in (["help"], ["--help"], ["-h"]):
+            got = subprocess.run([os.path.join(CALLBOARD, "bin", "callboard"), *args], cwd=project, env=env, capture_output=True, text=True,
+                                 timeout=120, stdin=subprocess.DEVNULL)
+            self.assertEqual((got.returncode, got.stderr), (0, ""), args)
+            self.assertIn("callboard status [<code>]", got.stdout)
 
 
     def test_a_project_without_a_tour_runs_its_checks_alone(self):
@@ -1103,7 +1169,7 @@ class UITests(unittest.TestCase):
         is (mode, kind), the UI the board's keys open, each block's letter — the board's state as it ended (state.json),
         each block's output. --checks-only runs the checks alone (nothing copied, the NAS not asked, no result recorded
         for it), --only one block alone, push --sync-only the push alone (no dependencies); the oldest records beyond
-        CALLBOARD_KEEP_RUNS go. A project's .tnsync, and tnsync's state folder, are read where it still has them."""
+        CALLBOARD_KEEP_RUNS go."""
         folder, run = self.toy()
         rc, out = run("local", "--checks-only")
         self.assertEqual(rc, 1, out)   # (the build check fails: said, as on any run)
@@ -1177,13 +1243,6 @@ class UITests(unittest.TestCase):
         rc, out = run("local", "--only", "types", CALLBOARD_KEEP_RUNS="2")
         self.assertEqual(rc, 0, out)
         self.assertEqual(len(self.records(folder)), 2)
-        # tnsync's names, still read: a project's .tnsync, and the state folder it kept
-        os.rename(os.path.join(folder, "project", ".callboard"), os.path.join(folder, "project", ".tnsync"))
-        os.rename(os.path.join(folder, "state", "callboard"), os.path.join(folder, "state", "tnsync"))
-        rc, out = run("local", "--only", "types")
-        self.assertEqual(rc, 0, out)
-        self.assertFalse(os.path.exists(os.path.join(folder, "state", "tnsync")))
-        self.assertEqual(len(self.records(folder)), 3)
         rc, out = run("local", "--only", "types", CALLBOARD_CONFIG=os.path.join(folder, "none"))   # (no config at all: as before)
         self.assertEqual(rc, 1)
         self.assertIn("TN_HOST isn't set", out)
@@ -2124,6 +2183,7 @@ class MyStandardTests(unittest.TestCase):
         got = subprocess.run([sys.executable, os.path.join(ROOT, "callboard", "standard.py")], cwd=folder, env=env, capture_output=True, text=True)
         self.assertEqual(got.returncode, 4, got.stdout + got.stderr)   # (a warning: never a failure)
         self.assertIn("Page checks (pages): your standard asks for it, and the project hasn't got it", got.stdout)
+        self.assertIn("Page checks (pagechecks): tests/callboard_pagechecks: not in the project: callboard tool standard sync writes it", got.stdout)   # (a shared test: in every project of mine)
         self.assertNotIn("[unit.push] warnings", got.stdout)   # (a rule isn't checked: it holds, laid over the project's)
         with open(os.path.join(folder, "callboard.toml"), "a", encoding="utf-8") as fh:   # (set in the project: met)
             fh.write('\n[integrations.pages]\ntitle = "Page checks"\nkind = "checks"\ncmd = "callboard tool webcheck pages"\n')
@@ -2131,9 +2191,12 @@ class MyStandardTests(unittest.TestCase):
             text = fh.read().replace('warnings = "info"', 'warnings = "fail"')
         with open(os.path.join(folder, "callboard.toml"), "w", encoding="utf-8") as fh:
             fh.write(text)
+        wrote = subprocess.run([sys.executable, os.path.join(ROOT, "callboard", "standard.py"), "sync"], cwd=folder, env=env, capture_output=True, text=True)
+        self.assertEqual(wrote.returncode, 0, wrote.stdout + wrote.stderr)
+        self.assertIn("Page checks (tests/callboard_pagechecks): missing, written", wrote.stdout)
         got = subprocess.run([sys.executable, os.path.join(ROOT, "callboard", "standard.py")], cwd=folder, env=env, capture_output=True, text=True)
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
-        self.assertIn("1 integration your standard asks for is here", got.stdout)
+        self.assertIn("1 integration your standard asks for is here, and 1 shared test current", got.stdout)
 
     def test_its_block_is_every_checks_block(self):
         """The My standard block is drawn as every check's is, through the same shared code (callboard/checks.py's run):
@@ -2152,18 +2215,20 @@ class MyStandardTests(unittest.TestCase):
         mine = self._project("git@github.com:drsass/app.git")
         out, rc = run(mine, CALLBOARD_INTEGRATION="mystandard")
         self.assertEqual(rc, 4, out)
-        lines = _assert_standard_block(self, out, rc, total=1, title="My standard")
-        self.assertRegex(lines[1], r"0 │ +1 │ +0 / +1\b")   # (the one it asks for isn't here: a warning)
-        self.assertIn("integrations my standard asks for", lines[1])
+        lines = _assert_standard_block(self, out, rc, total=2, title="My standard")
+        self.assertRegex(lines[1], r"0 │ +2 │ +0 / +2\b")   # (the integration it asks for and its shared test, neither here: warnings)
+        self.assertIn("requirements of my standard", lines[1])
         self.assertIn("SHORT OF MY STANDARD", lines[0])
-        self.assertIn("1 integration missing", lines[2])
+        self.assertIn("1 integration missing, 1 shared test not as your standard keeps it", lines[2])
         with open(os.path.join(mine, "callboard.toml"), encoding="utf-8") as fh:   # (set in the project: met)
             text = fh.read().replace('warnings = "info"', 'warnings = "fail"')
         with open(os.path.join(mine, "callboard.toml"), "w", encoding="utf-8") as fh:
             fh.write(text + '\n[integrations.pages]\ntitle = "Page checks"\nkind = "checks"\ncmd = "callboard tool webcheck pages"\n')
+        from callboard import templates
+        templates.sync(mine, "pagechecks")
         out, rc = run(mine, CALLBOARD_INTEGRATION="mystandard")
         self.assertEqual(rc, 0, out)
-        self.assertRegex(_assert_standard_block(self, out, rc, total=1, title="My standard")[1], r"0 │ +0 │ +1 / +1\b")
+        self.assertRegex(_assert_standard_block(self, out, rc, total=2, title="My standard")[1], r"0 │ +0 │ +2 / +2\b")
         bare = tempfile.mkdtemp(dir=TMP)   # (a project of mine with no callboard.toml: the file is the one requirement)
         subprocess.run(["git", "init", "-q", bare], check=True)
         subprocess.run(["git", "-C", bare, "remote", "add", "origin", "git@github.com:drsass/new.git"], check=True)
@@ -2209,7 +2274,7 @@ class TemplateTests(unittest.TestCase):
         self.assertIn("tests/pagechecks.json", changed)   # (the project's own settings, made where it has none)
         self.assertEqual(templates.state(root, "pagechecks")["state"], "current")
         copy = os.path.join(root, "tests", "callboard_pagechecks")
-        self.assertEqual(sorted(os.listdir(copy)), ["__init__.py", "manifest.json", "pagechecks.js", "test_pagechecks.py"])
+        self.assertEqual(sorted(os.listdir(copy)), ["__init__.py", "manifest.json", "pagechecks.js", "template.toml", "test_pagechecks.py"])
         with open(os.path.join(copy, "pagechecks.js"), "a", encoding="utf-8") as fh:
             fh.write("// mine\n")
         st = templates.state(root, "pagechecks")
@@ -2251,6 +2316,155 @@ class TemplateTests(unittest.TestCase):
             fh.write("# x\n")
         got = webcheck.page_copy(templates.state(root, "pagechecks"), True).findings or []
         self.assertEqual([(f.severity, f.path) for f in got], [("error", "tests/callboard_pagechecks/test_pagechecks.py")])
+
+
+    def _mine(self, **templates_: dict[str, str]) -> str:
+        """A MyStandards checkout of the test's own: templates/<name>/ each with the files given (template.toml among them)."""
+        mine = tempfile.mkdtemp(dir=TMP)
+        for name, files in templates_.items():
+            os.makedirs(os.path.join(mine, "templates", name))
+            for rel, text in files.items():
+                with open(os.path.join(mine, "templates", name, rel), "w", encoding="utf-8") as fh:
+                    fh.write(text)
+        return mine
+
+    def test_every_folder_with_a_template_toml_is_a_shared_test(self):
+        """A shared test is a folder of the person's MyStandards templates/ with a template.toml: found, with nothing to
+        register in callboard, beside the ones callboard ships; one whose template.toml can't be read is said, never dropped."""
+        from callboard import standard, templates
+        mine = self._mine(tmplink={"template.toml": 'title = "Temp folders"\nfolder = "tests/callboard_tmplink"\nfiles = ["tmplink.py", "template.toml"]\nempty = ["__init__.py"]\n',
+                                   "tmplink.py": "import tempfile\n"},
+                          notes={"README.md": "no template.toml: not a template\n"},
+                          broken={"template.toml": 'title = "Broken"\nfolder = "/etc"\nfiles = ["x"]\n'})
+        root = tempfile.mkdtemp(dir=TMP)
+        with mock.patch.dict(os.environ, {"CALLBOARD_MYSTANDARDS": mine}):
+            got = templates.registry()
+            self.assertEqual(sorted(got), ["broken", "pagechecks", "tmplink"])
+            self.assertEqual((got["tmplink"]["from"], got["pagechecks"]["from"]), ("MyStandards", "callboard"))
+            self.assertIn("a folder in the project", got["broken"]["error"])
+            self.assertEqual(templates.state(root, "tmplink")["state"], "missing")
+            self.assertEqual(sorted(templates.sync(root, "tmplink")), ["__init__.py", "template.toml", "tmplink.py"])
+            self.assertEqual(templates.state(root, "tmplink")["state"], "current")
+            tests = dict(standard.shared_tests(root))
+        self.assertEqual(tests["Temp folders (tmplink)"], [])
+        self.assertIn("a folder in the project", tests["broken (broken)"][0][0])
+        self.assertEqual(tests["Page checks (pagechecks)"][0][1], "test_missing")
+
+    def test_a_shared_test_is_left_out_only_with_a_reason(self):
+        """A project leaves a shared test out, or one of its checks, only in its callboard.toml with the reason: one with
+        no reason is refused there, and a check its settings file leaves out with no reason recorded is said."""
+        from callboard import policy, standard, templates
+        root = tempfile.mkdtemp(dir=TMP)
+        with open(os.path.join(root, "callboard.toml"), "w", encoding="utf-8") as fh:
+            fh.write('[config]\nversion = 2\n\n[templates.pagechecks]\nopt_out = "a command-line tool: it has no pages"\n')
+        st = templates.state(root, "pagechecks")
+        self.assertEqual((st["state"], st["opt_out"], st["unexplained"]), ("opted_out", "a command-line tool: it has no pages", []))
+        self.assertEqual(policy.Config(os.path.join(root, "callboard.toml"), local=False).check(), [])
+        self.assertEqual(standard.shared_tests(root), [("Page checks (pagechecks)", [])])   # (met: left out, and why)
+        for bad, said in (('opt_out = ""', "the reason it's left out"), ('opt_out = true', "the reason it's left out"),
+                          ('ignore = "x"', 'opt_out = "<why'), ('checks = {steady_clicks = ""}', "the reason that check is left out")):
+            with open(os.path.join(root, "callboard.toml"), "w", encoding="utf-8") as fh:
+                fh.write(f"[config]\nversion = 2\n\n[templates.pagechecks]\n{bad}\n")
+            with self.assertRaises(policy.ConfigError) as e:
+                policy.Config(os.path.join(root, "callboard.toml"), local=False).check()
+            self.assertIn(said, str(e.exception), bad)
+        templates.sync(root, "pagechecks")
+        with open(os.path.join(root, "tests", "pagechecks.json"), "w", encoding="utf-8") as fh:
+            json.dump({"pages": [{"url": "x"}], "probes": ["info_buttons", "info_popovers", "info_paragraphs"], "skip": ["info_popovers"]}, fh)
+        with open(os.path.join(root, "callboard.toml"), "w", encoding="utf-8") as fh:
+            fh.write('[config]\nversion = 2\n\n[templates.pagechecks.checks]\nsteady_clicks = "nothing on the page opens or closes"\nnot_a_check = "x"\n')
+        st = templates.state(root, "pagechecks")
+        self.assertEqual(st["state"], "current")
+        self.assertEqual(len(st["unexplained"]), 11)   # (9 left out by its probes, info_popovers by its skip — steady_clicks has its reason — and a check it hasn't got)
+        self.assertIn("tests/pagechecks.json leaves info_popovers out (skip) with no reason: say why in callboard.toml [templates.pagechecks.checks]", st["unexplained"])
+        self.assertNotIn("steady_clicks", " ".join(st["unexplained"][:-1]))
+        self.assertIn("[templates.pagechecks.checks] not_a_check: Page checks has no such check", st["unexplained"][-1])
+        self.assertEqual({k for _, k in dict(standard.shared_tests(root))["Page checks (pagechecks)"]}, {"no_reason"})
+        self.assertEqual([c["opt_out"] for c in st["checks"] if c["opt_out"]], ["nothing on the page opens or closes"])
+        data = {"config": {"version": 2}, "templates": {"pagechecks": {"opt_out": "no pages", "checks": {"steady_clicks": "none"}}}}
+        self.assertIn('[templates.pagechecks]\nopt_out = "no pages"\n\n[templates.pagechecks.checks]\nsteady_clicks = "none"', policy.dumps(data))
+
+    def test_the_page_checks_pass_over_only_what_has_a_reason(self):
+        """What the page checks pass over on every page (a field that empties itself once its key is saved, say) is said
+        only in callboard.toml, each CSS selector with the reason ([templates.pagechecks.leave_out]): one with no reason is
+        refused there and said by the My standard check, another template can't have one, and pagechecks.js takes each as
+        --leave-out=<selector>, passing over what it matches as if it weren't on the page."""
+        from callboard import policy, templates
+        root = tempfile.mkdtemp(dir=TMP)
+        path = os.path.join(root, "callboard.toml")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write('[config]\nversion = 2\n\n[templates.pagechecks.leave_out]\n"[data-secret]" = "a key field: emptied once saved, so no password manager stores it"\n')
+        self.assertEqual(policy.Config(path, local=False).check(), [])
+        self.assertEqual(templates.opt_outs(root)["pagechecks"]["leave_out"], {"[data-secret]": "a key field: emptied once saved, so no password manager stores it"})
+        self.assertEqual(templates.unexplained(root, "pagechecks"), [])
+        data = {"config": {"version": 2}, "templates": {"pagechecks": {"leave_out": {"[data-secret]": "why"}}}}
+        self.assertIn('[templates.pagechecks.leave_out]\n"[data-secret]" = "why"', policy.dumps(data))
+        for name, bad, said in (("pagechecks", '"[data-secret]" = ""', "the reason the checks pass over it"),
+                                ("tmplink", '"x" = "why"', "[templates.tmplink]: opt_out")):
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(f"[config]\nversion = 2\n\n[templates.{name}.leave_out]\n{bad}\n")
+            with self.assertRaises(policy.ConfigError) as e:
+                policy.Config(path, local=False).check()
+            self.assertIn(said, str(e.exception), bad)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write('[config]\nversion = 2\n\n[templates.pagechecks.leave_out]\n"[data-secret]" = ""\n')
+        self.assertEqual(templates.unexplained(root, "pagechecks"), ["[templates.pagechecks.leave_out] [data-secret]: no reason recorded"])
+        js = os.path.join(templates.spec("pagechecks")["source"], "pagechecks.js")
+        got = subprocess.run(["node", js, "--leave-out=[data-secret]", "--help"], capture_output=True, text=True, timeout=60)
+        self.assertEqual((got.returncode, "--leave-out=<CSS selector>" in got.stdout), (0, True), got.stderr)
+        page = os.path.join(root, "page.html")
+        with open(page, "w", encoding="utf-8") as fh:
+            fh.write('<!doctype html><title>t</title><main><h1>t</h1><input id="k" data-secret="x" type="text"></main>'
+                     '<script>document.getElementById("k").addEventListener("change", (e) => { e.target.value = ""; });</script>')
+        plan = os.path.join(root, "plan.json")
+        with open(plan, "w", encoding="utf-8") as fh:
+            json.dump({"pages": [{"url": "file://" + page, "label": "page"}], "probes": ["keeps_typing"], "live_wait": 200}, fh)
+        from callboard import checks
+        env, folder = dict(os.environ), checks.packages("pages")[0]
+        if folder:   # (callboard's pinned Playwright; else NODE_PATH's)
+            env["NODE_PATH"] = os.pathsep.join(p for p in (os.path.join(folder, "node_modules"), env.get("NODE_PATH", "")) if p)
+        runs = [subprocess.run(["node", js, plan, "--json", *more], capture_output=True, text=True, timeout=300, env=env, cwd=root) for more in ([], ["--leave-out=[data-secret]"])]
+        said = [json.loads(r.stdout) for r in runs]
+        if any("error" in x for x in said):
+            self.skipTest(f"the page checks couldn't run here: {said}")
+        self.assertEqual([[f["code"] for f in x["findings"]] for x in said], [["keeps_typing"], []])
+
+    def test_the_page_checks_are_a_test_each(self):
+        """Each check of the page checks is a test of its own in the project's suite (test_<check>, from the template's
+        own list, the same as pagechecks.js's): one left out with its reason in callboard.toml is skipped with it; one
+        left out any other way, or with no pages named, fails, so nothing is left out without a word."""
+        from callboard import templates
+        t = templates.spec("pagechecks")
+        js = subprocess.run(["node", "-e", f"console.log(JSON.stringify(Object.keys(require({json.dumps(os.path.join(t['source'], 'pagechecks.js'))}).PROBE_SAYS)))"],
+                            capture_output=True, text=True, timeout=60)
+        self.assertEqual(json.loads(js.stdout), list(t["checks"]), js.stderr)
+        root = tempfile.mkdtemp(dir=TMP)
+        templates.sync(root, "pagechecks")
+        with open(os.path.join(root, "tests", "__init__.py"), "w", encoding="utf-8") as fh:
+            fh.write("")
+
+        def run() -> dict[str, str]:
+            env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+            got = subprocess.run([sys.executable, "-m", "unittest", "-v", "tests.callboard_pagechecks.test_pagechecks"], cwd=root, env=env, capture_output=True, text=True, timeout=300)
+            out = {}
+            for m in re.finditer(r"^test_(\w+) \(.*?\)(?:\n.*?)? \.\.\. (ok|FAIL|ERROR|skipped.*)$", got.stderr, re.M):
+                out[m.group(1)] = m.group(2)
+            return out
+
+        import re
+        said = run()   # (no pages named: every check fails, never passes or skips by itself)
+        self.assertEqual(sorted(said), sorted(t["checks"]))
+        self.assertEqual(set(said.values()), {"FAIL"})
+        with open(os.path.join(root, "tests", "pagechecks.json"), "w", encoding="utf-8") as fh:
+            json.dump({"pages": [{"url": "x"}], "probes": ["info_buttons"]}, fh)
+        with open(os.path.join(root, "callboard.toml"), "w", encoding="utf-8") as fh:
+            fh.write('[config]\nversion = 2\n\n[templates.pagechecks.checks]\nsteady_clicks = "nothing opens or closes"\n')
+        said = run()
+        self.assertEqual(said["steady_clicks"], "skipped 'opted out in callboard.toml: nothing opens or closes'")
+        self.assertEqual(said["stays_open"], "FAIL")   # (left out by its probes, with no reason)
+        with open(os.path.join(root, "callboard.toml"), "w", encoding="utf-8") as fh:
+            fh.write('[config]\nversion = 2\n\n[templates.pagechecks]\nopt_out = "a command-line tool"\n')
+        self.assertEqual(set(run().values()), {"skipped 'opted out in callboard.toml: a command-line tool'"})
 
 
 class InstallTests(unittest.TestCase):
@@ -4487,6 +4701,7 @@ class EnvironmentTests(unittest.TestCase):
         """Nothing it would do: a dry run says so (and why no .venv), exit 3 where nothing's missing, 4 where only what the
         person installs is; another project's record, in the same cache, is never read as this one's."""
         import subprocess
+
         from callboard.needs import saved_name
         folder, env = self.project("")
         with open(os.path.join(folder, "callboard.toml"), encoding="utf-8") as fh:
@@ -5283,7 +5498,7 @@ class CatalogTests(unittest.TestCase):
                     start = i + 1
                 i += 1
 
-        part = re.compile(r'^\[\s*"(%s)",' % "|".join(labels))
+        part = re.compile(rf'^\[\s*"({"|".join(labels)})",')
         calls = [m.end() - 1 for m in re.finditer(r"(?<!function )\bwithInfo\(", html)]
         self.assertGreaterEqual(len(calls), 10)
         for at in calls:
@@ -5303,7 +5518,7 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(says["fail"], ["Failure", "Shown in red, and the gate stops it."])
         self.assertEqual(says["warn"], ["Warning", "Shown in yellow, and the gate lets it through."])
         self.assertEqual(sorted(says), ["fail", "info", "off", "warn"])
-        run_on = re.compile(r"\b(%s)\s*:|\bsaved as\b|shown in (red|yellow)|the gate (stops|lets)" % "|".join(labels), re.I)
+        run_on = re.compile(rf"\b({'|'.join(labels)})\s*:|\bsaved as\b|shown in (red|yellow)|the gate (stops|lets)", re.I)
         for label, words in says.values():
             self.assertIn(label, labels)
             self.assertRegex(words, r"^[A-Z][^:]*\.$")   # (a sentence: its capital and its full stop)
@@ -5352,6 +5567,12 @@ class CatalogTests(unittest.TestCase):
                 json.dump({"pages": [{"url": "file://" + page, "label": "page"}], "probes": ["info_paragraphs"]}, fh)
             env = dict(os.environ, NODE_PATH=os.pathsep.join(p for p in (os.path.join(folder, "node_modules"), os.environ.get("NODE_PATH", "")) if p))
             got = subprocess.run(["node", os.path.join(DEVLIB, "templates", "pagechecks", "pagechecks.js"), plan, "--json"], capture_output=True, text=True, timeout=300, env=env)
+            left = subprocess.run(["node", os.path.join(DEVLIB, "templates", "pagechecks", "pagechecks.js"), plan, "--json", "--skip=info_paragraphs"], capture_output=True, text=True, timeout=300, env=env)
+            with open(plan, "w", encoding="utf-8") as fh:   # (and the plan's own "skip": callboard's Checks to leave out, as webcheck hands it)
+                json.dump({"pages": [{"url": "file://" + page, "label": "page"}], "skip": ["info_paragraphs"]}, fh)
+            skipped = subprocess.run(["node", os.path.join(DEVLIB, "templates", "pagechecks", "pagechecks.js"), plan, "--json"], capture_output=True, text=True, timeout=300, env=env)
+        self.assertEqual([f["code"] for f in json.loads(left.stdout)["findings"] if f["code"] == "info_paragraphs"], [], left.stdout)
+        self.assertEqual([f["code"] for f in json.loads(skipped.stdout)["findings"] if f["code"] == "info_paragraphs"], [], skipped.stdout)
         said = json.loads(got.stdout)
         self.assertNotIn("error", said, said)
         found = {re.match(r'"(\w+)', f["message"]).group(1): f for f in said["findings"]}
@@ -5671,7 +5892,7 @@ class CatalogTests(unittest.TestCase):
         carries no settings to check against my standard, so it's held as anyone's (my standard on the lines I change)
         and the My standard check says the file is missing — a failure, unless my standard says otherwise. Start Project
         Config offers to fill the new file from my standard, with the test templates that have something to test."""
-        from callboard import policy, standard, templates
+        from callboard import standard, templates
         bare = os.path.realpath(tempfile.mkdtemp(dir=TMP))
         std = {"standard": {"projects": {bare: True}}}
         self.assertEqual((standard.claimed(bare, std)[0], standard.mine(bare, std)[0], standard.unset(bare, std)), (True, False, True))
@@ -5685,11 +5906,10 @@ class CatalogTests(unittest.TestCase):
         text = _read(os.path.join(DEVLIB, "policy.py"), encoding="utf-8")
         self.assertIn("self.unset_up = bool(std) and standard.unset(self.root, std)", text)
         self.assertIn("if cfg.unset_up:", _read(os.path.join(DEVLIB, "standard.py"), encoding="utf-8"))
-        # the page checks' template: only where the project has a page
-        web = self.project(self.BASE, **{"web__index.html": "<!doctype html>"})
-        self.assertEqual((templates.applies(web, "pagechecks"), templates.applies(self.project(self.BASE), "pagechecks")), (True, False))
+        # every shared test of my standard, in every project: none left out but in callboard.toml, with the reason
+        self.assertNotIn("applies", dir(templates))
         ui = _read(os.path.join(DEVLIB, "devui.py"), encoding="utf-8")
-        for said in ('if q.get("fill"):', "policy.stricter(data, {k: v for k, v in over.items() if k != standard.CHECK_ID})[0]", "templates.applies(self.root, name) and templates.sync(self.root, name)",
+        for said in ('if q.get("fill"):', "policy.stricter(data, {k: v for k, v in over.items() if k != standard.CHECK_ID})[0]", 'if not t.get("error") and templates.sync(self.root, name):',
                      '"unset": standard.unset(self.root, got)'):
             self.assertIn(said, ui)
         html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
@@ -6201,7 +6421,7 @@ class TourTests(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(os.path.join(folder, "config"))), ["custom_components"])   # (the integration's folder, nothing else of the project)
         self.assertEqual(asked(), ["core check", "core restart", "core info", "core info", "core info"])
         # callboard status (the UI's Connected to): which formula, what it restarts, and in sync now — nothing run on the box
-        got = subprocess.run([os.path.join(CALLBOARD, "bin", "callboard"), "status", "local"], cwd=project, env=env, capture_output=True, text=True,
+        got = subprocess.run([os.path.join(CALLBOARD, "bin", "callboard"), "status", "local", "--json"], cwd=project, env=env, capture_output=True, text=True,
                              timeout=120, stdin=subprocess.DEVNULL)
         st = json.loads(got.stdout)
         self.assertEqual((st["formula"], st["title"], st["app"], st["host"], st["web_port"], st["reachable"], st["changes"]["total"]),

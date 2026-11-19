@@ -860,7 +860,7 @@ def table(files: list[File], missing: bool) -> None:
 def main(argv: list[str] | None = None) -> int:
     """``callboard tool coverage``: the tests run with the tracer (or what they saved, --callboard), then the bars
     checked through the shared code."""
-    args = ["--callboard" if a == "--tnsync" else a for a in (sys.argv[1:] if argv is None else argv)]   # (the flag's old name still read)
+    args = list(sys.argv[1:] if argv is None else argv)
     r = checks.levels("coverage")
     if "--callboard" not in args and "--saved" not in args:
         own = os.path.join(ROOT, "tests", "run.py")
@@ -963,4 +963,6 @@ def page(files: list[File], note: str, shown: dict, tests: str) -> dict:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from callboard import cli  # (callboard/cli.py: what every tool's command line does the same)
+    _rc = cli.front(sys.argv[1:], __doc__, "callboard tool coverage", options=("--callboard", "--saved", "--missing"))
+    sys.exit(main() if _rc is None else _rc)

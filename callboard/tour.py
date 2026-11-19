@@ -343,6 +343,9 @@ def resolve(table: dict, root: str, legacy: dict[str, str] | None = None) -> dic
             v = s.get("default")
         if v is None:
             where = f" (read from {s['from']} where the project has one)" if "from" in s else ""
+            if k in ("host", "user", "port"):   # (this computer's, shared by every project: bin/callboard's GLOBAL_CONF)
+                conf = os.environ.get("CALLBOARD_CONFIG") or os.path.expanduser("~/.config/callboard/config")
+                where += f", or {SHELL.get(k, k)} in {conf} (every project's)"
             raise FormulaError(f"{SHELL.get(k, 'the Tour\'s ' + k)} isn't set: [tour] {k} in callboard.toml or callboard.local.toml{where}")
         values[k] = _held(k, s["type"], v)
     copy = f["copy"]
@@ -478,4 +481,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from callboard import cli  # (callboard/cli.py: what every tool's command line does the same)
+    _rc = cli.front(sys.argv[1:], __doc__, "callboard tool tour", options=(), commands=("list", "check", "show"))
+    sys.exit(main() if _rc is None else _rc)
