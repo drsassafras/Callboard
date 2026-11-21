@@ -19,6 +19,8 @@
 #   callboard gate <name>      the checks as that gate holds them (push, merge, release: callboard/gate.py), the same as GitHub runs
 #   callboard hook install     a pre-push hook that runs the push gate (callboard hook remove takes it out)
 #   callboard config show      every integration's rules as they stand for this code (callboard/policy.py show)
+#   callboard focus            the gate a run by hand is coloured by here, and why (callboard focus push pins one for this
+#                             checkout, in callboard.local.toml; callboard focus auto unpins it)
 #   callboard ui               the callboard UI in your browser: the last run's board, each block's page, Push, Restart
 #                             and Run again
 #
@@ -37,6 +39,9 @@
 #   --gate <name>    the checks as that gate runs them (push, merge, release: callboard.toml's [gates]), diff mode where
 #                    the gate says so: only what changed since the gate's base
 #   --diff           diff mode on its own: only what changed since the branch's upstream
+#   --focus <gate>   the gate this run's board is coloured by (dev, push, merge, release; auto when left out: the
+#                    development gate while there are uncommitted changes, else the project's first gate, the release's
+#                    in a freeze or a preview). The other gates' verdicts on the same run are the letters on each block
 #   --no-sample      Wardrobe only checks: no sample made of the looks waiting, and no review opened once the
 #                    rest is done (r makes the sample first then)
 #   --checks-only    the checks alone: nothing copied, no NAS asked (the UI's Run again)
@@ -166,6 +171,7 @@ SKIP_TESTS=0
 SKIP_FUTURE=0
 TESTS_FIRST=0
 GATE=""     # (--gate: the checks as that gate runs them)
+FOCUS="auto" # (--focus: the gate a run by hand is coloured by; auto: worked out, callboard/policy.py's focus)
 DIFF=0      # (--diff: only what changed)
 NO_SAMPLE=0
 CHECKS_ONLY=0   # (--checks-only, --only: nothing copied, the NAS not asked)
@@ -179,6 +185,7 @@ case "${1:-}" in
     help) usage 0 ;;
     gate) shift; exec python3 "$LIB/gate.py" "$@" ;;
     config) shift; exec python3 "$LIB/policy.py" "${1:-show}" "${@:2}" ;;
+    focus) shift; exec python3 "$LIB/policy.py" focus "$@" ;;   # (the focus here and why; with a gate, pinned for this checkout)
     init|remove)   # callboard in this project, set up (callboard.toml to commit, or --local: this computer's alone) or taken out: callboard/install.py
         exec python3 "$LIB/install.py" "$@" ;;
     home) printf '%s\n' "$CALLBOARD_HOME"; exit 0 ;;   # (where this install is: a project's own tools ask)
@@ -207,6 +214,7 @@ while [ $# -gt 0 ]; do
         --release)       die "--release is gone: a release starts with a tag (callboard.toml's [tags]: a beta previews, a release candidate freezes), and the checks hold the code to the release's rules from then on; --gate release runs the release gate" ;;
         --gate)          [ -n "${2:-}" ] || die "--gate takes a gate's name (push, merge, release)"; GATE="$2"; shift ;;
         --diff)          DIFF=1 ;;
+        --focus)         [ -n "${2:-}" ] || die "--focus takes a gate's name (dev, push, merge, release) or auto"; FOCUS="$2"; shift ;;
         --no-sample)     NO_SAMPLE=1 ;;
         --checks-only)   CHECKS_ONLY=1 ;;
         --sync-only)     SYNC_ONLY=1; SKIP_TESTS=1; [ "$ACTION" = "push" ] || die "--sync-only goes with push: callboard push <code> --sync-only" ;;
@@ -234,6 +242,8 @@ if [ "$ACTION" = "status" ] && [ -z "${CALLBOARD_STEP:-}" ]; then exec 3>&1 1>&2
 if [ "$ACTION" = "restart" ] || [ "$ACTION" = "status" ]; then SKIP_TESTS=1; SYNC_ONLY=1; fi   # (no checks, no dependencies)
 [[ "$ONLY" =~ ^[a-z0-9_]*$ ]] || die "--only $ONLY: not a block (an integration's id in callboard.toml)"
 case "$GATE" in ""|push|merge|release) ;; *) die "--gate $GATE: not a gate (push, merge, release)" ;; esac
+case "$FOCUS" in auto|dev|push|merge|release) ;; *) die "--focus $FOCUS: not a focus (dev, push, merge, release, or auto)" ;; esac
+[ -z "$GATE" ] || [ "$FOCUS" = "auto" ] || die "--gate and --focus can't go together: --gate $GATE is that gate's own run, --focus a run by hand coloured by a gate"
 [ "$CHECKS_ONLY$SYNC_ONLY" != 11 ] || die "--sync-only and --checks-only (or --only) can't go together"
 
 # ----------------------------------------------------------------- config
@@ -289,14 +299,13 @@ find_project_root() {
     [ -n "$top" ] || top="$here"
     case "$here/" in "$top"/*) ;; *) top="$here" ;; esac   # (not under it: this folder alone)
     while [ -n "$dir" ]; do
-        for PROJECT_FILE in .callboard; do
-            [ -f "$dir/$PROJECT_FILE" ] || continue
+        if [ -f "$dir/$PROJECT_FILE" ]; then
             perms="$(ls -ld "$dir/$PROJECT_FILE")"
             { [ -O "$dir/$PROJECT_FILE" ] && [ "${perms:5:1}" != w ] && [ "${perms:8:1}" != w ]; } \
                 || die "$dir/$PROJECT_FILE isn't used: it has to be your own file, that nobody else may change (chmod go-w)"
             (cd "$dir" && pwd -P)
             return 0
-        done
+        fi
         # (a project with no .callboard: its callboard.toml, or this computer's callboard.local.toml, says where it is)
         if [ -f "$dir/callboard.toml" ] || [ -f "$dir/callboard.local.toml" ]; then
             (cd "$dir" && pwd -P)
@@ -494,8 +503,9 @@ cleanup() {
     [ -z "${CALLBOARD_STEP:-}" ] || return 0   # (the copy's section: the connection is the run's that started it)
     if [ "$rc" -lt 128 ]; then upkeep_banner || true; fi
     if [ -n "$TMP" ]; then rm -rf "$TMP"; fi
-    # (defaults mode, at a terminal, after a run that got going: set the project up for it, for you only, not now, or never)
-    if [ "${DEFAULTS:-0}" = 1 ] && [ "$rc" -lt 128 ] && [ -n "${BOARD_DIR:-}" ] && [ -t 0 ] && [ -t 1 ]; then
+    # (defaults mode, at a terminal, after a run that got going: the commands that set it up, local only or for the
+    # project, said and nothing asked)
+    if [ "${DEFAULTS:-0}" = 1 ] && [ "$rc" -lt 128 ] && [ -n "${BOARD_DIR:-}" ] && [ -t 1 ]; then
         (cd "$ROOT" && python3 "$LIB/install.py" offer) || true
     fi
     [ "$CHECKS_ONLY" = 1 ] || [ "$ACTION" = "status" ] || ssh -o ControlPath="$SSH_CTL" -O exit -p "$TN_PORT" -- "$TN_USER@$TN_HOST" >/dev/null 2>&1 || true
@@ -621,6 +631,7 @@ CONTEXT_HEAD=""  # ("Dev · freeze (v0.17.0-rc.2)")
 load_context() {
     local line key val args=(env --code "$MODE")
     [ -z "$GATE" ] || args+=(--gate "$GATE")
+    [ -n "$GATE" ] || args+=(--focus "$FOCUS")   # (a run by hand: its focus worked out there, or the one asked for)
     [ "$DIFF" != 1 ] || args+=(--diff)
     while IFS= read -r line; do
         key="${line%%=*}"; val="${line#*=}"
@@ -628,7 +639,7 @@ load_context() {
             CALLBOARD_HEAD) CONTEXT_HEAD="$val" ;;
             CALLBOARD_COMMIT_REF) ;;
             CALLBOARD_*) CONTEXT_ENV="${CONTEXT_ENV:+$CONTEXT_ENV, }$(json_str "$key"): $(json_str "$val")"
-                        case "$key" in CALLBOARD_RULES|CALLBOARD_CAP|CALLBOARD_TAG) CONTEXT_SIG="${CONTEXT_SIG:+$CONTEXT_SIG }$key=$val" ;; esac ;;
+                        case "$key" in CALLBOARD_RULES|CALLBOARD_CAP|CALLBOARD_TAG|CALLBOARD_GATE|CALLBOARD_DIFF) CONTEXT_SIG="${CONTEXT_SIG:+$CONTEXT_SIG }$key=$val" ;; esac ;;
         esac
     done < <(policy_lines "${args[@]}")
 }
@@ -1041,8 +1052,8 @@ for a in "${ORIG_ARGS[@]}"; do case "$a" in check|local|master|main|dev|release|
 go_key() {
     local cmd
     cmd="$(printf '%q ' "$SELF" push "$MODE" "${PUSH_ARGS[@]}")"
-    printf ', "go": {"key": "p", "does": %s, "doing": %s, "cmd": %s, "cwd": %s, "after": "__AFTER__", "env": {"CALLBOARD_STEP": "%s", "CALLBOARD_SRC": %s, "CALLBOARD_LABEL": %s, "CALLBOARD_TOTAL": "%s"}}' \
-        "$(json_str "$2")" "$(json_str "$3")" "$(json_str "$cmd")" "$(json_str "$ROOT")" "$1" "$(json_str "$SRC")" "$(json_str "$SRC_COMMIT")" "${4:-0}"
+    printf ', "go": {"key": "p", "does": %s, "title": %s, "doing": %s, "cmd": %s, "cwd": %s, "after": "__AFTER__", "env": {"CALLBOARD_STEP": "%s", "CALLBOARD_SRC": %s, "CALLBOARD_LABEL": %s, "CALLBOARD_TOTAL": "%s"}}' \
+        "$(json_str "$2")" "$(json_str "$2: $TN_HOST")" "$(json_str "$3")" "$(json_str "$cmd")" "$(json_str "$ROOT")" "$1" "$(json_str "$SRC")" "$(json_str "$SRC_COMMIT")" "${4:-0}"
 }
 # What a check's Sync block ends its line with: p, on a terminal (the board reads keys); the command, without one.
 push_hint() {   # push_hint <what p does>
@@ -1095,7 +1106,7 @@ told_out() {
         changes_said "$CHANGES"; said="$CHANGES_SAID"
     fi
     told_sync "out of sync" 0 "$said · $(push_hint "push and restart $TN_APP")"
-    [ "$DRY_RUN" = 1 ] || TOLD_SYNC="${TOLD_SYNC%\}}$(go_key sync "Push and restart" "pushing" "$CHANGES_N")}"
+    [ "$DRY_RUN" = 1 ] || TOLD_SYNC="${TOLD_SYNC%\}}$(go_key sync "Tour Push" "pushing" "$CHANGES_N")}"
 }
 run_board() {   # run_board copy|insync|passed|nothing|unreachable — sets RES (the results file)
     local want_copy="$1"

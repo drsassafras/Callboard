@@ -26,7 +26,7 @@ import json
 import os
 import tomllib
 
-from callboard import copies
+from callboard import copies, memo
 
 SHIPPED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
 FORMAT = 2
@@ -78,6 +78,7 @@ def _folders() -> dict[str, tuple[str, dict]]:
     return out
 
 
+@memo.kept
 def registry() -> dict[str, dict]:
     """Every template by name, its template.toml as read (with "source": the folder, "from": where that is). One
     whose template.toml can't be read is there with "error" said, so it's never dropped without a word."""
@@ -160,8 +161,8 @@ def opt_outs(root: str) -> dict[str, dict]:
         if not isinstance(t, dict):
             continue
         reason = t.get("opt_out")
-        checks = t.get("checks") if isinstance(t.get("checks"), dict) else {}
-        leave = t.get("leave_out") if isinstance(t.get("leave_out"), dict) else {}
+        checks, leave = t.get("checks"), t.get("leave_out")
+        checks, leave = checks if isinstance(checks, dict) else {}, leave if isinstance(leave, dict) else {}
         out[name] = {"opt_out": reason.strip() if isinstance(reason, str) else None if reason is None else "",
                      "checks": {k: v.strip() if isinstance(v, str) else "" for k, v in checks.items()},
                      "leave_out": {k: v.strip() if isinstance(v, str) else "" for k, v in leave.items()}}

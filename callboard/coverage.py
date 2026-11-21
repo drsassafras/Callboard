@@ -884,6 +884,8 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         level = r.level("not_measured") if r else "warn"
         status("not measured")
+        if r is not None:   # (every gate's light: what not measuring is, there)
+            policy.lit(r.id, lambda other: policy.exit_code([other.level("not_measured")]), policy.exit_code([level]), r)
         return policy.exit_code([level])
     if r is None:   # (no callboard.toml: the numbers as they're told, the levels as the severities say)
         files, note = measure(saved["hit"], fresh_days=14, langs=saved.get("langs"))
@@ -892,18 +894,6 @@ def main(argv: list[str] | None = None) -> int:
     files, note = measure(saved["hit"], fresh_days=r.value("fresh_days"), langs=saved.get("langs"))
     if "--callboard" not in args:
         table(files, "--missing" in args)
-    rules = []
-    if r.value("fresh_days") is not None and r.level("fresh") != "off":
-        rules.append(Check("Fresh code", lambda: fresh_check(files, r.level("fresh"))))
-    if r.value("settled") is not None:
-        rules.append(Check("Settled code", lambda: settled_check(files, r.value("settled") or 0, judge=lambda pct: r.judge("settled", pct))))
-    if r.value("every_line") is not None or r.value("each_file") is not None:
-        rules.append(Check("Bar", lambda: release_check(files, r.value("every_line"), r.value("each_file"),
-                                                       judge_every=lambda pct: r.judge("every_line", pct), judge_each=lambda pct: r.judge("each_file", pct))))
-    if r.value("changed") is not None and r.ctx.base:
-        rules.append(Check("Changed code", lambda: changed_check(files, r.ctx.base, r.value("changed") or 0, judge=lambda pct: r.judge("changed", pct))))
-    elif r.ctx.diff and r.ctx.base:   # (diff mode with no bar: what the change's lines the tests run, as information)
-        rules.append(Check("Changed code", lambda: changed_check(files, r.ctx.base, None)))
     if note:
         print(f"  ({note})")
     try:
@@ -911,8 +901,8 @@ def main(argv: list[str] | None = None) -> int:
     except (policy.ConfigError, OSError):
         base = ""
     keep_unedited(files, base)
-    lines_level, files_level = r.level("unedited_every_line"), r.level("unedited_each_file")
-    if lines_level != "off" or files_level != "off":
+    before = None
+    if r.level("unedited_every_line") != "off" or r.level("unedited_each_file") != "off":
         before = unedited_before()
         if not before and not unedited_commit():   # (edited, and nothing kept from before: the unedited code measured once now)
             # (where the branch began, else the last commit: one the tests couldn't run on — none yet — gives way to it)
@@ -926,22 +916,52 @@ def main(argv: list[str] | None = None) -> int:
                     keep_measured(commit, got)
                     before = commit, got
                     break
-        if before:   # (an edit compared: each its own check, the numbers before and after, in place of the shares alone)
+
+    def bars(r: policy.Rules, before: tuple | None) -> list[Check]:
+        """The bars' checks as those rules hold what was measured (``before``: the unedited code's measure, where the
+        run compared one): this run's own, and each gate's again for its light."""
+        rules = []
+        if r.value("fresh_days") is not None and r.level("fresh") != "off":
+            rules.append(Check("Fresh code", lambda: fresh_check(files, r.level("fresh"))))
+        if r.value("settled") is not None:
+            rules.append(Check("Settled code", lambda: settled_check(files, r.value("settled") or 0, judge=lambda pct: r.judge("settled", pct))))
+        if r.value("every_line") is not None or r.value("each_file") is not None:
+            rules.append(Check("Bar", lambda: release_check(files, r.value("every_line"), r.value("each_file"),
+                                                           judge_every=lambda pct: r.judge("every_line", pct), judge_each=lambda pct: r.judge("each_file", pct))))
+        if r.value("changed") is not None and r.ctx.base:
+            rules.append(Check("Changed code", lambda: changed_check(files, r.ctx.base, r.value("changed") or 0, judge=lambda pct: r.judge("changed", pct))))
+        elif r.ctx.diff and r.ctx.base:   # (diff mode with no bar: what the change's lines the tests run, as information)
+            rules.append(Check("Changed code", lambda: changed_check(files, r.ctx.base, None)))
+        lines_level, files_level = r.level("unedited_every_line"), r.level("unedited_each_file")
+        if lines_level == "off" and files_level == "off":
+            before = None
+        elif before:   # (an edit compared: each its own check, the numbers before and after, in place of the shares alone)
             if lines_level != "off":
                 rules.append(Check("Unedited: every line", lambda: unedited_every_line(files, before[0], before[1], lines_level)))
             if files_level != "off":
                 rules.append(Check("Unedited: each file", lambda: unedited_each_file(files, before[0], before[1], files_level)))
         elif not unedited_commit():
             rules.append(Check("Unedited code", lambda: Outcome("Unedited code", "", [], facts=["the code before the edits couldn't be measured"])))
-    else:
-        before = None
-    if r.value("settled") is None and r.value("every_line") is None and not before:   # (no bar: the shares told, as information only)
-        rules.insert(1 if rules and rules[0].name == "Fresh code" else 0, Check("Coverage", lambda: shares(files)))
-    if saved.get("missing") and r.level("not_measured") != "off":   # (a language its tests couldn't measure: said, the rest held)
-        rules.append(Check("Not measured", lambda: not_measured(saved["missing"], r.level("not_measured"))))
+        if r.value("settled") is None and r.value("every_line") is None and not before:   # (no bar: the shares told, as information only)
+            rules.insert(1 if rules and rules[0].name == "Fresh code" else 0, Check("Coverage", lambda: shares(files)))
+        if saved.get("missing") and r.level("not_measured") != "off":   # (a language its tests couldn't measure: said, the rest held)
+            rules.append(Check("Not measured", lambda: not_measured(saved["missing"], r.level("not_measured"))))
+        return rules
+
+    compared = r.level("unedited_every_line") != "off" or r.level("unedited_each_file") != "off"
+
+    def judge(other: policy.Rules) -> int:
+        """What was measured here, as another gate's rules hold it (its light): the same bars' checks, by its rules."""
+        if other.value("fresh_days") != r.value("fresh_days"):
+            raise ValueError("another gate's window of fresh code: measured another way")
+        if not compared and (other.level("unedited_every_line") != "off" or other.level("unedited_each_file") != "off"):
+            raise ValueError("this run didn't measure the unedited code")
+        got = [c.run() for c in bars(other, before)]
+        return policy.exit_code([f.level for o in got for f in o.findings or []], broken=any(o.findings is None for o in got))
+
     shown = {n: r.value(n) for n in ("fresh_days", "settled", "every_line", "each_file", "changed")}
-    return checks.run(rules, bar="coverage", rules=r, notes={"warn": "tests to add", "fail": "under the bar"},
-                      more=page(files, note, shown, saved.get("tests", "")))
+    return checks.run(bars(r, before), bar="coverage", rules=r, notes={"warn": "tests to add", "fail": "under the bar"},
+                      more=page(files, note, shown, saved.get("tests", "")), judge=judge)
 
 
 def page(files: list[File], note: str, shown: dict, tests: str) -> dict:

@@ -35,6 +35,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -208,9 +209,11 @@ class Tally:
             self.progress.warned = self.warned
 
     def end(self, name: str, failed: bool = False, skipped: bool = False, text: str = "", counted: bool = True, missing: str = "",
-            why: str = "") -> None:
+            why: str = "", fix: str = "") -> None:
         """A test ended (``counted``: it moves the bar; a teardown that fails after it doesn't again; ``missing``: skipped
-        as missing what it needs, not a skip of its own; ``why``: a skip's reason, as the test said it)."""
+        as missing what it needs, not a skip of its own; ``why``: a skip's reason, as the test said it; ``fix``: the
+        command that runs it again alone, where there's one). A failure is one of the board's Issues, by its name: never
+        the run's last line standing in for it."""
         self.failed += 1 if failed else 0
         self.skipped += 1 if skipped and not missing else 0
         if skipped and not missing:
@@ -220,8 +223,10 @@ class Tally:
         if failed and text:
             self.failures.append({"test": name, "text": text})
             tell(f"{name}\n{text}")
-        if counted and self.progress:
-            self.progress.draw(name, self.failed, self.warned)
+        if failed:
+            issue("error", f"FAIL: {name}", fix=fix)
+        if counted and self.progress:   # (every test skipped, missing what it needs or not, in the bar's skipped count: never as passed)
+            self.progress.draw(name, self.failed, self.warned, self.skipped + sum(len(v) for v in self.missing.values()))
 
 
 def run_python(t: Tally, args: list[str], cover: bool = False, n: int = 1, python: str = "", flags: tuple[str, ...] = (), on: str = "") -> None:
@@ -377,7 +382,8 @@ def run_go(t: Tally, n: int = 1, laid: tuple[str, ...] = (), cover: bool = False
             elif test and action in ("pass", "fail", "skip"):
                 why = go_skip_why(out.get(key, [])) if action == "skip" else ""
                 t.end(key, action == "fail", action == "skip", "".join(out.get(key, [])).rstrip() if action == "fail" else "",
-                      missing=go_missing(why), why=why)
+                      missing=go_missing(why), why=why,   # (run again alone: its package, its name anchored, a subtest's each part)
+                      fix="go test " + shlex.quote(pkg) + " -run " + shlex.quote("/".join(f"^{p}$" for p in test.split("/"))) if action == "fail" else "")
             elif not test and action == "fail" and pkg not in tested:
                 t.grow(1)
                 t.end(pkg, True, False, "".join(out.get(pkg, []) or out.get("", [])).rstrip() or "the package didn't build")
@@ -1433,7 +1439,7 @@ def conclude(t: Tally, held: policy.Rules | None, started: float, feed: bool, wh
         else:
             print(line)
     gaps = [f"{counted(len(names), 'test')} {'needs' if len(names) == 1 else 'need'} {what.split(' ')[0].replace(',', ', ')}" for what, names in t.missing.items()]
-    line = result(tested(done, failed, warned, progress.total, feed=feed), *t.ran, *gaps, *t.broken)
+    line = result(tested(done, failed, warned, progress.total, feed=feed, skipped=skipped + missing), *t.ran, *gaps, *t.broken)
     print(line + timed(f"{took:.0f} s", *([counted(t.workers, "worker")] if t.workers > 1 else []), feed=feed))
     said(line)
     code, note = verdict(held, failed, warned, skipped, missing)
@@ -1441,7 +1447,14 @@ def conclude(t: Tally, held: policy.Rules | None, started: float, feed: bool, wh
         code = policy.BROKEN
     if note:
         status(note)
-    detail({"kind": "tests", "passed": done - failed, "failed": failed, "warnings": warned, "skipped": skipped, "total": progress.total,
+    if held is not None:   # (how every gate holds this same run: the letters on its block, the dots on its page)
+        def by(r: policy.Rules) -> int:
+            if r.settings() != held.settings():
+                raise ValueError("another gate's settings: its tests would run another way")
+            rc = verdict(r, failed, warned, skipped, missing)[0]
+            return policy.BROKEN if t.broken and rc != policy.FAIL else rc
+        policy.lit(held.id, by, code, held)
+    detail({"kind": "tests", "passed": done - failed - skipped - missing, "failed": failed, "warnings": warned, "skipped": skipped, "total": progress.total,
             "not_run": max(0, progress.total - done), "missing": missing, "took": round(took, 1), "workers": t.workers, "stopped": False, "ran_on": t.ran,
             "failures": [{"kind": "FAIL", "test": f["test"], "text": f["text"]} for f in t.failures], "skips": t.skips, "times": []})
     return code

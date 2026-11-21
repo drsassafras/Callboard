@@ -31,6 +31,7 @@ const TOKEN = "__TOKEN__";
 const PROJECT = /*PROJECT*/null || {name: "", icon: ""};   // (the project this page is for: devui.py's project)
 const STATES = {pass: "b-pass", warn: "b-warn", fail: "b-fail", running: "b-running", waiting: "b-waiting", stopped: "b-stopped",
                 skipped: "b-info", notrun: "b-info", info: "b-info"};
+const BARS = {pass: "pass", warn: "warn", fail: "fail", stopped: "warn", running: "run", waiting: "wait"};   // (a card's bar: the colour of a gate's dot)
 const DOTS = {pass: "ok", warn: "warn", fail: "fail", stopped: "warn", running: "run", waiting: "wait"};
 let EDITED = () => {};   // (the Config tab's: Save and Undo kept in step with the draft)
 let VIEW = null, WHERE = "hub", LOGS = {}, DETAILS = {}, TIMER = null, SHOWN = null;   // (SHOWN: the record LOGS and DETAILS are from)
@@ -85,9 +86,71 @@ function lettered(title, letter) {   // the block's title with its letter underl
   if (at < 0) return h("span", {}, title);
   return h("span", {}, title.slice(0, at), h("u", {class: "letter"}, title[at]), title.slice(at + 1));
 }
+// The other gates' lights (callboard/policy.py's lights, as the board kept them): how each gate holds what this same run
+// found. SEEN: another gate the page is looked at as (a light clicked; ?as=push in the address) — each check drawn in its
+// light there, nothing run again. The run's own result stays its focus's.
+const LIGHT_GATES = {dev: "Dev", push: "Push", merge: "Merge", release: "Release"};
+const LIGHT_SAYS = {pass: "passes", warn: "warns", fail: "would stop it", info: "a note only", notrun: "not run", "-": "not at this gate"};
+const LIGHT_SHORT = {pass: "Pass", warn: "Warn", fail: "Fail", info: "Note", notrun: "Skip", "-": "–"};   // (the gate the page shows, said in full on its card: "Dev Pass")
+let SEEN = new URLSearchParams(location.search).get("as") || "";
+let ONLY = "";   // (the tally's button pressed: the hub's blocks in that state alone — fail, warn or pass)
+function seen() { return VIEW && VIEW.focus && LIGHT_GATES[SEEN] && SEEN !== VIEW.focus ? SEEN : ""; }
+function see(g) {
+  SEEN = VIEW && g === VIEW.focus ? "" : g;
+  history.replaceState(null, "", location.pathname + (SEEN ? "?as=" + SEEN : "") + location.hash);
+  render();
+}
+function l0(b, g) { return b.lights && b.lights[g] !== undefined ? b.lights[g] : ""; }
+function lightOf(b, g) { return b.lights && b.lights[g] !== undefined ? b.lights[g] : ""; }
+function seenAs(b) {   // a check that's done, looked at as another gate: [state, what its badge says]; null as it ran
+  const g = seen();
+  if (!g || !b.lights || ["running", "waiting"].includes(b.state)) return null;
+  const l = lightOf(b, g);
+  if (STATES[l] && l !== "info") return [l, {pass: "passed", warn: "warning", fail: "failed", notrun: "not run"}[l]];
+  return ["info", l === "info" ? "note" : l === "-" ? "not at " + LIGHT_GATES[g] : "not known at " + LIGHT_GATES[g]];
+}
+function shownAs(b) { const s = seenAs(b); return s ? s[0] : b.shown || b.state; }
+function lights(b) {   // a card's lights, pinned to its top right: a dot for every gate, the one the page is looked at as marked; clicked, the page as that gate
+  if (!VIEW.focus || !b.lights) return null;
+  const at = seen() || VIEW.focus, why = b.lights_why || {};
+  return h("div", {class: "glights", role: "group", "aria-label": "The gates"}, ...Object.keys(LIGHT_GATES).map(g => {
+    const busy = ["running", "waiting"].includes(b.state) && l0(b, g) !== "-";   // (its check still at work, or to come: this gate's verdict is on its way)
+    const l = busy ? "run" : lightOf(b, g), says = LIGHT_GATES[g] + " gate: " + (busy ? (b.state === "running" ? "running" : "waiting") : LIGHT_SAYS[l] || ("not known" + (why[g] ? " (" + why[g] + ")" : l === "" ? " (this check doesn't say how other gates hold it)" : "")));
+    return h("button", {class: "glight g-" + (busy ? (b.state === "running" ? "run" : "wait") : LIGHT_SAYS[l] ? (l === "-" ? "off" : l) : "unk") + (g === at ? " at" : ""), "aria-pressed": String(g === at),
+      title: says + (g === at ? ". The gate this page is showing" : ". Click to see the board as this gate holds it"), "aria-label": says,
+      onclick: () => see(g)}, ...(g === at ? [h("i", {}), h("span", {class: "gl"}, LIGHT_GATES[g] + " " + (busy ? (b.state === "running" ? "Run" : "Wait") : LIGHT_SHORT[l] || "?"))]
+                                         : [h("span", {class: "gl"}, LIGHT_GATES[g][0]), h("i", {})]));
+  }));
+}
+// A check's card on a run with a focus: one row of every gate, in their order. The gate the page shows is the progress
+// bar itself, grown in its place, with its name and how the check stands there written in it ("Push · 1 warning"); the
+// others are a dot each, to its left and right, clicked to see the page as that gate. Under it, the bar's line as ever.
+function gateRow(b) {
+  const at = seen() || VIEW.focus, why = b.lights_why || {}, bar = b.bar || {};
+  const pct = bar.total ? Math.min(100, Math.round(100 * bar.done / bar.total)) : (["running", "waiting"].includes(b.state) ? 0 : 100);
+  const as = seenAs(b), state = shownAs(b), text = as ? as[1] : (b.status || b.state || "").toLowerCase();
+  const fill = h("div", {class: "gfill"});   // (the lighter run along the bar: how far a check at work has got; none once it's done)
+  fill.style.width = (["running", "waiting"].includes(b.state) ? pct : 0) + "%";
+  const cells = Object.keys(LIGHT_GATES).map(g => {
+    if (g === at) return h("div", {class: "gbar g-" + (BARS[state] || "info"), role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": LIGHT_GATES[g] + " gate: " + text},
+      fill, h("span", {class: "gtext"}, h("span", {}, text.replace(/[a-z]/i, c => c.toUpperCase()))));   // (its first letter a capital: "1 Warning", "Passed")
+    const busy = ["running", "waiting"].includes(b.state) && l0(b, g) !== "-", l = lightOf(b, g);
+    const says = LIGHT_GATES[g] + " gate: " + (busy ? (b.state === "running" ? "running" : "waiting") : LIGHT_SAYS[l] || ("not known" + (why[g] ? " (" + why[g] + ")" : l === "" ? " (this check doesn't say how other gates hold it)" : "")));
+    return h("button", {class: "gdot g-" + (busy ? (b.state === "running" ? "run" : "wait") : LIGHT_SAYS[l] ? (l === "-" ? "off" : l) : "unk"), title: says + ". Click to see the board as this gate holds it", "aria-label": says,
+      onclick: () => see(g)}, l0(b, g) === "-" ? "–" : LIGHT_GATES[g][0]);
+  });
+  return h("div", {class: "barbox"}, h("div", {class: "grow", role: "group", "aria-label": "The gates"}, ...cells),
+    bar.total || bar.label ? h("div", {class: "barline"}, h("span", {class: "mono"}, barCounts(bar)), h("span", {class: "muted"}, bar.label || "")) : null);
+}
+function lightsKey() {
+  if (!VIEW.focus || !VIEW.blocks.some(b => b.lights && Object.keys(b.lights).length)) return null;
+  const k = (cls, word) => h("span", {class: "gkey"}, h("i", {class: "gdot g-" + cls}, cls === "off" ? "–" : ""), word);
+  return h("div", {class: "glegend muted small"}, "The bar is the " + LIGHT_GATES[seen() || VIEW.focus] + " gate. The dots are the other gates on this same run:",
+    k("pass", "passes"), k("warn", "warns"), k("fail", "would stop it"), k("info", "a note, not run, or not known"), k("run", "running"), k("off", "not at that gate"));
+}
 function badge(b) {
-  const text = (b.status || b.state || "").toLowerCase();
-  return h("span", {class: "badge " + (STATES[b.shown || b.state] || "b-info")}, text);
+  const as = seenAs(b), text = as ? as[1] : (b.status || b.state || "").toLowerCase();
+  return h("span", {class: "badge " + (STATES[shownAs(b)] || "b-info")}, text);
 }
 function took(a, b) {
   if (!a) return "";
@@ -111,11 +174,17 @@ function meter(b) {   // the block's bar, as the board has it: a run of tests' c
   // script: a style="…" in markup is what the page's Content-Security-Policy forbids
   const fill = h("div", {});
   fill.style.width = pct + "%";
-  const state = b.shown === "fail" || bar.bad ? " bad" : b.shown === "warn" ? " warn" : b.state === "pass" ? " ok" : "";
-  const counts = bar.tests ? [bar.bad ? bar.bad + " failed" : null, bar.warned ? bar.warned + " warnings" : null, bar.done + " / " + bar.total].filter(Boolean).join(" · ")
-                           : (bar.total ? bar.done + " / " + bar.total + (bar.unit ? " " + bar.unit : "") : "");
+  const as = seenAs(b), sh = as ? as[0] : b.shown;   // (looked at as another gate: its bar in that gate's colour)
+  const state = sh === "fail" || (!as && bar.bad) ? " bad" : sh === "warn" ? " warn" : (as ? sh : b.state) === "pass" ? " ok" : "";
   return h("div", {class: "barbox"}, h("div", {class: "meter" + state, role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100}, fill),
-    h("div", {class: "barline"}, h("span", {class: "mono"}, counts), h("span", {class: "muted"}, bar.label || "")));
+    h("div", {class: "barline"}, h("span", {class: "mono"}, barCounts(bar)), h("span", {class: "muted"}, bar.label || "")));
+}
+// The line under every block's bar, the one form for all of them: done / total and the bar's unit ("7 / 7 files checked",
+// "717 / 717"). What failed or warned isn't counted here: the badge, the tally and the block's own page say it.
+function barCounts(bar) {   // a bar's line, the one way: how many of its total passed (its own count where it says one, else the done less the skipped), then what was skipped
+  if (!bar.total) return "";
+  const n = bar.passed !== null && bar.passed !== undefined ? bar.passed : bar.done - (bar.skipped || 0);
+  return n + " / " + bar.total + (bar.unit ? " " + bar.unit : "") + (bar.skipped ? " · " + bar.skipped + " skipped" : "");
 }
 function busy() { return VIEW && VIEW.job && VIEW.job.running; }
 function runBtn(label, fn, pri) {
@@ -175,9 +244,9 @@ function renderNav() {
   const on = WHERE;
   const pick = (id, label, dot) => { const a = item(id, label, dot); a.className = "nav" + (on === id ? " on" : ""); return a; };
   swap(nav, h("div", {}, pick("hub", lettered("Hub", VIEW.hub_key), VIEW.live ? "run" : "ok"),
-    ...VIEW.blocks.map(b => pick(b.id, lettered(b.title, b.page), DOTS[b.shown || b.state] || "wait")),
+    ...VIEW.blocks.map(b => pick(b.id, lettered(b.title, b.page), DOTS[shownAs(b)] || "wait")),
     pick("integrations", "Integrations", ""), pick("gates", "Gates", ""), pick("runs", "Runs", "")));
-  const sub = document.getElementById("brandsub"), said = VIEW.header && VIEW.header[0] ? VIEW.header[0] : "the board, in the browser";
+  const sub = document.getElementById("brandsub"), said = titleOf() || "the board, in the browser";
   if (sub.textContent !== said) sub.textContent = said;   // (set again only when it changes: text selected in it stays selected)
 }
 // A part of the page drawn anew (its children: those of ``made``), only where what's drawn differs from what's there: an
@@ -238,8 +307,26 @@ async function showProject() {
     } catch { /* (that size of the tab icon stays callboard's own) */ }
   }
 }
+// The hub's top row. A run by hand with a focus: the gate the page shows and the code checked, each a drop-down, and the
+// button beside them, named for what pressing it does with the two as they stand: Check again (the run as it was),
+// Confirm results (another gate picked: this run's results held to its rules are an estimate, and the checks are run as
+// that gate holds them, callboard --focus <gate>), Run checks (other code picked). Any other run: the checks again.
+function codeNames() {
+  const mine = VIEW.mode === "local" && /uncommitted/.test((VIEW.commit || "") + (VIEW.why || ""));
+  return {local: mine ? "Uncommitted Changes" : "Local Copy", dev: "Dev Branch", master: "Default Branch", release: "Newest Release", beta: "Newest Beta"};
+}
 function actions(extra) {
-  return h("div", {class: "acts"}, runBtn("Run the checks again", () => api("/api/scan", {}), true), ...(extra || []));
+  if (!VIEW.focus) return h("div", {class: "acts"}, runBtn("Run the checks again", () => api("/api/scan", {}), true), ...(extra || []));
+  const g = seen() || VIEW.focus, c = code(), names = codeNames(), same = c === (CODES[VIEW.mode] ? VIEW.mode : "local");
+  const drop = (label, now, opts, pick) => { const el = h("select", {class: "pick", "aria-label": label, onchange: (e) => pick(e.target.value)},
+    ...opts.map(([v, word]) => h("option", {value: v, selected: v === now ? true : null}, word))); el.value = now; return el; };
+  const gates = Object.keys(LIGHT_GATES).filter(k => k === VIEW.focus || (VIEW.lights || {})[k] !== undefined);
+  return h("div", {class: "acts"},   // (the estimate's note first, at the left: the drop-downs and the button stay where they are)
+    same && g !== VIEW.focus ? h("span", {class: "seennote"}, "Estimated from the " + LIGHT_GATES[VIEW.focus] + " gate") : null,
+    drop("The gate shown", g, gates.map(k => [k, LIGHT_GATES[k] + " Gate"]), see),
+    drop("The code checked", c, Object.keys(CODES).map(k => [k, names[k]]), (v) => { CODE = v; render(); }),
+    runBtn(!same ? "Run checks" : g !== VIEW.focus ? "Confirm results" : "Check again",
+      () => api("/api/scan", Object.assign({mode: c}, g !== VIEW.focus ? {focus: g} : {})), true), ...(extra || []));
 }
 // ---------------------------------------------------------------- Connected to: where callboard pushes, and how it stands
 function code() { return CODE || (VIEW && CODES[VIEW.mode] ? VIEW.mode : "local"); }
@@ -292,11 +379,24 @@ function connected() {
 function tally() {
   const blocks = VIEW.blocks || [];
   if (!blocks.length) return null;
-  const by = (st) => blocks.filter(b => (b.shown || b.state) === st).length;
-  const failed = by("fail"), warned = by("warn") + by("stopped"), passed = by("pass"), togo = blocks.filter(b => ["running", "waiting"].includes(b.shown || b.state)).length;
-  const pill = (n, word, tone) => n ? h("span", {class: "pill"}, h("span", {class: "n " + tone}, String(n)), word) : null;
-  return h("div", {class: "tally", "aria-label": "The checks"}, pill(failed, "failed", "fail"), pill(warned, "warnings", "warn"), pill(passed, "passed", "ok"),
-    h("span", {class: "muted small"}, [togo ? togo + " to go" : "", blocks.length + (blocks.length === 1 ? " check" : " checks")].filter(Boolean).join(" · ")));
+  const by = (st) => blocks.filter(b => (shownAs(b)) === st).length;
+  const failed = by("fail"), warned = by("warn") + by("stopped"), passed = by("pass"), togo = blocks.filter(b => ["running", "waiting"].includes(shownAs(b))).length;
+  // each count a button: pressed, the hub shows only those blocks (pressed again, or its count gone, all of them)
+  if (ONLY && !{fail: failed, warn: warned, pass: passed}[ONLY]) ONLY = "";
+  const pill = (n, word, tone, st) => n ? h("button", {class: "btn sm pill" + (ONLY === st ? " on" : ""), "aria-pressed": String(ONLY === st), title: ONLY === st ? "Show every check" : "Show only these",
+    onclick: () => { ONLY = ONLY === st ? "" : st; render(); }}, h("span", {class: "n " + tone}, String(n)), word) : null;
+  const mini = h("i", {});
+  mini.style.width = Math.round(100 * (blocks.length - togo) / blocks.length) + "%";
+  // After the counts, at the row's right edge, the run as a whole in boxes like theirs: a small bar of the checks done with their count as a card's bar
+  // line has it ("5 / 6"), then its time. The bar's colour is the worst the checks have come to so far: red once one has
+  // failed, the warning's once one has warned, else blue while any is at work and green when all have passed.
+  const worst = failed ? "fail" : warned ? "warn" : togo ? "run" : "ok";
+  return h("div", {class: "tally", "aria-label": "The checks"},
+    pill(failed, "failed", "fail", "fail"), pill(warned, "warnings", "warn", "warn"), pill(passed, "passed", "ok", "pass"),
+    h("span", {class: "pill runbox first", role: "group", "aria-label": (blocks.length - togo) + " of " + blocks.length + " checks done"},
+      h("span", {class: "minibar m-" + worst, "aria-hidden": "true"}, mini),
+      h("span", {class: "mono"}, (blocks.length - togo) + " / " + blocks.length)),
+    VIEW.started ? h("span", {class: "pill runbox mono", title: "How long the run took"}, took(VIEW.started, VIEW.ended)) : null);   // (its time: a box of its own)
 }
 function liveLine() {
   if (busy()) return h("div", {class: "banner bn-testing"}, h("span", {class: "light l-testing"}), "Running " + VIEW.job.what + "…");
@@ -305,20 +405,34 @@ function liveLine() {
     return h("div", {class: "banner bn-warn"}, h("span", {class: "light l-warn"}), "The last run from here ended with exit " + VIEW.job.rc + " (its blocks say why)");
   return null;
 }
+function titleOf() {   // the run's title: the board's header; of a run with a focus, its first part alone (the gate and the code: the hub's drop-downs)
+  const said = (VIEW.header || [])[0] || "";
+  return VIEW.focus ? said.split(" · ")[0] : said;
+}
 function contextLine() {   // whose rules the run was held to (a gate's, a tag's), the gate and the mode, as the plan held them (callboard/plan.py)
   const c = VIEW.context || {};
-  return [c.phase ? c.phase + " tag (" + c.tag + ")" : c.branch || "", c.rules ? (GATE_NAMES[c.rules] || c.rules) + " rules" : "",
-          c.gate ? c.gate + " gate" : "", c.diff ? "diff mode" : ""].filter(Boolean).join(" · ");
+  return [c.phase ? c.phase + " tag (" + c.tag + ")" : c.branch || "", c.rules && !VIEW.focus ? (GATE_NAMES[c.rules] || c.rules) + " rules" : "",
+          VIEW.focus ? "focus: " + LIGHT_GATES[VIEW.focus] + (VIEW.why ? " (" + VIEW.why + ")" : "") : c.gate ? c.gate + " gate" : "", c.diff ? "diff mode" : ""].filter(Boolean).join(" · ");
 }
 function hub() {
-  const sub = [VIEW.commit, VIEW.mode ? "callboard " + VIEW.mode : "", contextLine(), VIEW.started ? "started " + ago(VIEW.started) : "",
-               VIEW.started ? "took " + took(VIEW.started, VIEW.ended) : ""].filter(Boolean).join(" · ");
+  // Under the title, only what the title doesn't say already (the mode, the branch and the focus are in a run by hand's);
+  // then when it finished, how stale the page is (a run under way: when it started). How long it took is the tally's.
+  const said = ((VIEW.header || [])[0] || "").toLowerCase(), c = VIEW.context || {};
+  const told = VIEW.focus && said.includes(VIEW.focus + " gate") && (!c.branch || said.includes("on " + c.branch.toLowerCase()));
+  // (a run with a focus: its gate and its code are the drop-downs', so the line is the commit, whether the code was copied
+  // to the NAS, and when; written like a title)
+  const caps = (t) => t.replace(/\b[a-z]/g, ch => ch.toUpperCase());
+  const when = VIEW.ended ? "finished " + ago(VIEW.ended) : VIEW.started ? "started " + ago(VIEW.started) : "";
+  const sub = VIEW.focus
+    ? [(VIEW.commit || "").replace(/ \+ uncommitted$/, ""), /· (Push|Copy to the NAS)(?! only)\b/.test((VIEW.header || [])[0] || "") ? "Copied to the NAS" : "", caps(when)].filter(Boolean).join(" · ")
+    : [VIEW.commit, VIEW.mode && !said.includes(VIEW.mode.toLowerCase()) ? "callboard " + VIEW.mode : "", told ? "" : contextLine(), when].filter(Boolean).join(" · ");
   return h("div", {},
-    h("div", {class: "top"}, h("div", {}, h("h1", {}, (VIEW.header || [])[0] || "No run yet"), h("div", {class: "sub"}, sub)), actions()),
+    h("div", {class: "top"}, h("div", {}, h("h1", {}, titleOf() || "No run yet"), h("div", {class: "sub"}, sub)), actions()),
     installed("tour") ? null : h("div", {class: "tallyline"}, tally()),   // (the checks' tally: beside Restart, where there's a Tour)
     liveLine(),
     connected(),
-    h("div", {class: "blocks"}, ...VIEW.blocks.map(card)),
+    h("div", {class: "blocks"}, ...VIEW.blocks.filter(b => !ONLY || (ONLY === "warn" ? ["warn", "stopped"] : [ONLY]).includes(shownAs(b))).map(card)),
+    lightsKey(),
     VIEW.blocks.length ? null : h("div", {class: "card"}, h("p", {class: "hint"}, "No record yet: run callboard, or press Run the checks again.")),
     failedOutput());
 }
@@ -334,13 +448,13 @@ function failedOutput() {
     h("div", {class: "head"}, h("h2", {}, "Output of the failed blocks"), copy), h("pre", {class: "log out"}, text));
 }
 function card(b) {
-  return h("section", {class: "card block st-" + (b.shown || b.state), module: b.id === "sync" ? "tour" : b.id, "aria-label": b.title},
-    h("div", {class: "head"}, h("h2", {}, h("a", {href: "#" + b.id, onclick: (e) => { e.preventDefault(); go(b.id); }}, lettered(b.title, b.page || b.key))), badge(b)),
-    meter(b),
+  return h("section", {class: "card block st-" + (shownAs(b)), module: b.id === "sync" ? "tour" : b.id, "aria-label": b.title},
+    h("div", {class: "head"}, h("h2", {}, h("a", {href: "#" + b.id, onclick: (e) => { e.preventDefault(); go(b.id); }}, lettered(b.title, b.page || b.key))), VIEW.focus && b.lights ? null : badge(b),
+      h("span", {class: "took muted small", title: "How long it took"}, b.started ? took(b.started, b.ended) : "")),   // (its time, at the card's top right)
+    VIEW.focus && b.lights ? gateRow(b) : meter(b),
     h("div", {class: "det"}, b.last || ""),
     b.before ? h("div", {class: "before muted"}, "last time: " + (b.before.status || b.before.state || "").toLowerCase()) : null,   // (the result alone: no details)
-    h("div", {class: "acts"}, h("button", {class: "btn", onclick: () => go(b.id)}, "Open"), runBtn("Run again", () => api("/api/rerun", {id: b.id})),
-      h("span", {class: "muted small"}, b.started ? took(b.started, b.ended) : "")));
+    h("div", {class: "acts"}, h("button", {class: "btn", onclick: () => go(b.id)}, "Open"), runBtn("Run again", () => api("/api/rerun", {id: b.id}))));
 }
 // A block that found something this computer is missing: the Environment block (its key, i: callboard setup), or a
 // run of tests with tests not run for want of what they need (its detail's ``missing``). Its page offers the install.
@@ -550,7 +664,7 @@ function runs() {
     h("div", {class: "card tbl-wrap"}, h("table", {class: "tbl"},
       h("thead", {}, h("tr", {}, h("th", {}, "When"), h("th", {}, "What"), h("th", {}, "Commit"), ...ids.map(i => { const b = VIEW.blocks.find(b => b.id === i); return h("th", {class: "c", title: b.title}, (b.page || b.key || i[0]).toUpperCase()); }), h("th", {}, "Took"))),
       h("tbody", {}, ...VIEW.history.map(r => h("tr", {},
-        h("td", {class: "nw"}, r.live ? "now" : ago(r.started)), h("td", {}, r.kind === "restart" ? "callboard restart" : "callboard " + (r.kind === "sync" || /· Push\b/.test((r.header || [])[0] || "") ? "push " : "") + r.mode + (r.kind === "checks" ? " --checks-only" : r.kind === "only" ? " --only " + r.only : r.kind === "sync" ? " --sync-only" : "")),
+        h("td", {class: "nw"}, r.live ? "now" : ago(r.started)), h("td", {}, r.kind === "restart" ? "callboard restart" : "callboard " + (r.kind === "sync" || /· (Push|Copy to the NAS)\b/.test((r.header || [])[0] || "") ? "push " : "") + r.mode + (r.kind === "checks" ? " --checks-only" : r.kind === "only" ? " --only " + r.only : r.kind === "sync" ? " --sync-only" : "")),
         h("td", {class: "mono"}, r.commit), ...ids.map(i => h("td", {class: "c"}, r.blocks[i] ? h("span", {class: "dot " + (DOTS[r.blocks[i]] || "wait"), title: r.blocks[i]}) : "")),
         h("td", {class: "nw"}, r.started ? took(r.started, r.ended) : ""))))))
   );
@@ -560,7 +674,8 @@ function runs() {
 function askConfig(force) {
   if (CONFIG !== null && !force) return;
   CONFIG = null;
-  api("/api/config").then(c => { CONFIG = c; DRAFT = DRAFT._gopen ? {_gopen: DRAFT._gopen} : {}; render(); })   // (the gates opened stay open).catch(err => { CONFIG = {error: err.message}; render(); });
+  api("/api/config").then(c => { CONFIG = c; DRAFT = DRAFT._gopen ? {_gopen: DRAFT._gopen} : {}; render(); })   // (the gates opened stay open)
+    .catch(err => { CONFIG = {error: err.message}; render(); });   // (what the server couldn't read is said, never "Reading…" for good)
 }
 // Whose rules are in view, on the Integrations and the Gates pages: the baseline's (what the project's own tools hold
 // already: read only), the project's (callboard.toml: committed, what a gate holds) or mine (callboard.local.toml: this
@@ -732,7 +847,7 @@ function baseHow(e) {
 function viewDraft(e, i, sch, mode) {
   const draft = {}, src = {}, onGh = (r) => !!r.gh && CONFIG.has_project && !["mine", "standard", "defaults"].includes(r.from);   // (GitHub reads the project's committed file alone)
   // (Baseline: the project says what it holds, never when — one gate, the first: All code, or Changed code with the hook)
-  for (const g of CONFIG.gates.filter(g => mode === "baseline" ? g.id === CONFIG.gates[0].id : !i.gates || i.gates.includes(g.id))) {
+  for (const g of CONFIG.gates.filter(g => mode === "baseline" ? g.id === CONFIG.gates[0].id : !i.gates || i.gates.includes(g.id) || (g.id === "dev" && i.dev))) {
     const rows = mode === "effect" ? [...effective(e.id, g, sch).values()]
       : (CONFIG.baseline[e.id] || []).filter(r => sch.settings[r.name] && !(sch.settings[r.name].full_only && g.diff)).map(r => ({name: r.name, s: sch.settings[r.name], level: r.level, n: r.n, source: r.source, unset: !!r.unset}));
     if (!rows.length) continue;   // (a gate nothing holds at isn't shown)
@@ -1625,14 +1740,15 @@ function addIntegration() {
 // The first gate is named by what it checks: "Changed code" once this checkout's pre-push hook is callboard's and the gate
 // looks at what changed since the last push; else "All code" — every run of the checks, by hand or on the board, looks
 // at the whole code (a run with no gate is held to an integration's first gate's rules)
-const GATE_NAMES = {push: "Push", merge: "Merge", release: "Release"};
+const GATE_NAMES = {push: "Push", merge: "Merge", release: "Release", dev: "Dev"};
 function hooked() { return ((typeof GATES === "object" && GATES && GATES.hook) || (CONFIG || {}).hook) === "callboard"; }
 function pushDiff() { const g = ((CONFIG || {}).gates || []).find(x => x.id === "push"); return !g || !!g.diff; }
 Object.defineProperty(GATE_NAMES, "push", {get: () => hooked() && pushDiff() ? "Changed code" : "All code", enumerable: true});
 const LEVEL_NAMES = {fail: "Failure", warn: "Warning", info: "Note", off: "Off"};
 function isRule(s) { return !!s && (CONFIG.rule_kinds || ["level", "threshold", "count", "targets"]).includes(s.kind); }
 function gateSays(g) {   // what a gate is and looks at, in a line
-  return g.id === "push" ? (hooked() ? "Before each git push: " + (g.diff ? "only what changed since the last push." : "the whole code.")
+  return g.id === "dev" ? "A run by hand while you work: the whole code. Never a git hook, never GitHub. Without it, a run by hand is held to its nearest gate's rules."
+       : g.id === "push" ? (hooked() ? "Before each git push: " + (g.diff ? "only what changed since the last push." : "the whole code.")
       : "Every run of the checks, by hand or on the board: the whole code. Install the pre-push hook (the Gates page) and it runs before each push, on what changed.")
        : g.id === "merge" ? "A pull request: " + (g.diff ? "only the lines it changes, compared with the branch it's going into." : "the whole code.")
        : "A version tag: " + (g.diff ? "only what changed since the last release." : "the whole code, as it will ship.");
@@ -1830,8 +1946,9 @@ function ruleList(e, i, g, table, sch, key, inherit, base, opts) {
           h("button", {class: "btn sm", onclick: shut}, "Cancel"))), more);
   }
   if (ro) return out.length ? out : [h("div", {class: "addr muted"}, "No rule set here.")];
-  // what's left to add: a level rule not set (as a failure, or as a warning), a number's bar not set; a rule of the whole
-  // code's isn't offered where the gate looks only at what changed
+  // what's left to add: each rule once — a level rule not set, a number's bar not set (a failure's first, then a
+  // warning's). Picked, it opens to change at once, its level and every other option there; a rule of the whole code's
+  // isn't offered where the gate looks only at what changed
   if (opts.src) {   // (shown, not changed: nothing to add)
     if (!out.length) out.push(h("p", {class: "hint"}, opts.mode === "effect" ? "It runs here; nothing it finds fails or warns." : "Nothing of the project's own holds here."));
     return out;
@@ -1839,11 +1956,12 @@ function ruleList(e, i, g, table, sch, key, inherit, base, opts) {
   const offers = [], whole = [];
   for (const [name, s] of Object.entries(sch.settings)) {
     if (!isRule(s) || (s.tool && !runsTool(i.cmd, s.tool))) continue;
-    const mine = rows.filter(r => r.name === name && !r.ghost);   // (a floor's, not shown, is offered: picked, it opens over the floor)
+    const mine = shown.filter(r => r.name === name && !r.ghost);   // (the new rule open to change counts as set; a floor's, not shown, is offered: picked, it opens over the floor)
     if (s.full_only && g.diff) { if (!mine.length) whole.push(s.label || name); continue; }
     if (mine.some(r => r.level === "off")) continue;
     const one = s.kind === "level" || s.kind === "targets";
-    for (const level of ["fail", "warn"]) if (one ? !mine.length : !mine.some(r => r.level === level)) offers.push({name, s, level});
+    const free = ["fail", "warn"].find(level => one ? !mine.length : !mine.some(r => r.level === level));
+    if (free) offers.push({name, s, level: free});
     if (base && !mine.length && base.some(r => r.name === name)) offers.push({name, s, level: "off"});
   }
   const open = (DRAFT._pick || "") === key;
@@ -1865,7 +1983,7 @@ function ruleList(e, i, g, table, sch, key, inherit, base, opts) {
         h("span", {class: "plus", "aria-hidden": "true"}, "+"), "More " + e.title + " " + gate + " rules" + (opts.noGh ? " of my own" : ""), h("span", {class: "muted"}, "· " + offers.length + " available"))
     : h("div", {class: "addr muted"}, rows.length ? "Every " + e.title + " rule is set here." : "It has no rule to set here."));
   if (open && offers.length) out.push(h("div", {class: "picker"},
-    ...offers.map(o => h("button", {class: "mi", onclick: () => add(o)}, lv(o.level), h("span", {}, ruleWords({name: o.name, s: o.s, level: o.level}, true)),
+    ...offers.map(o => h("button", {class: "mi", onclick: () => add(o)}, o.level === "off" ? lv(o.level) : null, h("span", {}, ruleWords({name: o.name, s: o.s, level: o.level}, true)),
       h("span", {class: "gsub"}, o.level === "off" ? "not checked for these pull requests" : o.s.doc))),
     whole.length ? h("div", {class: "mi dim"}, h("span", {}, whole.join(" · ")), h("span", {class: "gsub"}, "not at " + gate + ": it only looks at what changed. Add " + (whole.length > 1 ? "them" : "it") + " at Release.")) : null));
   return out;
@@ -1880,7 +1998,7 @@ function gateCard(e, i, draft, g, sch, floored, noGh) {
   // ✎ moves the gate's rules whole to a gate it isn't at yet (shown only when there's one): what the other gate can't
   // hold stays behind (another branch's rules are the Merge gate's own; a rule of the whole code's isn't kept where only
   // what changed is looked at)
-  const free = CONFIG.gates.filter(x => x.id !== g.id && !(draft[x.id] && typeof draft[x.id] === "object")), moving = DRAFT._gmove === key;
+  const free = g.id === "dev" ? [] : CONFIG.gates.filter(x => x.id !== g.id && x.id !== "dev" && !(draft[x.id] && typeof draft[x.id] === "object")), moving = DRAFT._gmove === key;   // (the development gate's rules are its own: nothing moves to or from it)
   const leftBehind = (to) => [...(to.id !== "merge" ? Object.keys(table.into || {}).map(b => "its own rules for pull requests into " + b) : []),
     ...(to.diff ? Object.entries(sch.settings).filter(([n, s]) => s.full_only && table[n] !== undefined).map(([n, s]) => s.label || n.replace(/_/g, " ")) : [])];
   const move = (to) => {
@@ -1928,19 +2046,22 @@ function gateCard(e, i, draft, g, sch, floored, noGh) {
 function gatesSec(e, i, draft, floored, noGh) {
   const sch = CONFIG.schemas[e.kind] || {settings: {}}, ro = RO(), view = viewing();
   const of = floored ? (CONFIG.data[e.id] || {}) : draft;   // (mine over a project's integration: the project's gates, no other)
-  const has = CONFIG.gates.filter(g => of[g.id] && typeof of[g.id] === "object"), free = floored ? [] : CONFIG.gates.filter(g => !has.includes(g));
+  // (the development gate is this computer's too: Local may add one to a project's integration, the one gate it may)
+  const isT = (t) => !!t && typeof t === "object", devOwn = (g) => g.id === "dev" && floored && !isT(of.dev);
+  const has = CONFIG.gates.filter(g => isT(of[g.id]) || (devOwn(g) && isT(draft.dev))), free = CONFIG.gates.filter(g => !has.includes(g) && (!floored || devOwn(g)));
+  const checkpoints = has.filter(g => g.id !== "dev");
   const opened = DRAFT._gopen || (DRAFT._gopen = {});
   if (has.length && !has.some(g => (e.id + "." + g.id) in opened)) opened[e.id + "." + has[0].id] = true;   // (the first one open, to start with)
-  const hand = has.length ? "Run by hand, it's held to its " + GATE_NAMES[has[0].id] + " rules." : "At no gate, it runs by hand only, and nothing it finds fails or warns.";
+  const hand = has.some(g => g.id === "dev") ? "Run by hand, it's held to its Dev rules." : checkpoints.length ? "Run by hand, it's held to its " + GATE_NAMES[checkpoints[0].id] + " rules (add a Dev gate to hold it to its own)." : "At no gate, it runs by hand only, and nothing it finds fails or warns.";
   const picking = DRAFT._gadd === e.id;
   const sec = h("div", {class: "catsec gatesec"},
     !noGh && (CONFIG.data.github || {}).enabled === false && has.some(g => ruleRows(draft[g.id], sch, false).some(r => r.gh))
       ? h("p", {class: "hint"}, "GitHub is switched off for this project, so the On GitHub ticks wait: switch it on from the Gates page.") : null,
-    ...has.map(g => gateCard(e, i, draft, g, sch, floored, noGh)),
+    ...has.map(g => gateCard(e, i, draft, g, sch, floored && !devOwn(g), noGh || g.id === "dev")),
     free.length && !ro ? h("button", {class: "addr gadd", "aria-expanded": String(picking), onclick: () => { DRAFT._gadd = picking ? "" : e.id; render(); }},
       h("span", {class: "plus", "aria-hidden": "true"}, "+"), "Add a gate", h("span", {class: "muted"}, "· " + list(free.map(g => GATE_NAMES[g.id])) + (free.length > 1 ? " are" : " is") + " still available")) : null,
     picking && free.length ? h("div", {class: "picker"}, ...free.map(g => h("button", {class: "mi", onclick: () => {
-      draft[g.id] = g.id === "push" ? {} : {github: true}; opened[e.id + "." + g.id] = true; DRAFT._gadd = ""; DRAFT._pick = e.id + "." + g.id; EDITED(); render(); }},
+      draft[g.id] = g.id === "push" || g.id === "dev" ? {} : {github: true}; opened[e.id + "." + g.id] = true; DRAFT._gadd = ""; DRAFT._pick = e.id + "." + g.id; EDITED(); render(); }},
       h("span", {class: "gname"}, GATE_NAMES[g.id]), h("span", {class: "gsub"}, gateSays(g))))) : null,
     h("p", {class: "hint"}, view === "effect" ? "To change a rule, open the tab of the file it comes from."
       : view === "baseline" ? "These hold at every gate it runs at. One goes only when its tool, or the tool's setting, goes from the project."
@@ -2049,7 +2170,7 @@ function gates() {
       h("div", {class: "sub"}, "The whole picture · set each one in its integration")),
       h("div", {class: "acts"}, h("button", {class: "btn", onclick: () => { askGates(true); render(); }}, "Read again"))));
   page.append(...layerPick(g.local_only, g.local_name, g.defaults));
-  page.append(h("p", {class: "hint lead"}, "A gate is a checkpoint: a moment when the checks run. Each integration says which gates it runs at, and what counts as a failure or a warning there. A failure stops that moment; a warning is shown but never blocks."));
+  page.append(h("p", {class: "hint lead"}, "A gate is a checkpoint: a moment when the checks run. Each integration says which gates it runs at, and what counts as a failure or a warning there. A failure stops that moment; a warning is shown but never blocks. The Dev gate is not a checkpoint: it is what a run by hand is held to while you work, where an integration has one (add it under an integration's Gates); without one, a run by hand is held to that integration's nearest gate."));
   const cell = (id, when, pairs) => h("div", {class: "card gcell"}, h("h2", {}, GATE_NAMES[id]), h("div", {class: "muted small"}, when),
     h("dl", {}, ...pairs.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])));
   const looks = (id, changed) => by[id] && by[id].diff ? changed : "everything";
@@ -2059,15 +2180,17 @@ function gates() {
     cell("merge", "A pull request.", [["Runs", "on GitHub"], ["Looks at", looks("merge", "what the PR changes, against the branch it's going into")], ["A failure", "blocks the merge"]]),
     cell("release", "A version tag pushed.", [["Runs", "on GitHub"], ["Looks at", looks("release", "what changed since the last release")], ["A failure", "fails the release"],
       ["Tags", "beta: warnings only · alpha: the Merge rules"]])));
+  const anyDev = g.grid.some(i => i.gates.dev);   // (the Dev column only where an integration has a development gate: without one, a run by hand is held to each one's nearest gate)
   const rules = (rows) => rows === null ? h("span", {class: "no"}, "—") : !rows.length ? h("span", {class: "muted small"}, "runs; nothing it finds fails or warns")
-    : rows.map(r => h("div", {class: "r"}, lv(r.level), h("span", {}, r.text), LAYER === "baseline" || local ? null : h("span", {class: "gh" + (r.github && gh ? "" : " off")}, r.github ? (gh ? "GitHub" : "GitHub off") : "here only")));
+    : rows.map(r => h("div", {class: "r"}, lv(r.level), h("span", {}, r.text), LAYER === "baseline" || local || r.dev ? null : h("span", {class: "gh" + (r.github && gh ? "" : " off")}, r.github ? (gh ? "GitHub" : "GitHub off") : "here only")));
   page.append(h("div", {class: "card cat"}, h("div", {class: "tbl-wrap"}, h("table", {class: "matrix"},
-    h("thead", {}, h("tr", {}, h("th", {}, "Integration"), h("th", {}, GATE_NAMES.push, h("div", {class: "gsub"}, hooked() ? "before each git push" : "every run")), h("th", {}, "Merge", h("div", {class: "gsub"}, "a pull request")), h("th", {}, "Release", h("div", {class: "gsub"}, "a version tag")))),
+    h("thead", {}, h("tr", {}, h("th", {}, "Integration"), anyDev ? h("th", {}, "Dev", h("div", {class: "gsub"}, "a run by hand")) : null, h("th", {}, GATE_NAMES.push, h("div", {class: "gsub"}, hooked() ? "before each git push" : "every run")), h("th", {}, "Merge", h("div", {class: "gsub"}, "a pull request")), h("th", {}, "Release", h("div", {class: "gsub"}, "a version tag")))),
     h("tbody", {}, ...(g.grid.length ? g.grid.map(i => h("tr", {}, h("td", {}, h("b", {}, i.title),
         i.branches && i.branches.length ? h("div", {class: "gsub"}, "only on " + i.branches.join(", ")) : null,
         h("div", {}, h("button", {class: "linkbtn small", onclick: () => { OPEN = i.id; go("integrations"); }}, "Edit in Integrations ›"))),
+      anyDev ? h("td", {}, i.gates.dev ? rules(i.gates.dev.map(r => Object.assign({}, r, {dev: true}))) : h("span", {class: "muted small"}, "its nearest gate's rules")) : null,
       ...["push", "merge", "release"].map(x => h("td", {}, rules(i.gates[x])))))
-      : [h("tr", {}, h("td", {colspan: "4", class: "muted"}, "No integration on the board yet: tick some on the Integrations page."))])))),
+      : [h("tr", {}, h("td", {colspan: anyDev ? "5" : "4", class: "muted"}, "No integration on the board yet: tick some on the Integrations page."))])))),
     h("div", {class: "legend"}, h("span", {}, lv("fail"), "stops the gate"), h("span", {}, lv("warn"), "shown, never blocks"), h("span", {}, lv("info"), "a note"),
       ...(local ? [] : [h("span", {}, h("span", {class: "gh"}, "GitHub"), "also a check on GitHub"), h("span", {}, h("span", {class: "gh off"}, "here only"), "the hook on this computer, or by hand"), gh ? null : h("span", {}, h("span", {class: "gh off"}, "GitHub off"), "ticked for GitHub, which is switched off below")]))));
   // the project's setup: what makes the gates run at all

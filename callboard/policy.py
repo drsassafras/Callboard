@@ -3,6 +3,9 @@
 
     callboard config env [--code local|master|dev|release|beta] [--gate push|merge|release] [--branch b] [--diff]
                                       # what callboard tells each check (KEY=value lines: CALLBOARD_RULES, CALLBOARD_PHASE…)
+                                      # --focus auto|dev|push|merge|release: a run by hand's, its focus worked out
+    callboard config focus [auto|dev|push|merge|release]   # the gate a run by hand is coloured by here, and why; with a
+                                      # gate, pinned for this checkout ([gates] focus in callboard.local.toml); auto unpins
     callboard config integrations [--code …]   # the integrations on the board, one a line (id, title, letter, kind…)
     callboard config show [--code …] [--gate …] [--diff]   # every integration's rules as they stand for that code
     callboard config check                                 # the file against each integration's schema
@@ -81,7 +84,7 @@ from typing import Any
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # (the callboard install: its ``callboard`` package is this folder)
 if HOME not in sys.path:
     sys.path.insert(0, HOME)
-from callboard import home  # noqa: E402 — where the install is, and the project being checked
+from callboard import home, memo  # noqa: E402 — where the install is, and the project being checked; work done once a read
 
 ROOT = home.on_path()   # (the project: the folder with the callboard.toml, the code a check reads)
 if __name__ == "__main__":   # (the tools import callboard.policy: the same module as this one, so a Schema is a Schema)
@@ -92,6 +95,7 @@ FILE = "callboard.toml"
 # own rules made stricter — never one turned off or loosened, so the project's standards always hold here. A gate never
 # reads it (the pre-push hook, GitHub, callboard gate …): what a gate holds the code to is what's committed, for everyone.
 LOCAL = "callboard.local.toml"
+OWN_TABLES = ("config", "branches", "tags", "github", "gates", "tour", "templates")   # (callboard.toml's tables that aren't an integration's rules)
 STARTER = os.path.join(home.LIB, "starter.toml")
 
 LEVELS = ("fail", "warn", "info", "off")   # (worst first)
@@ -101,7 +105,13 @@ KINDS = ("level", "threshold", "window", "count", "toggle", "targets", "text", "
 RULE_KINDS = ("level", "threshold", "count", "targets")   # (what a gate holds the code to; the rest are settings)
 GATES = ("push", "merge", "release")   # (the checkpoints, in the order code meets them)
 GATE_DIFF = {"push": True, "merge": True, "release": False}   # (what each looks at, unless [gates.<gate>] diff says)
-RESERVED = (*GATES, "into", "github", "level", "diff", "branches")   # (a gate table's own words: never a setting's name)
+# The development gate: what a run by hand holds the code to while it's being worked on ([<id>.dev]), before any of the
+# checkpoints. It's no checkpoint itself — no hook, nothing on GitHub, no ``callboard gate dev`` — and it's the one gate
+# this computer's callboard.local.toml may give a project's integration. An integration without one is held, by hand, to
+# its nearest gate's rules, as ever.
+DEV = "dev"
+TABLES = (DEV, *GATES)   # (the tables an integration's rules are in: the development gate's, then each checkpoint's)
+RESERVED = (*TABLES, "into", "github", "level", "diff", "branches", "focus")   # (a gate table's own words: never a setting's name)
 PHASES = ("alpha", "preview", "freeze")   # (a tag's; "release" is a tag too, but its phase is over: the code is shipped)
 # What a release gate holds a version tag to, by its phase: the gate whose rules, and the level nothing goes above.
 PHASE_RULES = {"alpha": ("merge", ""), "preview": ("release", "warn"), "freeze": ("release", ""), "release": ("release", "")}
@@ -121,8 +131,9 @@ def kind_file(kind: str) -> tuple[str, str, str]:
     return os.path.join(home.LIB, base), f"callboard/{base}", "callboard." + base[:-3]
 GITHUB_ACTIONS = os.environ.get("GITHUB_ACTIONS") == "true"
 # The board's own keys (bin/callboard: p pushes, a opens the audits page, r the wardrobe, the style review, i installs what
-# the Environment block says is missing: callboard setup): no page takes them.
-RESERVED_KEYS = {"p", "a", "r", "i"}
+# the Environment block says is missing: callboard setup, g looks at the board as another gate would hold it): no page
+# takes them.
+RESERVED_KEYS = {"p", "a", "r", "i", "g"}
 
 
 class ConfigError(Exception):
@@ -164,7 +175,7 @@ class Schema:
         """Each setting's name and kind checked: never a gate's word, a kind callboard knows, a lowercase name."""
         for name, s in self.settings.items():
             if name in RESERVED:
-                raise ValueError(f"{self.kind}.{name}: a setting can't be named like a gate, or {', '.join(RESERVED[len(GATES):])}")
+                raise ValueError(f"{self.kind}.{name}: a setting can't be named like a gate, or {', '.join(RESERVED[len(TABLES):])}")
             if s.kind not in KINDS:
                 raise ValueError(f"{self.kind}.{name}: {s.kind!r} isn't a kind of setting {KINDS}")
             if not re.fullmatch(r"[a-z][a-z0-9_]*", name):
@@ -174,7 +185,7 @@ class Schema:
 _SCHEMAS: dict[str, Schema] = {}
 
 
-_LANGS: dict[str, dict[str, bool]] = {}
+_LANGS: dict[str, dict[str, bool]] = memo.cleared({})   # (emptied at each of the page's reads: callboard/memo.py)
 
 
 def toggle_default(s: Setting, root: str = "") -> bool:
@@ -313,6 +324,8 @@ def stricter(shared: dict, local: dict, found: bool = False) -> tuple[dict, list
         elif k in own and isinstance(v, dict) and isinstance(own.get(k), dict):
             had = out.get(k)
             out[k] = _stricter_tables(k, own[k], had if isinstance(had, dict) else {}, v, notes, found)
+        elif k == "gates" and isinstance(v, dict) and set(v) <= {"focus"}:
+            pass   # (the focus pinned on this computer: read from the local file itself, ``Config.pinned``)
         elif k in own or k in ("config", "branches", "tags", "github", "gates"):
             if out.get(k) != v:
                 notes.append(f"[{k}]: the project's ({FILE}) stands: {LOCAL} may only add to it")
@@ -325,6 +338,7 @@ def stricter(shared: dict, local: dict, found: bool = False) -> tuple[dict, list
 
 def _stricter_tables(id_: str, spec: dict, shared: dict, local: dict, notes: list[str], found: bool = False) -> dict:
     """A project integration's tables ([<id>], [<id>.<gate>]) with the local file's laid over, add only (``stricter``)."""
+    import copy
     kind = str(spec.get("kind") or id_)
     try:
         sch = options_for(schema(kind), str(spec.get("cmd") or ""))
@@ -334,6 +348,12 @@ def _stricter_tables(id_: str, spec: dict, shared: dict, local: dict, notes: lis
     out = dict(shared)
     for key, val in local.items():
         where = f"[{id_}]"
+        if key == DEV:   # (the development gate is this computer's too: a table the project hasn't is taken as it is, one it has made stricter)
+            if isinstance(val, dict) and isinstance(shared.get(key), dict):
+                out[key] = _stricter_gate(sch, shared[key], val, f"[{id_}.{key}]", notes)
+            else:
+                out[key] = copy.deepcopy(val)   # (none of the project's to keep to; or said wrong, and the check says so)
+            continue
         if key in GATES:
             if not isinstance(shared.get(key), dict) and found and isinstance(val, dict):
                 out[key] = _stricter_gate(sch, {}, val, f"[{id_}.{key}]", notes)   # (callboard's own find: no gate of the project's to keep to)
@@ -537,6 +557,7 @@ def find_file(start: str | None = None, local: bool | None = None) -> str:
     return ""
 
 
+@memo.kept
 def git(args: list[str], cwd: str | None = None) -> str:
     """What git says, stripped; "" when it can't (not a repository, no git)."""
     try:
@@ -599,7 +620,6 @@ class Config:
         # integrations it asks for: those aren't added here, they're checked for — the My standard block (``missing``;
         # callboard tool standard), brought as the local file brings one
         self.is_mine = False
-        self.unset_up = False   # (a project they call theirs that has no callboard.toml: callboard/standard.py's unset)
         self.short: list[str] = []
         self.missing: list[str] = []
         self.brought: dict = {}
@@ -611,7 +631,11 @@ class Config:
             self.is_mine = bool(std) and standard.mine(self.root, std)[0]
             if self.is_mine:
                 _, self.missing = standard.shortfalls(self.data, self.standard)   # (the integrations it asks for: checked for, never added)
-                self.data, notes = stricter(self.data, {k: v for k, v in self.standard.items() if k not in ("integrations", standard.CHECK_ID)})
+                # (an integration's rules where the project has it: the rest wait in my standard until it's added — a table
+                # of rules with no integration of its own isn't one of callboard.toml's)
+                has = set(self.table("integrations"))
+                self.data, notes = stricter(self.data, {k: v for k, v in self.standard.items()
+                                                        if k not in ("integrations", standard.CHECK_ID) and (k in OWN_TABLES or k in has)})
                 self.notes += [n.replace(LOCAL, "my standard").replace(f"the project's ({FILE})", "what's under it") for n in notes if ": looser than " not in n]
                 if standard.CHECK_ID not in self.table("integrations"):
                     self.brought = {standard.CHECK_ID: dict(standard.CHECK)}
@@ -624,14 +648,6 @@ class Config:
                 self.data, notes = stricter(self.data, self.standard, found=self.defaults)
                 # (a rule of mine a project already holds higher isn't news: it's met; the rest is said)
                 self.notes += [n.replace(LOCAL, "my standard").replace(f"the project's ({FILE})", "what's under it") for n in notes if ": looser than " not in n]
-            # a project they call theirs with no callboard.toml: held as anyone's (above), and the My standard check
-            # says the file is missing — a failure, unless my standard holds it otherwise ([mine.mystandard.<gate>] unset)
-            self.unset_up = bool(std) and standard.unset(self.root, std)
-            if self.unset_up and standard.CHECK_ID not in self.table("integrations"):
-                self.brought = {**self.brought, standard.CHECK_ID: dict(standard.CHECK)}
-                said = laid((std.get("everywhere") or {}).get(standard.CHECK_ID) or {}, (std.get("mine") or {}).get(standard.CHECK_ID) or {})
-                said = {g: {"unset": "fail", **t} for g, t in said.items() if g in GATES and isinstance(t, dict)}
-                self.data = laid(self.data, {"integrations": {standard.CHECK_ID: dict(standard.CHECK)}, standard.CHECK_ID: said or standard.CHECK_RULES})
 
     def baseline_rows(self, id_: str) -> list[dict]:
         """What the project's own tools already hold of that integration's rules, a row each with where it's said
@@ -737,7 +753,7 @@ class Config:
             out.append({"id": id_, "title": str(spec.get("title") or id_.title()), "kind": kind, "cmd": cmd,
                         "after": list(after), "stop_with": list(stop_with), "needs": list(needs), "enabled": enabled, "ready": ready,
                         "letter": str(spec.get("letter") or "")[:1].lower(), "doc": str(spec.get("doc") or ""),
-                        "local": self.is_local(id_), "standard": self.from_standard(id_), "requires": list(requires), "branches": list(only), "gates": self.gates_of(id_),
+                        "local": self.is_local(id_), "standard": self.from_standard(id_), "requires": list(requires), "branches": list(only), "gates": self.gates_of(id_), "dev": self.at_dev(id_),
                         "missing": [n for n in requires if shutil.which(n) is None]})
         shown = [i for i in out if i["enabled"] and i["ready"]]
         for i, letter in zip(shown, letters(["Hub", "Sync"] + [i["title"] for i in shown], ["", ""] + [i["letter"] for i in shown])[2:], strict=True):
@@ -807,19 +823,35 @@ class Config:
         own = self.table(id_)
         return [g for g in GATES if isinstance(own.get(g), dict)]
 
+    def at_dev(self, id_: str) -> bool:
+        """Whether that integration has rules of its own for the development gate ([<id>.dev])."""
+        return isinstance(self.table(id_).get(DEV), dict)
+
     def rules_gate(self, id_: str, ctx: Context) -> str:
-        """The gate whose rules hold for that integration: the context's, or by hand (no gate) its nearest one — the
-        first it has of push, merge, release; "" when it has none."""
-        if ctx.rules:
+        """The gate whose rules hold for that integration: the context's, or by hand (no gate: the development gate) its
+        own development rules ([<id>.dev]) where it has them, else its nearest gate's — the first it has of push, merge,
+        release; "" when it has none."""
+        if ctx.rules and ctx.rules != DEV:
             return ctx.rules
-        return next(iter(self.gates_of(id_)), "")
+        return DEV if self.at_dev(id_) else next(iter(self.gates_of(id_)), "")
+
+    def pinned(self) -> str:
+        """The focus pinned for this checkout ([gates] focus, this computer's callboard.local.toml first): a gate's name,
+        or "" (auto: ``focus`` works it out)."""
+        for d in (self.local, self.own):
+            got = (d.get("gates") or {}).get("focus") if isinstance(d.get("gates"), dict) else None
+            if got is not None:
+                if got not in (*TABLES, "auto"):
+                    raise ConfigError(f"[gates] focus = {got!r}: one of {', '.join(TABLES)}, or auto")
+                return "" if got == "auto" else str(got)
+        return ""
 
     def runs(self, id_: str, ctx: Context) -> bool:
         """Whether that integration is part of a run in that context: for the code's branch, at the gate when there is
         one, and — where GitHub is running it — with a rule there ticked for GitHub."""
         if not self.on_branch(id_, ctx.into or ctx.branch):
             return False
-        if not ctx.rules:
+        if not ctx.rules or ctx.rules == DEV:
             return True
         if ctx.rules not in self.gates_of(id_):
             return False
@@ -846,12 +878,12 @@ class Config:
             return sch.settings[k]
 
         for k, v in self.table(id_).items():
-            if k in GATES:
+            if k in TABLES:
                 if not isinstance(v, dict):
                     raise ConfigError(f"[{id_}] {k}: a gate is a table ([{id_}.{k}])")
                 continue
             if known(k, f"[{id_}]").kind in RULE_KINDS:
-                raise ConfigError(f"[{id_}] {k}: a rule is a gate's — say it under " + ", ".join(f"[{id_}.{g}]" for g in GATES))
+                raise ConfigError(f"[{id_}] {k}: a rule is a gate's — say it under " + ", ".join(f"[{id_}.{g}]" for g in TABLES))
             settings[k] = v
 
         def lay(table: dict, where: str, github: bool) -> bool:
@@ -885,7 +917,7 @@ class Config:
                 for pat in sorted(into, key=lambda p: (p == ctx.into, len(p.replace("*", "").replace("?", "")))):
                     if pat == ctx.into or fnmatchcase(ctx.into, pat):
                         lay(into[pat], f"[{id_}.{gate}.into.{json.dumps(pat)}]", github)
-        if gate in self.gates_of(id_):   # (the baseline under them: what the project's own tools hold already is never held to less)
+        if gate in self.gates_of(id_) or (gate == DEV and self.at_dev(id_)):   # (the baseline under them: what the project's own tools hold already is never held to less)
             on = bool(self.table(id_, gate).get("github"))
             for k, v in self.baseline(id_).items():
                 floor = _rule(sch.settings[k], v, f"the baseline's {k}", on)
@@ -981,6 +1013,8 @@ class Context:
     gate: str = ""          # push, merge or release, when this is a gate's run
     base: str = ""          # the git ref the diff is against
     commit: str = ""        # the commit checked (a copy from git), "" for the folder as it is
+    focus: str = ""         # a run by hand's focus: the gate its board is coloured by (dev, push, merge, release); "" where none was worked out
+    why: str = ""           # why that focus ("auto: uncommitted changes", "pinned", "--focus")
 
     @property
     def mode(self) -> str:
@@ -1000,7 +1034,8 @@ class Context:
         return {"CALLBOARD_CONTEXT": "1", "CALLBOARD_CONFIG": self.config, "CALLBOARD_CODE": self.code, "CALLBOARD_BRANCH": self.branch,
                 "CALLBOARD_RULES": self.rules, "CALLBOARD_CAP": self.cap, "CALLBOARD_INTO": self.into,
                 "CALLBOARD_GITHUB": "1" if self.github else "0", "CALLBOARD_PHASE": self.phase, "CALLBOARD_TAG": self.tag,
-                "CALLBOARD_DIFF": "1" if self.diff else "0", "CALLBOARD_GATE": self.gate, "CALLBOARD_BASE": self.base}
+                "CALLBOARD_DIFF": "1" if self.diff else "0", "CALLBOARD_GATE": self.gate, "CALLBOARD_BASE": self.base,
+                "CALLBOARD_FOCUS": self.focus, "CALLBOARD_FOCUS_WHY": self.why}
 
 
 def context(code: str = "", gate: str = "", branch: str = "", diff: bool | None = None, cfg: Config | None = None,
@@ -1019,8 +1054,9 @@ def context(code: str = "", gate: str = "", branch: str = "", diff: bool | None 
         ctx.github = e.get("CALLBOARD_GITHUB") == "1"
         ctx.diff, ctx.gate, ctx.base = e.get("CALLBOARD_DIFF") == "1", e.get("CALLBOARD_GATE", ""), e.get("CALLBOARD_BASE", "")
         ctx.commit = e.get("CALLBOARD_COMMIT", "")
-        if ctx.rules and ctx.rules not in GATES:
-            raise ConfigError(f"CALLBOARD_RULES={ctx.rules!r}: not a gate ({', '.join(GATES)})")
+        ctx.focus, ctx.why = e.get("CALLBOARD_FOCUS", ""), e.get("CALLBOARD_FOCUS_WHY", "")
+        if ctx.rules and ctx.rules not in TABLES:
+            raise ConfigError(f"CALLBOARD_RULES={ctx.rules!r}: not a gate ({', '.join(TABLES)})")
         if ctx.cap:
             level_of(ctx.cap, "CALLBOARD_CAP")
         return ctx
@@ -1238,6 +1274,10 @@ class Rules:
         """Set, but not in this mode (a full-codebase rule in diff mode): the tool says so, never passes it quietly."""
         return name in self.skipped_rules
 
+    def settings(self) -> dict[str, Any]:
+        """Its settings as the file says them (never a rule): what its tool is run with."""
+        return dict(self._v)
+
     def raw(self, name: str) -> Any:
         """A setting or rule as the file says it, None where it doesn't."""
         return self._r.get(name) if name in self._r else self._v.get(name)
@@ -1427,6 +1467,160 @@ def state_of(rc: int) -> str:
     return {PASS: "pass", FAIL: "fail", BROKEN: "fail", INFO: "info", WARN: "warn", NOTRUN: "notrun"}.get(rc, "fail")
 
 
+# ---------------------------------------------------------------- the focus, and every gate's view of one run
+# A run by hand has a focus: the gate its board is coloured by. The development gate while there's work under way, a
+# checkpoint once there's nothing uncommitted (the next thing done with the code is that gate's), the release's in a
+# freeze or a preview. Whatever the focus, the same run says how every other gate holds what it found (``lights``): a
+# check measures once, and the rules judge what it measured as each gate would.
+def dirty(root: str) -> bool:
+    """Whether that checkout has uncommitted changes (a file changed, staged or new)."""
+    return bool(git(["status", "--porcelain"], root))
+
+
+def focus(cfg: Config, asked: str = "", code: str = "local") -> tuple[str, str]:
+    """A run by hand's focus, and why: the one asked for (``asked``: --focus), else the one pinned ([gates] focus, this
+    computer's), else worked out (auto) — the release gate for a version tag's code or a branch in a freeze or a preview,
+    the development gate while the folder has uncommitted changes, else the first checkpoint the project has (push,
+    then merge, then release); the development gate where it has none. A checkpoint is only a focus where something of
+    callboard.toml's runs at it (a project set up here only has none)."""
+    shared = not (cfg.local_only or cfg.defaults)
+
+    def has(gate: str) -> bool:
+        return shared and any(gate in i["gates"] and not i["local"] for i in cfg.integrations())
+
+    asked = "" if asked == "auto" else asked
+    for want, why in ((asked, "--focus"), ("" if asked else cfg.pinned(), "pinned")):
+        if not want:
+            continue
+        if want not in TABLES:
+            raise ConfigError(f"{want!r} isn't a focus ({', '.join(TABLES)}, or auto)")
+        if want != DEV and not has(want):
+            raise ConfigError(f"focus {want}: nothing in {FILE} runs at the {want} gate" if shared else
+                              f"focus {want}: this project has no {FILE}, so no {want} gate (the development gate is its only focus)")
+        return want, why
+    ctx = context(code=code or "local", cfg=cfg, env={})
+    kind = cfg.tag_phase(ctx.tag)[0] if ctx.tag else ""
+    if (code in ("release", "beta") and kind) or kind in ("freeze", "preview"):
+        gate = PHASE_RULES.get(kind, ("release", ""))[0]
+        if has(gate):
+            return gate, f"auto: {kind} {ctx.tag}"
+    if code in ("", "local") and git(["rev-parse", "--is-inside-work-tree"], cfg.root) != "true":
+        return DEV, "auto: not a git checkout"   # (nothing to push, merge or tag: the folder as it is)
+    if code in ("", "local") and dirty(cfg.root):
+        return DEV, "auto: uncommitted changes"
+    for gate in GATES:
+        if has(gate):
+            return gate, "auto: nothing uncommitted" if code in ("", "local") else f"auto: {code}'s code"
+    return DEV, "auto: no gate here"
+
+
+def focused(cfg: Config, asked: str = "", code: str = "local", diff: bool | None = None) -> Context:
+    """The context of a run by hand with its focus worked out (``focus``): the development gate's — by hand, as ever —
+    or the checkpoint's own, exactly as ``callboard gate <name>`` holds the code (callboard.toml alone, its diff mode,
+    its base), so the board's colours are that gate's verdict."""
+    gate, why = focus(cfg, asked, code)
+    if gate == DEV:
+        ctx = context(code=code, diff=diff, cfg=cfg, env={})
+    else:
+        ctx = context(code=code, gate=gate, cfg=Config(cfg.path, local=False), env={})
+    ctx.focus, ctx.why = gate, why
+    return ctx
+
+
+_VIEWS: dict[tuple[str, str, str], dict] = {}
+_CONTEXTS: dict[tuple[str, str, str], Context] = {}   # (each gate's context of this code: asked of git once a process)
+
+
+def views(id_: str, env: dict | None = None) -> dict[str, Rules | None]:
+    """That integration's rules as each gate holds this code, for a run by hand: {"dev", "push", "merge", "release"},
+    None where it isn't that gate's. The development gate's are the run by hand's (this computer's file and my standard
+    laid over the project's); a checkpoint's are worked out exactly as its own run would (``callboard gate <name>``:
+    callboard.toml alone, the gate's branch, tag, mode and base), so what's judged with them is that gate's verdict."""
+    e = os.environ if env is None else env
+    code = e.get("CALLBOARD_CODE") or "local"
+    path = find_file(local=True)
+    key = (path, id_, code)
+    if key in _VIEWS:
+        return _VIEWS[key]
+    if not path:
+        raise ConfigError(f"no {FILE} here or above")
+    plain: dict = {}   # (each gate's context from git, as its own run works it out: nothing of this run's)
+    hand = Config(path, local=True)
+    out: dict[str, Rules | None] = dict.fromkeys(TABLES)
+
+    def at(gate: str, cfg: Config) -> Context:
+        if (path, code, gate) not in _CONTEXTS:
+            _CONTEXTS[(path, code, gate)] = context(code=code, gate=gate, cfg=cfg, env=plain)
+        return _CONTEXTS[(path, code, gate)]
+    ctx = at("", hand)
+    if any(i["id"] == id_ for i in hand.integrations()) and hand.runs(id_, ctx):
+        out[DEV] = hand.rules(id_, ctx)
+    if not (hand.local_only or hand.defaults):
+        shared = Config(hand.path, local=False)
+        on = {i["id"] for i in shared.integrations()}
+        for gate in GATES:
+            ctx = at(gate, shared)
+            if id_ in on and shared.runs(id_, ctx):
+                out[gate] = shared.rules(id_, ctx)
+    _VIEWS[key] = out
+    return out
+
+
+def not_at(id_: str, env: dict | None = None) -> list[str]:
+    """The gates that integration isn't one of, on this code (``views``): what the board knows of a check's lights
+    before it has run, and of one that never says the rest. [] outside a project."""
+    try:
+        return [g for g, r in views(id_, env).items() if r is None]
+    except (ConfigError, OSError):
+        return []
+
+
+LIGHTS = ("pass", "warn", "fail", "info", "notrun", "-", "?")   # (a gate's light: its verdict; "-" not that gate's; "?" not known)
+
+
+def lights(id_: str, judge, own: tuple[str, int] | None = None, why: dict[str, str] | None = None) -> dict[str, str]:
+    """How every gate holds what a check measured: {gate: "pass" | "warn" | "fail" | "info" | "notrun" | "-" | "?"}.
+    ``judge(rules)``: the check's own verdict on what it measured, as an exit code (``exit_code``), by those rules —
+    the one function its own exit code comes from too, so a light and its gate's own run can't disagree on the same
+    code. ``own``: the gate this run is (its focus) and its exit code, said as they are. "-": the integration isn't
+    that gate's; "?": the verdict couldn't be worked out. {} outside a project."""
+    try:
+        seen = views(id_)
+    except ConfigError:
+        return {}
+    out: dict[str, str] = {}
+    for gate, r in seen.items():
+        if r is None:
+            out[gate] = "-"
+            continue
+        try:
+            out[gate] = state_of(int(judge(r)))
+        except Exception as e:   # noqa: BLE001 — a light that can't be worked out is said as that, never guessed, and never the check's failure
+            out[gate] = "?"
+            if why is not None:   # (why not, for whoever looks: the UI's dot says it)
+                why[gate] = str(e) or type(e).__name__
+    if own and own[0] in out and out[own[0]] != "-":
+        out[own[0]] = state_of(own[1])
+    return out
+
+
+def lit(id_: str, judge, rc: int, rules: Rules | None = None, stream=None) -> dict[str, str]:
+    """A check's lights worked out (``lights``) and sent to the board (callboard/progress.py's lights: the record keeps
+    them, the board and the UI show them). ``rc``: the check's own exit code, and ``rules`` the ones it ran by — its
+    light at the gate this run is. Nothing where there's no board to tell. What every check calls, once it has its result."""
+    from callboard import progress
+    if not progress.feeding() or not id_:
+        return {}
+    gate = ""
+    if rules is not None:
+        gate = rules.ctx.gate or (DEV if not rules.ctx.rules or rules.ctx.rules == DEV else "")
+    why: dict[str, str] = {}
+    got = lights(id_, judge, (gate, rc) if gate else None, why)
+    if got:
+        progress.lights(got, stream, {g: w for g, w in why.items() if got.get(g) == "?"})
+    return got
+
+
 # ---------------------------------------------------------------- writing the file (the UI's save)
 def dumps(data: dict) -> str:
     """The file as TOML (the UI's save: the whole file written again, comments not kept). A table for each top-level
@@ -1463,7 +1657,7 @@ def dumps(data: dict) -> str:
         if path[0] == "templates":   # ([templates.<name>], its .checks and .leave_out: callboard/templates.py's opt-outs)
             return len(path) == 1 or (len(path) == 2 and k in ("checks", "leave_out"))
         # an integration's rules: its gates' tables, and under a gate's each branch a merge goes into
-        return (len(path) == 1 and k in GATES) or (len(path) == 2 and k == "into") or (len(path) == 3 and path[2] == "into")
+        return (len(path) == 1 and k in TABLES) or (len(path) == 2 and k == "into") or (len(path) == 3 and path[2] == "into")
 
     def table(path: list[str], d: dict):
         plain = {k: v for k, v in d.items() if not is_table(path, k, v)}
@@ -1515,10 +1709,12 @@ def _check(self: Config) -> list[str]:
     for i in self.integrations(all_=True):
         own = self.table(i["id"])
         for k, v in own.items():
-            if k in GATES and isinstance(v, dict):
+            if k in TABLES and isinstance(v, dict):
                 for sub in v:
                     if sub == "into" and k != "merge":
                         raise ConfigError(f"[{i['id']}.{k}.into]: only a merge has a branch it goes into")
+                if k == DEV and "github" in v:
+                    raise ConfigError(f"[{i['id']}.{DEV}] github: the development gate is never GitHub's (it runs by hand, on this computer)")
         for gate in ["", *self.gates_of(i["id"])]:
             for into in ["", *(self.table(i["id"], gate, "into") if gate else {})]:
                 for diff in (False, True):
@@ -1529,7 +1725,10 @@ def _check(self: Config) -> list[str]:
     for k, v in self.table("branches").items():
         if k not in ("release", "development") or not isinstance(v, str) or not v:
             raise ConfigError(f"[branches] {k}: release = \"<branch>\" (where releases are cut) and development = \"<branch>\" (where the work is merged)")
+    self.pinned()   # ([gates] focus: a gate's name, or auto)
     for gate, spec in self.table("gates").items():
+        if gate == "focus":
+            continue
         if gate not in GATES:
             raise ConfigError(f"[gates.{gate}]: not a gate ({', '.join(GATES)})")
         if not isinstance(spec, dict) or set(spec) - {"diff", "base"}:
@@ -1552,7 +1751,7 @@ def _check(self: Config) -> list[str]:
             templates.check_table(self.data["templates"])
         except ValueError as e:
             raise ConfigError(str(e)) from None
-    known = {"config", "branches", "tags", "github", "gates", "integrations", "tour", "templates", *ids}
+    known = {*OWN_TABLES, "integrations", *ids}
     for k in self.data:
         if k not in known:
             raise ConfigError(f"[{k}]: not a table of {FILE} (an integration's rules go under its id in [integrations])")
@@ -1691,15 +1890,17 @@ def main(argv: list[str] | None = None) -> int:
         print((__doc__ or "").split("\n\n")[1])
         return 0
     cmd, rest = args[0], args[1:]
-    opts: dict[str, str] = {"code": "", "gate": "", "branch": "", "diff": "", "repo": "", "write": ""}
+    opts: dict[str, str] = {"code": "", "gate": "", "branch": "", "diff": "", "repo": "", "write": "", "focus": "", "pin": ""}
     while rest:
         a = rest.pop(0)
         if a == "--diff":
             opts["diff"] = "1"
         elif a == "--write":
             opts["write"] = "1"
-        elif a in ("--code", "--gate", "--branch", "--repo") and rest:
+        elif a in ("--code", "--gate", "--branch", "--repo", "--focus") and rest:
             opts[a[2:]] = rest.pop(0)
+        elif cmd == "focus" and not a.startswith("-") and not opts["pin"]:
+            opts["pin"] = a
         else:
             print(f"policy.py: unknown option {a}", file=sys.stderr)
             return 2
@@ -1743,7 +1944,36 @@ def main(argv: list[str] | None = None) -> int:
                 Config(cfg.path, local=False).check()   # (callboard.toml alone, as a gate reads it)
             print(f"{cfg.path}: ok" + (f" (with {cfg.local_path})" if cfg.local_path else ""))
             return 0
-        ctx = context(code=opts["code"], gate=opts["gate"], branch=opts["branch"], diff=True if opts["diff"] else None, cfg=cfg)
+        if cmd == "focus":
+            if opts["pin"]:   # (pinned for this checkout, in this computer's file: auto takes the pin out)
+                if opts["pin"] not in (*TABLES, "auto"):
+                    raise ConfigError(f"{opts['pin']!r} isn't a focus ({', '.join(TABLES)}, or auto)")
+                if opts["pin"] != "auto":
+                    focus(cfg, opts["pin"], opts["code"] or "local")   # (a gate the project has, or said why not)
+                mine = json.loads(json.dumps(cfg.own if cfg.local_only else cfg.local))
+                gates = dict(mine.get("gates") or {})
+                gates.pop("focus", None)
+                if opts["pin"] != "auto":
+                    gates["focus"] = opts["pin"]
+                if gates:
+                    mine["gates"] = gates
+                else:
+                    mine.pop("gates", None)
+                if cfg.defaults:
+                    raise ConfigError("this project isn't set up (callboard init, or callboard init --local): there's no file to pin a focus in")
+                where, _text = save_local(cfg, mine)
+                if not cfg.local_only:
+                    from callboard import install
+                    install.exclude(cfg.root, True)   # (this computer's file: git never sees it)
+                cfg = Config(find_file(opts["repo"] or None))
+                print(f"{where}: " + (f"focus pinned to {opts['pin']}" if opts["pin"] != "auto" else "focus is auto again"))
+            gate, why = focus(cfg, opts["focus"], opts["code"] or "local")
+            print(f"{gate} ({why})")
+            return 0
+        if opts["focus"] and not opts["gate"]:   # (a run by hand: its focus worked out, and the context that gate's)
+            ctx = focused(cfg, opts["focus"], opts["code"] or "local", True if opts["diff"] else None)
+        else:
+            ctx = context(code=opts["code"], gate=opts["gate"], branch=opts["branch"], diff=True if opts["diff"] else None, cfg=cfg)
         if cmd == "env":
             for k, v in ctx.env().items():
                 print(f"{k}={v}")
@@ -1792,5 +2022,5 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     from callboard import cli  # (callboard/cli.py: what every tool's command line does the same)
-    _rc = cli.front(sys.argv[1:], __doc__, "callboard config", options=("--diff", "--write", "--code=", "--gate=", "--branch=", "--repo="), commands=("env", "integrations", "show", "check", "notes", "tour", "json", "migrate", "init"))
+    _rc = cli.front(sys.argv[1:], __doc__, "callboard config", options=("--diff", "--write", "--code=", "--gate=", "--branch=", "--repo=", "--focus="), commands=("env", "integrations", "show", "check", "notes", "tour", "json", "migrate", "init", "focus"))
     sys.exit(main() if _rc is None else _rc)

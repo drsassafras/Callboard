@@ -170,13 +170,16 @@ def entries(cfg: policy.Config, root: str) -> list[dict]:
     order = {g: n for n, g in enumerate(GROUPS)}
     keys = list(cat)
     listed = sorted(out, key=lambda x: (order[x["group"]], keys.index(x["catalog"]) if x["catalog"] else 0))
-    # the board's order (callboard/plan.py's beneath): one that waits for another (Coverage for the Unit Tests) sits
-    # directly under it here too, in that one's group, so the page's list and the board read the same way down
+    # the board's order (callboard/plan.py's beneath) where one is part of what it waits for (its catalogue entry's
+    # found_with: Coverage, found with the Unit Tests): directly under it, in that one's group. One that only waits for
+    # another (Release checks, after the Unit Tests) stays in its own group, by what it checks: its tag says what it waits for
     from callboard import plan
-    listed = plan.beneath(listed)
-    for n, e in enumerate(listed):
-        if n and any(a in {x["id"] for x in listed[:n]} for a in e["after"]):
-            e["group"] = listed[n - 1]["group"]
+    part = [bool(e["catalog"]) and cat[e["catalog"]].get("found_with") in e["after"] for e in listed]
+    board = plan.beneath([dict(e, after=e["after"] if part[n] else [], at=n) for n, e in enumerate(listed)])
+    for n, x in enumerate(board):
+        if n and part[x["at"]] and any(a in {y["id"] for y in board[:n]} for a in x["after"]):
+            listed[x["at"]]["group"] = listed[board[n - 1]["at"]]["group"]
+    listed = [listed[x["at"]] for x in board]
     return listed
 
 

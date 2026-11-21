@@ -32,10 +32,15 @@ GREEN, RED, DIM, OFF = "\033[32m", "\033[31m", "\033[2m", "\033[0m"
 CAPSULE = "\033[48;2;38;38;38m"   # (on a terminal; on the board, a deep shade of its block's colour)
 FAILED, WARNED, PASSED = "\033[1;38;2;255;143;143m", "\033[1;38;2;255;201;77m", "\033[1;38;2;166;255;166m"
 ZERO, RULE, TOTAL = "\033[22;38;2;138;138;138m", "\033[22;38;2;153;153;153m", "\033[1;97m"
+SKIPPED = "\033[1;38;2;214;214;214m"   # (a count of what was skipped or not run: a light grey, a conclusion that's neither)
 TRACK = "\033[48;5;237m"   # (the bar's empty part on a terminal: a faint track; on the board, its block's colour darkened)
 EIGHTHS = " ▏▎▍▌▋▊▉"      # (the cell being filled: 1/8 to 7/8 of it)
 GLYPHS = locale.getpreferredencoding(False).lower().replace("-", "") == "utf8"   # (else # and -: a locale without them)
 FEED = "\x1e"   # (ASCII's record separator: what starts a line meant for the board, not for reading)
+# a step at work with nothing counted yet (a check whose tool sends no count, a run of tests not yet counted): a bar all
+# the same, so it's never a blank row. Filled by the time its last run took, where there's one (``expected``); else, or
+# once that time is past, a run of SWEEP cells across the track and back, SPEED cells a second
+SWEEP, SPEED = 6, 4
 
 
 # How a tool's bar goes: CALLBOARD_PROGRESS (feed: to callboard's board; bar: drawn though the stream isn't a terminal).
@@ -97,16 +102,17 @@ def tally(n: int, unit: str, outcome: str, plural: str = "", of: int | None = No
     return Shown(outcome)
 
 
-def counts(done: int, total: int, bad: int, warned: int) -> str:
+def counts(done: int, total: int, bad: int, warned: int, skipped: int = 0) -> str:
     """A run of tests' counts in words, as its result line and a log say them: "568 passed · 3 failed · 2 warnings ·
     571 total" (passed: what ran and didn't fail; warnings: those the run printed). All four, always, so they read the
     same each time; its bar shows the same four in a capsule (``capsule``)."""
-    return f"{done - bad} passed · {bad} failed · {counted(warned, 'warning')} · {total} total"
+    # (what was skipped isn't passed: said, when there's any, before the rest — as the capsule has it)
+    return (f"{skipped} skipped · " if skipped else "") + f"{max(0, done - bad - skipped)} passed · {bad} failed · {counted(warned, 'warning')} · {total} total"
 
 
-def fields(done: int, total: int, bad: int, warned: int) -> tuple[int, int]:
-    """The capsule's two field widths these counts need: failed and warnings, then passed and the total."""
-    return max(len(str(bad)), len(str(warned))), max(len(str(max(0, done - bad))), len(str(total or "-")))
+def fields(done: int, total: int, bad: int, warned: int, skipped: int = 0, passed: int | None = None) -> tuple[int, int]:
+    """The capsule's two field widths these counts need: skipped, failed and warnings, then passed and the total."""
+    return max(len(str(skipped)), len(str(bad)), len(str(warned))), max(len(str(max(0, done - bad - skipped) if passed is None else passed)), len(str(total or "-")))
 
 
 def wider(a: tuple[int, int], b: tuple[int, int]) -> tuple[int, int]:
@@ -114,27 +120,30 @@ def wider(a: tuple[int, int], b: tuple[int, int]) -> tuple[int, int]:
     return max(a[0], b[0]), max(a[1], b[1])
 
 
-def capsule(done: int, total: int, bad: int, warned: int, bg: str = CAPSULE, widths: tuple[int, int] = (0, 0)) -> tuple[str, str]:
-    """Every bar's counts: "  3 │  1 │ 567 / 571 " (failed, warnings, passed / total) on ``bg``, each count in its
-    colour and a 0 grey. No space kept for numbers not seen: each field as wide as ``widths`` says (the widest seen on
+def capsule(done: int, total: int, bad: int, warned: int, bg: str = CAPSULE, widths: tuple[int, int] = (0, 0), skipped: int = 0,
+            passed: int | None = None) -> tuple[str, str]:
+    """Every bar's counts: " 13 │  3 │  1 │ 554 / 571 " (skipped or not run, failed, warnings, passed / total) on
+    ``bg``, each count in its colour and a 0 grey. What was skipped is done but not passed: never in the passed count. No space kept for numbers not seen: each field as wide as ``widths`` says (the widest seen on
     every bar so far: ``wider``, so the capsules line up and a count growing a digit moves them all once) or its own
     number, if that's wider. A total not known yet (dev/future.py's image still building) is "-". Its text drawn, and
     plain (for its width)."""
-    small, large = wider(widths, fields(done, total, bad, warned))
-    passed = max(0, done - bad)
-    nums = [(f"{bad:>{small}}", FAILED if bad else ZERO), (f"{warned:>{small}}", WARNED if warned else ZERO),
+    # (``passed``: said by a bar whose done isn't its passes and failures alone — requirements looked at, some only missed
+    # as a warning or a note: the bar is how far the check has got, the count how many are met)
+    small, large = wider(widths, fields(done, total, bad, warned, skipped, passed))
+    passed = max(0, done - bad - skipped) if passed is None else passed
+    nums = [(f"{skipped:>{small}}", SKIPPED if skipped else ZERO), (f"{bad:>{small}}", FAILED if bad else ZERO), (f"{warned:>{small}}", WARNED if warned else ZERO),
             (f"{passed:>{large}}", PASSED if passed else ZERO)]
     whole = f"{total if total else '-':<{large}}"   # (the total against its slash)
     drawn = bg + " " + f"{RULE} │ ".join(f"{colour}{n}" for n, colour in nums) + f"{RULE} / {TOTAL}{whole} {OFF}"
     return drawn, " " + " │ ".join(n for n, _ in nums) + f" / {whole} "
 
 
-def tested(done: int, bad: int, warned: int, total: int | None = None, feed: bool | None = None) -> str:
+def tested(done: int, bad: int, warned: int, total: int | None = None, feed: bool | None = None, skipped: int = 0) -> str:
     """A run of tests' counts as a fact of its result line (``counts``). On callboard's board its bar says them, so they
     aren't said again (nor passed or failed: its header says it)."""
     if feeding() if feed is None else feed:
         return Shown("failed" if bad else "passed")
-    return counts(done, done if total is None else total, bad, warned)
+    return counts(done, done if total is None else total, bad, warned, skipped)
 
 
 def result(*facts: str) -> str:
@@ -194,6 +203,19 @@ def status(text: str, stream=None):
         stream.flush()
 
 
+def lights(gates: dict, stream=None, why: dict | None = None):
+    """On callboard's board, how every gate holds what a section found ({gate: "pass" | "warn" | "fail" | "info" |
+    "notrun" | "-" | "?"}: callboard/policy.py's lights), for the letters at the end of its title row and the UI's dots.
+    Sent only when feeding."""
+    if feeding() and gates:
+        stream = stream or sys.stdout
+        rec: dict = {"lights": {str(k): str(v) for k, v in gates.items()}}
+        if why:   # (a gate whose verdict couldn't be worked out, "?": why not)
+            rec["why"] = {str(k): str(v) for k, v in why.items()}
+        stream.write(FEED + json.dumps(rec) + "\n")
+        stream.flush()
+
+
 def tell(text: str, stream=None, feed: bool | None = None, where: str = "") -> bool:
     """On callboard's board, a failure as it comes, in full (a test's traceback, a check's findings): above the board at
     once on a terminal, and in the section's output (its log, the callboard UI's Output) the same, so what a section that
@@ -212,17 +234,18 @@ def tell(text: str, stream=None, feed: bool | None = None, where: str = "") -> b
 LEVELS = ("error", "warning", "notice")   # (what an issue a tool finds is, worst first)
 
 
-def issue(level: str, text: str, fix: str = "", stream=None, where: str = ""):
+def issue(level: str, text: str, fix: str = "", stream=None, where: str = "", feed: bool | None = None):
     """On callboard's board, something a section found, for the board's Issues at the end (so nothing scrolls away above
     it): an error, a warning or a notice, what it is, and the command that fixes it when there's one (pasteable as it
-    is). ``where``: what it was found on when that isn't this machine (``tell``'s). Sent only when feeding."""
-    if feeding() and level in LEVELS:
+    is). ``where``: what it was found on when that isn't this machine (``tell``'s). Sent only when feeding (``feed``:
+    whether, for a tool that read it before it changed its environment, as ``tell``'s)."""
+    if (feeding() if feed is None else feed) and level in LEVELS:
         stream = stream or sys.stdout
         stream.write(FEED + json.dumps({"issue": {"level": level, "text": text, "fix": fix, **({"where": where} if where else {})}}) + "\n")
         stream.flush()
 
 
-def placed(line: str, where: str, rerun: "Callable[[str], str] | None" = None) -> str:
+def placed(line: str, where: str, rerun: Callable[[str], str] | None = None) -> str:
     """A line of another run's output that this tool passes on (a suite run in a container, on another Python): its
     failures told and its issues said with ``where`` they ran (unless it said that itself), and each issue's fix the
     command that runs it again there (``rerun``: from the fix that run gave, one for this machine's shell). Any other
@@ -267,6 +290,19 @@ def then(n: int, stream=None):
         stream.flush()
 
 
+def clock(secs: float) -> str:
+    """A time as the board's timers say it: "1:05"."""
+    secs = max(0, int(secs))
+    return f"{secs // 60}:{secs % 60:02d}"
+
+
+def swept(at: float) -> int:
+    """Where the sweep's first cell is at ``at`` (seconds): across the track and back, SPEED cells a second."""
+    span = BAR - SWEEP
+    step = int(at * SPEED) % (2 * span)
+    return step if step <= span else 2 * span - step
+
+
 def drawn(stream) -> bool:
     """Whether the bar is drawn on this stream (else a line every 10%): a terminal — or one later, CALLBOARD_PROGRESS=bar
     (callboard's log of dev/future.py's run, shown on its terminal once the current tests are done)."""
@@ -294,6 +330,8 @@ class Progress:
         self.done = 0
         self.bad = 0
         self.warned = 0   # (the warnings a run of tests printed)
+        self.skipped = 0  # (what of the done was skipped, not run, or only noted: counted, never as passed)
+        self.passed: int | None = None   # (how many passed, where that isn't the done less the failed and the skipped: ``capsule``)
         # (on the board, steps done before it in the same bar: dev/future.py's image build, PLEXCACHE_BAR_BEFORE — its
         # bar one run, the build's steps then the tests)
         self.before = 0
@@ -303,6 +341,7 @@ class Progress:
         self.since: float | None = None   # when the step under way started (ticking)
         self.workers: int | None = None   # (how many run it at once: tests/run.py's; on the board, at its bar's right)
         self.finished = ""   # (on the board, its label once done: what it counted and what did it — "dependencies · checked against upstream")
+        self.expected: float | None = None   # (how long the step took the last time, in seconds: what a step that counts nothing is filled by)
         self.lock = threading.RLock()
         self.ticker: threading.Thread | None = None
 
@@ -316,11 +355,15 @@ class Progress:
             return int(os.environ.get("COLUMNS") or 0) or 100  # (a log shown on a terminal later: callboard says how wide)
 
     def render(self, width: int, track: str = TRACK, fill: str | None = None, alert: str = RED, capsule_bg: str = CAPSULE,
-               widths: tuple[int, int] | None = None, indent: int = 4, timer: bool = True) -> str:
+               widths: tuple[int, int] | None = None, indent: int = 4, timer: bool = True, edge: bool = False, busy: bool = False) -> str:
         """The bar's line, narrower than ``width`` (the board draws it in its section, on its block's ``track`` with its
-        ``fill`` and ``alert`` colours; ``_line`` on the terminal)."""
+        ``fill`` and ``alert`` colours; ``_line`` on the terminal). With ``edge``, as wide as ``width`` exactly: the label after
+        the bar, the counts last, against the right edge. ``busy``: its step is at work — with nothing counted yet, the bar
+        fills by the time its last run took (``expected``, from ``since``), else sweeps (``waiting``)."""
         pct = min(1.0, self.done / self.total if self.total else 0 if self.tests else 1)   # (tests not counted yet: empty)
         colour = fill or (RED if self.bad else GREEN)
+        if busy and not self.total and not self.done:
+            return self.waiting(width, track, colour, indent, edge)
         if GLYPHS:
             eighths = int(BAR * 8 * pct)
             cells = "█" * (eighths // 8) + (EIGHTHS[eighths % 8] if eighths % 8 else "")
@@ -329,8 +372,8 @@ class Progress:
             filled = min(BAR, int(BAR * pct))
             bar = f"[{colour}{'#' * filled}{OFF}{DIM}{'-' * (BAR - filled)}{OFF}]"
         if widths is None:   # (on its own: as wide as its own counts have been; on the board, the widest of every bar's)
-            widths = self.widths = wider(self.widths, fields(self.done, self.total, self.bad, self.warned))
-        count, plain = capsule(self.done, self.total, self.bad, self.warned, capsule_bg, widths)   # (every bar's counts, one way)
+            widths = self.widths = wider(self.widths, fields(self.done, self.total, self.bad, self.warned, self.skipped, self.passed))
+        count, plain = capsule(self.done, self.total, self.bad, self.warned, capsule_bg, widths, self.skipped, self.passed)   # (every bar's counts, one way)
         pad = " " * indent   # (on the board: in line with its block's name, above it — the most room for the label)
         if len(f"{pad}[{'#' * BAR}] {plain}") + 3 > width:   # (a terminal too narrow for the capsule: the count alone)
             count = plain = f"{self.done:>3}/{self.total}"
@@ -339,23 +382,54 @@ class Progress:
         # Keep the line narrower than the terminal: a line that wraps can't be redrawn with \r,
         # so each update would leave a broken copy of the bar behind.
         visible = len(f"{pad}[{'#' * BAR}] {plain}") + 2
-        room = width - visible - 1
+        room = width - visible - (0 if edge else 1)
         secs = secs if room - len(secs) > 1 else ""
         room -= len(secs)  # (the seconds stay in sight: it's the label that's cut short)
         name = self.label if len(self.label) <= room else (self.label[: max(0, room - 1)] + "…" if room > 1 else "")
         name += secs
+        if edge:
+            return f"{pad}{bar}  {DIM}{name}{OFF}{' ' * (room - len(name) + 1)}{count}"
         return f"{pad}{bar} {count}  {DIM}{name}{OFF}"
+
+    def waiting(self, width: int, track: str, colour: str, indent: int, edge: bool) -> str:
+        """The bar of a step at work that has counted nothing yet: no counts beside it (there are none), filled by the
+        time its last run took ("about 0:40 left · the last run took 1:10") while that lasts, else a sweep across it — a
+        first run ("working: no earlier run to time it by"), or one past its last run's time ("longer than the last
+        run's 1:10"). Its own label, where its tool gave one, in place of those words."""
+        took = time.time() - self.since if self.since is not None else 0.0
+        left = self.expected - took if self.expected else 0.0
+        if left > 0 and self.expected:
+            pct = took / self.expected
+            words = f"about {clock(left + 1)} left · the last run took {clock(self.expected)}"
+        else:
+            pct = -1.0
+            words = f"longer than the last run's {clock(self.expected)}" if self.expected else "working: no earlier run to time it by"
+        if pct >= 0:
+            eighths = int(BAR * 8 * pct)
+            cells = "█" * (eighths // 8) + (EIGHTHS[eighths % 8] if eighths % 8 else "") if GLYPHS else "#" * (eighths // 8)
+            run = cells + " " * (BAR - len(cells))
+        else:
+            at = swept(time.time())
+            run = " " * at + ("█" if GLYPHS else "#") * SWEEP + " " * (BAR - at - SWEEP)
+        bar = f"▕{track}{colour}{run}{OFF}▏" if GLYPHS else f"[{colour}{run.replace(' ', '-')}{OFF}]"
+        pad = " " * indent
+        name = self.label or words
+        room = width - len(f"{pad}[{'#' * BAR}]") - 2 - (0 if edge else 1)
+        name = name if len(name) <= room else (name[: max(0, room - 1)] + "…" if room > 1 else "")
+        return f"{pad}{bar}  {DIM}{name}{OFF}" + (" " * (room - len(name)) if edge else "")
 
     def _line(self):
         self.stream.write("\r\033[K" + self.render(self._width()))
         self.stream.flush()
 
     def _feed(self):
-        rec = {"bar": self.bar, "done": self.done + self.before, "total": self.total + self.before, "bad": self.bad, "warned": self.warned, "tests": self.tests, "label": self.label,
+        rec = {"bar": self.bar, "done": self.done + self.before, "total": self.total + self.before, "bad": self.bad, "warned": self.warned, "skipped": self.skipped, "tests": self.tests, "label": self.label,
                "ticking": self.since is not None, "unit": self.unit,
                "age": round(time.time() - self.since, 1) if self.since is not None else 0}
         if self.workers:
             rec["workers"] = self.workers
+        if self.passed is not None:
+            rec["passed"] = self.passed
         self.stream.write(FEED + json.dumps(rec) + "\n")
         self.stream.flush()
 
@@ -370,7 +444,7 @@ class Progress:
                 age = rec.get("age")
                 self.since = time.time() - (age if isinstance(age, (int, float)) else 0)
             self.label = label
-            for key in ("done", "total", "bad", "warned"):
+            for key in ("done", "total", "bad", "warned", "skipped", "passed"):
                 if isinstance(rec.get(key), int):
                     setattr(self, key, rec[key])
             self.tests = bool(rec.get("tests", self.tests))
@@ -378,7 +452,7 @@ class Progress:
             if isinstance(rec.get("workers"), int):
                 self.workers = rec["workers"]
 
-    def draw(self, name: str, bad: int | None = None, warned: int | None = None):
+    def draw(self, name: str, bad: int | None = None, warned: int | None = None, skipped: int | None = None):
         """A step finished: the count moves on, its name shown (and, for a run of tests, the failures and warnings so far)."""
         with self.lock:
             self.done += 1
@@ -386,6 +460,8 @@ class Progress:
                 self.bad = bad
             if warned is not None:
                 self.warned = warned
+            if skipped is not None:
+                self.skipped = skipped
             self.label, self.since = name, None
             pct = self.done / self.total if self.total else 1
             if self.feed:
@@ -394,7 +470,7 @@ class Progress:
                 self._line()
             elif pct * 100 >= self.next_report or self.done == self.total:
                 if self.tests:
-                    self.stream.write(f"    {counts(self.done, self.total, self.bad, self.warned)}\n")
+                    self.stream.write(f"    {counts(self.done, self.total, self.bad, self.warned, self.skipped)}\n")
                 else:
                     self.stream.write(f"    {self.done}/{self.total} {self.unit}" + (f", {self.bad} failed" if self.bad else "") + "\n")
                 self.stream.flush()

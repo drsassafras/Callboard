@@ -13,7 +13,7 @@ someone ran ``callboard init`` in it.
 The three modes callboard runs in:
     defaults                  no file: ``callboard`` in a repository with neither file runs on what's found here (``detect``)
                               and the starter's rules, written only to this computer's cache (policy.defaults_file), no
-                              gate. After the run it offers the other two (``offer``), or not now, or never for this project
+                              gate. After the run it says the commands for the other two (``offer``), and asks nothing
     project                   callboard.toml, committed: the project's checks, for everyone, and its gates
     contributor               callboard.local.toml, this computer's alone. Beside a callboard.toml it only adds: your own
                               integrations, and the project's rules made stricter, never looser (policy.stricter) — so
@@ -45,7 +45,7 @@ import tomllib
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # (the callboard install: its ``callboard`` package is this folder)
 if HOME not in sys.path:
     sys.path.insert(0, HOME)
-from callboard import policy  # noqa: E402 — the files' names, how one is written and checked
+from callboard import memo, policy  # noqa: E402 — the files' names, how one is written and checked; work done once a read
 
 HOOK = ('#!/bin/sh\n# callboard: the push gate (callboard.toml: each integration\'s [<id>.push]) before each push. callboard hook remove takes this out.\n'
         'command -v callboard >/dev/null 2>&1 || { echo "callboard is not on your PATH: the push gate was not run" >&2; exit 1; }\n'
@@ -71,6 +71,7 @@ LOCAL_HEADER = """# callboard.local.toml — this computer's own: never committe
 """
 
 
+@memo.kept
 def git(args: list[str], cwd: str) -> str:
     """git's word on ``args`` in ``cwd``, stripped; "" when it fails or isn't there."""
     try:
@@ -80,6 +81,7 @@ def git(args: list[str], cwd: str) -> str:
     return got.stdout.strip() if got.returncode == 0 else ""
 
 
+@memo.kept
 def tracked(root: str) -> list[str]:
     """The project's files: git's (tracked, and new ones it doesn't ignore), else what's in the folder."""
     out = git(["ls-files", "--cached", "--others", "--exclude-standard"], root)
@@ -131,6 +133,7 @@ def _any_text(root: str, files: list[str], names: tuple[str, ...], *said: str, c
     return any(any(w in _text(root, f) for w in said) for f in hits)
 
 
+@memo.kept
 def unit_found(root: str, files: list[str] | None = None) -> dict[str, dict]:
     """Each language whose tests this project has set up, as callboard's Unit Tests runs them: {runner: {"what", "from",
     "needs"}} — ``from`` the files that say so, ``needs`` the command it runs with. The runner's key is its [unit] toggle."""
@@ -213,6 +216,7 @@ def unit_found(root: str, files: list[str] | None = None) -> dict[str, dict]:
     return out
 
 
+@memo.kept
 def test_languages(root: str, files: list[str] | None = None) -> dict[str, bool]:
     """The languages this project's tests are in, as callboard's Unit Tests runs them (unit_found): each runner of
     UNIT_RUNNERS, True where the project has its tests set up; "gomod", whether it has a go.mod (go vet's: it reads
@@ -505,38 +509,6 @@ def ask(question: str, default: bool, yes: bool) -> bool:
     return default if not got else got.startswith("y")
 
 
-def key(prompt: str) -> str:
-    """One key read at the terminal, without waiting for Enter (said back after the prompt); "" for Enter, Ctrl-C or
-    Ctrl-D. Where the terminal can't be read a key at a time (Windows' console has its own: msvcrt), a line."""
-    print(prompt, end="", flush=True)
-    try:
-        import termios
-        import tty
-        fd = sys.stdin.fileno()
-        was = termios.tcgetattr(fd)
-    except (ImportError, OSError, ValueError, TypeError, AttributeError):
-        if sys.platform == "win32":
-            import msvcrt  # (Windows' console: a key at a time, its own way)
-            got = msvcrt.getwch()
-        else:
-            try:
-                return input().strip()[:1]
-            except (EOFError, KeyboardInterrupt):
-                print()
-                return ""
-    else:
-        try:
-            tty.setcbreak(fd)
-            got = sys.stdin.read(1)
-        except KeyboardInterrupt:
-            got = ""
-        finally:
-            termios.tcsetattr(fd, termios.TCSADRAIN, was)
-    got = "" if got in ("\r", "\n", "\x03", "\x04") else got
-    print(got)
-    return got
-
-
 def said_found(found: list[dict]) -> None:
     """Each integration found, said with its command, and the commands it needs that aren't installed here."""
     for i in found:
@@ -649,26 +621,16 @@ def declined(root: str) -> bool:
 
 
 def offer(root: str) -> int:
-    """After a run in defaults mode, at a terminal: make it this project's (callboard.toml), yours alone
-    (callboard.local.toml), not now, or never for this project (kept in this computer's state, not the project)."""
-    if declined(root) or not sys.stdin.isatty():
+    """After a run in defaults mode (guest mode: no callboard.toml, no callboard.local.toml), at a terminal: the two
+    commands that set callboard up here, said and nothing asked, so the run ends as it finished. Not said in a project
+    whose offer was declined on this computer (``declined``: kept in this computer's state, not the project)."""
+    if declined(root):
         return 0
-    print("\nThis project has no callboard.toml: that run used the defaults callboard found here. Set it up?")
-    print("  1  for the project: callboard.toml, to commit, with its gates (callboard init)")
-    print("  2  for you only: callboard.local.toml, never committed, to add your own checks (callboard init --local)")
-    print("  3  not now (asked again next run)")
-    print("  4  never for this project")
-    got = key("  [1-4; any other key: not now] ")   # (a key, no Enter: anything but 1-4 leaves at once)
-    if got == "1":
-        return init(root, local=False, yes=False)
-    if got == "2":
-        return init(root, local=True, yes=False)
-    if got == "4":
-        path = declined_file()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(os.path.realpath(root) + "\n")
-        print(f"  not asked again here (callboard init sets it up any time; {path} keeps the projects not to ask about)")
+    print("\nThis project has no callboard.toml: that run used the defaults callboard found here. To set it up:")
+    print("  1. Local only:           callboard init --local")
+    print("     callboard.local.toml, never committed, to add your own checks")
+    print("  2. Project integration:  callboard init")
+    print("     callboard.toml, to commit, with its gates")
     return 0
 
 
@@ -701,7 +663,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print((install_hook(root) if args[1] == "install" else remove_hook(root)) or "no pre-push hook here")
         return 0
-    if args[:1] in (["defaults"], ["offer"]) and len(args) == 1:   # (bin/callboard's, in defaults mode: the file, then the offer)
+    if args[:1] in (["defaults"], ["offer"]) and len(args) == 1:   # (bin/callboard's, in defaults mode: the file, then the commands to set it up)
         root = git(["rev-parse", "--show-toplevel"], os.getcwd())
         if not root:
             print(f"callboard: no {policy.FILE} (or {policy.LOCAL}) here or in a folder above it, and this isn't a git repository: "

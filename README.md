@@ -35,6 +35,8 @@ callboard init --local    # this computer's alone: callboard.local.toml, never c
 callboard                 # the checks, on the board
 callboard ui              # the same in your browser
 callboard gate push       # the checks as the push gate holds them (merge, release likewise)
+callboard --focus push    # a run by hand, coloured as the push gate holds it (dev, merge, release likewise)
+callboard focus           # the focus a run by hand has here, and why; `callboard focus push` pins one, `focus auto` unpins
 callboard config show     # every integration's rules as they stand for this code
 callboard config migrate  # a callboard.toml from before the gates (roles and phases), shown in today's form; --write saves it
 callboard tool typecheck  # one of callboard's own tools, in the project you're in (buildcheck, webcheck, coverage…)
@@ -54,9 +56,25 @@ Two files, either of which may say anything the other may:
 Each integration says the gates it runs at, and its rules there: a table per gate (`[coverage.merge]`, `[coverage.release]`).
 Push is before each `git push`, merge a pull request, release a version tag. A rule is a failure or a warning, a number
 may be both (`changed = {fail = 90, warn = 95}`), and `github = true` has it hold on GitHub too (on the table for all
-its rules, or on one rule). Run by hand, an integration is held to the rules of its nearest gate. The UI's Integrations
+its rules, or on one rule). The UI's Integrations
 page sets all of this; its Gates page shows the whole picture, installs the hook and switches GitHub on
 (`.github/workflows/gates.yml`, written from `callboard/gates.yml`).
+
+**The development gate and the focus.** `[<id>.dev]` is a fourth table: what a run by hand holds that integration to while
+you work, looser than push if you like. It's no checkpoint: no hook and no GitHub run it, and it always reads the whole
+code. Without one, a run by hand is held to the integration's nearest gate, as before. `callboard.local.toml` may give a
+project's integration a `[<id>.dev]` of its own (the one gate it may add).
+
+One run says how every gate holds what it found. The blocks are coloured by the run's **focus**, and each check's title
+row ends with the other gates' letters (D P M R) in the colour of their verdict on the same run: nothing is run twice,
+each tool judges what it measured once more with each gate's rules. A grey letter is a verdict that isn't known (a
+command of your own that only exits, or a tool that measures differently at that gate); a grey dot, a gate the check
+isn't at. The focus is, first match: `--focus <gate>`; the one pinned (`callboard focus <gate>`, kept in
+`callboard.local.toml`'s `[gates] focus`); release in a freeze or a preview; dev while the folder has uncommitted
+changes; else the project's first checkpoint (push, else merge, else release). The header always says it and why. With
+a checkpoint as the focus the run is that gate's own (its mode, `callboard.toml` alone), and the checks that aren't that
+gate's still run, shown grey, for their lights. `g` on the board looks at the same run as the next gate holds it; in the
+UI, click a dot (the address keeps it: `?as=push`).
 
 Each outside tool an integration runs (Ruff, pyright, Stylelint, pytest …) has a few of its own settings on that page
 too, opened by the arrow beside its name. They follow the same rule as the gates: the stricter setting holds, and no

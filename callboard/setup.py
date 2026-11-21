@@ -91,7 +91,7 @@ def fetch_tool(what: str) -> Callable[[], str]:
     def do() -> str:
         known = checks.tools()
         if what not in known:
-            return f"{what} has no pin in {checks.rel(checks.TOOLS)}"
+            return f"{what} has no pin in {checks.rel(checks.TOOLS)}: add its [{what}] there (as callboard/tools.toml has it), then run callboard setup again"
         got, why = checks.packages(what) if known[what].get("get") == "npm" else checks.command(what)
         return "" if got else why
     return do

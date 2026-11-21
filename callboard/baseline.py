@@ -19,6 +19,8 @@ import configparser
 import os
 import tomllib
 
+from callboard import memo
+
 
 def _toml(root: str, name: str) -> dict:
     try:
@@ -125,6 +127,7 @@ def tools_held(root: str) -> dict[str, str]:
     return out
 
 
+@memo.kept
 def rows(root: str) -> dict[str, list[dict]]:
     """What the project itself holds, by kind of integration: a row per rule ({"name", "level", "n" (a number's),
     "source"}). Every row is read from the project (its tests, a tool's settings it keeps, a file of its requirements) or

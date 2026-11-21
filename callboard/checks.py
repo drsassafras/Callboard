@@ -39,7 +39,7 @@ import tomllib
 import urllib.request
 import zipfile
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # (the callboard install: its ``callboard`` package is this folder)
 if HOME not in sys.path:
@@ -147,6 +147,22 @@ def tools() -> dict[str, dict]:
     """dev/tools.toml: each check tool by its key."""
     with open(TOOLS, "rb") as fh:
         return beside(tomllib.load(fh))
+
+
+def own_packages(name: str, root: str = ROOT) -> str:
+    """The project's own folder whose node_modules has npm package ``name`` installed, when its package.json names it:
+    the root's, else dev's (where the DHTML checks look for a project's own install too); "" when it keeps none. What a
+    test that needs the package runs on, before callboard's own at its pin."""
+    for folder in (root, os.path.join(root, "dev")):
+        try:
+            with open(os.path.join(folder, "package.json"), encoding="utf-8") as fh:
+                package = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        named = {**(package.get("dependencies") or {}), **(package.get("devDependencies") or {})} if isinstance(package, dict) else {}
+        if name in named and os.path.isfile(os.path.join(folder, "node_modules", *name.split("/"), "package.json")):
+            return folder
+    return ""
 
 
 def version(key: str) -> str:
@@ -581,6 +597,8 @@ class Finding:
     code: str = ""     # the tool's own name for the rule (F401, SC2034, reportArgumentType)
     fixable: bool = False   # the tool's --fix makes it
     level: str = ""    # what it's held as (callboard.toml: fail, warn, info, off); "" until run() sets it from its severity
+    rule: str = ""     # the level rule of its integration that holds it, where ``level`` is that rule's (themekit's "edited"):
+                       # named, every gate's light is that gate's level for the rule (``as_held``); "" a level that's the same at every gate
 
 
 def rel(path: str) -> str:
@@ -626,6 +644,9 @@ class Outcome:
     # what it found as the code stands, before the rules and the change narrow it: {"errors": the findings it calls an
     # error, "findings": all of them} — what a measure is made from (callboard/measure.py); {} where it couldn't say
     counts: dict = field(default_factory=dict)
+    # its findings as the tool found them, before the rules gave each its level and the change narrowed them: what every
+    # gate's light is judged from (``as_held``)
+    raw: list[Finding] = field(default_factory=list, repr=False)
 
     def said(self) -> list[str]:
         """Its part of the result line: what it found, by level where it counts them so, or that it didn't run."""
@@ -752,6 +773,40 @@ def held(f: Finding, rules: policy.Rules | None) -> str:
     return {"error": "fail", "warning": "warn"}.get(f.severity, "info")
 
 
+def changed_for(rules: policy.Rules | None, seen: dict[str, dict[str, set[int]]]) -> dict[str, set[int]] | None:
+    """The lines a run by those rules is held to, per file, None when it's the whole code: a gate's diff mode (the lines
+    changed since its base), or by hand with changed_only on (the push gate's diff). ``seen``: each base's, asked of git once."""
+    if rules is None or rules.schema.kind != "checks":
+        return None
+    if rules.ctx.diff and rules.ctx.base:
+        base = rules.ctx.base
+    elif not rules.ctx.gate and "changed_only" in rules.schema.settings and rules.on("changed_only"):
+        base = changed_base()   # (by hand, held to the change alone: as the push gate's diff)
+    else:
+        return None
+    if base not in seen:
+        seen[base] = policy.changed_lines(base, ROOT)
+    return seen[base]
+
+
+def as_held(done: list[Outcome], rules: policy.Rules, seen: dict[str, dict[str, set[int]]]) -> int:
+    """The exit code of what the checks found (``done``: each one's ``raw`` findings) as those rules hold it: each finding
+    at its level there (its rule's where it names one, else ``held``), none held off, and in a mode that looks at the
+    change alone only the ones on a changed line. What a run's own exit code is, and every other gate's light
+    (callboard/policy.py's lights): the one judgment, with each gate's rules."""
+    changed = changed_for(rules, seen)
+    levels: list[str] = []
+    for o in done:
+        if o.findings is None:
+            return policy.BROKEN
+        for f in o.raw:
+            level = rules.level(f.rule) if f.rule and f.rule in rules.schema.settings else held(f, rules)
+            if level == "off" or (changed is not None and f.line != 0 and f.line not in changed.get(rel(f.path), set())):
+                continue
+            levels.append(level)
+    return policy.exit_code(levels)
+
+
 def unchecked(o: Outcome) -> Outcome:
     """Guest mode's notice for a check tool that couldn't run: the project hasn't asked for the tool (no callboard.toml,
     no callboard.local.toml), so not knowing that part of its status is said, with how to fix it (policy.fix_for) —
@@ -768,7 +823,8 @@ def changed_base() -> str:
 
 
 def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None = None, rules: policy.Rules | None = None,
-        notes: dict[str, str] | None = None, met: str = "", facts: list[str] | None = None) -> int:
+        notes: dict[str, str] | None = None, met: str = "", facts: list[str] | None = None,
+        judge: Callable[[policy.Rules], int] | None = None) -> int:
     """Every check at once; what each found, in their order, then the result line. The exit code: callboard/policy.py's, from
     the level each finding is held at (``held``: a level the tool set on it, else its severity's rule in the integration's
     config, ``rules`` or levels()) — 0 nothing, 1 a fail, 2 a check couldn't run, 3 only notes, 4 warnings; a finding held
@@ -777,7 +833,10 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
     names the page). ``met``: each check is a requirement (dev/release.py's, a language of dev/i18n.py's), and once they're
     done the bar counts the ones met, in that unit ("requirements met"): a check that found nothing is met, one whose miss
     is held as fail counts failed, as warn a warning, as info neither (the bar's grey rest). ``facts``: the result line's
-    facts, in place of each check's own (each requirement's own line is its finding)."""
+    facts, in place of each check's own (each requirement's own line is its finding). ``judge``: for a tool whose
+    findings' levels come of its own reading of the rules (Coverage's bars), its verdict by other rules as an exit code —
+    what each gate's light is judged with (callboard/policy.py's lights); without one, the lights are judged here, from
+    each finding's severity or the rule it names."""
     stream = stream or sys.stdout
     rules = levels(rules=rules)
     only = [k for k in os.environ.get("CALLBOARD_ONLY_TOOL", "").split(",") if k]   # (one tool's checks alone: a new pin's trial run, callboard/pins.py)
@@ -787,13 +846,9 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
     from callboard import measure
     trying = bool(toolsettings.trial())   # (a trial run, measuring what the code meets with a setting: the whole code, every finding counted)
     measuring = measure.wanted(rules)
-    changed = None   # (diff mode, for the checks: the lines changed since the gate's base, per file)
-    if trying:
-        pass
-    elif rules is not None and rules.ctx.diff and rules.ctx.base and rules.schema.kind == "checks":
-        changed = policy.changed_lines(rules.ctx.base, ROOT)
-    elif rules is not None and rules.schema.kind == "checks" and not rules.ctx.gate and "changed_only" in rules.schema.settings and rules.on("changed_only"):
-        changed = policy.changed_lines(changed_base(), ROOT)   # (by hand, held to the change alone: as the push gate's diff)
+    seen: dict[str, dict[str, set[int]]] = {}
+    # (diff mode, for the checks: the lines changed since the gate's base, per file; a trial run reads the whole code)
+    changed = None if trying else changed_for(rules, seen)
     # what the bar counts: the files the checks read (each once), when every check says which; else the checks
     read = [c.files() if c.files else None for c in checks] if feeding() else []
     readers: dict[str, set[int]] = {}
@@ -828,6 +883,7 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
         if got.findings is not None:   # (each finding held at its level; one held off isn't a finding)
             own = [f for f in got.findings if f.code != "settings"]   # (what the tool itself found: not callboard's word on a saved setting)
             got.counts = {"errors": sum(1 for f in own if f.severity == "error"), "findings": len(own)}
+            got.raw = [replace(f) for f in got.findings]   # (as found, before the rules: every gate's light is judged from these)
             for f in got.findings:
                 f.level = held(f, rules)
             got.findings = [f for f in got.findings if f.level != "off"]
@@ -882,7 +938,11 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
         progress.warned = sum(1 for lv in missed if lv == "warn")
         progress.bad = sum(1 for lv in missed if lv == "fail")
         progress.unit = met
-        progress.at(sum(1 for lv in missed if not lv) + progress.bad, len(checks), met)
+        # (the bar: every requirement looked at, so it ends full; the counts: those met, and those missed at each level —
+        # one only noted in the grey count with what's skipped, neither passed nor failed)
+        progress.skipped = sum(1 for lv in missed if lv and lv not in ("warn", "fail"))
+        progress.passed = sum(1 for lv in missed if not lv)
+        progress.at(len(done), len(checks), met)
     if progress:
         _BAR.remove(progress)
         progress.finished = met or " · ".join(f"{o.tool} {o.version}".strip() for o in done)
@@ -901,14 +961,24 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
         note = counted(sum(1 for f in findings if f.level == worst), "warning" if worst == "warn" else "note")
     if note:
         status(note, stream)
+    # how every gate holds what was found here (the board's letters, the UI's dots): the run's own judgment made again
+    # with each gate's rules. Only where that judgment is this code's whole (a checks integration's severities, or the
+    # tool's own ``judge``), and the gate would have run the same tools (its settings the same); else that gate's isn't known
+    gates: dict[str, str] = {}
+    if rules is not None and not trying and not only and (judge is not None or rules.schema.kind == "checks" or all(f.rule or not f.level for o in done for f in o.raw)):
+        def by(r: policy.Rules) -> int:
+            if r.settings() != rules.settings():
+                raise ValueError("another gate's settings: its tools would run another way")
+            return judge(r) if judge is not None else as_held(done, r, seen)
+        gates = policy.lit(rules.id, by, rc, rules, stream)
     # (its page in the callboard UI: each tool, what it found, and the files the checks read)
-    detail({"kind": "checks", "result": line, "files": sorted(readers), "level": worst, "rc": rc, "note": note,
+    detail({"kind": "checks", "result": line, "files": sorted(readers), "level": worst, "rc": rc, "note": note, **({"gates": gates} if gates else {}),   # (every gate's light, where there are any to say)
             "context": _context(rules),
             "rules": rules.said() if rules is not None else [], "skipped": list(rules.skipped_rules) if rules is not None else [],
             "tools": [
         {"name": checks[i].name, "tool": o.tool, "version": o.version, "ran": o.findings is not None and not o.fix, "why": o.why, "fix": o.fix,
          "facts": [f for f in o.said() if f.strip()],
-         "failed": o.bad(), "level": o.level(), "findings": [asdict(f) for f in o.findings or []],
+         "failed": o.bad(), "level": o.level(), "findings": [{k: v for k, v in asdict(f).items() if k != "rule" or v} for f in o.findings or []],   # (the rule it names, where it names one)
          # (only where there's one to say, so every other run's detail is as its page has always read it: a trial run's
          # whole count — what callboard/measure.py reads —, and the tool's measure in the run that measured it)
          **({"counts": o.counts} if trying else {}), **({"measured": measured[key]} if (key := tool_key(checks[i].name)) in measured else {})}

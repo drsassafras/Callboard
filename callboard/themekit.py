@@ -231,7 +231,7 @@ def check(folders: list[str], src: str) -> int:
             mine += [(f"{name}/{rel}: Dionysus has moved on", "behind") for rel in behind(folder, src)]
         bad += [line for line, kind in mine if kind == "edited"]
         late += [line for line, kind in mine if kind == "behind"]
-        got = [checks.Finding("Theme Kit", "", 0, 0, "warning", line, level=level[kind]) for line, kind in mine]
+        got = [checks.Finding("Theme Kit", "", 0, 0, "warning", line, level=level[kind], rule=kind) for line, kind in mine]
         units.append(checks.Check(name, lambda got=got: checks.Outcome("Theme Kit", "", got)))
     facts = [counted(len(folders), "kit") + " checked"]
     if bad:

@@ -49,7 +49,7 @@ from callboard import home  # noqa: E402 — where the install is, and the proje
 ROOT = home.on_path()   # (the project: the folder with the callboard.toml, the code a check reads)
 MODULE_OF = {"sync": "tour"}   # (a block's module, where it isn't the integration of its id: the Tour's copy and restart)
 
-from callboard import catalog, devpage, gate, install, notes, pins, plan, policy, standard  # noqa: E402
+from callboard import catalog, devpage, gate, install, memo, notes, pins, plan, policy, standard  # noqa: E402
 
 SCRIPT = home.SCRIPT
 PAGE = os.path.join(home.LIB, "devui.html")
@@ -237,6 +237,9 @@ class Data:
                 "run": base.name if base else "",
                 # the code's context, as the plan held it (callboard/plan.py: whose rules it's held to, the tag's phase, the gate, diff mode)
                 "context": {k: plan.get(k) or ("" if k != "diff" else False) for k in ("rules", "phase", "tag", "gate", "diff", "branch")},
+                # a run by hand's focus (the gate its blocks are held to) and why, and the whole board's light at each other gate
+                "focus": str(plan.get("focus") or ""), "why": str(plan.get("why") or ""),
+                "lights": ((base.state or {}).get("lights") or {}) if base else {},
                 "hub_key": str(plan.get("hub_key") or "h"), "letters": plan.get("letters") or {},
                 "started": base.started if base else None, "ended": (base.state or {}).get("ended") if base else None,
                 "live": {"run": live.name, "kind": live.kind, "header": (live.state or {}).get("header") or live.plan.get("header")} if live else None,
@@ -330,8 +333,13 @@ class Data:
         return [mode]
 
     def scan(self, q: dict) -> dict:
-        """The checks again, as the page asks (its mode): callboard --checks-only."""
-        return self.start([*self._mode(q), "--checks-only"], "the checks")
+        """The checks again, as the page asks (its mode): callboard --checks-only. With a ``focus``, held to that gate
+        (--focus: the page's Confirm results, on a run looked at as another gate)."""
+        focus = str(q.get("focus") or "")
+        if focus and focus not in policy.TABLES:
+            raise ValueError("no such gate")
+        return self.start([*self._mode(q), "--checks-only", *(["--focus", focus] if focus else [])],
+                          f"the checks at the {focus} gate" if focus else "the checks")
 
     def rerun(self, q: dict) -> dict:
         """One block again (callboard --only <id>), its id one the page names."""
@@ -418,15 +426,22 @@ class Data:
         """callboard.toml as the page shows it: the file's tables (``data``), every integration (on the board or hidden, with
         its letter, the gates it runs at and the branches it's for), each kind's schema (its rules and settings: what a
         gate's "more rules" offers), and each integration's rules as they stand at each gate (callboard/policy.py's
-        reading: ``said``, by gate — "" by hand — in the gate's own mode)."""
+        reading: ``said``, by gate — "" by hand — in the gate's own mode). One read (callboard/memo.py): what its parts
+        ask of the project again (git, the files it tracks, the templates, the baseline) is worked out once."""
+        with memo.once():
+            return self._config()
+
+    def _config(self) -> dict:
+        """config's answer, read within one read."""
         cfg = self._cfg()
         said: dict[str, dict] = {}
         for i in cfg.integrations(all_=True):
             said[i["id"]] = {}
-            for g in ("", *policy.GATES):
+            for g in ("", *policy.TABLES):
                 try:
-                    diff = cfg.gate(g)["diff"] if g else False
-                    said[i["id"]][g] = cfg.rules(i["id"], policy.Context(rules=g, diff=diff)).said() if not g or g in i["gates"] else []
+                    diff = cfg.gate(g)["diff"] if g in policy.GATES else False
+                    there = not g or g in i["gates"] or (g == policy.DEV and cfg.at_dev(i["id"]))
+                    said[i["id"]][g] = cfg.rules(i["id"], policy.Context(rules=g, diff=diff)).said() if there else []
                 except policy.ConfigError as e:
                     said[i["id"]][g] = [f"({e})"]
         # the check tools (dev/tools.toml, else the install's): pinned there, fetched by callboard/checks.py — shown, not edited here
@@ -480,9 +495,10 @@ class Data:
                     t["settings_of"] = toolsettings.NAMED.get(t["id"], t["name"])
         return {"path": cfg.path, "read_only": cfg.read_only, "data": cfg.own, "local": cfg.local, "local_path": cfg.local_path,
                 "local_only": alone(cfg), "defaults": cfg.defaults, "has_project": os.path.isfile(os.path.join(self.root, policy.FILE)),
-                "local_name": policy.LOCAL, "baseline": floors, "hook": install.hook_state(self.root), "notes": cfg.notes, "standard": self._standard(),
+                "local_name": policy.LOCAL, "baseline": floors, "hook": install.hook_state(self.root), "notes": cfg.notes, "standard": self._standard(cfg),
                 "integrations": plan.beneath(cfg.integrations(all_=True)),   # (the board's order: a block under what it waits for)
-                "gates": [dict(cfg.gate(g), id=g) for g in policy.GATES], "rule_kinds": list(policy.RULE_KINDS),
+                # (the checkpoints, then the development gate: a run by hand's own, the whole code, never GitHub's)
+                "gates": [dict(cfg.gate(g), id=g) for g in policy.GATES] + [DEV_GATE], "rule_kinds": list(policy.RULE_KINDS),
                 "hub_key": policy.letters(["Hub"])[0], "said": said,
                 "kinds": list(policy.KIND_FILES), "tools": tools, "catalog": listed,
                 "languages": [{"code": c, "name": n} for c, n in languages()],   # (what a target may name)
@@ -490,9 +506,9 @@ class Data:
                                 "settings": {n: dict(st.__dict__) for n, st in policy.schema(k).settings.items()}}
                             for k in {i["kind"] for i in cfg.integrations(all_=True)} | {e["kind"] for e in listed if e["kind"]}}}
 
-    def _standard(self) -> dict:
+    def _standard(self, cfg: policy.Config | None = None) -> dict:
         """My standard as the page shows it (callboard/standard.py): the file as it is (``data``: [standard], [everywhere],
-        [mine]), where it is, and whether this project counts as mine and why."""
+        [mine]), where it is, and whether this project counts as mine and why (``cfg``: the project's setup, where it's read already)."""
         where = standard.path()
         try:
             got = standard.load(where)
@@ -501,16 +517,18 @@ class Data:
         mine, why = standard.mine(self.root, got)
         marked = ((got.get("standard") or {}).get("projects") or {}).get(os.path.realpath(self.root))
         # (its rules and settings hold here through the cascade, laid over the project's: only the integrations it asks for are checked for)
-        short, missing = ([], standard.shortfalls(self._under(), standard.overlay(self.root, got))[1]) if mine else ([], [])
+        short, missing = ([], standard.shortfalls(self._under(cfg), standard.overlay(self.root, got))[1]) if mine else ([], [])
         return {"path": where, "exists": os.path.isfile(where), "data": got, "mine": mine, "why": why, "marked": marked, "unset": standard.unset(self.root, got), "owners": (got.get("standard") or {}).get("owners") or [],
                 "short": short, "missing": missing}
 
-    def _under(self) -> dict:
-        """The project's settings with the local file's, as my standard is checked against them (never with it laid over)."""
-        try:
-            cfg = self._cfg()
-        except policy.ConfigError:
-            return {}
+    def _under(self, cfg: policy.Config | None = None) -> dict:
+        """The project's settings with the local file's, as my standard is checked against them (never with it laid over;
+        ``cfg``: the project's setup, where it's read already)."""
+        if cfg is None:
+            try:
+                cfg = self._cfg()
+            except policy.ConfigError:
+                return {}
         return policy.stricter(cfg.own, cfg.local)[0] if cfg.local and not cfg.local_only else cfg.own
 
     def save_standard(self, data: dict) -> dict:
@@ -778,6 +796,7 @@ class Data:
         grid = []
         for i in plan.beneath(shared.integrations()):
             row: dict = {"id": i["id"], "title": i["title"], "kind": i["kind"], "branches": i["branches"], "gates": {}}
+            row["gates"][policy.DEV] = rule_rows(shared, i["id"], policy.DEV) if shared.at_dev(i["id"]) else None
             for g in policy.GATES:
                 row["gates"][g] = rule_rows(shared, i["id"], g) if g in i["gates"] else None
                 if layer == "baseline" and g in i["gates"]:
@@ -833,6 +852,7 @@ class Data:
         return {"ok": True, "said": notes.tick(self.root, where, cfg.version(), item, bool(q.get("done", True)))}
 
 
+DEV_GATE = {"id": policy.DEV, "diff": False, "base": ""}   # (the development gate, as the page lists it after the checkpoints)
 WORKFLOW = os.path.join(".github", "workflows", "gates.yml")   # (what GitHub runs the gates from: callboard/gates.yml, written there)
 
 
@@ -936,27 +956,76 @@ def identicon_js() -> str:
     return _ui("identicon.js").strip()
 
 
-# The project's own icon, found when callboard.toml doesn't name one ([config] icon): its favicon, the first of ICON_NAMES
-# (an SVG before a PNG before an ICO), else an app's icon (an Xcode asset catalogue's *.appiconset, the Dock's icon on a Mac;
-# an Android app's mipmap-*/ic_launcher.png): the one nearest the project's top, in no hidden folder or one of SKIP's (what's
-# built or installed, not the project's own), at most ICON_DEPTH folders down. Of an app's sizes, the smallest of at least
-# ICON_PX pixels (sharp at the size the page shows it, and small). One bigger than ICON_MAX isn't a tab icon.
+# The project's own icon, found when callboard.toml doesn't name one ([config] icon). The kinds, best first: a favicon
+# (ICON_NAMES: an SVG before a PNG before an ICO, wherever it is); an Apple touch icon (TOUCH_NAMES: a web app's home
+# screen icon); a web app manifest's icons (MANIFESTS, *.webmanifest, a browser extension's manifest.json: what the app
+# is installed with); an app's icon (an Xcode asset catalogue's *.appiconset, the Dock's icon on a Mac; an Android app's
+# mipmap-*/ic_launcher.png; a Home Assistant integration's brand/icon.png; a Tauri app's src-tauri/icons; an Electron
+# app's build/icon.png or build/icons); an icon by its name (ICON_STEMS: icon.svg, app-icon.png..., in assets/, public/,
+# static/, images/, resources/, wherever); else a logo (LOGO_STEMS: logo.svg, a README's or docs/'s), a square one only,
+# not a wordmark. Of a kind, the one nearest the project's top (by name, an SVG before a PNG before an ICO), in no hidden
+# folder (but SHOWN's: .github, where a README's pictures often are) or one of SKIP's (what's built or installed, not the
+# project's own), at most ICON_DEPTH folders down; by its name, never a test's own (TEST_DIRS). Of an icon in its sizes,
+# the smallest of at least ICON_PX pixels (sharp at the size the page shows it, and small). One bigger than ICON_MAX isn't
+# a tab icon: the next one found stands.
 ICON_NAMES = ("favicon.svg", "favicon.png", "favicon.ico")
+TOUCH_NAMES = ("apple-touch-icon.png", "apple-touch-icon-precomposed.png", "apple-icon.png")
+MANIFESTS = ("manifest.json", "manifest.webmanifest", "site.webmanifest")
+ICON_STEMS = ("icon", "app-icon", "app_icon", "appicon")
+LOGO_STEMS = ("logo", "logo-icon", "logo-square", "logo-mark", "logomark")
+NAMED_TYPES = (".svg", ".png", ".ico")   # (an icon or a logo by its name: the order one's taken in, at the same depth)
+TOUCH, MANIFEST, APP, NAMED, LOGO = range(len(ICON_NAMES), len(ICON_NAMES) + 5)   # (the kinds after a favicon, best first)
 ICON_TYPES = {".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon"}
 ICON_DEPTH = 5
 ICON_PX = 64
 ICON_MAX = 256 * 1024
 SKIP = {"node_modules", "venv", "dist", "build", "vendor", "__pycache__", "site-packages", "target", "DerivedData", "Pods"}
+SHOWN = {".github"}
+TEST_DIRS = {"test", "tests", "testdata", "fixtures", "__tests__", "spec"}
 
 
-def png_width(path: str) -> int:
-    """A PNG's width in pixels (its IHDR), 0 for what isn't one."""
+def png_size(path: str) -> tuple[int, int]:
+    """A PNG's width and height in pixels (its IHDR), (0, 0) for what isn't one."""
     try:
         with open(path, "rb") as fh:
             head = fh.read(24)
     except OSError:
-        return 0
-    return int.from_bytes(head[16:20], "big") if head[:8] == b"\x89PNG\r\n\x1a\n" and head[12:16] == b"IHDR" else 0
+        return (0, 0)
+    if head[:8] != b"\x89PNG\r\n\x1a\n" or head[12:16] != b"IHDR":
+        return (0, 0)
+    return (int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big"))
+
+
+def png_width(path: str) -> int:
+    """A PNG's width in pixels (its IHDR), 0 for what isn't one."""
+    return png_size(path)[0]
+
+
+def square(path: str) -> bool:
+    """Whether a picture is square, within a tenth (a logo that's a mark, not a wordmark): a PNG's own size, an SVG's
+    viewBox (else its width and height); an SVG that says neither, and an ICO, as square."""
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".png":
+        w, h = png_size(path)
+    elif ext == ".svg":
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                head = fh.read(4096)
+        except OSError:
+            return False
+        num = r"[\"']\s*([\d.]+)(?:px)?\s*[\"']"
+        box = re.search(r"viewBox\s*=\s*[\"']\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)", head)
+        wh = re.search(r"<svg\b[^>]*?\bwidth\s*=\s*" + num, head), re.search(r"<svg\b[^>]*?\bheight\s*=\s*" + num, head)
+        got = box.groups() if box else (wh[0][1], wh[1][1]) if wh[0] and wh[1] else None
+        if not got:
+            return True
+        try:
+            w, h = (float(n) for n in got)
+        except ValueError:
+            return True
+    else:
+        return True
+    return w > 0 and h > 0 and w * 10 <= h * 11 and h * 10 <= w * 11
 
 
 def app_icon(folder: str, names: list[str]) -> str:
@@ -969,20 +1038,77 @@ def app_icon(folder: str, names: list[str]) -> str:
     return os.path.join(folder, min(big)[1] if big else max(sized)[1])
 
 
+def manifest_icon(path: str) -> str:
+    """A web app manifest's icon (its "icons", a list; a browser extension's, sizes to files), the file it names: an SVG
+    first, else the smallest PNG of at least ICON_PX pixels, else the biggest; a maskable one (cut to a shape) only where
+    there's no other. "" for none, or for a manifest with no icons (a Home Assistant integration's, an npm package's). A
+    src is the manifest's folder's, a leading / too (public/, static/: what a site serves from its top)."""
+    try:
+        if os.path.getsize(path) > ICON_MAX:
+            return ""
+        with open(path, encoding="utf-8") as fh:
+            icons = json.load(fh).get("icons")
+    except (OSError, ValueError, AttributeError):
+        return ""
+    if isinstance(icons, dict):
+        icons = [{"src": v} for v in icons.values()]
+    folder = os.path.dirname(path)
+    best: list[tuple[bool, bool, tuple[int, int], str]] = []
+    for i in icons if isinstance(icons, list) else []:
+        src = i.get("src") if isinstance(i, dict) else None
+        if not isinstance(src, str) or ":" in src or src.startswith("//"):   # (a file here, never an address)
+            continue
+        file = os.path.normpath(os.path.join(folder, src.split("?")[0].split("#")[0].lstrip("/")))
+        ext = os.path.splitext(file)[1].lower()
+        if ext not in ICON_TYPES or not os.path.isfile(file):
+            continue
+        w = png_width(file)
+        purpose = str(i.get("purpose") or "any").split()
+        best.append(("any" not in purpose, ext != ".svg", (0, w) if w >= ICON_PX else (1, -w), file))
+    return min(best)[3] if best else ""
+
+
 def find_icon(root: str) -> str:
-    """The project's own icon (a favicon, else an app's: ICON_NAMES), its path; "" when it has none."""
-    found: list[tuple[int, int, str]] = []
+    """The project's own icon (a favicon, a touch icon, a manifest's, an app's, an icon or a logo by its name: as above),
+    its path; "" when it has none."""
+    found: list[tuple[int, int, int, str]] = []
     top = root.rstrip(os.sep).count(os.sep)
     for dirpath, dirs, names in os.walk(root):
         depth = dirpath.rstrip(os.sep).count(os.sep) - top
-        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in SKIP) if depth < ICON_DEPTH else []
-        found += [(ICON_NAMES.index(n), depth, os.path.join(dirpath, n)) for n in names if n in ICON_NAMES]
-        base = os.path.basename(dirpath)
-        app = app_icon(dirpath, names) if base.endswith(".appiconset") else \
-            os.path.join(dirpath, "ic_launcher.png") if base.startswith("mipmap-") and "ic_launcher.png" in names else ""
-        if app:
-            found.append((len(ICON_NAMES), depth, app))
-    return min(found)[2] if found else ""
+        tested = bool(TEST_DIRS.intersection(os.path.relpath(dirpath, root).split(os.sep)))
+        for n in names:
+            low, path = n.lower(), os.path.join(dirpath, n)
+            stem, ext = os.path.splitext(low)
+            if low in ICON_NAMES:
+                found.append((ICON_NAMES.index(low), depth, 0, path))
+            elif low in TOUCH_NAMES:
+                found.append((TOUCH, depth, TOUCH_NAMES.index(low), path))
+            elif low in MANIFESTS or ext == ".webmanifest":
+                if got := manifest_icon(path):
+                    found.append((MANIFEST, depth, 0, got))
+            elif ext in NAMED_TYPES and not tested and stem in ICON_STEMS:
+                found.append((NAMED, depth, NAMED_TYPES.index(ext), path))
+            elif ext in NAMED_TYPES and not tested and stem in LOGO_STEMS and square(path):
+                found.append((LOGO, depth, NAMED_TYPES.index(ext), path))
+        base, parent = os.path.basename(dirpath), os.path.basename(os.path.dirname(dirpath))
+        apps = [app_icon(dirpath, names) if base.endswith(".appiconset") or (base == "icons" and parent == "src-tauri") else
+                os.path.join(dirpath, "ic_launcher.png") if base.startswith("mipmap-") and "ic_launcher.png" in names else
+                app_icon(dirpath, [n for n in names if n.lower().startswith("icon")]) if base == "brand" else ""]
+        if "build" in dirs:   # (an Electron app's, in build/: looked in though what's built isn't)
+            built = os.path.join(dirpath, "build")
+            apps.append(os.path.join(built, "icon.png") if os.path.isfile(os.path.join(built, "icon.png")) else
+                        app_icon(os.path.join(built, "icons"), sorted(os.listdir(os.path.join(built, "icons"))))
+                        if os.path.isdir(os.path.join(built, "icons")) else "")
+        found += [(APP, depth, 0, a) for a in apps if a]
+        dirs[:] = sorted(d for d in dirs if (not d.startswith(".") or d in SHOWN) and d not in SKIP) if depth < ICON_DEPTH else []
+
+    def fits(path: str) -> bool:
+        try:
+            return os.path.getsize(path) <= ICON_MAX
+        except OSError:
+            return False
+    found = [f for f in found if fits(f[3])]
+    return min(found)[3] if found else ""
 
 
 def project(root: str = ROOT) -> dict:
@@ -1049,7 +1175,8 @@ def serve(data: Data, open_browser: bool = True, port: int = 0, ready=None, firs
     def served(token: str) -> str:
         return html.replace("__TOKEN__", token, 1).replace("/*BEAT*/", devpage.beat(token, 5), 1)
     routes_get = {"/api/run": lambda q: data.view(), "/api/log": data.log, "/api/detail": data.detail, "/api/status": data.status,
-                  "/api/config": data.config, "/api/pins": data.pins, "/api/gates": data.gates, "/api/browsers": data.browsers}
+                  "/api/config": data.config, "/api/pins": data.pins, "/api/gates": memo.read(data.gates),   # (the Gates page: one read, as /api/config is)
+                  "/api/browsers": data.browsers}
     routes_post = {"/api/scan": data.scan, "/api/rerun": data.rerun, "/api/push": data.push, "/api/restart": data.restart, "/api/setup": data.setup,
                    "/api/config": data.save_config, "/api/integration": data.switch, "/api/pins": data.move_pin, "/api/tick": data.tick,
                    "/api/hook": data.hook, "/api/github": data.github, "/api/project-file": data.make_project, "/api/mine": data.mark_mine,

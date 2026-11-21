@@ -41,6 +41,16 @@ from callboard import policy  # noqa: E402
 RECORDED = ("tests", "previews", "checks")   # (the kinds whose pass is kept for the code: not run again while the code stays the same)
 
 
+SMALL = {"a", "an", "the", "of", "to", "in", "on", "at", "for", "and", "or"}
+
+
+def titled(text: str) -> str:
+    """Words as a title has them: each word's first letter a capital, but the small ones inside it and anything that isn't
+    a plain word (a tag, a version)."""
+    words = text.split()
+    return " ".join(w.capitalize() if w.replace("'", "").isalpha() and (i == 0 or w not in SMALL) else w for i, w in enumerate(words))
+
+
 def q(cmd: str) -> str:
     """A command as the plan shows it."""
     return cmd
@@ -126,6 +136,22 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
     # this gate's (or, on GitHub, has no rule ticked for it there), isn't part of the run
     ctx = policy.context(env=env, cfg=cfg) if env.get("CALLBOARD_CONTEXT") else policy.Context()
     ints = beneath([i for i in cfg.integrations() if cfg.runs(i["id"], ctx)])
+    # A run by hand whose focus is a checkpoint (push, merge, release): the board is that gate's own run — its blocks
+    # held as ``callboard gate <name>`` holds them — with every other check a run by hand has kept on it too, run by
+    # hand's rules for the other gates' lights and shown aside (grey, "not at push"): one run, every gate's verdict.
+    aside: dict[str, dict] = {}
+    hand_env: dict = {}
+    if ctx.focus and ctx.gate and ctx.focus == ctx.gate and not req.get("gate_only"):
+        hand = policy.Config(cfg.path, local=True)
+        hctx = policy.context(code=req.get("code") or "local", cfg=hand, env={})
+        hand_env = {**env, **hctx.env(), "CALLBOARD_FOCUS": ctx.focus, "CALLBOARD_FOCUS_WHY": ctx.why}
+        if ctx.commit:
+            hand_env["CALLBOARD_COMMIT"] = ctx.commit
+        at = {i["id"] for i in ints}
+        every = [i for i in hand.integrations() if hand.runs(i["id"], hctx)]
+        aside = {i["id"]: i for i in every if i["id"] not in at}
+        ints = beneath([next(j for j in ints if j["id"] == i["id"]) if i["id"] in at else i for i in every]
+                       + [i for i in ints if i["id"] not in {j["id"] for j in every}])
     by = {i["id"]: i for i in ints}
     sections: list[dict] = []
     ids: list[str] = []
@@ -135,11 +161,22 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
             return
         sections.append(sec)
 
+    def lit(i: dict) -> dict:
+        """A check's block on a run with a focus: its title row ends with every gate's light, the gates it isn't one of
+        known before it runs."""
+        return {"lights": True, "not_at": policy.not_at(i["id"], env)} if ctx.focus else {}
+
     def check(i: dict, **more) -> dict:
-        ids.append(i["id"])
-        e = dict(env, CALLBOARD_INTEGRATION=i["id"])
+        away = i["id"] in aside   # (not the focus gate's: run by hand's rules, never part of the run's outcome)
+        if not away:
+            ids.append(i["id"])
+        e = dict(hand_env if away else env, CALLBOARD_INTEGRATION=i["id"])
         sec = {"id": i["id"], "title": i["title"], "cmd": i["cmd"], "cwd": src, "stoppable": True, "env": e,
-               "warn": {"rc": policy.WARN}, "tell": {"rc": policy.INFO}, "not_run_rc": policy.NOTRUN, **page(i)}
+               "warn": {"rc": policy.WARN}, "tell": {"rc": policy.INFO}, "not_run_rc": policy.NOTRUN, "lights": bool(ctx.focus), **page(i)}
+        if ctx.focus:
+            sec["not_at"] = policy.not_at(i["id"], env)   # (the gates it isn't one of: known before it runs)
+        if away:
+            sec["aside"] = f"not at {ctx.focus}"
         if i["after"]:
             sec["after"] = [a for a in i["after"] if a in by or a == "sync"]
         if i["stop_with"]:
@@ -206,7 +243,7 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
         # (in your folder, where its pins move; its CVEs are of the copy being checked: CALLBOARD_COPY, dev/cves.py)
         e = dict(env, CALLBOARD_INTEGRATION=upkeep["id"], CALLBOARD_COPY=src)
         sections.append({"id": upkeep["id"], "title": upkeep["title"], "cmd": f"export CALLBOARD_UPKEEP=look; {upkeep['cmd']}", "cwd": root,
-                         "env": e, "upkeep": True, **page(upkeep),
+                         "env": e, "upkeep": True, **page(upkeep), **lit(upkeep),
                          "then": {"cmd": f"export CALLBOARD_UPKEEP=move; {upkeep['cmd']}", "after": list(ids)}})
     style = next((i for i in ints if i["kind"] == "style"), None)
     if style and not skip_tests and want != "nothing" and (not only or only == style["id"]):
@@ -214,7 +251,7 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
         # their own — not a check the copy waits for, nor one whose warning fails the run
         cmd, e = style["cmd"], dict(env, CALLBOARD_INTEGRATION=style["id"])
         sec: dict = {"id": style["id"], "title": style["title"], "cmd": cmd, "cwd": src, "stoppable": True, "env": e,
-                     "warn": {"rc": policy.WARN}, "tell": {"rc": policy.INFO}}
+                     "warn": {"rc": policy.WARN}, "tell": {"rc": policy.INFO}, **lit(style)}
         is_check = cmd.endswith(" check")
         base = cmd[: -len(" check")] if is_check else cmd
         if tty and is_check:   # r: the review page, in your folder, where approving them writes the guide
@@ -236,7 +273,11 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
     if ctx.phase:
         head += f" · {ctx.phase} ({ctx.tag})"
     if ctx.gate:
-        head += f" · {ctx.gate} gate" + (f" ({ctx.rules} rules)" if ctx.rules and ctx.rules != ctx.gate else "") + (", warnings only" if ctx.cap == "warn" else "")
+        head += (f" · {ctx.gate.capitalize()} Gate" if ctx.focus else f" · {ctx.gate} gate") + (f" ({ctx.rules} rules)" if ctx.rules and ctx.rules != ctx.gate else "") + (", warnings only" if ctx.cap == "warn" else "")
+    elif ctx.focus and ids:   # (a run with no check on it has no focus to say: a push alone)
+        head += f" · {ctx.focus.capitalize()} Gate"
+    if ctx.focus and ctx.why and ids:   # (why this gate is the focus — worked out, pinned, or asked for — as a title has it: "Uncommitted Changes")
+        head += " · " + titled({"--focus": "chosen"}.get(ctx.why, ctx.why.removeprefix("auto: ")))
     if ctx.diff:
         head += " · Diff"
     if req.get("tests_first"):
@@ -249,8 +290,7 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
     if only:
         head += " · One block again"
         kind = "only"
-    elif req.get("checks_only"):
-        head += " · Checks only"
+    elif req.get("checks_only"):   # (nothing said of it: the header says when the code is copied, not when it isn't)
         kind = "checks"
     elif req.get("action") == "restart":
         head = req.get("label", "Restart")
@@ -259,11 +299,15 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
         head += " · Push only"
         kind = "sync"
     elif req.get("action") == "push":
-        head += " · Push"
+        head += " · Copy to the NAS"
     keys = [{"key": "Enter", "does": "Cancel"}] if tty and ids else []
     import time
-    plan = {"header": [head], "commit": req.get("commit", ""), "keys": keys, "mode": req["code"], "kind": kind, "only": only,
+    commit = req.get("commit", "")
+    if ctx.focus and ids and "uncommitted" in (ctx.why or ""):   # (the header says so already)
+        commit = commit.removesuffix("+ uncommitted").strip()
+    plan = {"header": [head], "commit": commit, "keys": keys, "mode": req["code"], "kind": kind, "only": only,
             "rules": ctx.rules, "cap": ctx.cap, "phase": ctx.phase, "tag": ctx.tag, "gate": ctx.gate, "diff": ctx.diff, "branch": ctx.branch,
+            "focus": ctx.focus if ids else "", "why": ctx.why if ids else "",
             "started": int(time.time()), "project": root, "config": cfg.path, "ui": req.get("ui") or {},
             "letters": {i["id"]: i["letter"] for i in ints}, "hub_key": policy.letters(["Hub"])[0], "sections": sections}
     return plan, ids

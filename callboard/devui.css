@@ -10,7 +10,6 @@ h1 .letter,.nav .letter,.block h2 .letter{text-decoration:underline;text-decorat
 .sidepick .seg{margin:0}
 .blocks{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px;margin-top:20px}
 .block{display:flex;flex-direction:column;gap:10px;border-top:4px solid var(--line)}
-.block .head{justify-content:space-between}
 .block h2 a{color:inherit;text-decoration:none}
 .block h2 a:hover{text-decoration:underline}
 .block.st-pass{border-top-color:var(--ok)}
@@ -18,6 +17,42 @@ h1 .letter,.nav .letter,.block h2 .letter{text-decoration:underline;text-decorat
 .block.st-fail{border-top-color:var(--bad)}
 .block.st-running{border-top-color:var(--run)}
 .block .acts{margin-top:auto;padding-top:4px}
+/* the other gates' lights, at the end of a card's head: a dot under each gate's letter, in the colour of that gate's verdict on this same run */
+.block .head{justify-content:flex-start}   /* (room kept at the top right for the lights; the badge goes under the title when the two don't fit beside them) */
+.block .head .took{margin-left:auto;font-variant-numeric:tabular-nums}
+.glights{display:flex;gap:2px;align-items:center}
+.block .head .glights{position:absolute;top:0;right:-4px}
+.tally .pill.btn{gap:8px;padding:4px 10px 4px 5px}
+.tally .runbox{gap:10px;padding:0 12px;min-height:34px;border:1px solid var(--line);border-radius:8px;box-sizing:border-box;background:var(--panel);font-size:13px}
+.tally .runbox.first{margin-left:auto}
+.tally .minibar{display:inline-block;width:90px;height:8px;border-radius:999px;background:var(--track);overflow:hidden}
+.tally .pill.btn.on{box-shadow:inset 0 0 0 2px currentColor}
+.glight{display:inline-flex;flex-direction:column;align-items:center;gap:4px;padding:2px 5px;border:0;border-radius:6px;background:none;color:inherit;font:inherit;cursor:pointer}
+.glight:hover,.glight:focus-visible{background:var(--track)}
+.glight .gl{font:700 11px/1 var(--mono)}
+.glight.g-off .gl{opacity:.4}   /* (the letters dark, but for a gate the check isn't at) */
+.glight>i{display:block;box-sizing:border-box;width:12px;height:12px;border-radius:50%;background:var(--line)}
+.glight.at{flex-direction:row;align-items:center;gap:6px;padding:4px 9px;margin-right:6px;border:1px solid var(--line);border-radius:999px}   /* (the gate the page shows, in full: "Dev Pass" — the others a letter over a dot) */
+.glight.at .gl{font-weight:600;font-size:12px;line-height:1;font-family:inherit;white-space:nowrap}
+.glegend{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;margin:14px 0 16px}
+.glegend .gkey{display:inline-flex;align-items:center;gap:6px}
+.glegend .glight{padding:0;cursor:default}.glegend .glight:hover{background:none}
+/* a check's gates in one row: the gate the page shows is the progress bar, grown in its place; the others a dot each */
+.grow{display:flex;align-items:center;gap:6px;margin-bottom:6px}
+.gbar{position:relative;flex:1;min-width:0;height:28px;border-radius:999px;overflow:hidden}
+/* A bar's colours and a dot's are the one pair for a verdict, the status badge's own (app.css .b-pass and its kin) */
+.gbar,.gdot{color:var(--info);background:var(--info-bg)}
+.gbar.g-pass,.gdot.g-pass{color:var(--ok);background:var(--ok-bg)}.gbar.g-warn,.gdot.g-warn{color:var(--warn);background:var(--warn-bg)}
+.gbar.g-fail,.gdot.g-fail{color:var(--bad);background:var(--bad-bg)}.gbar.g-run,.gbar.g-wait,.gdot.g-run,.gdot.g-wait{color:var(--run);background:var(--run-bg)}
+.gbar .gfill{position:absolute;inset:0 auto 0 0;background:currentColor;opacity:.22;transition:width .3s}
+.gbar .gtext{position:absolute;inset:0;display:flex;align-items:center;gap:8px;padding:0 12px;font-size:13px;white-space:nowrap}
+.gdot{flex:none;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:50%;
+  font:700 12px/1 var(--mono);font-style:normal;cursor:pointer}
+.gdot:hover,.gdot:focus-visible{box-shadow:0 0 0 3px var(--track)}
+.gdot.g-run{animation:pulse 1s ease-in-out infinite}
+.gdot.g-wait{opacity:.6}
+.gdot.g-off{background:none;color:#A3ABA6;border:1px solid var(--line)}   /* (a dash: the check isn't that gate's) */
+.glegend .gdot{width:14px;height:14px;font-size:10px;cursor:default}.glegend .gdot:hover{box-shadow:none}
 .blocks+.card{margin-top:16px}   /* (what comes under the blocks, as far from them as they are from each other) */
 .block .det{min-height:1.4em}
 .before{font-size:13px}
@@ -28,6 +63,8 @@ h1 .letter,.nav .letter,.block h2 .letter{text-decoration:underline;text-decorat
 .banner.state{font-size:17px;padding:16px 20px}
 .banner.state .word{text-transform:capitalize;font-weight:700}
 .banner.state .says{font-weight:500;opacity:.9}
+select.pick{font:inherit;font-size:14px;font-weight:600;min-height:44px;border:1px solid var(--line);border-radius:8px;padding:0 12px;background:var(--panel);color:var(--ink);cursor:pointer}
+.acts .seennote{align-self:center;padding:8px 14px;border-radius:999px;background:var(--run-bg);color:var(--run);font-weight:600}
 .banner.bn-run{background:var(--run-bg);color:var(--run);border-color:transparent}
 .banner.bn-wait{background:var(--panel);color:var(--muted)}
 .light.l-run{background:#6B8FB5;box-shadow:0 0 0 3px var(--track)}
@@ -418,3 +455,11 @@ button.addr{cursor:pointer}
 .bmore[aria-expanded="true"] .chev{transform:rotate(90deg)}
 .rule.hastset .gsub{padding-left:20px}
 .cfg .tbl.targets td{padding:4px 12px 4px 0}
+/* (kept last: each ends in a bare i or span, as shorter selectors above do, and a longer selector goes after a shorter one) */
+.glight.g-pass>i{background:var(--ok)}.glight.g-warn>i{background:var(--warn)}.glight.g-fail>i{background:var(--bad)}
+.glight.g-info>i,.glight.g-notrun>i,.glight.g-unk>i{background:#A3ABA6}   /* (a grey conclusion: a note, not run, or not known — its hover says which) */
+.glight.g-run>i{background:#6B8FB5;animation:pulse 1s ease-in-out infinite}   /* (its check at work: the blue of a block running) */
+.glight.g-wait>i{background:#6B8FB5;opacity:.45}
+.glight.g-off>i{width:10px;height:2px;margin:5px 1px;border-radius:1px;background:#A3ABA6}   /* (a dash: the check isn't that gate's) */
+.gbar .gtext span{min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:600}
+.tally .minibar>i{display:block;height:100%;background:var(--run);transition:width .3s}.tally .minibar.m-ok>i{background:var(--ok)}.tally .minibar.m-warn>i{background:var(--warn)}.tally .minibar.m-fail>i{background:var(--bad)}

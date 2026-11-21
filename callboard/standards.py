@@ -25,7 +25,7 @@ import os
 import re
 import tomllib
 
-from callboard import home
+from callboard import home, memo
 
 CATALOG = os.path.join(home.LIB, "standards.toml")
 # The linters a project may keep beside Ruff, each run as it is where it's found: its pre-commit hook's repository,
@@ -131,6 +131,7 @@ def _hook_repo(text: str, repo: str) -> str:
     return ""
 
 
+@memo.kept
 def linter_setting(root: str, key: str) -> str:
     """Where the project keeps that linter's settings ("" none): its own file, a section of setup.cfg or tox.ini, a
     pyproject.toml table, or its pre-commit hook."""
@@ -192,6 +193,7 @@ def requirement_files(root: str) -> list[str]:
     return sorted(out)
 
 
+@memo.kept
 def found(root: str) -> dict[str, str]:
     """{key: where}: the standards (standards.toml's keys) the project's own settings already hold its code to, and the
     linters it keeps (LINTERS' keys) — each with what says so, as the Integrations page shows it."""
@@ -225,8 +227,11 @@ def found(root: str) -> dict[str, str]:
         out["pep484"] = rname + " (Ruff's ANN rules)"
     if isinstance(pyproject.get("project"), dict) and (pyproject["project"].get("classifiers") or pyproject["project"].get("readme")):
         out["pep621_complete"] = "pyproject.toml [project]"
-    typed = [os.path.relpath(os.path.join(d, "py.typed"), root) for d, _dirs, names in os.walk(root)
-             if "py.typed" in names and "/." not in "/" + os.path.relpath(d, root) and "site-packages" not in d and "node_modules" not in d]
+    typed = []   # (a hidden folder, an install's packages and node_modules aren't looked in: not walked at all)
+    for d, dirs, names in os.walk(root):
+        dirs[:] = sorted(x for x in dirs if not x.startswith(".") and x not in ("node_modules", "site-packages"))
+        if "py.typed" in names and d != root and "site-packages" not in d and "node_modules" not in d:
+            typed.append(os.path.relpath(os.path.join(d, "py.typed"), root))
     if typed:
         out["pep561"] = typed[0]
     for key in LINTERS:
@@ -236,7 +241,7 @@ def found(root: str) -> dict[str, str]:
     return out
 
 
-_FOUND: dict[str, dict[str, str]] = {}
+_FOUND: dict[str, dict[str, str]] = memo.cleared({})   # (read anew at each of the page's reads)
 
 
 def uses(root: str, key: str) -> str:

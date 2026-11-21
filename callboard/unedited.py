@@ -17,7 +17,7 @@ import json
 import os
 import subprocess
 
-from callboard import home
+from callboard import home, memo
 
 
 def path(root: str) -> str:
@@ -25,6 +25,7 @@ def path(root: str) -> str:
     return os.path.join(home.cache(root), "coverage-unedited.json")
 
 
+@memo.kept
 def _git(root: str, args: list[str]) -> subprocess.CompletedProcess | None:
     try:
         return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, timeout=60)

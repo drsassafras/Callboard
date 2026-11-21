@@ -51,7 +51,7 @@ import tomllib
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # (the callboard install: its ``callboard`` package is this folder)
 if HOME not in sys.path:
     sys.path.insert(0, HOME)
-from callboard import policy  # noqa: E402 — the rules (callboard.toml), and how one is stricter than another
+from callboard import memo, policy  # noqa: E402 — the rules (callboard.toml), and how one is stricter than another; work done once a read
 
 TREES = ("everywhere", "mine", "others")
 JUDGES_CHANGES = ("merge",)   # (the gates whose rules hold in a project that isn't theirs: what a pull request changes)
@@ -62,17 +62,14 @@ OTHER_GATES = ("push", "release")
 SCHEMA = policy.Schema("mystandard", "My standard", {
     "short": policy.Setting("level", "a rule the project sets lower than your standard asks", label="A rule falls short of my standard"),
     "missing": policy.Setting("level", "an integration your standard asks for that the project hasn't got", label="An integration my standard asks for is missing"),
-    "unset": policy.Setting("level", "a project of yours with no callboard.toml: it has no settings of its own to hold to your standard", label="A project of mine has no callboard.toml"),
     "test_missing": policy.Setting("level", "a shared test of your standard that the project has no copy of", label="A shared test is missing"),
     "test_edited": policy.Setting("level", "a shared test's copy edited by hand: it's no longer the test your standard keeps", label="A shared test's copy was edited"),
     "test_behind": policy.Setting("level", "a shared test's copy that your MyStandards has moved on from", label="A shared test's copy is behind"),
     "no_reason": policy.Setting("level", "a shared test, or one of its checks, left out with no reason recorded in callboard.toml", label="A shared test is left out with no reason"),
 }, "Your own projects' settings, checked against your standard: they carry it themselves.")
-UNSET = ("this project is yours and has no callboard.toml: your standard holds only on the lines you change until it has one "
-         "(the Integrations page: Start Project Config)")
 CHECK_ID = "mystandard"
 CHECK = {"title": "My standard", "kind": "mystandard", "cmd": "callboard tool standard"}
-CHECK_RULES = {"push": {"short": "warn", "missing": "warn", "unset": "fail", "test_missing": "warn", "test_edited": "fail", "test_behind": "warn", "no_reason": "fail"}}   # (a warning: it says, it never changes how anything runs)
+CHECK_RULES = {"push": {"short": "warn", "missing": "warn", "test_missing": "warn", "test_edited": "fail", "test_behind": "warn", "no_reason": "fail"}}   # (a warning: it says, it never changes how anything runs)
 
 
 def checkout() -> str:
@@ -122,6 +119,7 @@ def owners(std: dict) -> list[str]:
     return out
 
 
+@memo.kept
 def remotes(root: str) -> list[str]:
     """The project's git remotes, each as "<host>/<owner>/<repository>" in lower case."""
     try:
@@ -149,7 +147,7 @@ def _key(root: str) -> str:
 def mine(root: str, std: dict) -> tuple[bool, str]:
     """Whether the project at ``root`` is held as the person's own, and why (said on its page): one they claim (their
     mark, or its remote: ``claimed``) that has a callboard.toml. Without one it carries no settings to check against
-    the standard, so it's held as anyone's is: the standard on the lines they change (and the check says it's missing)."""
+    the standard, so it's held as anyone's is: the standard on the lines they change."""
     ok, why = claimed(root, std)
     if ok and not os.path.isfile(os.path.join(root, policy.FILE)):
         return False, f"{why}, and it has no {policy.FILE} yet: until it has, your standard holds on the lines you change"
@@ -157,7 +155,7 @@ def mine(root: str, std: dict) -> tuple[bool, str]:
 
 
 def unset(root: str, std: dict) -> bool:
-    """A project they claim that has no callboard.toml: what the My standard check says is missing."""
+    """A project they claim that has no callboard.toml: the Integrations page offers to start one (Start Project Config)."""
     return claimed(root, std)[0] and not os.path.isfile(os.path.join(root, policy.FILE))
 
 
@@ -298,7 +296,8 @@ def requirements(cfg, missing: list[str]) -> list[tuple[str, list[tuple[str, str
     integration my standard asks of the project — (its title and id, [(the line that says it's missing, "missing")]).
     Its rules and settings aren't counted: they hold through the cascade, laid over the project's, the stricter of each."""
     tables = getattr(cfg, "standard", None) or {}
-    asks = tables.get("integrations") if isinstance(tables.get("integrations"), dict) else {}
+    asks = tables.get("integrations")
+    asks = asks if isinstance(asks, dict) else {}
     lines: dict[str, list[tuple[str, str]]] = {}
     for line in missing:   # ("Page checks (pages): your standard asks for it…")
         lines.setdefault(line.split(": ", 1)[0], []).append((line, "missing"))
@@ -365,19 +364,13 @@ def check() -> int:
 
     def unit(name: str, lines: list[tuple[str, str]], level: dict[str, str]) -> Check:
         """One requirement: what's wrong with it, each a finding held at its kind's level (a warning, as my standard holds it)."""
-        got = [Finding("My standard", "", 0, 0, "warning", line, level=level[kind]) for line, kind in lines]
+        got = [Finding("My standard", "", 0, 0, "warning", line, level=level[kind], rule=kind) for line, kind in lines]
         return Check(name, lambda: Outcome("My standard", "", got))
 
     found = policy.find_file()
     if not found:
-        if unset(policy.ROOT, load(path())):   # (run by hand in a project of theirs with no file at all)
-            return checks.run([unit("callboard.toml", [(UNSET, "unset")], {"unset": "fail"})], bar=BAR, met=MET, facts=[UNSET], notes=dict.fromkeys(policy.LEVELS, "no callboard.toml"))
         return checks.run([], bar=BAR, facts=["no callboard.toml here or above: nothing to check against your standard"])
     cfg = policy.Config(found)
-    if cfg.unset_up:
-        rules = checks.levels(CHECK_ID)
-        held = {"unset": rules.level("unset") if rules else "fail"}
-        return checks.run([unit("callboard.toml", [(UNSET, "unset")], held)], bar=BAR, rules=rules, met=MET, facts=[UNSET], notes=dict.fromkeys(policy.LEVELS, "no callboard.toml"))
     if not cfg.standard_path or not os.path.isfile(cfg.standard_path):
         return checks.run([], bar=BAR, facts=["you have no standard yet", cfg.standard_path or path()])
     if not cfg.is_mine:
