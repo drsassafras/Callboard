@@ -4,6 +4,7 @@
 
     callboard setup             # the project's .venv made (or made again), its development packages and what the tests were missing installed
     callboard setup --dry-run   # what it would do, and what it can't, said with nothing changed (exit 3: nothing missing; 4: only what you install)
+    callboard setup --retry     # each step that didn't work before tried again, though nothing it depends on has changed
 
 Everything it would do is worked out first (plan_here), so a dry run (and the board's question after a run) says
 exactly what a real one then does, and what it can't do, which is the person's to install.
@@ -18,6 +19,11 @@ exactly what a real one then does, and what it can't do, which is the person's t
   (callboard/checks.py).
 * Commands: on a Mac with Homebrew, installed with it (docker as Colima, docker and Compose: a Docker that runs with no
   app to install, and starts from the command line); elsewhere, said, with the integration or test that needs it.
+
+A step that didn't work is remembered, with why (the project's cache, setup/<project>.json), and isn't offered again
+while nothing it depends on has changed (the commands and Ruby it could use, the PATH, the version it's for): it's
+said, with its reason, as one tried before; --retry tries it anyway. So the board never asks the same question twice
+for nothing.
 
 Then the Environment check again, as the board shows it. Exit 0 when nothing's left missing, 1 when something is.
 """
@@ -65,6 +71,56 @@ class Plan:
         self.steps: list[tuple[str, Callable[[], str]]] = []
         self.yours: list[str] = []
         self.notes: list[str] = []
+        self.held: list[tuple[str, str]] = []   # (each step that didn't work before, nothing changed since: its text, and why)
+
+
+WATCHED = ("brew", "apt-get", "dnf", "pacman", "mvn", "gradle", "java", "luarocks", "gem", "ruby", "node", "npm", "npx", "cargo", "docker")
+
+
+def tried_path() -> str:
+    """Where the steps that didn't work are remembered: the project's cache, setup/<project>.json."""
+    from callboard import needs
+    return os.path.join(home.cache(ROOT), "setup", needs.saved_name(ROOT))
+
+
+def fingerprint() -> str:
+    """What a step that didn't work depends on, as it stands here: the PATH, where each command it could use is, and the
+    Ruby a gem is installed with. A change to any of them is a reason to try it again."""
+    import hashlib
+    import shutil
+    said = [os.environ.get("PATH", ""), *(f"{c}={shutil.which(c) or ''}" for c in WATCHED), f"gem={checks.gem_command()}"]
+    return hashlib.sha1("\n".join(said).encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
+
+
+def tried() -> dict[str, dict]:
+    """The steps that didn't work, by their text: {"why", "fingerprint"}."""
+    import json
+    try:
+        with open(tried_path(), encoding="utf-8") as fh:
+            got = json.load(fh).get("failed") or {}
+        return {k: v for k, v in got.items() if isinstance(v, dict)}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def remember(results: dict[str, str]) -> None:
+    """Each step's outcome kept: ``results`` {text: why it didn't work, "" when it did}, one that worked forgotten."""
+    import json
+    failed = tried()
+    now = fingerprint()
+    for text, why in results.items():
+        if why:
+            failed[text] = {"why": why, "fingerprint": now}
+        else:
+            failed.pop(text, None)
+    path = tried_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".tmp", "w", encoding="utf-8") as fh:
+            json.dump({"failed": failed}, fh, indent=1)
+        os.replace(path + ".tmp", path)
+    except OSError:
+        pass   # (not remembered: it's offered again, nothing worse)
 
 
 def make_venv(where: str) -> Callable[[], str]:
@@ -92,8 +148,7 @@ def fetch_tool(what: str) -> Callable[[], str]:
         known = checks.tools()
         if what not in known:
             return f"{what} has no pin in {checks.rel(checks.TOOLS)}: add its [{what}] there (as callboard/tools.toml has it), then run callboard setup again"
-        got, why = checks.packages(what) if known[what].get("get") == "npm" else checks.command(what)
-        return "" if got else why
+        return checks.fetch_tool(what)
     return do
 
 
@@ -103,16 +158,41 @@ def tool_home(what: str) -> str:
     return f"npm's cache ({tilde(checks.npm_cache())})" if get == "npx" else tilde(checks.CACHE)
 
 
-BREW = {"docker": ["colima", "docker", "docker-compose"]}   # (a command Homebrew installs as more than its own name: Docker with Colima to run it, and Compose)
+BREW = {"docker": ["colima", "docker", "docker-compose"],   # (a command Homebrew installs as more than its own name, or by another's: Docker with Colima to run it, and Compose;
+        "cargo": ["rust"], "mvn": ["maven"], "java": ["openjdk"], "npx": ["node"], "npm": ["node"]}   # cargo with Rust; Maven; Node's npm and npx)
+
+
+# Each Linux package manager's names for them, where they differ from the command's (what the person runs: it needs sudo)
+LINUX = {"apt-get": {"docker": ["docker.io", "docker-compose"], "cargo": ["cargo"], "mvn": ["maven"], "java": ["default-jdk"], "npx": ["nodejs", "npm"],
+                     "npm": ["nodejs", "npm"], "node": ["nodejs", "npm"], "ruby": ["ruby-full"], "luarocks": ["luarocks"]},
+         "dnf": {"docker": ["moby-engine", "docker-compose"], "cargo": ["cargo"], "mvn": ["maven"], "java": ["java-latest-openjdk"], "npx": ["nodejs", "npm"],
+                 "npm": ["nodejs", "npm"], "node": ["nodejs", "npm"], "ruby": ["ruby"], "luarocks": ["luarocks"]},
+         "pacman": {"docker": ["docker", "docker-compose"], "cargo": ["rust"], "mvn": ["maven"], "java": ["jdk-openjdk"], "npx": ["nodejs", "npm"],
+                    "npm": ["nodejs", "npm"], "node": ["nodejs", "npm"], "ruby": ["ruby"], "luarocks": ["luarocks"]}}
+BREW["node"] = ["node"]
 
 
 def brew_install(cmd: str, system: str = sys.platform, brew: str | None = None) -> list[str] | None:
-    """How Homebrew installs command ``cmd`` here (brew install …), or None where it can't: not a Mac, or no Homebrew."""
+    """How Homebrew installs command ``cmd`` here (brew install …), or None where it can't: no Homebrew (on a Mac, or on
+    Linux where it's installed), or another system."""
     import shutil
     brew = brew if brew is not None else shutil.which("brew") or ""
-    if system != "darwin" or not brew:
+    if system not in ("darwin", "linux") or not brew:
         return None
     return [brew, "install", *BREW.get(cmd, [cmd])]
+
+
+def install_hint(cmd: str, system: str = sys.platform, which: Callable[[str], str | None] | None = None) -> str:
+    """How the person installs command ``cmd`` here, when setup can't: Linux's package manager (apt-get, dnf or pacman,
+    with sudo), else Homebrew's words."""
+    import shutil
+    which = which or shutil.which
+    if system == "linux":
+        for manager, names in LINUX.items():
+            if which(manager):
+                verb = {"apt-get": "install", "dnf": "install", "pacman": "-S"}[manager]
+                return f"sudo {manager} {verb} {' '.join(names.get(cmd, [cmd]))}"
+    return f"brew install {' '.join(BREW.get(cmd, [cmd]))}"
 
 
 def brew_run(how: list[str]) -> Callable[[], str]:
@@ -135,22 +215,26 @@ def add_command(p: Plan, cmd: str, whos: list[str]) -> None:
     how = brew_install(cmd)
     words = " ".join(BREW.get(cmd, [cmd]))
     if how is None:
-        p.yours.append(f"install {cmd} ({who_needs(whos)}). On a Mac: brew install {words}")
+        p.yours.append(f"install {cmd} ({who_needs(whos)}): {install_hint(cmd)}")
     else:
         p.steps.append((f"install {cmd} with Homebrew (brew install {words}): {who_needs(whos)}", brew_run(how)))
 
 
 def wanted_packages() -> tuple[list[str], list[str]]:
-    """The packages to install: (the dev group's requirements as written, the ones the tests needed that it doesn't list)."""
-    reqs = [f"{n}{spec}" for n, spec, _ in envcheck.dev_requirements()]
+    """The packages to install: (the dev group's requirements as written that the project's Python hasn't got at the
+    version asked for, the ones the tests needed that it doesn't list)."""
+    exe, _, broken = envcheck.python()
+    have = {} if broken else envcheck.installed(exe, [n for n, _, _ in envcheck.dev_requirements()])
+    reqs = [f"{n}{spec}" for n, spec, _ in envcheck.dev_requirements() if not have.get(n) or (spec and not envcheck.satisfies(have[n], spec))]
     listed = {n.lower() for n, _, _ in envcheck.dev_requirements()}
     extra = [str(m["what"]) for m in envcheck.missing_last() if m.get("kind") == "package" and str(m["what"]).lower() not in listed
              and not envcheck.here_now(str(m["what"]), "package")]   # (here since: nothing to install)
     return reqs, extra
 
 
-def plan_here() -> Plan:
-    """Everything callboard setup would do in this project, and what it can't, worked out without changing anything."""
+def plan_here(retry: bool = False) -> Plan:
+    """Everything callboard setup would do in this project, and what it can't, worked out without changing anything; a
+    step that didn't work before, with nothing changed since, held back (``retry``: tried again all the same)."""
     p = Plan()
     spec, src, _ = envcheck.supported()
     here = ".".join(map(str, sys.version_info[:3]))
@@ -173,10 +257,17 @@ def plan_here() -> Plan:
         for name in extra:
             p.notes.append(f"a test needs {name}, but pyproject.toml's [dependency-groups] dev doesn't list it: add it there, so everyone gets it")
     commands: dict[str, list[str]] = {}
+    fetches: list[tuple[str, Callable[[], str]]] = []
     for m in envcheck.missing_last():
         what, kind = str(m["what"]), str(m.get("kind") or "")
         if kind == "tool" and not envcheck.here_now(what, kind):
-            p.steps.append((f"download {what} (the version pinned in {tilde(checks.TOOLS)}) into {tool_home(what)}", fetch_tool(what)))
+            first = checks.prerequisite(what)   # (what it needs first: installed before it, by Homebrew where it can be)
+            if first and brew_install(first) is None:
+                p.yours.append(f"install {first}, which {what} needs (for the tests): {install_hint(first)}; callboard setup then fetches {what}")
+                continue
+            if first:
+                commands.setdefault(first, []).append(what)
+            fetches.append((f"download {what} (the version pinned in {tilde(checks.TOOLS)}) into {tool_home(what)}", fetch_tool(what)))
         elif kind == "command" and not envcheck.here_now(what, kind):
             commands.setdefault(what, []).append("tests")
     path = policy.find_file()
@@ -189,6 +280,11 @@ def plan_here() -> Plan:
             p.yours.append(f"fix callboard.toml: {e}")
     for cmd, whos in commands.items():
         add_command(p, cmd, ["the tests" if w == "tests" else w for w in whos])
+    p.steps += fetches   # (after the commands they need)
+    if not retry:
+        before, now = tried(), fingerprint()
+        p.held = [(text, before[text].get("why", "")) for text, _ in p.steps if text in before and before[text].get("fingerprint") == now]
+        p.steps = [(text, do) for text, do in p.steps if text not in dict(p.held)]
     return p
 
 
@@ -202,6 +298,11 @@ def show(p: Plan, done: bool = False) -> None:
     elif not done:
         why = "" if envcheck.dev_requirements() else f": {os.path.basename(ROOT)} lists no Python development packages, so it needs no .venv"
         print(f"Nothing for it to install here{why}.")
+    if p.held:
+        print("Tried before and didn't work, and nothing it needs has changed since (callboard setup --retry tries again):")
+        for text, why in p.held:
+            step(f"- {text}")
+            step(f"  {why}")
     if p.yours:
         print("What it can't do for you (install these yourself):")
         for text in p.yours:
@@ -218,19 +319,22 @@ def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     dry = "--dry-run" in args or "-n" in args
     print(f"Setting up {os.path.basename(ROOT)}{' (dry run: nothing changed)' if dry else ''}")
-    p = plan_here()
+    p = plan_here(retry="--retry" in args)
     if dry:
         show(p)
-        return 0 if p.steps else YOURS_ONLY if p.yours else NOTHING_MISSING
-    left = list(p.yours)
+        return 0 if p.steps else YOURS_ONLY if p.yours or p.held else NOTHING_MISSING
+    left = list(p.yours) + [text for text, _ in p.held]
     if p.steps:
         print("Doing:")
+    results: dict[str, str] = {}
     for text, do in p.steps:
         step(f"- {text}")
         why = do()
+        results[text] = why
         if why:
             step(f"  didn't work: {why}")
             left.append(text)
+    remember(results)
     show(p, done=True)
     print("\nThe Environment check, now (the tests say for themselves on their next run):")
     rc = envcheck.main()
@@ -239,5 +343,5 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     from callboard import cli  # (callboard/cli.py: what every tool's command line does the same)
-    _rc = cli.front(sys.argv[1:], __doc__, "callboard tool setup", options=("--dry-run", "-n"))
+    _rc = cli.front(sys.argv[1:], __doc__, "callboard tool setup", options=("--dry-run", "-n", "--retry"))
     sys.exit(main() if _rc is None else _rc)

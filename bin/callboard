@@ -48,6 +48,10 @@
 #   --only <id>      one block alone (an integration's id in callboard.toml: unit, future, dhtml, types, build, coverage,
 #                    audit, i18n, release, upkeep, style…), nothing copied (the UI's Run again on a block)
 #   --sync-only      with push: the push alone, no checks, no dependencies (the UI's Push button)
+#   --to <remote>    which of the project's remotes ([tour.remotes.<name>] in callboard.toml: callboard/tour.py), where
+#                    it names more than one: push, restart or status that one (--to nas2), several in turn (--to
+#                    nas,nas2) or every one that's on (--to all). Left out: the project's default remote ([tour]
+#                    default, else its first). A check shows how each of them stands, and p pushes the one --to names
 #   --json           with status: the answer as JSON, for a program (the callboard UI)
 #   -h, --help       this help (callboard help too)
 #   --version        callboard's version
@@ -177,6 +181,7 @@ NO_SAMPLE=0
 CHECKS_ONLY=0   # (--checks-only, --only: nothing copied, the NAS not asked)
 SYNC_ONLY=0
 STATUS_JSON=0   # (--json, with status: the answer for a program)
+TO=""           # (--to: which of the Tour's remotes, [tour.remotes.<name>]; none said: the default one)
 ONLY=""
 UI_ARGS=()      # (callboard ui: what follows goes to callboard/devui.py)
 if [ "${1:-}" = "ui" ]; then MODE="ui"; shift; UI_ARGS=("$@"); set --; fi
@@ -220,6 +225,8 @@ while [ $# -gt 0 ]; do
         --sync-only)     SYNC_ONLY=1; SKIP_TESTS=1; [ "$ACTION" = "push" ] || die "--sync-only goes with push: callboard push <code> --sync-only" ;;
         --only)          [ -n "${2:-}" ] || die "--only takes a block's id (see callboard --help)"; ONLY="$2"; CHECKS_ONLY=1; shift ;;
         --json)          STATUS_JSON=1 ;;
+        --to)            [ -n "${2:-}" ] || misuse "--to takes a remote's name ([tour.remotes.<name>] in callboard.toml), several with commas between, or all"; TO="$2"; shift ;;
+        --to=*)          TO="${1#--to=}"; [ -n "$TO" ] || misuse "--to takes a remote's name ([tour.remotes.<name>] in callboard.toml), several with commas between, or all" ;;
         -h|--help)       usage 0 ;;
         --version)       say "callboard $CALLBOARD_VERSION"; exit 0 ;;
         -*)              misuse "unknown option: $1 (see callboard --help)" ;;
@@ -245,6 +252,17 @@ case "$GATE" in ""|push|merge|release) ;; *) die "--gate $GATE: not a gate (push
 case "$FOCUS" in auto|dev|push|merge|release) ;; *) die "--focus $FOCUS: not a focus (dev, push, merge, release, or auto)" ;; esac
 [ -z "$GATE" ] || [ "$FOCUS" = "auto" ] || die "--gate and --focus can't go together: --gate $GATE is that gate's own run, --focus a run by hand coloured by a gate"
 [ "$CHECKS_ONLY$SYNC_ONLY" != 11 ] || die "--sync-only and --checks-only (or --only) can't go together"
+[[ "$TO" =~ ^[a-z0-9,-]*$ ]] || misuse "--to $TO: a remote's name is lower-case letters, digits and - (several: commas between; all: every one)"
+# (the run's own arguments say the remote as one word, --to=nas2: a name that is also a code's — dev, release — is never
+# read as the code where they're gone through again, the push p starts and the copy's own section)
+if [ -n "$TO" ]; then
+    ARGS=(); SKIP_ARG=0
+    for a in "${ORIG_ARGS[@]}"; do
+        if [ "$SKIP_ARG" = 1 ]; then SKIP_ARG=0; continue; fi
+        case "$a" in --to) SKIP_ARG=1; ARGS+=("--to=$TO") ;; --to=*) ARGS+=("--to=$TO") ;; *) ARGS+=("$a") ;; esac
+    done
+    ORIG_ARGS=("${ARGS[@]}")
+fi
 
 # ----------------------------------------------------------------- config
 # (each empty until a file sets it: what one isn't given is its formula's default, callboard/tour.py)
@@ -254,6 +272,8 @@ TN_APP=""; TN_WEB_PORT=""; TN_DEST=""; TN_PATHS=""; TN_EXCLUDE=""
 # the remote is called, and the command of each step after the copy — a check before anything restarts, the restart
 # (and what to try when it fails), and what's asked until the remote is back.
 TOUR_FORMULA=""; TOUR_TITLE=""; TOUR_HELP=""; TOUR_SAYS=""
+TOUR_HOSTS=""   # (every address the remote may answer at, the first its own: TN_HOST is the one that answered)
+TOUR_REMOTE=""; TOUR_OTHERS=""   # (the remote this run is for, of a Tour that names its remotes, and the others that are on)
 TOUR_CHECK=""; TOUR_CHECK_SAYS=""; TOUR_CHECK_LOGIN=""
 TOUR_ACTIVATE=""; TOUR_FALLBACK=""; TOUR_ACTIVATE_LOGIN=""
 TOUR_VERIFY=""; TOUR_VERIFY_SAYS=""; TOUR_VERIFY_LOGIN=""; TOUR_WAIT="0"
@@ -279,7 +299,7 @@ load_conf() {   # load_conf <file> [formula] — formula: the Tour's resolved fo
         esac
         case "$key" in
             TN_HOST|TN_USER|TN_PORT|TN_APP|TN_WEB_PORT|TN_DEST|TN_PATHS|TN_EXCLUDE) printf -v "$key" '%s' "$val" ;;
-            TOUR_FORMULA|TOUR_TITLE|TOUR_HELP|TOUR_SAYS|TOUR_CHECK|TOUR_CHECK_SAYS|TOUR_CHECK_LOGIN|TOUR_ACTIVATE|TOUR_FALLBACK|TOUR_ACTIVATE_LOGIN|TOUR_VERIFY|TOUR_VERIFY_SAYS|TOUR_VERIFY_LOGIN|TOUR_WAIT)
+            TOUR_HOSTS|TOUR_REMOTE|TOUR_OTHERS|TOUR_FORMULA|TOUR_TITLE|TOUR_HELP|TOUR_SAYS|TOUR_CHECK|TOUR_CHECK_SAYS|TOUR_CHECK_LOGIN|TOUR_ACTIVATE|TOUR_FALLBACK|TOUR_ACTIVATE_LOGIN|TOUR_VERIFY|TOUR_VERIFY_SAYS|TOUR_VERIFY_LOGIN|TOUR_WAIT)
                 if [ -n "$formula" ]; then printf -v "$key" '%s' "$val"; else warn "$file line $n: $key is the Tour's formula's to say, not a setting"; fi ;;
             TN_TEST|TN_VALIDATE|TN_TYPES|TN_BUILD|TN_COVERAGE|TN_I18N|TN_AUDIT|TN_FUTURE|TN_STYLE|TN_RELEASE|TN_UPKEEP) MOVED_KEYS="${MOVED_KEYS:+$MOVED_KEYS }$key" ;;
             *) warn "$file line $n: unknown setting $key" ;;
@@ -372,15 +392,58 @@ fi
 # is its formula's (callboard/tour.py: [tour] formula, a TrueNAS app where none is named): the settings a project may
 # give, where the files go, and each step's command. Without a formula named, or an app and a folder to copy into,
 # there's no Tour: the checks run alone, and nothing is asked of any remote.
-TOUR_CONF="$(mktemp "${TMPDIR:-/tmp}/callboard-tour.XXXXXX")" || die "couldn't make a temp file"
-if ! CALLBOARD_PROJECT="$ROOT" CALLBOARD_TOUR_HOST="$TN_HOST" CALLBOARD_TOUR_USER="$TN_USER" CALLBOARD_TOUR_PORT="$TN_PORT" CALLBOARD_TOUR_APP="$TN_APP" \
+# A Tour may name more than one remote ([tour.remotes.<name>]): a run is one remote's (--to, else the default one), so
+# several (--to nas,nas2, --to all) are callboard run again for each in turn, the checks alongside the first alone. One
+# that fails doesn't stop the next (but with --tests-first, where nothing goes anywhere once the checks have failed);
+# the exit code is the worst of them.
+tour_lines() {   # tour_lines <policy.py tour's own arguments>... — the Tour as callboard/policy.py says it, on stdout
+    CALLBOARD_PROJECT="$ROOT" CALLBOARD_TOUR_HOST="$TN_HOST" CALLBOARD_TOUR_USER="$TN_USER" CALLBOARD_TOUR_PORT="$TN_PORT" CALLBOARD_TOUR_APP="$TN_APP" \
         CALLBOARD_TOUR_WEB_PORT="$TN_WEB_PORT" CALLBOARD_TOUR_DEST="$TN_DEST" CALLBOARD_TOUR_PATHS="$TN_PATHS" CALLBOARD_TOUR_EXCLUDE="$TN_EXCLUDE" \
-        python3 "$POLICY" tour --repo "$ROOT" > "$TOUR_CONF" 2>"$TOUR_CONF.err"; then
+        python3 "$POLICY" tour --repo "$ROOT" "$@"
+}
+TOUR_CONF="$(mktemp "${TMPDIR:-/tmp}/callboard-tour.XXXXXX")" || die "couldn't make a temp file"
+if [ -z "${CALLBOARD_STEP:-}" ] && { [ "$TO" = "all" ] || [[ "$TO" == *,* ]]; }; then
+    if ! tour_lines --to "$TO" --names > "$TOUR_CONF" 2>"$TOUR_CONF.err"; then
+        said="$(cat "$TOUR_CONF.err")"; rm -f "$TOUR_CONF" "$TOUR_CONF.err"; die "$said"
+    fi
+    TO_NAMES=()
+    while IFS= read -r name; do [ -z "$name" ] || TO_NAMES+=("$name"); done < "$TOUR_CONF"
+    rm -f "$TOUR_CONF" "$TOUR_CONF.err"
+    [ "${#TO_NAMES[@]}" -gt 0 ] || die "Tour isn't set up for this project, so --to $TO names no remote: give it a [tour] table in callboard.toml or callboard.local.toml (callboard tool tour list)"
+    if [ "${#TO_NAMES[@]}" -gt 1 ]; then
+        case "$ACTION" in
+            push|restart|status) ;;
+            *) die "--to $TO: a check is one remote's push away (p), and shows how each of the others stands: name one (--to ${TO_NAMES[0]}), or push, restart or ask the status of several" ;;
+        esac
+        [ "$STATUS_JSON" = 0 ] || die "--to $TO: callboard status --json answers for one remote at a time (--to ${TO_NAMES[0]})"
+        WORST=0; FIRST=1
+        for name in "${TO_NAMES[@]}"; do
+            ARGS=()
+            for a in "${ORIG_ARGS[@]}"; do case "$a" in --to=*) ARGS+=("--to=$name") ;; *) ARGS+=("$a") ;; esac; done
+            # (the checks ran alongside the first: the code is the same for the next)
+            [ "$FIRST" = 1 ] || [ "$ACTION" != "push" ] || [ "$SYNC_ONLY" = 1 ] || ARGS+=("--sync-only")
+            [ "$FIRST" = 1 ] || [ "$ACTION" != "status" ] || say "" >&3
+            rc=0
+            if [ "$ACTION" = "status" ]; then "$(self_dir)/$(basename "$0")" "${ARGS[@]}" >&3 || rc=$?   # (its answer: stdout's, as one remote's is)
+            else "$(self_dir)/$(basename "$0")" "${ARGS[@]}" || rc=$?; fi
+            [ "$rc" -le "$WORST" ] || WORST="$rc"
+            if [ "$rc" != 0 ] && [ "$TESTS_FIRST" = 1 ]; then break; fi
+            FIRST=0
+        done
+        exit "$WORST"
+    fi
+    TO="${TO_NAMES[0]}"
+    TOUR_CONF="$(mktemp "${TMPDIR:-/tmp}/callboard-tour.XXXXXX")" || die "couldn't make a temp file"
+fi
+if ! tour_lines ${TO:+--to "$TO"} > "$TOUR_CONF" 2>"$TOUR_CONF.err"; then
     said="$(cat "$TOUR_CONF.err")"; rm -f "$TOUR_CONF" "$TOUR_CONF.err"; die "$said"
 fi
 load_conf "$TOUR_CONF" formula
 rm -f "$TOUR_CONF" "$TOUR_CONF.err"
+# (what the board calls this run's remote: its name, where the Tour names its remotes; else the host, as it always did)
+TOUR_LABEL="${TOUR_REMOTE:-$TN_HOST}"
 if [ -z "$TOUR_FORMULA" ]; then
+    [ -z "$TO" ] || [ "$CHECKS_ONLY" = 1 ] || die "Tour isn't set up for this project, so --to $TO names no remote: give it a [tour] table in callboard.toml or callboard.local.toml (callboard tool tour list)"
     case "$ACTION" in
         push|restart|status) die "Tour isn't set up for this project, so there's nothing to $ACTION: give it a [tour] table (formula: callboard tool tour list; a TrueNAS app's needs app, dest, and host if it isn't in $GLOBAL_CONF) in callboard.toml or callboard.local.toml" ;;
     esac
@@ -388,11 +451,16 @@ if [ -z "$TOUR_FORMULA" ]; then
     TN_HOST="none"; TN_USER="none"; TN_PORT="22"; TN_WEB_PORT="0"; TN_PATHS="."; TN_EXCLUDE=""
     TN_APP="none"; TN_DEST="/none"   # (never used: no step of a checks-only run asks a remote)
 fi
+TOUR_LABEL="${TOUR_REMOTE:-$TN_HOST}"
 [ -n "$TN_HOST" ] || die "the Tour's host isn't set: [tour] host in callboard.toml or callboard.local.toml (or TN_HOST in $GLOBAL_CONF)"
 [ -n "$TN_APP" ]  || die "the Tour's formula says no name for what it restarts"
 [ -n "$TN_DEST" ] || die "the Tour's folder isn't set: [tour] dest in callboard.toml or callboard.local.toml (or TN_DEST in $ROOT/.callboard)"
 # (TN_HOST and TN_USER: plain names, never one ssh would read as an option, -oProxyCommand=… say)
-[[ "$TN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "TN_HOST '$TN_HOST' doesn't look like a host name or address (letters, digits, . _ -)"
+[ -n "$TOUR_HOSTS" ] || TOUR_HOSTS="$TN_HOST"
+for h in $TOUR_HOSTS "$TN_HOST"; do
+    [[ "$h" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "TN_HOST '$h' doesn't look like a host name or address (letters, digits, . _ -)"
+done
+TOUR_HOME="$TN_HOST"   # (the remote's own address, the first: what its state on this computer is kept under, whichever answers)
 [[ "$TN_USER" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || die "TN_USER '$TN_USER' doesn't look like a user name (letters, digits, . _ -)"
 # (what's restarted, as the board says it: the formula's name for it, a TrueNAS app's held to an app's name there. The
 # steps' commands: words the formula wrote and callboard/tour.py held, each to letters no shell reads as its own)
@@ -649,12 +717,33 @@ if [ -z "${CALLBOARD_STEP:-}" ]; then
 fi
 
 # ----------------------------------------------------------------- copy
+# The remote at more than one address (its LAN name, its tailnet one…): each asked in turn, briefly, and the first that
+# answers is the run's — the connection it opened kept for the rest of the run. None answering: the first, said as
+# unreachable below with every address tried. A run's own steps are told the one picked (CALLBOARD_TOUR_PICKED) and go
+# there; a step started on its own (p on a board the UI shows later) asks again.
+TOUR_TRIED=""
+if [ -n "${CALLBOARD_STEP:-}" ] && [ -n "${CALLBOARD_TOUR_PICKED:-}" ] && [[ " $TOUR_HOSTS " == *" $CALLBOARD_TOUR_PICKED "* ]]; then
+    TN_HOST="$CALLBOARD_TOUR_PICKED"
+elif [ "$CHECKS_ONLY" != 1 ] && [ "$TOUR_HOSTS" != "$TN_HOST" ]; then
+    picked=""
+    for h in $TOUR_HOSTS; do
+        TOUR_TRIED="${TOUR_TRIED:+$TOUR_TRIED, }$h"
+        if ssh -o "ControlMaster=$([ "$ACTION" = "status" ] && echo no || echo auto)" -o "ControlPath=$SSH_CTL" -o ControlPersist=120 \
+               -o ConnectTimeout=5 -p "$TN_PORT" -- "$TN_USER@$h" true </dev/null >/dev/null 2>&1; then
+            picked="$h"; break
+        fi
+    done
+    if [ -n "$picked" ]; then TN_HOST="$picked"; TOUR_TRIED=""; fi
+    export CALLBOARD_TOUR_PICKED="$TN_HOST"
+    TOUR_LABEL="${TOUR_REMOTE:-$TN_HOST}"
+fi
 REMOTE="$TN_USER@$TN_HOST"
 # (ConnectTimeout: a NAS that doesn't answer is said so in seconds, not after the system's own minutes-long wait. callboard
 # status — the UI asks it while a run is under way — keeps to the run's connection when there is one and never starts one
 # of its own: a connection left open would hold its JSON's pipe, and closing the shared one would cut the run's.)
 SSH_MASTER=auto
 [ "$ACTION" != "status" ] || SSH_MASTER=no
+[ "${CALLBOARD_STEP:-}" != "stand" ] || SSH_MASTER=no   # (another remote's standing, a block of a check's board: asked once, no connection kept)
 SSH_ARGS=(-o "ControlMaster=$SSH_MASTER" -o "ControlPath=$SSH_CTL" -o ControlPersist=120 -o ConnectTimeout=10 -p "$TN_PORT")
 SSH_OPTS="${SSH_ARGS[*]}"   # (the same, as one string: rsync's -e)
 # shellcheck disable=SC2029 # (the commands are put together here on purpose: each is run as written on the NAS)
@@ -668,7 +757,7 @@ fi
 # ----------------------------------------------------------------- last test result
 # One small file per NAS folder, written only when the tests ran on exactly the
 # code that's on the NAS. Read as KEY=value lines, never run.
-STATE_FILE="$STATE_DIR/$(printf '%s' "$TN_HOST:$TN_DEST" | tr -c 'A-Za-z0-9._-' '_')"
+STATE_FILE="$STATE_DIR/$(printf '%s' "$TOUR_HOME:$TN_DEST" | tr -c 'A-Za-z0-9._-' '_')"
 state_get() { [ -f "$STATE_FILE" ] && sed -n "s/^$1=//p" "$STATE_FILE" | head -n 1; true; }
 state_clear() { rm -f "$STATE_FILE"; }
 # A copy the app hasn't been restarted on since (its restart failed): the app still runs the code it started with — its
@@ -1042,7 +1131,7 @@ told_sync() {
     local head="$1" rc="$2" cmd=""
     shift 2
     cmd="$(printf 'printf "%%s\\n" %s; exit %s' "$(printf '%q ' "$@")" "$rc")"
-    TOLD_SYNC="{\"id\": \"sync\", \"title\": $(json_str "Tour: $TN_HOST"), \"cmd\": $(json_str "$cmd"), \"cwd\": $(json_str "$ROOT"), \"info\": $(json_str "$head"), \"page\": \"s\"}"
+    TOLD_SYNC="{\"id\": \"sync\", \"title\": $(json_str "Tour: $TOUR_LABEL"), \"cmd\": $(json_str "$cmd"), \"cwd\": $(json_str "$ROOT"), \"info\": $(json_str "$head"), \"page\": \"s\"}"
 }
 # p on a check's board: the Sync block's "go" (callboard/board.py), pushing this code — callboard push again, the copy and the
 # restart as its own Sync block would run them (CALLBOARD_STEP sync, or restart when there's nothing to copy). With
@@ -1053,17 +1142,17 @@ go_key() {
     local cmd
     cmd="$(printf '%q ' "$SELF" push "$MODE" "${PUSH_ARGS[@]}")"
     printf ', "go": {"key": "p", "does": %s, "title": %s, "doing": %s, "cmd": %s, "cwd": %s, "after": "__AFTER__", "env": {"CALLBOARD_STEP": "%s", "CALLBOARD_SRC": %s, "CALLBOARD_LABEL": %s, "CALLBOARD_TOTAL": "%s"}}' \
-        "$(json_str "$2")" "$(json_str "$2: $TN_HOST")" "$(json_str "$3")" "$(json_str "$cmd")" "$(json_str "$ROOT")" "$1" "$(json_str "$SRC")" "$(json_str "$SRC_COMMIT")" "${4:-0}"
+        "$(json_str "$2")" "$(json_str "$2: $TOUR_LABEL")" "$(json_str "$3")" "$(json_str "$cmd")" "$(json_str "$ROOT")" "$1" "$(json_str "$SRC")" "$(json_str "$SRC_COMMIT")" "${4:-0}"
 }
 # What a check's Sync block ends its line with: p, on a terminal (the board reads keys); the command, without one.
 push_hint() {   # push_hint <what p does>
-    if [ -t 0 ] && [ "$DRY_RUN" != 1 ]; then printf 'press p to %s' "$1"; else printf 'to push it: callboard push %s' "$MODE"; fi
+    if [ -t 0 ] && [ "$DRY_RUN" != 1 ]; then printf 'press p to %s' "$1"; else printf 'to push it: callboard push %s%s' "$MODE" "${TOUR_REMOTE:+ --to $TOUR_REMOTE}"; fi
 }
 # The Sync block of a push: the restart alone (a push always restarts, files to copy or not), its line what's known
 # before it ("Nothing copied · nas already has these files", restart_step's lead). restart_block [<lead>]
 restart_block() {
     local cmd; cmd="$(printf '%q ' "$SELF" "${ORIG_ARGS[@]}")"
-    TOLD_SYNC="{\"id\": \"sync\", \"title\": $(json_str "Tour: $TN_HOST"), \"cmd\": $(json_str "$cmd"), \"cwd\": $(json_str "$ROOT"), \"doing\": \"restarting\", \"page\": \"s\", \"env\": {\"CALLBOARD_STEP\": \"restart\", \"CALLBOARD_SRC\": $(json_str "$SRC"), \"CALLBOARD_LABEL\": $(json_str "$SRC_COMMIT"), \"CALLBOARD_LEAD\": $(json_str "${1:-}")}}"
+    TOLD_SYNC="{\"id\": \"sync\", \"title\": $(json_str "Tour: $TOUR_LABEL"), \"cmd\": $(json_str "$cmd"), \"cwd\": $(json_str "$ROOT"), \"doing\": \"restarting\", \"page\": \"s\", \"env\": {\"CALLBOARD_STEP\": \"restart\", \"CALLBOARD_SRC\": $(json_str "$SRC"), \"CALLBOARD_LABEL\": $(json_str "$SRC_COMMIT"), \"CALLBOARD_LEAD\": $(json_str "${1:-}")}}"
 }
 # The Sync block when the NAS already has these files: told_insync <header> <line>. A push restarts the app all the same;
 # a check says so, and whether the app hasn't been restarted since they were copied (owed_restart: a push whose restart
@@ -1133,7 +1222,7 @@ run_board() {   # run_board copy|insync|passed|nothing|unreachable — sets RES 
     local sync="null" passed="{}" last="" id l cmd
     if [ "$want_copy" = "copy" ]; then   # (first on the board: the copy, then the checks)
         cmd="$(printf '%q ' "$SELF" "${ORIG_ARGS[@]}")"
-        sync="{\"id\": \"sync\", \"title\": $(json_str "Tour: $TN_HOST"), \"cmd\": $(json_str "$cmd"), \"cwd\": $(json_str "$ROOT"), \"after\": \"__AFTER__\", \"doing\": \"copying\", \"page\": \"s\", \"env\": {\"CALLBOARD_STEP\": \"sync\", \"CALLBOARD_SRC\": $(json_str "$SRC"), \"CALLBOARD_TOTAL\": \"$(printf '%s\n' "$CHANGES" | grep -c . || true)\"}}"
+        sync="{\"id\": \"sync\", \"title\": $(json_str "Tour: $TOUR_LABEL"), \"cmd\": $(json_str "$cmd"), \"cwd\": $(json_str "$ROOT"), \"after\": \"__AFTER__\", \"doing\": \"copying\", \"page\": \"s\", \"env\": {\"CALLBOARD_STEP\": \"sync\", \"CALLBOARD_SRC\": $(json_str "$SRC"), \"CALLBOARD_TOTAL\": \"$(printf '%s\n' "$CHANGES" | grep -c . || true)\"}}"
     elif [ -n "$TOLD_SYNC" ]; then
         sync="$TOLD_SYNC"
     fi
@@ -1150,11 +1239,21 @@ run_board() {   # run_board copy|insync|passed|nothing|unreachable — sets RES 
     fi
     local future_passed=false
     [ "$(state_get future)" != pass ] || future_passed=true
-    printf '{"want": %s, "code": %s, "src": %s, "root": %s, "config": %s, "self": %s, "orig_args": [%s], "env": {%s}, "tty": %s, "dry_run": %s, "tests_first": %s, "no_sample": %s, "skip_tests": %s, "skip_future": %s, "only": %s, "sync": %s, "changes": %s, "passed": %s, "future_passed": %s, "label": %s, "commit": %s, "action": %s, "sync_only": %s, "checks_only": %s, "ui": {"cmd": %s, "cwd": %s}}\n' \
+    # The Tour's other remotes, on a check's board: a block each after this one's, saying how that remote stands beside
+    # this code (callboard again for it, CALLBOARD_STEP=stand: stand_step) — grey whatever it says, since nothing here is
+    # held to it. Not on a push's board (that's one remote's), nor where no remote is asked.
+    local others="" name
+    if [ "$ACTION" = "check" ] && [ "$want_copy" != "checks" ] && [ -z "$ONLY" ]; then
+        for name in $TOUR_OTHERS; do
+            cmd="$(printf '%q ' "$SELF" status "$MODE" "--to=$name")"
+            others="${others:+$others, }{\"id\": $(json_str "sync_${name//-/_}"), \"title\": $(json_str "Tour: $name"), \"cmd\": $(json_str "$cmd"), \"cwd\": $(json_str "$ROOT"), \"doing\": \"asking\", \"tell\": {\"rc\": 3, \"note\": \"asked\"}, \"env\": {\"CALLBOARD_STEP\": \"stand\", \"CALLBOARD_SRC\": $(json_str "$SRC")}}"
+        done
+    fi
+    printf '{"want": %s, "code": %s, "src": %s, "root": %s, "config": %s, "self": %s, "orig_args": [%s], "env": {%s}, "tty": %s, "dry_run": %s, "tests_first": %s, "no_sample": %s, "skip_tests": %s, "skip_future": %s, "only": %s, "sync": %s, "sync_more": [%s], "changes": %s, "passed": %s, "future_passed": %s, "label": %s, "commit": %s, "action": %s, "sync_only": %s, "checks_only": %s, "ui": {"cmd": %s, "cwd": %s}}\n' \
         "$(json_str "$want_copy")" "$(json_str "$MODE")" "$(json_str "$SRC")" "$(json_str "$ROOT")" "$(json_str "$CONFIG_FILE")" "$(json_str "$SELF")" \
         "$(local a o=""; for a in "${ORIG_ARGS[@]}"; do o="${o:+$o, }$(json_str "$a")"; done; printf '%s' "$o")" "$CHECK_ENV" \
         "$([ -t 0 ] && printf true || printf false)" "$(json_bool "$DRY_RUN")" "$(json_bool "$TESTS_FIRST")" "$(json_bool "$NO_SAMPLE")" \
-        "$(json_bool "$SKIP_TESTS")" "$(json_bool "$SKIP_FUTURE")" "$(json_str "$ONLY")" "$sync" "${CHANGES_N:-0}" "$passed" "$future_passed" \
+        "$(json_bool "$SKIP_TESTS")" "$(json_bool "$SKIP_FUTURE")" "$(json_str "$ONLY")" "$sync" "$others" "${CHANGES_N:-0}" "$passed" "$future_passed" \
         "$(json_str "$SRC_LABEL")" "$(json_str "$SRC_COMMIT")" "$(json_str "$ACTION")" "$(json_bool "$SYNC_ONLY")" "$(json_bool "$CHECKS_ONLY")" \
         "$(json_str "python3 $(printf '%q' "$LIB/devui.py")")" "$(json_str "$ROOT")" > "$BOARD_DIR/request.json"
     # (the plan is the record's first file: what this run is — its mode and kind, for the UI's Run again and Sync, the
@@ -1215,7 +1314,8 @@ status_json() {
         if [ "$CHANGES" = "?" ]; then known=false; else changes_said "$CHANGES"; fi
     fi
     since="$(owed_restart)"
-    printf '{"formula": %s, "title": %s, "host": %s, "user": %s, "app": %s, "web_port": %s, "dest": %s, "mode": %s, "label": %s, "commit": %s, "head": %s, "reachable": %s, "error": %s, ' \
+    printf '{"remote": %s, "others": [%s], "formula": %s, "title": %s, "host": %s, "user": %s, "app": %s, "web_port": %s, "dest": %s, "mode": %s, "label": %s, "commit": %s, "head": %s, "reachable": %s, "error": %s, ' \
+        "$(json_str "$TOUR_REMOTE")" "$(local n o=""; for n in $TOUR_OTHERS; do o="${o:+$o, }$(json_str "$n")"; done; printf '%s' "$o")" \
         "$(json_str "$TOUR_FORMULA")" "$(json_str "$TOUR_TITLE")" "$(json_str "$TN_HOST")" "$(json_str "$TN_USER")" "$(json_str "$TN_APP")" "$TN_WEB_PORT" "$(json_str "$TN_DEST")" "$(json_str "$MODE")" \
         "$(json_str "$SRC_LABEL")" "$(json_str "$SRC_COMMIT")" "$(json_str "$CONTEXT_HEAD")" "$reach" "$(json_str "$err")"
     printf '"changes": {"known": %s, "total": %s, "changed": %s, "new": %s, "deleted": %s}, "owed": %s, ' \
@@ -1224,8 +1324,38 @@ status_json() {
         "$(nas_get pushed_at | grep -E '^[0-9]+$' || printf null)" "$(json_str "$(nas_get pushed_mode)")" "$(json_str "$(nas_get pushed_commit)")" \
         "$(nas_get restarted_at | grep -E '^[0-9]+$' || printf null)"
 }
+# stand_step — a block of a check's board for one of the Tour's other remotes (callboard status again for it,
+# CALLBOARD_STEP=stand): how that remote stands beside the code being checked, its header's word (callboard/progress.py's
+# status) and one line with how to push it. Exits 3, only telling: a remote that's out, or out of reach, fails nothing.
+stand_step() {
+    local word line
+    if [ -n "$UNREACHABLE" ]; then
+        word="can't connect"; line="Not reached: $(printf '%s' "$UNREACHABLE" | tail -n 1)"
+    else
+        CHANGES="$(pending_changes)" || CHANGES="?"
+        if [ "$CHANGES" = "?" ]; then
+            word="out of sync"; line="$TN_HOST can't be compared with this code (is $TN_DEST there yet?) · to push it: callboard push $MODE --to $TOUR_REMOTE"
+        else
+            changes_said "$CHANGES"
+            if [ "$CHANGES_N" = 0 ]; then
+                word="already in sync"; line="$TN_HOST already has these files"
+                [ -z "$(owed_restart)" ] || { word="in sync · not restarted"; line="$line · $TN_APP not restarted since the copy ($(owed_restart)): callboard restart --to $TOUR_REMOTE"; }
+            else
+                word="out of sync"; line="$CHANGES_SAID · to push it: callboard push $MODE --to $TOUR_REMOTE"
+            fi
+        fi
+    fi
+    printf '\036{"status": %s}\n' "$(json_str "$word")"
+    say "$line"
+    return 3
+}
+if [ "${CALLBOARD_STEP:-}" = "stand" ]; then
+    rc=0; stand_step || rc=$?
+    exit "$rc"
+fi
 status_text() {   # the same, for a person: where it pushes, the code, how far apart they are, what callboard last did there
     local since at
+    [ -z "$TOUR_REMOTE" ] || say "Remote: $TOUR_REMOTE"
     say "Connected to: ${TOUR_TITLE:+$TOUR_TITLE, }$TN_APP on $TN_USER@$TN_HOST ($TN_DEST)"
     say "Code: $MODE${SRC_LABEL:+ ($SRC_LABEL)}"
     if [ -n "$UNREACHABLE" ]; then
@@ -1257,8 +1387,10 @@ if [ "$CHECKS_ONLY" = 1 ]; then   # (the checks alone, in a record of their own:
     exit "$rc"
 fi
 if [ -n "$UNREACHABLE" ]; then
+    where="$TN_HOST's network"
+    [ -z "$TOUR_TRIED" ] || where="the network of one of $TOUR_TRIED (each was tried)"
     told_sync "can't connect: nothing copied" 1 \
-        "Check: you're online, on $TN_HOST's network; SSH is running there ($TOUR_TITLE); your key is added to $TN_USER" \
+        "Check: you're online, on $where; SSH is running there ($TOUR_TITLE); your key is added to $TN_USER" \
         "$(printf '%s' "$UNREACHABLE" | tail -n 1)"
     run_board unreachable
     rc=0; finish_board unreachable || rc=$?

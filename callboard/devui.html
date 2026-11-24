@@ -42,6 +42,13 @@ const LEVELS = ["fail", "warn", "info", "off"];
 // Connected to: the code picked to push (the last run's until one is picked here), how the NAS stands beside each code
 // as callboard status last said (by code; null while it's asked), and whether a run from here was under way at the last poll
 let CODE = "", STATUS = {}, WAS_BUSY = false;
+// Whether the page's server stopped answering: said at the top of every page (lostBanner) until it answers again. Only
+// the poll decides it, and only once LOST_AFTER polls in a row got no answer at all (MISSES): one request that failed
+// (a tab woken from the background, the network changing, a slow moment while a run works hard) isn't a server gone,
+// and anything it answers, even an error, says it's there.
+let LOST = false, MISSES = 0;
+const LOST_AFTER = 3;
+window.pageLost = () => { poll(); };   // (callboard/devpage.py's beat not answered: the poll asks, and counts it)
 const CODES = {local: "Local", dev: "Dev", master: "Master", release: "Release", beta: "Beta"};
 /*IDENTICON*/
 
@@ -52,9 +59,28 @@ async function api(path, body) {
     r = await fetch(path, body === undefined ? {headers: {"X-Page-Token": TOKEN}} :
       {method: "POST", headers: {"X-Page-Token": TOKEN, "Content-Type": "application/json"}, body: JSON.stringify(body)});
   } catch (e) { e.gone = true; throw e; }   // (no answer at all: the server's away, not a word from it)
+  MISSES = 0;
+  if (LOST) { LOST = false; setTimeout(render); }   // (it answers: the banner goes)
   const got = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(got.error || ("HTTP " + r.status));
   return got;
+}
+// What a page asked the server for and couldn't get (a block's output, its detail): said as an error, in the error
+// banner's look (the one the page's other errors wear), with a way to ask again. ``got``: the failed read
+// ({error, gone}); ``what``: what it was ("the output"); ``retry``: asks again.
+function readFailed(what, got, retry) {
+  const why = got.gone ? "callboard isn't answering, so the page can't ask for it. See the note at the top of the page." : got.error;
+  return h("div", {class: "banner bn-fail unsetup", role: "alert"}, h("span", {class: "light l-fail"}),
+    h("span", {class: "grow"}, h("b", {}, "Couldn't load " + what + "."), " " + why),
+    h("button", {class: "btn sm", onclick: retry}, "Try again"));
+}
+// At the top of every page while the server isn't answering: what's shown is what it last said, and how to get it back
+function lostBanner() {
+  if (!LOST) return null;
+  return h("div", {class: "banner bn-fail unsetup", role: "alert"}, h("span", {class: "light l-fail"}),
+    h("span", {class: "grow"}, h("b", {}, "This page has lost touch with callboard."),
+      " Its server hasn't answered for a few seconds: it has stopped, or was started again on another address, so what's shown here is what it last said. A run started from here keeps going on its own. If this doesn't clear by itself, run ", h("code", {}, "callboard ui"), " to open a fresh page."),
+    h("button", {class: "btn sm", onclick: () => poll()}, "Try again"));
 }
 function toast(text, err) {
   const t = document.getElementById("toast");
@@ -127,7 +153,7 @@ function lights(b) {   // a card's lights, pinned to its top right: a dot for ev
 // others are a dot each, to its left and right, clicked to see the page as that gate. Under it, the bar's line as ever.
 function gateRow(b) {
   const at = seen() || VIEW.focus, why = b.lights_why || {}, bar = b.bar || {};
-  const pct = bar.total ? Math.min(100, Math.round(100 * bar.done / bar.total)) : (["running", "waiting"].includes(b.state) ? 0 : 100);
+  const pct = bar.total ? share(bar) : (["running", "waiting"].includes(b.state) ? 0 : 100);
   const as = seenAs(b), state = shownAs(b), text = as ? as[1] : (b.status || b.state || "").toLowerCase();
   const fill = h("div", {class: "gfill"});   // (the lighter run along the bar: how far a check at work has got; none once it's done)
   fill.style.width = (["running", "waiting"].includes(b.state) ? pct : 0) + "%";
@@ -166,10 +192,15 @@ function ago(t) {
   return "";
 }
 function when(t) { return t ? new Date(t * 1000).toLocaleString() : ""; }
+// How full a bar is, as the board draws it: done of total, or the work done where that's further on (tools at once over
+// the same files, each file counted once all of them have read it: the board's "share")
+function share(bar) {
+  return Math.min(100, Math.round(100 * Math.max(bar.done / bar.total, typeof bar.share === "number" ? bar.share : 0)));
+}
 function meter(b) {   // the block's bar, as the board has it: a run of tests' counts, else done of total
   const bar = b.bar;
   if (!bar || (!bar.total && !bar.label)) return null;
-  const pct = bar.total ? Math.min(100, Math.round(100 * bar.done / bar.total)) : 0;
+  const pct = bar.total ? share(bar) : 0;
   // the app's own progress bar (app.css .meter, its state ok, warn or bad; the theme draws it: decor.js). Its width set by
   // script: a style="…" in markup is what the page's Content-Security-Policy forbids
   const fill = h("div", {});
@@ -202,6 +233,8 @@ function render() {
   // the page's parts straight in <main>, as the app's are, so the theme finds them (decor.js: the film under .main > .top)
   const page = WHERE === "hub" ? hub() : WHERE === "runs" ? runs() : WHERE === "integrations" ? integrations() : WHERE === "gates" ? gates()
              : block(WHERE);
+  const lost = lostBanner();
+  if (lost) { const top = page.querySelector(":scope > .top"); if (top) top.after(lost); else page.prepend(lost); }
   main.className = ["main", page.className].filter(Boolean).join(" ");
   swap(main, page);
   const named = {hub: "Hub", runs: "Runs", integrations: "Integrations", gates: "Gates"};
@@ -253,8 +286,28 @@ function renderNav() {
 // update that changes nothing leaves the page as it is, so text selected stays selected, and what a person was looking
 // at is still the same element (the page checks' keeps_selection, no_surprise_scroll).
 function swap(el, made) {
+  keepOpen(el, made);
   if (el.innerHTML === made.innerHTML) return;   // (what's there, as it is now: a button a click turned off is drawn anew)
   el.replaceChildren(...Array.from(made.childNodes));
+}
+// Each box a person opened or shut (a <details>) is drawn anew as they left it: found again by its summary's words, numbers
+// aside ("7 files checked" is the same box once it's 8), and its place among the boxes of those words. Drawn anew as the
+// page has it by default, it shut again within the second, at the next poll (the page checks' stays_open). What each
+// page's boxes were is kept (BOXES, by page), so they're as they were after a reload too (KEPT.boxes: survives_reload),
+// and on going back to the page.
+let BOXES = {};
+function keepOpen(was, made) {
+  const boxes = (root) => {
+    const seen = {};
+    return Array.from(root.querySelectorAll("details")).map(d => {
+      const s = d.querySelector("summary"), w = (s ? s.textContent : "").replace(/\d+/g, "#").replace(/\s+/g, " ").trim();
+      seen[w] = (seen[w] || 0) + 1;
+      return [w + "\n" + seen[w], d];
+    });
+  };
+  if (was._where !== undefined) for (const [k, d] of boxes(was)) BOXES[was._where + "\n" + k] = d.open;   // (as the page drawn there was left)
+  for (const [k, d] of boxes(made)) { const want = BOXES[WHERE + "\n" + k]; if (want !== undefined && d.open !== want) d.open = want; }
+  was._where = WHERE;
 }
 // the logo's tile: from the top of the name's letters to the bottom of its stage edge, 15% taller (its bottom kept on the edge),
 // measured in the font the theme shows the name in; again when the font comes in or the theme changes it (the name's size changes)
@@ -442,13 +495,17 @@ function failedOutput() {
   const failed = VIEW.blocks.filter(b => (b.shown || b.state) === "fail");
   if (!failed.length) return null;
   failed.forEach(b => { if (LOGS[b.id] === undefined) { LOGS[b.id] = null; api("/api/log?id=" + encodeURIComponent(b.id)).then(l => { LOGS[b.id] = l; if (WHERE === "hub") render(); }).catch(err => { LOGS[b.id] = {error: err.message, gone: !!err.gone}; if (WHERE === "hub") render(); }); } });
-  const text = failed.map(b => { const l = LOGS[b.id]; return "== " + b.title + " ==\n" + (l === null ? "Loading…" : l && l.error ? "Couldn't be read: " + l.error : l && l.text ? (l.cut ? "… (cut: the first part only)\n" : "") + l.text.replace(/\s+$/, "") : "Nothing printed."); }).join("\n\n");
+  const text = failed.map(b => { const l = LOGS[b.id]; return "== " + b.title + " ==\n" + (l === null ? "Loading…" : l && l.error ? "Couldn't load the output: " + (l.gone ? "callboard isn't answering." : l.error) : l && l.text ? (l.cut ? "… (cut: the first part only)\n" : "") + l.text.replace(/\s+$/, "") : "Nothing printed."); }).join("\n\n");
   const copy = h("button", {class: "btn", onclick: () => navigator.clipboard.writeText(text).then(() => { copy.textContent = "Copied"; setTimeout(() => { copy.textContent = "Copy"; }, 1500); }, () => { copy.textContent = "Couldn't copy"; })}, "Copy");
+  const unread = failed.filter(b => LOGS[b.id] && LOGS[b.id].error);
   return h("section", {class: "card failed", "aria-label": "Output of the failed blocks"},
-    h("div", {class: "head"}, h("h2", {}, "Output of the failed blocks"), copy), h("pre", {class: "log out"}, text));
+    h("div", {class: "head"}, h("h2", {}, "Output of the failed blocks"), copy),
+    unread.length ? readFailed(unread.length === 1 ? unread[0].title + "'s output" : "the output of " + unread.length + " blocks", LOGS[unread[0].id],
+      () => { unread.forEach(b => { delete LOGS[b.id]; }); render(); }) : null,
+    h("pre", {class: "log out"}, text));
 }
 function card(b) {
-  return h("section", {class: "card block st-" + (shownAs(b)), module: b.id === "sync" ? "tour" : b.id, "aria-label": b.title},
+  return h("section", {class: "card block st-" + (shownAs(b)), module: b.id === "sync" || b.id.startsWith("sync_") ? "tour" : b.id, "aria-label": b.title},
     h("div", {class: "head"}, h("h2", {}, h("a", {href: "#" + b.id, onclick: (e) => { e.preventDefault(); go(b.id); }}, lettered(b.title, b.page || b.key))), VIEW.focus && b.lights ? null : badge(b),
       h("span", {class: "took muted small", title: "How long it took"}, b.started ? took(b.started, b.ended) : "")),   // (its time, at the card's top right)
     VIEW.focus && b.lights ? gateRow(b) : meter(b),
@@ -480,7 +537,7 @@ function block(id) {
   const detail = DETAILS[id];
   if (b.detail && detail === undefined) { DETAILS[id] = null; api("/api/detail?id=" + encodeURIComponent(id)).then(d => { DETAILS[id] = d; if (WHERE === id) render(); }).catch(err => { DETAILS[id] = {error: err.message, gone: !!err.gone}; if (WHERE === id) render(); }); }
   if (detail && detail.detail) page.append(...(PAGES[id] || KINDS[detail.detail.kind] || generic)(detail.detail, b));
-  else if (detail && detail.error) page.append(h("div", {class: "card"}, h("h2", {}, "Detail"), h("p", {class: "hint"}, "Couldn't be read: " + detail.error)));
+  else if (detail && detail.error) page.append(h("div", {class: "card"}, h("h2", {}, "Detail"), readFailed("this page's detail", detail, () => { delete DETAILS[id]; render(); })));
   else if (!b.detail && b.cmd && /--callboard\b/.test(b.cmd) === false && !/^printf/.test(b.cmd) && b.state !== "waiting" && b.state !== "notrun")
     page.append(h("div", {class: "card"}, h("h2", {}, "Detail"), h("p", {class: "hint"}, "This block's tool wrote no page: it's run as “" + b.cmd + "”. The tools write their page with --callboard (callboard.toml: [integrations." + b.id + "] cmd = \"… --callboard\").")));
   if (b.issues && b.issues.length) page.append(h("div", {class: "card"}, h("h2", {}, "Issues"),
@@ -491,7 +548,8 @@ function block(id) {
   if (LOGS[id] === undefined) { LOGS[id] = null; api("/api/log?id=" + encodeURIComponent(id)).then(l => { LOGS[id] = l; if (WHERE === id) render(); }).catch(err => { LOGS[id] = {error: err.message, gone: !!err.gone}; if (WHERE === id) render(); }); }
   const log = LOGS[id];
   out.append(log && log.text ? h("pre", {class: "log out"}, (log.cut ? "… (cut: the first part only)\n" : "") + log.text)
-    : h("p", {class: "hint"}, log === null ? "Loading…" : log.error ? "Couldn't be read: " + log.error : b.state === "waiting" ? "Not started yet." : b.state === "running" ? "Nothing printed yet." : "Nothing printed."));
+    : log && log.error ? readFailed("the output", log, () => { delete LOGS[id]; render(); })
+    : h("p", {class: "hint"}, log === null ? "Loading…" : b.state === "waiting" ? "Not started yet." : b.state === "running" ? "Nothing printed yet." : "Nothing printed."));
   page.append(out);
   return page;
 }
@@ -501,6 +559,14 @@ function generic(detail) {   // a block's detail with no page of its own yet: it
 }
 const PAGES = {};   // a page of its own per block id (a renderer of its detail), over the kind's
 // ---------------------------------------------------------------- the pages, by what the tool wrote (callboard/progress.py's detail)
+// A finding's Where cell (every check tool's table): its path from the project's root (the full one on hover), the folders
+// and line:col dimmed so the file name stands out, a deep path free to wrap after a slash
+function whereCell(f) {
+  const p = f.where || f.path || "", cut = p.lastIndexOf("/") + 1, at = f.path ? ":" + f.line + ":" + f.col : "";
+  const dirs = p.slice(0, cut).split("/").slice(0, -1).flatMap(d => [d + "/", h("wbr")]);
+  return h("td", {class: "fwhere", title: f.path ? f.path + at : null}, cut ? h("span", {class: "dir"}, ...dirs) : null, p.slice(cut), at ? h("span", {class: "at"}, at) : null);
+}
+
 function tile(n, label, state) {
   return h("div", {class: "card tile rtile " + (state || "")}, h("div", {class: "big"}, n, h("small", {}, " " + label)));
 }
@@ -511,7 +577,7 @@ function download(name, text) {   // a file of the page's own making, saved by t
   document.body.append(a); a.click(); a.remove();
 }
 const KINDS = {
-  upkeep(d) {   // dev/upkeep.py: each dependency as it stands, what moved and what's left to you, the CVEs as judged
+  upkeep(d) {   // callboard/upkeep.py: each dependency as it stands, what moved and what's left to you, the CVEs as judged
     const tone = {current: "ok", behind: "warn", cves: "warn", unknown: "fail"}[d.state] || "warn";
     const deps = d.deps || [], news = d.news || [], j = d.cves;
     const STATE = {current: ["b-pass", "current"], held: ["b-info", "held by choice"], "for dev": ["b-info", "a major, for dev"], move: ["b-running", "moving"], moved: ["b-pass", "moved here"],
@@ -529,14 +595,14 @@ const KINDS = {
     if (news.length) out.push(h("div", {class: "card"}, h("h2", {}, "What's new upstream"), ...news.map(x => h("div", {class: "row"}, h("span", {class: "badge " + (x.level === "minor" ? "b-info" : "b-warn")}, x.level === "minor" ? "moves by itself" : x.level === "major" ? "major" : "for you"),
       h("div", {class: "grow"}, h("div", {class: "what"}, x.name + " " + x.have + " → " + x.newest), h("div", {class: "det"}, x.todo))))));
     if (j) {
-      const tally = [j.quiet ? j.quiet + " being fixed upstream" : "", j.debian ? j.debian + " Debian with no fix" : "", j.decided ? j.decided + " decided (DECISIONS in dev/cves.py)" : ""].filter(Boolean).join(", ");
-      out.push(h("div", {class: "card"}, h("h2", {}, "CVEs"), h("p", {class: "hint"}, "dev/cves.py's look (OSV, NVD, Trivy), judged against what's moving: a warning, never a prompt." + (tally ? " Left alone: " + tally + "." : "")),
+      const tally = [j.quiet ? j.quiet + " being fixed upstream" : "", j.debian ? j.debian + " Debian with no fix" : "", j.decided ? j.decided + " decided ([upkeep] decisions)" : ""].filter(Boolean).join(", ");
+      out.push(h("div", {class: "card"}, h("h2", {}, "CVEs"), h("p", {class: "hint"}, "The CVE look (OSV, NVD, Trivy), judged against what's moving: a warning, never a prompt." + (tally ? " Left alone: " + tally + "." : "")),
         ...(j.act || []).map(([what, todo]) => h("div", {class: "row"}, h("span", {class: "badge b-warn"}, "to act on"), h("div", {class: "grow"}, h("div", {class: "what"}, what), h("div", {class: "det"}, todo)))),
         ...(j.waiting || []).map(([what, why]) => h("div", {class: "row"}, h("span", {class: "badge b-info"}, "waiting"), h("div", {class: "grow"}, h("div", {class: "what"}, what), h("div", {class: "det"}, why)))),
         ...(j.notes || []).map(n => h("p", {class: "hint"}, n)),
         !(j.act || []).length && !(j.waiting || []).length ? h("div", {class: "det"}, "Nothing to act on.") : null));
     }
-    if (d.future) out.push(h("p", {class: "hint"}, "The future run (dev/future.py) last chose: " + d.future));
+    if (d.future) out.push(h("p", {class: "hint"}, "The future run last chose: " + d.future));
     if (d.lines && d.lines.length) out.push(h("div", {class: "card"}, h("details", {}, h("summary", {}, "The box, as the board shows it"), pre(d.lines.join("\n")))));
     return out;
   },
@@ -552,7 +618,7 @@ const KINDS = {
     if (d.files && d.files.length) out.push(h("div", {class: "card"}, h("details", {open: d.files.length <= 40 ? true : null}, h("summary", {}, d.files.length + (d.files.length === 1 ? " file" : " files") + (d.dry_run ? " that would be copied" : " copied")), h("div", {class: "log mono"}, ...d.files.map(f => h("div", {}, f))))));
     return out;
   },
-  i18n(d) {   // dev/i18n.py: how far each language is, what each still needs (its export), what's wrong in a catalog
+  i18n(d) {   // callboard/i18n.py: how far each language is, what each still needs (its export), what's wrong in a catalog
     const langs = d.languages || [], texts = d.texts || [], complete = langs.filter(l => l.done === l.total).length;
     const target = (l) => (d.targets || {})[l.code] || 0, met = langs.filter(l => target(l) > 0 ? l.pct >= target(l) : l.done === l.total).length;   // (each language a unit: at its target; with none, complete)
     const out = [h("div", {class: "banner " + (d.strict ? (complete === langs.length ? "bn-ok" : "bn-fail") : "bn-warn")}, h("span", {class: "light " + (d.strict ? (complete === langs.length ? "l-ok" : "l-fail") : "l-warn")}),
@@ -560,7 +626,7 @@ const KINDS = {
     out.push(h("div", {class: "tiles rtiles"}, tile(d.pct + "%", "translated", d.pct >= 100 ? "r-ok" : d.strict ? "r-fail" : ""), tile(langs.length, "languages"), tile(texts.length, "texts"),
       tile(met + " / " + langs.length, "at target", met === langs.length ? "r-ok" : ""), tile(complete, "complete", complete === langs.length ? "r-ok" : ""), tile((d.leftovers || []).length, "texts not through T()", (d.leftovers || []).length ? "r-warn" : "r-ok")));
     const exporter = (l) => download(l.code + "-needs.json", JSON.stringify(Object.fromEntries(l.needs.map(i => texts[i])), null, 1) + "\n");
-    out.push(h("div", {class: "card"}, h("div", {class: "head"}, h("h2", {}, "Each language"), h("span", {class: "hint"}, "Export: what the language still needs, as python3 dev/i18n.py missing gives it — translate the values, then python3 dev/i18n.py merge <code> <file>.")),
+    out.push(h("div", {class: "card"}, h("div", {class: "head"}, h("h2", {}, "Each language"), h("span", {class: "hint"}, "Export: what the language still needs, as callboard tool i18n missing gives it — translate the values, then callboard tool i18n merge <code> <file>.")),
       h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Language"), h("th", {}, "Code"), h("th", {}, "Translated"), h("th", {}, ""), h("th", {}, "Needs"), h("th", {}, "To do"), h("th", {}, "Catalog"), h("th", {}, ""))),
         h("tbody", {}, ...langs.map(l => h("tr", {}, h("td", {}, l.name), h("td", {class: "mono"}, l.code), h("td", {class: "nw"}, l.done + " / " + l.total),
           h("td", {class: "nw"}, h("span", {class: "badge " + (l.pct >= 100 ? "b-pass" : l.pct >= 50 ? "b-info" : "b-warn")}, l.pct + "%")),
@@ -569,15 +635,15 @@ const KINDS = {
           h("td", {class: "nw"}, l.needs.length ? h("button", {class: "btn sm", onclick: () => exporter(l)}, "Export") : null)))))),
       ...(d.variants || []).map(v => h("p", {class: "hint"}, v.name + " (" + v.code + "): " + v.spellings + (v.spellings === 1 ? " spelling differs" : " spellings differ") + (v.problems.length ? " · " + v.problems.length + " problems" : "")))));
     const bad = [...langs, ...(d.variants || [])].filter(l => l.problems.length);
-    if (bad.length) out.push(h("div", {class: "card"}, h("h2", {}, "What's wrong in the catalogs"), h("p", {class: "hint"}, "Placeholders, tags or plural forms that differ from the English: python3 dev/i18n.py check says the same."),
+    if (bad.length) out.push(h("div", {class: "card"}, h("h2", {}, "What's wrong in the catalogs"), h("p", {class: "hint"}, "Placeholders, tags or plural forms that differ from the English: callboard tool i18n check says the same."),
       ...bad.map(l => h("details", {open: true}, h("summary", {}, l.name + " (" + l.code + "): " + l.problems.length), h("div", {class: "log"}, ...l.problems.map(x => h("div", {}, x)))))));
     if (d.problems && d.problems.length) out.push(h("div", {class: "card"}, h("details", {}, h("summary", {}, d.problems.length + " notes from reading the code"), h("div", {class: "log"}, ...d.problems.map(x => h("div", {}, x))))));
-    if (d.leftovers && d.leftovers.length) out.push(h("div", {class: "card"}, h("details", {}, h("summary", {}, d.leftovers.length + " English texts in app.js that don't go through T()/H()"), h("p", {class: "hint"}, "python3 dev/i18n.py leftovers — each may be fine (a selector, a name) or a text the app can't translate."),
+    if (d.leftovers && d.leftovers.length) out.push(h("div", {class: "card"}, h("details", {}, h("summary", {}, d.leftovers.length + " English texts in app.js that don't go through T()/H()"), h("p", {class: "hint"}, "callboard tool i18n leftovers — each may be fine (a selector, a name) or a text the app can't translate."),
       h("div", {class: "log"}, ...d.leftovers.map(x => h("div", {}, x))))));
     if (d.tools) out.push(...KINDS.checks(d));
     return out;
   },
-  release(d) {   // dev/release.py: each thing that has to be true of a release, as callboard.toml's [release] holds it for this run
+  release(d) {   // callboard/release.py: each thing that has to be true of a release, as callboard.toml's [release] holds it for this run
     const checks = d.checks || [], ready = d.ready === d.total, tone = (lv) => ({fail: "fail", warn: "warn", info: "info"})[lv] || "warn";
     const out = [h("div", {class: "banner " + (ready ? "bn-ok" : d.strict ? "bn-fail" : "bn-warn")}, h("span", {class: "light " + (ready ? "l-ok" : d.strict ? "l-fail" : "l-warn")}),
       d.ready + " of " + d.total + (ready ? " ready: it can be released." : " ready" + (d.strict ? " — the release's rules hold here, so the rest block it." : " — between releases this only says what's still to go.")))];
@@ -637,11 +703,28 @@ const KINDS = {
       out.push(h("div", {class: "card"}, h("div", {class: "head"}, h("h2", {}, t.tool + ": " + t.findings.length + (t.findings.length === 1 ? " finding" : " findings")),
         fixable ? h("span", {class: "badge b-info"}, fixable + " fixable with --fix") : null),
         h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Where"), h("th", {}, ""), h("th", {}, "What"), h("th", {}, "Rule"))),
-          h("tbody", {}, ...t.findings.map(f => h("tr", {}, h("td", {class: "mono nw"}, f.path + ":" + f.line + ":" + f.col), h("td", {}, h("span", {class: "badge " + (sev[f.severity] || "b-info")}, f.severity)),
-            h("td", {}, f.message, f.fixable ? h("span", {class: "muted"}, " [*]") : null), h("td", {class: "mono nw"}, f.code || ""))))))));
+          h("tbody", {}, ...t.findings.map(f => h("tr", {}, whereCell(f), h("td", {}, h("span", {class: "badge " + (sev[f.severity] || "b-info")}, f.severity)),
+            h("td", {class: "fwhat"}, f.message, f.fixable ? h("span", {class: "badge b-info lvl", title: t.tool + "'s --fix makes this change"}, "fixable") : null), h("td", {class: "mono nw"}, f.code || ""))))))));
     }
     if (d.files && d.files.length) out.push(h("div", {class: "card"}, h("details", {}, h("summary", {}, d.files.length + (d.files.length === 1 ? " file checked" : " files checked")),
       h("div", {class: "log"}, ...d.files.map(f => h("div", {}, f))))));
+    return out;
+  },
+  mystandard(d) {   // callboard/standard.py's check: each requirement's tile and findings (the checks'), then what my standard holds this project to, as Translations says each language
+    const reqs = d.requirements || [], out = KINDS.checks(d), n = (k) => reqs.filter(r => r.type === k).length, many = (c, one) => c + " " + one + (c === 1 ? "" : "s");
+    const STATE = {here: ["b-pass", "here"], missing: ["b-warn", "missing"], off: ["b-warn", "off here"], current: ["b-pass", "current"], edited: ["b-fail", "edited"],
+      behind: ["b-warn", "behind"], opted_out: ["b-info", "left out"], broken: ["b-fail", "can't be read"]};
+    const asks = (r) => !r.asks.length ? null : r.type === "test" ? h("details", {}, h("summary", {class: "muted small"}, many(r.asks.length, "check")), ...r.asks.map(a => h("div", {class: "muted small"}, a)))
+      : h("div", {}, ...r.asks.map(a => h("div", {class: "muted small mono"}, a)));
+    if (reqs.length) out.push(h("div", {class: "card"}, h("div", {class: "head"}, h("h2", {}, "What my standard holds this project to"),
+        h("span", {class: "hint"}, many(n("integration"), "integration") + " it asks for and " + many(n("test"), "shared test") + ", each a requirement the bar counts. Its other rules and settings hold through the cascade, the stricter of each.")),
+      h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Requirement"), h("th", {}, "Kind"), h("th", {}, "What it asks"), h("th", {}, "Holds in"), h("th", {}, "Here"))),
+        h("tbody", {}, ...reqs.map(r => { const st = STATE[r.state] || ["b-info", r.state];
+          return h("tr", {}, h("td", {}, r.title, h("div", {class: "muted small mono"}, r.type === "test" && r.folder ? r.folder : r.id)), h("td", {class: "nw"}, r.type === "test" ? "shared test" : "integration"),
+            h("td", {}, r.about ? h("div", {}, r.about) : null, asks(r), r.opt_out ? h("div", {class: "muted small"}, "Left out here: " + r.opt_out) : null),
+            h("td", {class: "nw"}, r.where === "mine" ? "my projects" : "every project"), h("td", {class: "nw"}, h("span", {class: "badge " + st[0]}, st[1]))); })))),
+      ...(d.laid || []).map(x => h("p", {class: "hint"}, "Also laid over " + x.title + " (" + x.id + "): " + x.asks.join(" · "))),
+      h("p", {class: "hint"}, "Kept in " + d.path + (d.owners && d.owners.length ? " · your projects are those under " + d.owners.join(", ") : "") + (d.why ? " · this one: " + d.why : ""))));
     return out;
   },
   tests(d) {   // tests/run.py's run: the counts, the failures as unittest printed them, what it ran on, the slowest classes
@@ -965,7 +1048,7 @@ function pinNews(t) {   // a tool's row: its newer release, and Update (a major 
 }
 // (by what each checks: one entry one logical check, one bar on the board, however many tools do the work)
 const GROUP_NAMES = {setup: "This computer", unit: "Unit tests", integration: "Integration and browser tests", analysis: "Code analysis", build: "Build and pipeline files",
-                     coverage: "Test coverage", security: "Security and dependencies", care: "Release and project care", own: "Your own"};
+                     coverage: "Test coverage", security: "Security and dependencies", care: "Release and delivery", own: "Your own"};
 function onBoard(e) { return e.enabled && e.ready; }
 function integrations() {
   askConfig(false);
@@ -1089,7 +1172,9 @@ function catTags(e) {
   return [...(e.evidence || []).map(chip),
     ...e.missing.filter(m => !seen.has(m)).map(m => tag("t-warn", m + " not installed")),
     e.needs ? tag("t-warn", "needs " + e.needs) : null,
-    e.in_file && e.enabled && !e.ready ? tag("t-warn", e.cmd ? "not set up: a file it needs is missing" : "not set up: no command") : null,
+    e.tour && e.tour.push ? tag("t-plain", e.tour.push.title) : null,
+    e.tour && e.enabled && !e.ready ? tag("t-warn", "not ready: a setting is missing") : null,
+    !e.tour && e.in_file && e.enabled && !e.ready ? tag("t-warn", e.cmd ? "not set up: a file it needs is missing" : "not set up: no command") : null,
     // the tools it runs that aren't on this computer yet, yellow until its first run has fetched them (then nothing to say)
     e.to_fetch.length ? h("span", {class: "tag t-warn", title: e.to_fetch.join(", ") + (e.to_fetch.length > 1 ? " aren't" : " isn't") +
         " on this computer yet: the first run installs " + (e.to_fetch.length > 1 ? "them" : "it") + ", so that run needs the internet and takes longer"},
@@ -1125,6 +1210,7 @@ function catRow(e) {
     onclick: (ev) => ev.stopPropagation(),
     onchange: async (ev) => {
       try {
+        if (e.tour) { await api("/api/tour", {on: ev.target.checked}); toast(ev.target.checked ? "Tour on: its settings are in its panel" : "Tour off: its settings are kept"); if (ev.target.checked) OPEN = e.key; askConfig(true); return; }
         await api("/api/integration", std ? {key: ev.target.checked ? "catalog:" + sid : (stdBrings(e.id) ? e.id : sid), on: ev.target.checked, file: "standard", scope: "everywhere"} : {key: e.key, on: ev.target.checked});
         toast((ev.target.checked ? "Added " : "Took off ") + e.title + (std ? (ev.target.checked ? " to" : " from") + " my standard" : ""));
         if (OPEN === e.key) OPEN = e.id;
@@ -1621,7 +1707,73 @@ function onlyOpen(panel, id) {
   if (folds.length === 1 && !(id in opened)) { folds[0].open = true; opened[id] = (folds[0].dataset.place || "").split(".").pop(); }
   return panel;
 }
+// The Tour's panel (callboard/catalog.py's tour_entry: callboard.toml's [tour], no integration): its formula, that
+// formula's settings — where the remote is and who signs in are this computer's, saved to callboard.local.toml, the rest
+// to the project's file — and, as saved, what a push would run (callboard/tour.py's facts: nothing is run from here).
+const TOUR_SAYS = {host: "the remote's address (several, with commas: each tried in turn)", user: "who it signs in as over SSH", port: "the remote's SSH port", app: "the TrueNAS app a push restarts",
+  web_port: "where the app answers once it's back", dest: "the folder on the remote, where the copy goes", paths: "what of the project is copied (with commas)",
+  exclude: "what's left out of the copy (patterns, with commas)", config: "Home Assistant's config folder on the remote", domain: "the integration's domain"};
+const TOUR_SEVERAL = "Where the remote answers at more than one address (its name on your home network, its Tailscale name…), give each, with commas between: a push tries them in that order and goes to the first that answers.";
+const TOUR_FORMULA_INFO = "The kind of system the project runs on away from this computer. Pick the one that matches where a push should go: it decides which of the settings under it are asked for, what is copied, and how the remote is restarted. Callboard ships one for a TrueNAS app and one for a Home Assistant integration, and a formula file of your own in ~/.config/callboard/formulas adds another.";
+function tourPanel(e) {
+  const T = e.tour, one = CONFIG.local_only || CONFIG.defaults, ro = RO() || layer(CONFIG.local_only) === "standard";
+  const text = (v) => v === undefined || v === null ? "" : Array.isArray(v) ? v.join(", ") : String(v);
+  const was = () => { const all = Object.assign({}, T.legacy, T.shared, T.local); return {formula: all.formula || T.default, values: Object.fromEntries(Object.entries(all).filter(([k]) => k !== "formula" && k !== "enabled").map(([k, v]) => [k, text(v)]))}; };
+  const draft = DRAFT.tour || (DRAFT.tour = was());
+  const F = T.formulas.find(f => f.id === draft.formula) || {id: draft.formula, title: draft.formula, settings: []};
+  const dirty = () => JSON.stringify(draft) !== JSON.stringify(was()) || (!!Object.keys(T.legacy).length && !Object.keys(T.shared).length && !Object.keys(T.local).length);
+  EDITED = () => { const save = document.getElementById("cat-save"), undo = document.getElementById("cat-undo"); if (save) save.disabled = ro || !dirty(); if (undo) undo.disabled = JSON.stringify(draft) === JSON.stringify(was()); };
+  const panel = h("div", {class: "catdetail one"});
+  const row = (s) => {
+    const blank = s.default !== undefined && s.default !== null && text(s.default) !== "" ? "; blank: " + (text(s.default) === "." ? "all of it" : text(s.default)) : s.from ? "; blank: read from " + s.from : "";
+    // (its info button: what the setting is and where to find it, the formula's own words — callboard/tour.py holds every setting to having them)
+    return withInfo(h("div", {class: "row"}, h("div", {class: "grow"},
+        h("div", {class: "what"}, s.name.replace(/_/g, " "), s.computer && !one ? h("span", {class: "lyr mine", title: "Saved only to " + CONFIG.local_name + ", the project's local config: never committed"}, "Local") : null),
+        h("div", {class: "det"}, (TOUR_SAYS[s.name] || "the formula's " + s.name.replace(/_/g, " ")) + blank)),
+      h("input", {type: "text", class: "mono" + (s.type === "port" ? " short" : " wide"), value: draft.values[s.name] || "", disabled: ro ? true : null, "aria-label": s.name.replace(/_/g, " "),
+        oninput: (ev) => { draft.values[s.name] = ev.target.value.trim(); if (!draft.values[s.name]) delete draft.values[s.name]; EDITED(); }})),
+      "t:" + F.id + ":" + s.name, s.name.replace(/_/g, " "), ["Content", sentence(s.info + (s.type === "host" ? " " + TOUR_SEVERAL : ""))],
+      ["Saved as", h("span", {class: "mono"}, "[tour] " + s.name), " in " + (s.computer && !one ? CONFIG.local_name : "callboard.toml"),
+        s.computer && !one ? ". This field stands in for the project's local config, " + CONFIG.local_name + ", and that file is the only place this setting is saved. It's never committed, so each computer keeps its own way of reaching the remote." : ""]);
+  };
+  panel.append(h("div", {class: "catsec"}, h("h3", {}, "Where it goes"),
+    Object.keys(T.legacy).length && !Object.keys(T.shared).length ? h("p", {class: "hint"}, "These are from the .callboard file from before callboard.toml: Save moves them into callboard.toml.") : null,
+    h("div", {class: "fields"},
+      withInfo(h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, "formula"), h("div", {class: "det"}, "the kind of remote system: what a push copies, and how it restarts")),
+        h("select", {"aria-label": "formula", disabled: ro ? true : null, onchange: (ev) => { draft.formula = ev.target.value; EDITED(); render(); }},
+          ...T.formulas.map(f => h("option", {value: f.id, selected: f.id === draft.formula ? true : null, disabled: f.error ? true : null},
+            f.title + " · " + (f.error ? "can't be read" : f.status === "tested" && f.tested_on.length ? "tested on " + f.tested_on.join(", ") : f.status))))),
+        "t:formula", "formula", ["Content", sentence(TOUR_FORMULA_INFO)], ["Saved as", h("span", {class: "mono"}, "[tour] formula"), " in callboard.toml"]),
+      ...F.settings.map(row))));
+  const P = T.push;
+  panel.append(h("div", {class: "catsec"}, h("h3", {}, "What a push runs"),
+    h("p", {class: "hint"}, "As saved. Nothing is run from here: this is what p on the board, or Push on the Hub, would do."),
+    T.error ? h("div", {class: "banner bn-warn"}, h("span", {class: "light l-warn"}), "Not ready: " + T.error) : null,
+    P ? h("div", {class: "fields"},
+      h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, "1 · copy"),
+        h("div", {class: "det mono"}, P.paths.join(", ") + " → " + P.user + "@" + P.host + ":" + P.dest + ((P.hosts || []).length > 1 ? " (else at " + P.hosts.slice(1).join(", then ") + ", the first that answers)" : "") + " (mirrored" + (P.exclude.length ? "; leaving out " + P.exclude.join(", ") : "") + ")"))),
+      ...P.steps.map((st, n) => h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, (n + 2) + " · " + ({check: "check", activate: "restart", verify: "wait"})[st.step]),
+        h("div", {class: "det mono"}, st.run + (st.wait ? " (asked for up to " + st.wait + " s)" : "")))))) : null));
+  const save = async () => {
+    const shared = {formula: draft.formula}, local = {};
+    for (const s of F.settings) {
+      const v = draft.values[s.name];
+      if (!v) continue;
+      const several = s.type === "host" && /[,\s]/.test(v) ? v.split(/[,\s]+/).filter(Boolean) : null;   // (a host at more than one address: a list)
+      (s.computer && !one ? local : shared)[s.name] = s.list ? v.split(/[,\s]+/).filter(Boolean) : several && several.length > 1 ? several : several ? several[0] : s.type === "port" && /^\d+$/.test(v) ? Number(v) : v;
+    }
+    if (T.shared.enabled === false) shared.enabled = false;
+    if (T.local.enabled === false) local.enabled = false;
+    try { await api("/api/tour", {shared, local}); toast("Saved the Tour"); delete DRAFT.tour; askConfig(true); }
+    catch (err) { toast(err.message, true); }
+  };
+  if (!ro) panel.append(h("div", {class: "acts catacts"},
+    h("button", {class: "btn pri", id: "cat-save", disabled: dirty() ? null : true, onclick: save}, "Save"),
+    h("button", {class: "btn", id: "cat-undo", disabled: JSON.stringify(draft) === JSON.stringify(was()) ? true : null, onclick: () => { delete DRAFT.tour; render(); }}, "Undo")));
+  return panel;
+}
 function catPanel(e) {
+  if (e.tour) return tourPanel(e);
   const panel = h("div", {class: "catdetail"});
   // (one my standard has that this project doesn't run — a project of mine carries its own settings, the standard is
   // checked against them, not laid over — is still my standard's to set: its rules, on its tab)
@@ -1754,7 +1906,7 @@ function gateSays(g) {   // what a gate is and looks at, in a line
        : "A version tag: " + (g.diff ? "only what changed since the last release." : "the whole code, as it will ship.");
 }
 function lv(level) { return h("span", {class: "lv lv-" + level}, LEVEL_NAMES[level] || level); }
-function ruleWords(r, blank) {   // a rule in words: "Changed lines covered below 90%"
+function ruleWords(r, blank) {   // a rule in words: "Coverage of changed lines below 90%"
   const s = r.s, words = s.label || r.name.replace(/_/g, " "), unit = s.unit === "%" ? "%" : s.unit ? " " + s.unit : "";
   if (r.level === "off" || s.kind === "level") return words;
   if (s.kind === "targets") return words + " below " + (blank ? "…%" : Object.entries(r.t).filter(([k]) => k !== "level" && k !== "github").map(([k, v]) => v + "%" + (k === "*" ? "" : " (" + k + ")")).join(", "));
@@ -1964,6 +2116,7 @@ function ruleList(e, i, g, table, sch, key, inherit, base, opts) {
     if (free) offers.push({name, s, level: free});
     if (base && !mine.length && base.some(r => r.name === name)) offers.push({name, s, level: "off"});
   }
+  offers.sort((a, b) => (a.s.label || a.name).localeCompare(b.s.label || b.name) || (a.level === "off") - (b.level === "off"));   // (by name: a rule's kin sit together)
   const open = (DRAFT._pick || "") === key;
   const add = (o) => {   // a new rule's row, open to change (an "Off" over the gate's is saved at once: there's nothing to set)
     const gh = !opts.noGh && o.level !== "off" && (rows.some(r => r.level !== "off") ? rows.filter(r => r.level !== "off").every(r => r.gh) : (table.github === undefined ? !!inherit : table.github === true));
@@ -2217,7 +2370,7 @@ function gates() {
       "callboard.toml's [tags]: " + Object.entries(tags).map(([k, v]) => k + " " + v).join(", ") + ".")));
   page.append(h("div", {class: "card"}, h("h2", {}, "Change notes since " + (g.last_release || "the start")),
     h("div", {class: "sub"}, ["version " + (g.version || "?"), g.last_release ? "last release " + g.last_release : "no release yet"].join(" · ")),
-    h("p", {class: "hint"}, "Written as the work goes, one file per change under " + g.notes_dir + "/; the release's notes are made of them (python3 dev/release.py notes)."),
+    h("p", {class: "hint"}, "Written as the work goes, one file per change under " + g.notes_dir + "/; the release's notes are made of them (callboard tool release notes)."),
     g.notes.length ? h("div", {class: "log mono"}, ...g.notes.map(n => h("div", {}, n))) : h("div", {class: "banner bn-warn"}, h("span", {class: "light l-warn"}), "None yet: a release needs at least one.")));
   const left = g.manual.filter(m => !m.done).length;
   page.append(h("div", {class: "card"}, h("div", {class: "head"}, h("h2", {}, "Manual items for " + (g.version || "this version")), h("span", {class: "badge " + (g.manual.length && !left ? "b-pass" : left ? "b-warn" : "b-info")}, g.manual.length ? (left ? left + " to do" : "all done") : "none set")),
@@ -2248,7 +2401,9 @@ async function poll() {
     WAS_BUSY = !!busy();
     if (VIEW.wanted) go(VIEW.wanted === "hub" ? "hub" : VIEW.wanted);
     else if (!editing()) render();   // (not while a field is in use: drawn again, an open drop-down would close, a typed number lose its place)
-  } catch (e) { /* (the server's gone: the page stays as it was) */ }
+  } catch (e) {   // (the server's gone: the page stays as it was, and says so once it's sure)
+    if (e.gone && ++MISSES >= LOST_AFTER && !LOST) { LOST = true; render(); }
+  }
 }
 function pickers() {
   const info = {classic: "Classic", dionysus: "Dionysus"}, own = window.PCTHEME.own() || {};
@@ -2269,9 +2424,11 @@ try { KEPT = JSON.parse(sessionStorage.getItem("callboard.kept") || "{}") || {};
 if (!OPEN && typeof KEPT.open === "string") OPEN = KEPT.open;
 if (typeof KEPT.tset === "string") TSET = KEPT.tset;
 if (KEPT.gopen && typeof KEPT.gopen === "object") DRAFT._gopen = KEPT.gopen;
+if (KEPT.boxes && typeof KEPT.boxes === "object") BOXES = KEPT.boxes;
 if ("scrollRestoration" in history) history.scrollRestoration = "manual";
 addEventListener("pagehide", () => {
-  try { sessionStorage.setItem("callboard.kept", JSON.stringify({open: OPEN, tset: TSET, gopen: DRAFT._gopen || {}, scroll: Object.assign({}, KEPT.scroll, {[WHERE]: scrollY})})); } catch (e) { /* (not kept) */ }
+  keepOpen(document.getElementById("main"), h("div", {}));   // (the boxes as they are this moment, not at the last poll)
+  try { sessionStorage.setItem("callboard.kept", JSON.stringify({open: OPEN, tset: TSET, gopen: DRAFT._gopen || {}, boxes: BOXES, scroll: Object.assign({}, KEPT.scroll, {[WHERE]: scrollY})})); } catch (e) { /* (not kept) */ }
 });
 (function scrollBack(y, left) {
   if (!(y > 0) || left <= 0) return;

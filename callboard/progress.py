@@ -1,4 +1,4 @@
-"""The progress bar the dev tools share: tests/run.py's (a test at a time) and dev/upkeep.py's (a dependency at a time),
+"""The progress bar the dev tools share: tests/run.py's (a test at a time) and callboard/upkeep.py's (a dependency at a time),
 so a long step never looks stuck.
 
     ▕██████████▏             ▏  59/118  ServerTests.test_export_has_no_secrets
@@ -106,12 +106,12 @@ def counts(done: int, total: int, bad: int, warned: int, skipped: int = 0) -> st
     """A run of tests' counts in words, as its result line and a log say them: "568 passed · 3 failed · 2 warnings ·
     571 total" (passed: what ran and didn't fail; warnings: those the run printed). All four, always, so they read the
     same each time; its bar shows the same four in a capsule (``capsule``)."""
-    # (what was skipped isn't passed: said, when there's any, before the rest — as the capsule has it)
+    # (what was skipped isn't passed: said, when there's any, before the rest; the capsule has it after the warnings)
     return (f"{skipped} skipped · " if skipped else "") + f"{max(0, done - bad - skipped)} passed · {bad} failed · {counted(warned, 'warning')} · {total} total"
 
 
 def fields(done: int, total: int, bad: int, warned: int, skipped: int = 0, passed: int | None = None) -> tuple[int, int]:
-    """The capsule's two field widths these counts need: skipped, failed and warnings, then passed and the total."""
+    """The capsule's two field widths these counts need: failed, warnings and skipped, then passed and the total."""
     return max(len(str(skipped)), len(str(bad)), len(str(warned))), max(len(str(max(0, done - bad - skipped) if passed is None else passed)), len(str(total or "-")))
 
 
@@ -122,8 +122,8 @@ def wider(a: tuple[int, int], b: tuple[int, int]) -> tuple[int, int]:
 
 def capsule(done: int, total: int, bad: int, warned: int, bg: str = CAPSULE, widths: tuple[int, int] = (0, 0), skipped: int = 0,
             passed: int | None = None) -> tuple[str, str]:
-    """Every bar's counts: " 13 │  3 │  1 │ 554 / 571 " (skipped or not run, failed, warnings, passed / total) on
-    ``bg``, each count in its colour and a 0 grey. What was skipped is done but not passed: never in the passed count. No space kept for numbers not seen: each field as wide as ``widths`` says (the widest seen on
+    """Every bar's counts: "  3 │  1 │ 13 │ 554 / 571 " (failed, warnings, skipped or not run, passed / total: the
+    worst first) on ``bg``, each count in its colour and a 0 grey. What was skipped is done but not passed: never in the passed count. No space kept for numbers not seen: each field as wide as ``widths`` says (the widest seen on
     every bar so far: ``wider``, so the capsules line up and a count growing a digit moves them all once) or its own
     number, if that's wider. A total not known yet (dev/future.py's image still building) is "-". Its text drawn, and
     plain (for its width)."""
@@ -131,7 +131,7 @@ def capsule(done: int, total: int, bad: int, warned: int, bg: str = CAPSULE, wid
     # as a warning or a note: the bar is how far the check has got, the count how many are met)
     small, large = wider(widths, fields(done, total, bad, warned, skipped, passed))
     passed = max(0, done - bad - skipped) if passed is None else passed
-    nums = [(f"{skipped:>{small}}", SKIPPED if skipped else ZERO), (f"{bad:>{small}}", FAILED if bad else ZERO), (f"{warned:>{small}}", WARNED if warned else ZERO),
+    nums = [(f"{bad:>{small}}", FAILED if bad else ZERO), (f"{warned:>{small}}", WARNED if warned else ZERO), (f"{skipped:>{small}}", SKIPPED if skipped else ZERO),
             (f"{passed:>{large}}", PASSED if passed else ZERO)]
     whole = f"{total if total else '-':<{large}}"   # (the total against its slash)
     drawn = bg + " " + f"{RULE} │ ".join(f"{colour}{n}" for n, colour in nums) + f"{RULE} / {TOTAL}{whole} {OFF}"
@@ -185,7 +185,7 @@ def relay(line: str, bar: str, stream=None) -> bool:
 
 
 def said(text: str, stream=None):
-    """On callboard's board, the line under a section's bar: what came of it, short (dev/upkeep.py: what moved, from and to).
+    """On callboard's board, the line under a section's bar: what came of it, short (callboard/upkeep.py: what moved, from and to).
     Sent only when feeding; elsewhere the tool says it its own way."""
     if feeding():
         stream = stream or sys.stdout
@@ -216,33 +216,39 @@ def lights(gates: dict, stream=None, why: dict | None = None):
         stream.flush()
 
 
-def tell(text: str, stream=None, feed: bool | None = None, where: str = "") -> bool:
-    """On callboard's board, a failure as it comes, in full (a test's traceback, a check's findings): above the board at
-    once on a terminal, and in the section's output (its log, the callboard UI's Output) the same, so what a section that
-    fails found is never only at the end, nor only in a count. Every tool says its failures this one way. Sent only when
-    feeding (``feed``: whether, for a tool that read it before it changed its environment); returns whether it was, so
-    the tool doesn't print it again at the end. ``where``: what it ran on when that isn't this machine (an image, another
-    Python), in the heading the board puts above it."""
-    if not (feeding() if feed is None else feed) or not text.strip():
+LEVELS = ("error", "warning", "notice")   # (what an issue a tool finds is, worst first)
+
+
+def tell(text: str, stream=None, feed: bool | None = None, where: str = "", level: str = "error") -> bool:
+    """On callboard's board, the detail of something found, in full as it comes (a test's traceback): above the board at
+    once, and in the section's output (its log, the callboard UI's Output) the same, so what a section that fails found
+    is never only at the end, nor only in a count. The finding itself is an ``issue``: this is only what there is to
+    read under it. Sent only when feeding (``feed``: whether, for a tool that read it before it changed its
+    environment); returns whether it was, so the tool doesn't print it again at the end. ``where``: what it ran on when
+    that isn't this machine (an image, another Python), and ``level``: what it is (LEVELS: an error unless said) — both
+    in the heading the board puts above it, after the section's title."""
+    if not (feeding() if feed is None else feed) or not text.strip() or level not in LEVELS:
         return False
     stream = stream or sys.stdout
-    stream.write(FEED + json.dumps({"tell": text.rstrip("\n"), **({"where": where} if where else {})}) + "\n")
+    stream.write(FEED + json.dumps({"tell": text.rstrip("\n"), "level": level, **({"where": where} if where else {})}) + "\n")
     stream.flush()
     return True
 
 
-LEVELS = ("error", "warning", "notice")   # (what an issue a tool finds is, worst first)
-
-
-def issue(level: str, text: str, fix: str = "", stream=None, where: str = "", feed: bool | None = None):
-    """On callboard's board, something a section found, for the board's Issues at the end (so nothing scrolls away above
-    it): an error, a warning or a notice, what it is, and the command that fixes it when there's one (pasteable as it
-    is). ``where``: what it was found on when that isn't this machine (``tell``'s). Sent only when feeding (``feed``:
-    whether, for a tool that read it before it changed its environment, as ``tell``'s)."""
-    if (feeding() if feed is None else feed) and level in LEVELS:
-        stream = stream or sys.stdout
-        stream.write(FEED + json.dumps({"issue": {"level": level, "text": text, "fix": fix, **({"where": where} if where else {})}}) + "\n")
-        stream.flush()
+def issue(level: str, text: str, fix: str = "", stream=None, where: str = "", feed: bool | None = None, log: str = "") -> bool:
+    """On callboard's board, something a section found — the one way every tool reports a finding: an error, a warning
+    or a notice, what it is, and the command that fixes it when there's one (pasteable as it is). The board says it at
+    once, above itself, under its section's title and with its level (board.issue_lines), and again in its Issues at the
+    end (so nothing scrolls away above it): a finding is never only in a count, nor only once the run is over.
+    ``where``: what it was found on when that isn't this machine (``tell``'s). ``log``: the finding as the tool's own
+    output has it, kept in the section's output (its log, the callboard UI's Output). Sent only when feeding (``feed``:
+    whether, for a tool that read it before it changed its environment, as ``tell``'s); returns whether it was."""
+    if not (feeding() if feed is None else feed) or level not in LEVELS:
+        return False
+    stream = stream or sys.stdout
+    stream.write(FEED + json.dumps({"issue": {"level": level, "text": text, "fix": fix, **({"where": where} if where else {}), **({"log": log} if log else {})}}) + "\n")
+    stream.flush()
+    return True
 
 
 def placed(line: str, where: str, rerun: Callable[[str], str] | None = None) -> str:
@@ -282,7 +288,7 @@ def detail(data: dict) -> str:
 
 
 def then(n: int, stream=None):
-    """On callboard's board, for a section of two steps (dev/upkeep.py: look, then move the pins once the checks are done):
+    """On callboard's board, for a section of two steps (callboard/upkeep.py: look, then move the pins once the checks are done):
     how much the second has to do. 0: there's nothing for it, and the section ends with the first."""
     if feeding():
         stream = stream or sys.stdout
@@ -342,6 +348,9 @@ class Progress:
         self.workers: int | None = None   # (how many run it at once: tests/run.py's; on the board, at its bar's right)
         self.finished = ""   # (on the board, its label once done: what it counted and what did it — "dependencies · checked against upstream")
         self.expected: float | None = None   # (how long the step took the last time, in seconds: what a step that counts nothing is filled by)
+        # (how much of the work is done, 0 to 1, where that's more than the count says: tools at once over the same files,
+        # a file counted once every one of them has read it, the bar filled as each reads its share — checks.run)
+        self.share: float | None = None
         self.lock = threading.RLock()
         self.ticker: threading.Thread | None = None
 
@@ -361,6 +370,8 @@ class Progress:
         the bar, the counts last, against the right edge. ``busy``: its step is at work — with nothing counted yet, the bar
         fills by the time its last run took (``expected``, from ``since``), else sweeps (``waiting``)."""
         pct = min(1.0, self.done / self.total if self.total else 0 if self.tests else 1)   # (tests not counted yet: empty)
+        if self.share is not None and self.total:   # (the work done, where it's further on than the count: ``share``)
+            pct = max(pct, min(1.0, self.share))
         colour = fill or (RED if self.bad else GREEN)
         if busy and not self.total and not self.done:
             return self.waiting(width, track, colour, indent, edge)
@@ -430,6 +441,8 @@ class Progress:
             rec["workers"] = self.workers
         if self.passed is not None:
             rec["passed"] = self.passed
+        if self.share is not None:
+            rec["share"] = round(self.share, 4)
         self.stream.write(FEED + json.dumps(rec) + "\n")
         self.stream.flush()
 
@@ -444,6 +457,8 @@ class Progress:
                 age = rec.get("age")
                 self.since = time.time() - (age if isinstance(age, (int, float)) else 0)
             self.label = label
+            share = rec.get("share")
+            self.share = float(share) if isinstance(share, (int, float)) else None
             for key in ("done", "total", "bad", "warned", "skipped", "passed"):
                 if isinstance(rec.get(key), int):
                     setattr(self, key, rec[key])
@@ -509,7 +524,7 @@ class Progress:
                 self._line()
 
     def reset(self, total: int, unit: str | None = None):
-        """A new count, from 0 (dev/upkeep.py: the dependencies looked up, then the pins moved)."""
+        """A new count, from 0 (callboard/upkeep.py: the dependencies looked up, then the pins moved)."""
         with self.lock:
             self.clear()
             self.total, self.done, self.bad, self.warned, self.next_report, self.label = total, 0, 0, 0, 10, ""
@@ -518,7 +533,7 @@ class Progress:
                 self._feed()
 
     def more(self, steps: int, unit: str | None = None):
-        """More steps on the same count, after those done (dev/upkeep.py: the pins moved, after the dependencies looked
+        """More steps on the same count, after those done (callboard/upkeep.py: the pins moved, after the dependencies looked
         up): one bar that fills once, never a second from 0."""
         with self.lock:
             self.total += steps

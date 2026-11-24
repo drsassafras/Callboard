@@ -93,8 +93,15 @@ def pytest_runtest_logreport(report) -> None:
 
 
 def pytest_warning_recorded(warning_message, when, nodeid, location) -> None:
-    """pytest's hook: a warning the run recorded, counted."""
-    say(warned=1)
+    """pytest's hook: a warning the run recorded, counted, and said as pytest has it (its kind, what it says, where)."""
+    say(warned=1, text=_warning(warning_message.category, warning_message.message, warning_message.filename, warning_message.lineno))
+
+
+def _warning(category, message, filename, lineno) -> str:
+    """A warning the run printed, as one line: "DeprecationWarning: … (tests/test_x.py:12)"."""
+    kind = getattr(category, "__name__", "") or "Warning"
+    where = f" ({os.path.relpath(filename) if filename and os.path.isabs(str(filename)) else filename}:{lineno})" if filename else ""
+    return f"{kind}: {' '.join(str(message).split())}{where}"
 
 
 # ---------------------------------------------------------------- unittest's runner
@@ -157,7 +164,8 @@ def run_unittest(start: str) -> int:
     shown = warnings.showwarning
 
     def showwarning(*args, **kwargs):
-        say(warned=1)
+        message, category, filename, lineno = (*args, *(kwargs.get(k) for k in ("message", "category", "filename", "lineno")[len(args):]))[:4]
+        say(warned=1, text=_warning(category, message, filename, lineno))
         shown(*args, **kwargs)
     warnings.showwarning = showwarning
     suite = unittest.defaultTestLoader.discover(start)   # (as python -m unittest discover -s <start> finds them)

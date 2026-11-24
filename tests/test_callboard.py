@@ -48,6 +48,7 @@ tempfile.tempdir = TMP
 os.environ["TMPDIR"] = TMP
 os.environ["CALLBOARD_STANDARD"] = os.path.join(TMP, "no-standard.toml")   # (never the person's own standard: a test sets its own)
 os.environ["CALLBOARD_MYSTANDARDS"] = ""   # (nor their MyStandards checkout's templates)
+os.environ["CALLBOARD_CONFIG"] = os.path.join(TMP, "no-computer-config")   # (nor this computer's KEY=value file: TN_HOST…)
 
 
 def bare_env() -> dict[str, str]:
@@ -93,7 +94,7 @@ def _toml(project: str, **cmds: str) -> str:
         data = tomllib.load(fh)
     unknown = set(cmds) - set(data["integrations"])
     assert not unknown, f"not integrations of callboard/starter.toml: {unknown}"
-    data["integrations"] = {i: {k: v for k, v in spec.items() if k != "needs"} | {"cmd": cmds[i]} for i, spec in data["integrations"].items() if i in cmds}
+    data["integrations"] = {i: {k: v for k, v in spec.items() if k != "needs" and not (i == "audit" and k == "requires")} | {"cmd": cmds[i]} for i, spec in data["integrations"].items() if i in cmds}
     for k in list(data):
         if k not in ("config", "branches", "tags", "github", "gates", "integrations") and k not in cmds:
             del data[k]
@@ -111,7 +112,7 @@ def _policy_env(rules: str = "", diff: bool = False, gate: str = "", base: str =
 
 
 # The standard shape of a block on the board: what every board tool's output has to come to, through the shared code
-# (callboard/checks.py's run, or progress.Progress for a runner): a bar with its counts ("0 │ 2 │ 0 / 2") and a
+# (callboard/checks.py's run, or progress.Progress for a runner): a bar with its counts ("0 │ 2 │ 0 │ 0 / 2") and a
 # result line under it. A tool that reports its own way (a result line printed, no bar) draws a block with neither.
 CAPSULE_COUNTS = re.compile(r"\d+ │ +\d+ │ +\d+ / +(\d+|-)")
 
@@ -286,8 +287,8 @@ class BoardTests(unittest.TestCase):
                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
         issues = got.stdout[got.stdout.index("  Issues: "):]
         self.assertEqual(issues, "  Issues: 1 error · 1 warning · 1 notice\n"
-                                 "    Dependencies\n      warning  stylelint 17.16.0 → 18.0.0 (major)\n               npm i x@18\n      notice   moved Node\n"
-                                 "    Current Tests\n      error    3/550 tests failed\n")
+                                 "    Dependencies · warning\n      stylelint 17.16.0 → 18.0.0 (major)\n        npm i x@18\n    Dependencies · notice\n      moved Node\n"
+                                 "    Current Tests · error\n      3/550 tests failed\n")
         with open(os.path.join(folder, "plan.json"), "w", encoding="utf-8") as fh:
             json.dump([plan[2]], fh)
         got = subprocess.run([sys.executable, os.path.join(DEVLIB, "board.py"), os.path.join(folder, "plan.json"), os.path.join(folder, "res")],
@@ -309,9 +310,9 @@ class BoardTests(unittest.TestCase):
             progress.issue("error", "FAIL: t.A.test_x", "python3 -m unittest t.A.test_x", stream=out, where="Python 3.16.0a1 image (img:next)")
             progress.tell("FAIL: t.A.test_y", stream=out)
         told, found, plain = (progress.record(x) for x in out.getvalue().rstrip("\n").split("\n"))   # (never splitlines(): \x1e is a break to it)
-        self.assertEqual(told, {"tell": "FAIL: t.A.test_x", "where": "Python 3.16.0a1 image (img:next)"})
+        self.assertEqual(told, {"tell": "FAIL: t.A.test_x", "level": "error", "where": "Python 3.16.0a1 image (img:next)"})
         self.assertEqual(found, {"issue": {"level": "error", "text": "FAIL: t.A.test_x", "fix": "python3 -m unittest t.A.test_x", "where": "Python 3.16.0a1 image (img:next)"}})
-        self.assertEqual(plain, {"tell": "FAIL: t.A.test_y"})   # (no where: this machine's, nothing more said)
+        self.assertEqual(plain, {"tell": "FAIL: t.A.test_y", "level": "error"})   # (no where: this machine's, nothing more said)
         # passed on from a run elsewhere
         rerun = lambda fix: fix.replace("python3 -m unittest ", "run-there ")
         inner = progress.FEED + json.dumps({"issue": {"level": "error", "text": "FAIL: t.A.test_x", "fix": "python3 -m unittest t.A.test_x"}}) + "\n"
@@ -325,7 +326,7 @@ class BoardTests(unittest.TestCase):
         # on the board: the heading above the failure, the issue under its section
         s, _ = _on_board(out.getvalue().rstrip("\n"), 1, title="Previews")
         with open(s.log, encoding="utf-8") as fh:   # (its output, the callboard UI's: the same as above the board)
-            self.assertEqual(fh.read(), "Previews · Python 3.16.0a1 image (img:next)\nFAIL: t.A.test_x\nPreviews\nFAIL: t.A.test_y\n")
+            self.assertEqual(fh.read(), "Previews · error · Python 3.16.0a1 image (img:next)\nFAIL: t.A.test_x\nPreviews · error\nFAIL: t.A.test_y\n")
         self.assertEqual(s.issues, [{"level": "error", "text": "FAIL: t.A.test_x", "fix": "python3 -m unittest t.A.test_x", "where": "Python 3.16.0a1 image (img:next)"}])
         folder = tempfile.mkdtemp(dir=TMP)
         line = lambda rec: "printf '%s\\n' " + shlex.quote(progress.FEED + json.dumps(rec))
@@ -334,10 +335,10 @@ class BoardTests(unittest.TestCase):
             json.dump(plan, fh)
         got = subprocess.run([sys.executable, os.path.join(DEVLIB, "board.py"), os.path.join(folder, "plan.json"), os.path.join(folder, "res")],
                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
-        self.assertIn("\nPreviews · Python 3.16.0a1 image (img:next)\nFAIL: t.A.test_x\n", got.stdout)
+        self.assertIn("\nPreviews · error · Python 3.16.0a1 image (img:next)\nFAIL: t.A.test_x\n", got.stdout)
         self.assertEqual(got.stdout[got.stdout.index("  Issues: "):],
-                         "  Issues: 1 error\n    Previews\n      error    FAIL: t.A.test_x · Python 3.16.0a1 image (img:next)\n"
-                         "               python3 -m unittest t.A.test_x\n")
+                         "  Issues: 1 error\n    Previews · error\n      FAIL: t.A.test_x · Python 3.16.0a1 image (img:next)\n"
+                         "        python3 -m unittest t.A.test_x\n")
 
     def test_nothing_is_written_under_the_board_on_a_terminal(self):
         """On a terminal, everything the board says (what a section printed, its Issues) goes above it, through Board.above:
@@ -496,6 +497,27 @@ class BoardTests(unittest.TestCase):
         self.assertIn(" 26 / 26 ", drawn[1])
         self.assertIn("26 dependencies up to date", drawn[2])
 
+    def test_the_capsules_counts_read_worst_first(self):
+        """callboard/progress.py: every bar's counts, and the board's header's, in one order — failed, warnings,
+        skipped or not run, then passed / total: the most severe first, each in its own colour and a 0 grey."""
+        from callboard import board, progress
+
+        drawn, plain = progress.capsule(571, 571, 3, 1, skipped=13)
+        self.assertEqual(plain, "  3 │  1 │ 13 │ 555 / 571 ")   # (what was skipped is never in the passed count)
+        at = [drawn.index(colour) for colour in (progress.FAILED, progress.WARNED, progress.SKIPPED, progress.PASSED)]
+        self.assertEqual(at, sorted(at))   # (red, orange, light grey, green: in that order)
+        self.assertEqual(progress.capsule(4, 4, 0, 0)[1], " 0 │ 0 │ 0 │ 4 / 4 ")
+        self.assertEqual(re.sub(r"\033\[[0-9;]*m", "", progress.capsule(4, 4, 0, 0)[0]), " 0 │ 0 │ 0 │ 4 / 4 ")   # (drawn as its plain says)
+        logs = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, logs, True)
+        b = board.Board([{"id": x, "title": x, "cmd": "true"} for x in "abcd"], logs, False)
+        for s, state in zip(b.sections, ("fail", "warn", "notrun", "pass"), strict=True):
+            s.state = state
+        self.assertEqual(b.tally()[1], " 1 │ 1 │ 1 │ 2 / 4 ")   # (a block that warned still passed: as a run of tests with warnings)
+        b.sections[0].state = "pass"
+        self.assertEqual(b.tally()[1], " 0 │ 1 │ 1 │ 3 / 4 ")   # (the failed count first, the one not run third)
+
+
     def test_a_section_is_blue_while_it_runs_then_green_orange_red_or_grey(self):
         """Each of the board's sections: a block of three lines from the start, so nothing moves as it fills in, all of it
         blue while it runs (or waits), then green (passed), orange (stopped with Enter, the dependencies behind), red
@@ -552,14 +574,14 @@ class BoardTests(unittest.TestCase):
             self.assertTrue(s.lines(60)[0].startswith(colour), first)
             self.assertIn(note, s.lines(60)[0])   # (every one current but CVEs to act on: never "new versions upstream")
         # a run of tests: red from its first failure and orange from its first warning, while it runs; passed with
-        # warnings, orange, its result a pass; the counts in their capsule (failed │ warnings │ passed / total)
+        # warnings, orange, its result a pass; the counts in their capsule (failed │ warnings │ skipped │ passed / total)
         for bad, warned, colour in ((0, 0, board.BLUE), (1, 0, board.BAD), (0, 2, board.MEH), (1, 2, board.BAD)):
             s = section()
             s.state = "running"
             s.line(FEED + json.dumps({"bar": "tests", "done": 30, "total": 571, "bad": bad, "warned": warned, "tests": True, "label": "A.test_1"}))
             drawn = s.lines(100)
             self.assertTrue(drawn[0].startswith(colour), (bad, warned))
-            self.assertIn(f" {bad} │ {warned} │ {30 - bad:>3} / 571 ", re.sub(r"\033\[[0-9;]*m", "", drawn[1]))
+            self.assertIn(f" {bad} │ {warned} │ 0 │ {30 - bad:>3} / 571 ", re.sub(r"\033\[[0-9;]*m", "", drawn[1]))
         s = section()
         s.state = "running"
         s.line(FEED + json.dumps({"bar": "tests", "done": 571, "total": 571, "bad": 0, "warned": 2, "tests": True, "label": "A.test_1"}))
@@ -1158,6 +1180,8 @@ class UITests(unittest.TestCase):
         with open(os.path.join(ext, "manifest.json"), "w", encoding="utf-8") as fh:
             json.dump({"manifest_version": 3, "icons": {"16": "images/icon16.png", "128": "images/icon128.png"}}, fh)
         self.assertEqual(devui.find_icon(ext), os.path.join(ext, "images", "icon128.png"))
+        for n in ("icon16.png", "icon128.png"):   # (by their names, they'd be found too)
+            os.remove(os.path.join(ext, "images", n))
         with open(os.path.join(ext, "manifest.json"), "w", encoding="utf-8") as fh:   # (too big to be read: none)
             fh.write(" " * (devui.ICON_MAX + 1))
         self.assertEqual(devui.find_icon(ext), "")
@@ -1168,6 +1192,112 @@ class UITests(unittest.TestCase):
         png(os.path.join(big, "icon.png"), 64)
         self.assertEqual(devui.find_icon(big), os.path.join(big, "icon.png"))
         self.assertEqual(devui.png_size(os.path.join(big, "missing.png")), (0, 0))
+        # the icons a page or a project's settings name: an index.html's icon link (the site's top: public/), an app's
+        # package.json, app.json, pubspec.yaml or .desktop file, a docs site's MkDocs, Sphinx or Docusaurus settings,
+        # the README's first picture (a logo: square); more names: a favicon generator's, sized ones, a picture named
+        # for the project, a Linux app's icon theme, an Android app's round launcher icon
+        def write(path: str, text: str) -> None:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+        vite = os.path.join(d, "Vite")
+        png(os.path.join(vite, "public", "brand", "mark-64.png"), 64)
+        png(os.path.join(vite, "public", "icon.png"), 64)
+        write(os.path.join(vite, "index.html"), '<link rel="apple-touch-icon" href="/icon.png"><link href="https://x/y.png" rel="icon">'
+                                                '<link type="image/png" rel="shortcut icon" href="/brand/mark-64.png?v=1">')
+        self.assertEqual(devui.find_icon(vite), os.path.join(vite, "public", "brand", "mark-64.png"))   # (linked: before an icon by its name)
+        gen = os.path.join(d, "Generated")
+        png(os.path.join(gen, "static", "mstile-150x150.png"), 150)
+        png(os.path.join(gen, "static", "android-chrome-512x512.png"), 512)
+        png(os.path.join(gen, "static", "android-chrome-192x192.png"), 192)
+        png(os.path.join(gen, "assets", "icon.png"), 64)
+        self.assertEqual(devui.find_icon(gen), os.path.join(gen, "static", "mstile-150x150.png"))   # (the smallest big enough)
+        apps = os.path.join(d, "Apps")
+        png(os.path.join(apps, "images", "ext.png"), 128)
+        write(os.path.join(apps, "package.json"), json.dumps({"icon": "images/ext.png", "build": {"icon": "res/app.icns"}}))
+        png(os.path.join(apps, "res", "logo-512.png"), 512)
+        self.assertEqual(devui.find_icon(apps), os.path.join(apps, "images", "ext.png"))   # (an app's: before a logo)
+        write(os.path.join(apps, "package.json"), json.dumps({"build": {"icon": "res/app.icns"}}))
+        png(os.path.join(apps, "res", "app.png"), 256)   # (the .icns a page can't show: its PNG beside it)
+        self.assertEqual(devui.find_icon(apps), os.path.join(apps, "res", "app.png"))
+        write(os.path.join(apps, "package.json"), json.dumps({"build": {"icon": "icon"}}))   # (electron-builder's: in build/, no extension)
+        png(os.path.join(apps, "build", "icon.svg"), 0)
+        self.assertEqual(devui.find_icon(apps), os.path.join(apps, "build", "icon.svg"))
+        expo = os.path.join(d, "Expo")
+        png(os.path.join(expo, "assets", "adaptive.png"), 1024)
+        write(os.path.join(expo, "app.json"), json.dumps({"expo": {"icon": "./assets/adaptive.png"}}))
+        self.assertEqual(devui.find_icon(expo), os.path.join(expo, "assets", "adaptive.png"))
+        write(os.path.join(expo, "app.json"), "[]")
+        self.assertEqual(devui.find_icon(expo), "")
+        flutter = os.path.join(d, "Flutter")
+        png(os.path.join(flutter, "assets", "launcher", "app.png"), 512)
+        write(os.path.join(flutter, "pubspec.yaml"), 'flutter_launcher_icons:\n  android: true\n  image_path: "assets/launcher/app.png" # the icon\n')
+        self.assertEqual(devui.find_icon(flutter), os.path.join(flutter, "assets", "launcher", "app.png"))
+        linux = os.path.join(d, "Linux")
+        png(os.path.join(linux, "data", "org.example.Tool.png"), 128)
+        write(os.path.join(linux, "data", "org.example.Tool.desktop"), "[Desktop Entry]\nName=Tool\nIcon=org.example.Tool\n")
+        self.assertEqual(devui.find_icon(linux), os.path.join(linux, "data", "org.example.Tool.png"))   # (by its theme name)
+        png(os.path.join(linux, "share", "icons", "hicolor", "48x48", "apps", "tool.png"), 48)
+        png(os.path.join(linux, "share", "icons", "hicolor", "128x128", "apps", "tool.png"), 128)
+        write(os.path.join(linux, "share", "icons", "hicolor", "scalable", "apps", "tool.svg"), "<svg/>")
+        self.assertEqual(devui.find_icon(linux), os.path.join(linux, "data", "org.example.Tool.png"))   # (nearer the top)
+        write(os.path.join(linux, "data", "org.example.Tool.desktop"), "[Desktop Entry]\nIcon=../art/tool.svg\n")
+        write(os.path.join(linux, "art", "tool.svg"), "<svg/>")
+        self.assertEqual(devui.find_icon(linux), os.path.join(linux, "art", "tool.svg"))   # (a file it names)
+        os.remove(os.path.join(linux, "data", "org.example.Tool.desktop"))
+        self.assertEqual(devui.find_icon(linux), os.path.join(linux, "share", "icons", "hicolor", "scalable", "apps", "tool.svg"))
+        docs = os.path.join(d, "Docs")
+        write(os.path.join(docs, "site", "pages", "img", "fav.svg"), "<svg/>")
+        write(os.path.join(docs, "mkdocs.yml"), "site_name: Docs\ndocs_dir: site/pages\ntheme:\n  name: material\n  favicon: img/fav.svg\n  logo: material/library\n")
+        self.assertEqual(devui.find_icon(docs), os.path.join(docs, "site", "pages", "img", "fav.svg"))
+        sphinx = os.path.join(d, "Sphinx")
+        write(os.path.join(sphinx, "docs", "_static", "mark.svg"), '<svg viewBox="0 0 400 100"/>')   # (a wordmark: never)
+        png(os.path.join(sphinx, "docs", "_static", "sq.png"), 96)
+        write(os.path.join(sphinx, "docs", "conf.py"), 'project = "S"\nhtml_logo = "sq.png"\n')
+        self.assertEqual(devui.find_icon(sphinx), os.path.join(sphinx, "docs", "_static", "sq.png"))
+        write(os.path.join(sphinx, "docs", "conf.py"), 'html_logo = "_static/mark.svg"\n')
+        self.assertEqual(devui.find_icon(sphinx), "")
+        write(os.path.join(sphinx, "docs", "conf.py"), "html_favicon = '_static/sq.png'\n")
+        self.assertEqual(devui.find_icon(sphinx), os.path.join(sphinx, "docs", "_static", "sq.png"))
+        saurus = os.path.join(d, "Saurus")
+        write(os.path.join(saurus, "website", "static", "img", "logo.svg"), "<svg/>")
+        write(os.path.join(saurus, "website", "docusaurus.config.ts"), "export default {\n  favicon: 'img/none.ico',\n  navbar: {logo: {alt: 'S', src: `img/logo.svg`}},\n};\n")
+        self.assertEqual(devui.find_icon(saurus), os.path.join(saurus, "website", "static", "img", "logo.svg"))
+        readme = os.path.join(d, "Readme")
+        write(os.path.join(readme, "README.md"), '<p align="center"><img src="art/wide.png" width="400"></p>\n\n# Readme\n')
+        png(os.path.join(readme, "art", "wide.png"), 0)   # (not square: not a logo)
+        write(os.path.join(readme, "docs", "README.md"), "# Docs\n\n![](shot.png)\n")
+        png(os.path.join(readme, "docs", "shot.png"), 0)
+        self.assertEqual(devui.find_icon(readme), "")
+        write(os.path.join(readme, ".github", "README.md"), "![Readme](<../art/square.png>)\n")
+        png(os.path.join(readme, "art", "square.png"), 200)
+        self.assertEqual(devui.find_icon(readme), os.path.join(readme, "art", "square.png"))
+        write(os.path.join(readme, "deep", "README.md"), "![x](../art/deep.png)\n")   # (only the project's own README: its top, .github, docs)
+        named = os.path.join(d, "Harman-EASY-Touch-Resolver")
+        png(os.path.join(named, "assets", "harman_easytouch_resolver.png"), 128)
+        png(os.path.join(named, "tests", "harman-easy-touch-resolver.png"), 128)   # (a test's own: never)
+        png(os.path.join(named, "assets", "avatar.png"), 128)
+        self.assertEqual(devui.find_icon(named), os.path.join(named, "assets", "harman_easytouch_resolver.png"))   # (named for it: before a logo)
+        self.assertEqual(devui.find_icon(named, "Other"), os.path.join(named, "assets", "avatar.png"))   # (the project's name, as callboard.toml says it)
+        os.remove(os.path.join(named, "assets", "harman_easytouch_resolver.png"))
+        png(os.path.join(named, "res", "icon_192x192.png"), 192)
+        png(os.path.join(named, "res", "app.ico"), 0)
+        self.assertEqual(devui.find_icon(named), os.path.join(named, "res", "icon_192x192.png"))   # (an ICO after a PNG)
+        droid = os.path.join(d, "Droid2")
+        png(os.path.join(droid, "res", "mipmap-hdpi", "ic_launcher_round.png"), 72)
+        png(os.path.join(droid, "src", "ic_launcher-playstore.png"), 512)
+        self.assertEqual(devui.find_icon(droid), os.path.join(droid, "src", "ic_launcher-playstore.png"))
+        os.remove(os.path.join(droid, "src", "ic_launcher-playstore.png"))
+        self.assertEqual(devui.find_icon(droid), os.path.join(droid, "res", "mipmap-hdpi", "ic_launcher_round.png"))
+        outside = os.path.join(d, "Outside")   # (a setting never names a file outside the project, nor an address)
+        write(os.path.join(outside, "index.html"), '<link rel="icon" href="../secret.png"><link rel="icon" href="data:image/png;base64,x">')
+        write(os.path.join(outside, "app.json"), json.dumps({"icon": 7}))
+        self.assertEqual(devui.find_icon(outside), "")
+        self.assertEqual(devui.size_sub(os.path.join(outside, "app.json")), 2 ** 20)
+        self.assertEqual(devui._settings(os.path.join(outside, "missing.json")), {})
+        self.assertEqual(devui._settings_text(os.path.join(outside, "missing.json")), "")
+        os.symlink(os.path.join(outside, "gone.png"), os.path.join(outside, "icon.png"))   # (what can't be read: none)
+        self.assertEqual(devui.find_icon(outside), "")
         with open(os.path.join(empty, "favicon.svg"), "w", encoding="utf-8") as fh:
             fh.write("<svg></script>")
         page = devui.page(empty)
@@ -1253,7 +1383,7 @@ class UITests(unittest.TestCase):
             rc = themekit.check([kit, bare], src)
         self.assertEqual(rc, 4)
         lines = _assert_standard_block(self, out.getvalue(), rc, total=2, title="Theme Kit")
-        self.assertRegex(lines[1], r"0 │ +1 │ +1 / +2\b")   # (one behind: a warning; the other current)
+        self.assertRegex(lines[1], r"0 │ +1 │ +0 │ +1 / +2\b")   # (one behind: a warning; the other current)
         self.assertIn("KIT BEHIND DIONYSUS", lines[0])
 
     def toy(self):
@@ -1632,6 +1762,75 @@ class UITests(unittest.TestCase):
         self.assertEqual([(b["id"], b["state"]) for b in view["blocks"]], [("current", "running"), ("build", "waiting")])
         self.assertEqual(view["blocks"][1]["run"], "20260101-150000-1")
 
+
+    @needs(command="node")
+    def test_what_couldnt_be_read_is_said_as_an_error_with_a_retry(self):
+        """A block's output or detail the page couldn't get is an error, in the error banner's look, saying why, with Try
+        again (devui.html's readFailed, the one form for every tool's page): never a grey line. A request with no answer
+        at all (the server stopped, or started again elsewhere: "Failed to fetch") says so at the top of every page
+        (lostBanner) until it answers again: once the poll has had no answer LOST_AFTER times in a row, never for one
+        request or one beat that failed while the server's there (a run working hard, a tab woken from the background). And the server isn't stopped under a tab that's open but out of sight (its
+        beats held back to one a minute)."""
+        from callboard import devui
+        html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
+        self.assertNotIn("Couldn't be read", html)
+        out = html[html.index("function block(id)"):html.index("function generic(detail)")]
+        self.assertIn('readFailed("the output", log, () => { delete LOGS[id]; render(); })', out)
+        self.assertIn('readFailed("this page\'s detail", detail, () => { delete DETAILS[id]; render(); })', out)
+        self.assertIn("readFailed(", html[html.index("function failedOutput()"):html.index("function card(b)")])
+        self.assertIn("const lost = lostBanner();", html[html.index("function render()"):html.index("function renderNav()")])
+        script = html[html.index("async function api("):html.index("function toast(text, err)")] + html[html.index("async function poll()"):html.index("function pickers()")]
+        js = r"""
+global.window = global;
+const h = (tag, attrs, ...kids) => ({tag, attrs: attrs || {}, kids: kids.flat().filter(k => k !== null && k !== undefined)});
+const text = (n) => typeof n === "string" ? n : n.kids.map(text).join("");
+let LOST = false, MISSES = 0, renders = 0, VIEW = null, SHOWN = null, LOGS = {}, DETAILS = {}, WAS_BUSY = false;
+const LOST_AFTER = 3, render = () => { renders++; }, TOKEN = "t", busy = () => false, editing = () => false, go = () => {};
+global.setTimeout = (fn) => fn();
+""" + script + html[html.index("window.pageLost = "):].split("\n", 1)[0] + r"""
+(async () => {
+  const out = {};
+  const bad = readFailed("the output", {error: "no such block", gone: false}, () => { out.retried = true; });
+  out.cls = bad.attrs.class; out.role = bad.attrs.role; out.bad = text(bad.kids[1]);
+  const btn = bad.kids[bad.kids.length - 1]; out.btn = text(btn); btn.attrs.onclick();
+  out.gone = text(readFailed("the output", {error: "Failed to fetch", gone: true}, () => {}));
+  out.none = lostBanner();
+  let asked = 0;
+  global.fetch = () => { asked++; return Promise.reject(new TypeError("Failed to fetch")); };
+  try { await api("/api/log?id=x"); } catch (e) { out.err = [e.message, e.gone]; }
+  out.one = [LOST, MISSES];   // (one request with no answer: not lost)
+  await poll(); await poll(); out.two = [LOST, MISSES];
+  global.fetch = () => Promise.resolve({ok: false, status: 400, json: () => Promise.resolve({error: "no such block"})});
+  await poll(); out.answered = [LOST, MISSES];   // (an error is an answer: the count starts again)
+  global.fetch = () => { asked++; return Promise.reject(new TypeError("Failed to fetch")); };
+  await poll(); await poll(); window.pageLost(); await new Promise(r => setImmediate(r));
+  out.lost = [LOST, MISSES];   // (the third in a row, the beat's: lost)
+  const top = lostBanner(); out.topCls = top.attrs.class; out.top = text(top);
+  const before = asked; top.kids[top.kids.length - 1].attrs.onclick(); out.retry = asked - before; await new Promise(r => setImmediate(r));
+  global.fetch = () => Promise.resolve({ok: true, json: () => Promise.resolve({run: "r"})});
+  out.got = await api("/api/log?id=x"); out.back = [LOST, MISSES];
+  console.log(JSON.stringify(out));
+})();
+"""
+        got = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=60)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        r = json.loads(got.stdout)
+        self.assertEqual((r["cls"], r["role"], r["btn"], r.get("retried")), ("banner bn-fail unsetup", "alert", "Try again", True))
+        self.assertEqual(r["bad"], "Couldn't load the output. no such block")
+        self.assertIn("callboard isn't answering", r["gone"])
+        self.assertNotIn("Failed to fetch", r["gone"])
+        self.assertIsNone(r["none"])   # (the server answering: no banner)
+        self.assertEqual(r["err"], ["Failed to fetch", True])
+        self.assertEqual((r["one"], r["two"], r["answered"], r["lost"]), ([False, 0], [False, 2], [False, 0], [True, 3]))
+        self.assertEqual(r["topCls"], "banner bn-fail unsetup")
+        self.assertIn("This page has lost touch with callboard.", r["top"])
+        self.assertIn("callboard ui", r["top"])
+        self.assertIn("A run started from here keeps going", r["top"])
+        self.assertEqual(r["retry"], 1)   # (Try again: the poll asks at once)
+        self.assertEqual((r["got"], r["back"]), ({"run": "r"}, [False, 0]))
+        self.assertIn("window.pageLost = ", html)   # (the beat not answered: callboard/devpage.py's beat calls it)
+        self.assertGreaterEqual(devui.BEAT_GONE, 120)
+        self.assertIn("gone=(3.0, BEAT_GONE)", _read(os.path.join(DEVLIB, "devui.py"), encoding="utf-8"))
 
 class PolicyTests(unittest.TestCase):
     """callboard.toml, read through callboard/policy.py: the one place every rule lives — each kind of integration's schema, the branches' roles and the tags' phases, what a role inherits and its cap, full and diff mode, the gates, the exit codes every check shares, the menu letters, and callboard/plan.py's board from it."""
@@ -2119,6 +2318,46 @@ class PolicyTests(unittest.TestCase):
                 self.assertEqual(policy.find_file(alone), "")
 
 
+def _call_args(text: str, at: int) -> list[str]:
+    """The top-level arguments of the call in ``text`` whose "(" is at ``at``, however many lines it runs over (what's
+    in a string or a comment isn't read as code)."""
+    out, depth, start, i, quote = [], 0, at + 1, at, ""
+    while True:
+        c = text[i]
+        if quote:
+            if c == "\\":
+                i += 1
+            elif c == quote:
+                quote = ""
+        elif c in "\"'`":
+            quote = c
+        elif text.startswith("//", i):   # (a comment: to its line's end)
+            i = text.index("\n", i) - 1
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth == 0:
+                out.append(text[start:i].strip())
+                return out
+        elif c == "," and depth == 1:
+            out.append(re.sub(r"^(//[^\n]*\n\s*)+", "", text[start:i].strip()))
+            start = i + 1
+        i += 1
+
+
+def _bare_option_rows(html: str) -> list[str]:
+    """The rows a page's code draws with a field in them (an input, a select, a textarea, or one handed in as ``field``)
+    and no info button: each row not made by withInfo, read to the end of its call — over as many lines as it's
+    written on, so a field on the row's next line is found as one on its first is. [] where every option has one."""
+    bare = []
+    for m in re.finditer(r'(?<!withInfo\()h\("\w+", \{class: "(?:[^"]* )?(?:row|brow|rule)(?: [^"]*)?"', html):
+        call = ", ".join(_call_args(html, html.index("(", m.start())))
+        if re.search(r'h\("(input|select|textarea)"|,\s*field\s*(,|$)', call):
+            bare.append(f"line {html.count(chr(10), 0, m.start()) + 1}: {call[:120]}")
+    return bare
+
+
 def _hit(m: re.Match[str] | None) -> re.Match[str]:
     """A match that has to be there (the test fails where it isn't)."""
     assert m is not None
@@ -2170,7 +2409,7 @@ class SkipFoldTests(unittest.TestCase):
         got = board.folded([found[0], other, *found[1:], alone])
         self.assertEqual([(i["text"], i.get("more", "")) for i in got],
                          [(f"3 tests skipped: {why}", "PageChecks: test_a, test_b, test_c"), ("something else", ""), ("T.test_x skipped: by hand only", "")])
-        self.assertEqual(board.issue_lines("Unit Tests", got[:1]), ["    Unit Tests", f"      notice   3 tests skipped: {why}", "               PageChecks: test_a, test_b, test_c"])
+        self.assertEqual(board.issue_lines("Unit Tests", got[:1]), ["    Unit Tests · notice", f"      3 tests skipped: {why}", "        PageChecks: test_a, test_b, test_c"])
         b = board.Board({"header": ["x"], "sections": [{"id": "unit", "title": "Unit Tests", "cmd": "true"}]}, tempfile.mkdtemp(), tty=True)
         s = b.by_id["unit"]
         s.fresh = [found[0]]
@@ -2179,6 +2418,194 @@ class SkipFoldTests(unittest.TestCase):
         said = b.telling(s)
         self.assertNotIn("skipped", said)
         self.assertIn("something else", said)
+
+
+class LiveFindingTests(unittest.TestCase):
+    """Every warning and error, from every integration, the one way: a tool reports a finding through the shared code
+    (callboard/progress.py's issue: a check's through callboard/checks.py's run, which says each one so), and the board
+    says it as it comes — above itself while the run goes on, under its integration's title and with its level — and
+    again in its Issues at the end. No integration is left out: the lists are what callboard sets up, not ones typed here."""
+
+    LEVELS = ("error", "warning", "notice")
+
+    @staticmethod
+    def integrations() -> dict[str, str]:
+        """Every integration callboard knows (the catalogue's, and My standard): its id and title."""
+        from callboard import standard
+        with open(os.path.join(DEVLIB, "catalog.toml"), "rb") as fh:
+            got = {k: str(e["title"]) for k, e in tomllib.load(fh).items() if isinstance(e, dict) and e.get("cmd")}
+        got[str(standard.CHECK.get("id") or "standard")] = str(standard.CHECK.get("title") or "My standard")
+        return got
+
+    @staticmethod
+    def tools() -> set[str]:
+        """Every tool module callboard puts on the board: the catalogue's, the starter's, what ``callboard init`` finds,
+        and My standard's."""
+        from callboard import install, standard
+        cmds = [str(standard.CHECK["cmd"])]
+        with open(os.path.join(DEVLIB, "catalog.toml"), "rb") as fh:
+            cmds += [str(e.get("cmd") or "") for e in tomllib.load(fh).values() if isinstance(e, dict)]
+        with open(os.path.join(DEVLIB, "starter.toml"), "rb") as fh:
+            cmds += [str(i.get("cmd") or "") for i in tomllib.load(fh)["integrations"].values()]
+        folder = tempfile.mkdtemp(dir=TMP)
+        for rel, text in {"pyproject.toml": "[tool.mypy]\n", "a.py": "", "tests/test_a.py": "", "run.sh": "#!/bin/sh\n", ".github/workflows/ci.yml": "on: push\n",
+                          "Dockerfile": "FROM scratch\n", "web/app.css": "", "web/index.html": ""}.items():
+            os.makedirs(os.path.dirname(os.path.join(folder, rel)) or folder, exist_ok=True)
+            with open(os.path.join(folder, rel), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        cmds += [str(i["cmd"]) for i in install.detect(folder)]
+        return {f"{m.group(1)}.py" for c in cmds if (m := re.search(r"\bcallboard tool ([a-z][a-z0-9_]*)\b", c))}
+
+    def test_every_integration_reports_its_findings_through_the_shared_code(self):
+        """Every tool callboard puts on the board reports what it finds through the shared code: a check through
+        callboard/checks.py's run (which says every finding as an issue), any other through progress.issue itself (or
+        by passing on a run that does: progress.placed). None writes the board a finding its own way, and what's told in
+        full (progress.tell) is never in a finding's place. A tool added tomorrow is held to this the day it's added."""
+        tools = self.tools()
+        self.assertGreaterEqual(tools, {"envcheck.py", "themekit.py", "unittests.py", "typecheck.py", "coverage.py", "style.py", "upkeep.py", "standard.py"})
+        for name in sorted(tools):
+            text = _read(os.path.join(DEVLIB, name), encoding="utf-8")
+            # (or a run of tests on the tests' own tally, unittests.Tally: each failure and warning an issue as it ends)
+            through = "checks.run(" in text or re.search(r"(?<![\w.])issue\(", text) or "placed(" in text or "unittests.Tally(" in text
+            self.assertTrue(through, f"callboard/{name} reports no finding through the shared code (checks.run, or progress.issue): "
+                                     "its warnings and errors would be said only at the end, or not at all")
+        for name in sorted(x for x in os.listdir(DEVLIB) if x.endswith(".py")):
+            text = _read(os.path.join(DEVLIB, name), encoding="utf-8")
+            if name not in ("progress.py", "board.py"):   # (the shared code itself: what writes a record, and what reads it)
+                self.assertIsNone(re.search(r'''json\.dumps\(\s*\{\s*["'](?:issue|tell)["']''', text), f"callboard/{name} writes the board a finding its own way: progress.issue is the one way")
+            if re.search(r"^from callboard\.progress import [^\n]*\btell\b", text, re.M):
+                self.assertTrue(re.search(r"(?<![\w.])issue\(", text), f"callboard/{name} tells a finding in full (progress.tell) without reporting it (progress.issue)")
+        shared = _read(os.path.join(DEVLIB, "checks.py"), encoding="utf-8")
+        self.assertIn("told[i] = report(got)", shared, "checks.run no longer says every check's findings as it ends")
+        self.assertIsNone(re.search(r"(?<![\w.])tell\(", shared), "checks.run says a finding outside progress.issue")
+
+    def test_a_check_says_every_finding_as_it_ends(self):
+        """callboard/checks.py's run — every check tool's — says each finding of a check as that check ends, whatever its
+        level (a warning and a note as an error), and one that couldn't run as an error: not once the slowest check is
+        done, and never only what fails."""
+        from callboard import checks
+        from callboard.checks import Check, Finding, Outcome
+        from callboard.progress import FEED, record
+        out = io.StringIO()
+        seen: list[list[dict]] = []
+
+        def quick() -> Outcome:
+            return Outcome("Commands", "", [Finding("Commands", "callboard.toml", 12, 0, "warning", "mvn isn't on this computer", "missing", level="warn"),
+                                            Finding("Commands", "", 0, 0, "error", "python3 isn't on this computer", "missing", level="fail"),
+                                            Finding("Commands", "", 0, 0, "information", "ruby is older than the newest", "old", level="info")])
+
+        def broken() -> Outcome:
+            return Outcome("Ruff", "0.17.5", None, "Ruff didn't run: no such option")
+
+        def slow() -> Outcome:   # (still running: what the others found is said already)
+            wait_for(lambda: sum(FEED + '{"issue"' in x for x in out.getvalue().split("\n")) >= 4)
+            seen.append([r["issue"] for r in (record(x) for x in out.getvalue().split("\n")) if r and "issue" in r])
+            return Outcome("Slow", "", [])
+        with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed", "CALLBOARD_DETAIL": "", "CALLBOARD_ONLY_TOOL": "", "GITHUB_ACTIONS": ""}):
+            rc = checks.run([Check("Commands", quick), Check("Ruff", broken), Check("Slow", slow)], bar="env", stream=out)
+        self.assertEqual(rc, 2, out.getvalue())
+        self.assertEqual(len(seen), 1)
+        said = {(i["level"], i["text"]) for i in seen[0]}   # (each of them, while the slowest check still ran)
+        self.assertLessEqual({("warning", "callboard.toml:12:0 - mvn isn't on this computer (Commands missing)"),
+                              ("error", "python3 isn't on this computer (Commands missing)"),
+                              ("notice", "ruby is older than the newest (Commands old)")}, said)
+        self.assertEqual(len(said), 4)
+        self.assertTrue([t for lv, t in said if lv == "error" and t.startswith("Ruff") and "no such option" in t], "a check that couldn't run, said as an error")
+        every = [r["issue"] for r in (record(x) for x in out.getvalue().split("\n")) if r and "issue" in r]
+        self.assertEqual(len(every), 4, "each finding said once")
+        self.assertEqual([i["log"] for i in every if i["level"] == "warning"], ["  callboard.toml:12:0 - warning: mvn isn't on this computer (Commands missing)"])
+        # off the board (run by hand): printed, as ever
+        out2 = io.StringIO()
+        with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "", "CALLBOARD_DETAIL": "", "CALLBOARD_ONLY_TOOL": "", "GITHUB_ACTIONS": ""}):
+            checks.run([Check("Commands", quick)], bar="env", stream=out2)
+        self.assertIn("  callboard.toml:12:0 - warning: mvn isn't on this computer (Commands missing)\n", out2.getvalue())
+        self.assertNotIn(FEED, out2.getvalue())
+
+    def test_the_board_says_every_integrations_findings_with_their_level_and_whose(self):
+        """Whatever the integration and whatever the level, a finding (progress.issue) is said by the board at once —
+        on a terminal and without one — under its integration's title and with its level, and listed so again in the
+        Issues at the end; what's told in full (progress.tell) is headed with its integration and its level; and what a
+        tool printed of it is in its log once."""
+        from callboard import board, progress
+        every = self.integrations()
+        self.assertGreaterEqual(set(every), {"env", "themekit", "unit", "types", "coverage", "style", "upkeep"})
+        for tty in (True, False):
+            for id_, title in every.items():
+                for level in self.LEVELS:
+                    with self.subTest(integration=id_, level=level, tty=tty):
+                        b = board.Board({"sections": [{"id": id_, "title": title, "cmd": "true", "warn": {"rc": 4}}]}, tempfile.mkdtemp(dir=TMP), tty=tty)
+                        s = b.by_id[id_]
+                        s.state = "running"
+                        out = io.StringIO()
+                        self.assertTrue(progress.issue(level, "something it found", "fix-it", stream=out, feed=True, log="  as it printed it"))
+                        self.assertTrue(progress.tell("all of it\nline two", stream=out, feed=True, level=level))
+                        for line in out.getvalue().rstrip("\n").split("\n"):
+                            s.line(line)
+                        said = b.telling(s)   # (while it still runs: nothing waits for its end)
+                        self.assertIn(f"\n{title} · {level}\nall of it\nline two\n", said)
+                        self.assertIn(f"\n    {title} · {level}\n      something it found\n        fix-it\n", said)
+                        self.assertEqual(b.telling(s), "", "said once")
+                        s.finished({"error": 1, "warning": 4, "notice": 0}[level])
+                        self.assertIn(f"    {title} · {level}\n      something it found\n        fix-it\n", b.issues())
+                        self.assertNotIn("as it printed it", b.told(s))   # (said as it came: not again when it ends)
+                        s.out.close()
+                        with open(s.log, encoding="utf-8") as fh:
+                            self.assertEqual(fh.read(), f"  as it printed it\n{title} · {level}\nall of it\nline two\n")
+
+    def test_no_integration_ends_red_or_orange_with_nothing_said(self):
+        """An integration that ends in an error or a warning having reported no finding at that level (a tool outside the
+        shared code, or one that only counts) is still said by the board the moment it ends, as every finding is: its
+        result, under its title and with its level — and so in the Issues. No block is red or orange with nothing said."""
+        from callboard import board, policy
+        for id_, title in self.integrations().items():
+            for rc, level in ((1, "error"), (policy.WARN, "warning")):
+                with self.subTest(integration=id_, level=level):
+                    b = board.Board({"sections": [{"id": id_, "title": title, "cmd": "true", "warn": {"rc": policy.WARN}},
+                                                  {"id": "other", "title": "Still Running", "cmd": "true"}]}, tempfile.mkdtemp(dir=TMP), tty=True)
+                    s = b.by_id[id_]
+                    s.state = b.by_id["other"].state = "running"
+                    s.line("7 things, and no word of which")
+                    self.assertEqual(b.telling(s), "")
+                    s.finished(rc)
+                    said = b.telling(s)   # (the rest of the board still running)
+                    self.assertIn(f"\n    {title} · {level}\n      7 things, and no word of which\n", said)
+                    self.assertEqual(b.telling(s), "", "said once")
+                    self.assertIn(f"    {title} · {level}\n      7 things, and no word of which\n", b.issues())
+                    for x in b.sections:
+                        x.out.close()
+
+    def test_the_board_says_a_finding_while_the_run_goes_on(self):
+        """The whole way, a board run for real: a warning one section reports is printed while that section (and the rest
+        of the run) is still going, under its title and with its level — not held for the end."""
+        folder = tempfile.mkdtemp(dir=TMP)
+        gate = os.path.join(folder, "go-on")
+        rec = "\x1e" + json.dumps({"issue": {"level": "warning", "text": "mvn isn't on this computer", "fix": ""}})
+        plan = [{"id": "env", "title": "Environment", "warn": {"rc": 4},
+                 "cmd": f"printf '%s\\n' {shlex.quote(rec)}; while [ ! -e {shlex.quote(gate)} ]; do sleep 0.1; done; echo 0 errors · 1 warning; exit 4"},
+                {"id": "unit", "title": "Unit Tests", "cmd": f"while [ ! -e {shlex.quote(gate)} ]; do sleep 0.1; done; echo 3 tests passed"}]
+        with open(os.path.join(folder, "plan.json"), "w", encoding="utf-8") as fh:
+            json.dump(plan, fh)
+        proc = subprocess.Popen([sys.executable, os.path.join(DEVLIB, "board.py"), os.path.join(folder, "plan.json"), os.path.join(folder, "res")],
+                                stdout=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL)
+        late = threading.Timer(30, lambda: open(gate, "w").close())   # (never hung: a board that holds it back fails below)
+        late.start()
+        lines: list[str] = []
+        try:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                lines.append(line)
+                if line == "      mvn isn't on this computer\n" and not os.path.exists(gate):
+                    self.assertEqual(lines[-2], "    Environment · warning\n")
+                    lines.append("<said while both still ran>\n")
+                    open(gate, "w").close()
+            proc.wait(timeout=60)
+        finally:
+            late.cancel()
+            proc.kill()
+        text = "".join(lines)
+        self.assertIn("<said while both still ran>", text, "the warning was held back until the run was over")
+        self.assertLess(text.index("<said while both still ran>"), text.index("Unit Tests: PASSED"))
+        self.assertEqual(text[text.index("  Issues: "):], "  Issues: 1 warning\n    Environment · warning\n      mvn isn't on this computer\n")
 
 
 class FocusTests(unittest.TestCase):
@@ -2671,6 +3098,25 @@ class MyStandardTests(unittest.TestCase):
         self.assertEqual((other.standard["unit"], own.standard.get("unit")), ({"merge": {"skipped": "fail"}}, {"push": {"warnings": "fail"}}))   # (others': theirs alone, and only the changes)
         self.assertEqual(gated.rules("coverage", merge).bars("changed"), {"fail": 90})  # (a gate reads what's committed alone)
 
+    def test_the_integrations_page_loads_where_the_projects_own_runner_has_fewer_rules(self):
+        """A project whose own test runner (its tests/run.py's SCHEMA) knows fewer rules than callboard's: what my standard
+        says of the rest ([unit.push] missing) waits in my standard, said in a note, and the Integrations page loads."""
+        from callboard import devui, policy
+        where = self._standard({"standard": {"owners": ["drsass"]},
+                                "everywhere": {"unit": {"push": {"missing": "warn", "warnings": "fail"},
+                                                        "merge": {"missing": "warn", "into": {"main": {"missing": "fail"}}}}}})
+        folder = self._project("git@github.com:drsass/app.git")
+        self.assertIn("[unit.push]", _read(os.path.join(folder, "callboard.toml"), encoding="utf-8"))
+        own = policy.Schema("tests", "Tests", {k: policy.Setting("level", k) for k in ("failures", "warnings", "skipped")}, "A run of the test suite.")
+        with mock.patch.dict(os.environ, {"CALLBOARD_STANDARD": where, "CALLBOARD_GATE": "", "GITHUB_ACTIONS": "", "CALLBOARD_LOCAL": "", "CALLBOARD_CONFIG": ""}), \
+                mock.patch.dict(policy._SCHEMAS, {"tests": own}):   # (the project's own runner's schema: Dionysus's tests/run.py's)
+            got = devui.Data(runs=tempfile.mkdtemp(dir=TMP), root=folder).config({})
+            cfg = policy.Config(os.path.join(folder, "callboard.toml"))
+        self.assertIn("unit", [i["id"] for i in got["integrations"]])
+        for g in ("[unit.push]", "[unit.merge]", '[unit.merge.into."main"]'):
+            self.assertIn(f"my standard's {g} missing: not a setting of [integrations.unit] as it runs here (failures, warnings, skipped): left out", got["notes"])
+        self.assertEqual(cfg.rules("unit", policy.Context(rules="push")).level("warnings"), "fail")   # (the rest of it holds)
+
     def test_the_board_warns_where_my_project_falls_short(self):
         where = self._standard({"standard": {"owners": ["drsass"]}, "mine": {"unit": {"push": {"warnings": "fail"}},
                                 "integrations": {"pages": {"title": "Page checks", "kind": "checks", "cmd": "callboard tool webcheck pages"}}}})
@@ -2696,7 +3142,7 @@ class MyStandardTests(unittest.TestCase):
 
     def test_its_block_is_every_checks_block(self):
         """The My standard block is drawn as every check's is, through the same shared code (callboard/checks.py's run):
-        a bar counting the integrations my standard asks for and how many the project has ("0 │ 1 │ 0 / 1": one missing, a warning), the
+        a bar counting the integrations my standard asks for and how many the project has ("0 │ 1 │ 0 │ 0 / 1": one missing, a warning), the
         result line under it — never a status and a line of its own with no bar or counts. However it comes out: short
         of my standard, meeting it, a project of mine with no callboard.toml, a project that isn't mine."""
         where = self._standard({"standard": {"owners": ["drsass"]}, "mine": {"unit": {"push": {"warnings": "fail"}},
@@ -2712,7 +3158,7 @@ class MyStandardTests(unittest.TestCase):
         out, rc = run(mine, CALLBOARD_INTEGRATION="mystandard")
         self.assertEqual(rc, 4, out)
         lines = _assert_standard_block(self, out, rc, total=2, title="My standard")
-        self.assertRegex(lines[1], r"0 │ +2 │ +0 / +2\b")   # (the integration it asks for and its shared test, neither here: warnings)
+        self.assertRegex(lines[1], r"0 │ +2 │ +0 │ +0 / +2\b")   # (the integration it asks for and its shared test, neither here: warnings)
         self.assertIn("requirements of my standard", lines[1])
         self.assertIn("SHORT OF MY STANDARD", lines[0])
         self.assertIn("1 integration missing, 1 shared test not as your standard keeps it", lines[2])
@@ -2724,7 +3170,7 @@ class MyStandardTests(unittest.TestCase):
         templates.sync(mine, "pagechecks")
         out, rc = run(mine, CALLBOARD_INTEGRATION="mystandard")
         self.assertEqual(rc, 0, out)
-        self.assertRegex(_assert_standard_block(self, out, rc, total=2, title="My standard")[1], r"0 │ +0 │ +2 / +2\b")
+        self.assertRegex(_assert_standard_block(self, out, rc, total=2, title="My standard")[1], r"0 │ +0 │ +0 │ +2 / +2\b")
         bare = tempfile.mkdtemp(dir=TMP)   # (a project of mine with no callboard.toml: no rule of the check's, nothing to count)
         subprocess.run(["git", "init", "-q", bare], check=True)
         subprocess.run(["git", "-C", bare, "remote", "add", "origin", "git@github.com:drsass/new.git"], check=True)
@@ -2734,6 +3180,45 @@ class MyStandardTests(unittest.TestCase):
         out, rc = run(self._project("git@github.com:someone/app.git"))   # (not mine: nothing to count, the bar all the same)
         self.assertEqual(rc, 0, out)
         self.assertIn("Not your project", _assert_standard_block(self, out, rc, title="My standard")[2])
+
+    def test_its_page_says_what_my_standard_holds_the_project_to(self):
+        """Under the block's tiles (the checks' own, as every check tool's page draws them: devui.html's KINDS.checks), its
+        page says what my standard is, as Translations' says each language: each requirement it holds the project to — an
+        integration it asks for (what it is, the rules it lays over it, where it holds, whether it's here) or a shared test
+        (what it checks, each of its checks, the state of the copy) — the rules it lays over the tools it doesn't ask for,
+        and where it's kept and whose projects are mine."""
+        where = self._standard({"standard": {"owners": ["drsass"]}, "everywhere": {"coverage": {"merge": {"changed": {"fail": 95}, "github": True}}},
+                                "mine": {"unit": {"push": {"warnings": "fail"}}, "pages": {"push": {"error": "fail"}},
+                                         "integrations": {"pages": {"title": "Page checks", "kind": "checks", "cmd": "callboard tool webcheck pages"}}}})
+        mine = self._project("git@github.com:drsass/app.git")
+        detail = os.path.join(tempfile.mkdtemp(dir=TMP), "detail.json")
+        env = {**os.environ, "CALLBOARD_STANDARD": where, "CALLBOARD_GATE": "", "GITHUB_ACTIONS": "", "CALLBOARD_LOCAL": "", "CALLBOARD_DETAIL": detail}
+        got = subprocess.run([sys.executable, os.path.join(ROOT, "callboard", "standard.py")], cwd=mine, env=env, capture_output=True, text=True)
+        self.assertEqual(got.returncode, 4, got.stdout + got.stderr)
+        with open(detail, encoding="utf-8") as fh:
+            page = json.load(fh)
+        self.assertEqual(page["kind"], "mystandard")
+        self.assertEqual(len(page["tools"]), len(page["requirements"]))   # (a tile for each requirement, as every check's page has)
+        self.assertEqual((page["path"], page["owners"]), (where, ["github.com/drsass"]))
+        self.assertIn("drsass", page["why"])
+        pages = next(r for r in page["requirements"] if r["id"] == "pages")
+        self.assertEqual((pages["type"], pages["title"], pages["where"], pages["state"]), ("integration", "Page checks", "mine", "missing"))
+        self.assertEqual(pages["asks"], ["push: error fail"])
+        test = next(r for r in page["requirements"] if r["id"] == "pagechecks")
+        self.assertEqual((test["type"], test["state"], test["folder"]), ("test", "missing", "tests/callboard_pagechecks"))
+        self.assertTrue(test["about"] and test["asks"] and all(": " in a for a in test["asks"]))   # (each of its checks, with what it checks)
+        laid = {x["id"]: x["asks"] for x in page["laid"]}
+        self.assertEqual(laid["unit"], ["push: warnings fail"])
+        self.assertEqual(laid["coverage"], ["merge: changed fail 95 · on GitHub too"])
+        with open(os.path.join(mine, "callboard.toml"), "a", encoding="utf-8") as fh:   # (the project has it: here)
+            fh.write('\n[integrations.pages]\ntitle = "Page checks"\nkind = "checks"\ncmd = "callboard tool webcheck pages"\n')
+        subprocess.run([sys.executable, os.path.join(ROOT, "callboard", "standard.py")], cwd=mine, env=env, capture_output=True, text=True)
+        with open(detail, encoding="utf-8") as fh:
+            self.assertEqual(next(r for r in json.load(fh)["requirements"] if r["id"] == "pages")["state"], "here")
+        html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")   # (its page: the checks' own tiles first, then this, in the shared table's look)
+        drawn = html[html.index("  mystandard(d) {"):html.index("  tests(d) {")]
+        self.assertIn("out = KINDS.checks(d)", drawn)
+        self.assertIn('h("table", {class: "tbl"}', drawn)
 
     def test_it_never_loosens_the_project(self):
         from callboard import policy
@@ -2871,7 +3356,7 @@ class TemplateTests(unittest.TestCase):
             fh.write('[config]\nversion = 2\n\n[templates.pagechecks.checks]\nsteady_clicks = "nothing on the page opens or closes"\nnot_a_check = "x"\n')
         st = templates.state(root, "pagechecks")
         self.assertEqual(st["state"], "current")
-        self.assertEqual(len(st["unexplained"]), 11)   # (9 left out by its probes, info_popovers by its skip — steady_clicks has its reason — and a check it hasn't got)
+        self.assertEqual(len(st["unexplained"]), 12)   # (10 left out by its probes, info_popovers by its skip — steady_clicks has its reason — and a check it hasn't got)
         self.assertIn("tests/pagechecks.json leaves info_popovers out (skip) with no reason: say why in callboard.toml [templates.pagechecks.checks]", st["unexplained"])
         self.assertNotIn("steady_clicks", " ".join(st["unexplained"][:-1]))
         self.assertIn("[templates.pagechecks.checks] not_a_check: Page checks has no such check", st["unexplained"][-1])
@@ -3413,6 +3898,94 @@ class GuestModeTests(unittest.TestCase):
         # every tool with settings of its own is measured by the one code, its check tool's run: none is left out
         self.assertEqual({r for r in toolsettings.RUNNER.values() if r != "unittests"}, set(measure.RUNNERS))
 
+    @needs(command="node")   # (the page's own h, swap and keepOpen, on a stand-in DOM)
+    def test_a_box_opened_stays_open_while_the_page_draws_itself_again(self):
+        """Every page of the UI draws itself again each second (poll → render → swap). A box a person opened (a tool
+        page's "7 files checked", any <details>) stays open through it, and one they shut stays shut, though the page
+        draws it as it does by default; its count changing ("8 files checked") doesn't make it another box. It shut
+        within the second before (swap put the default back): the page checks' stays_open, held here without a browser.
+        Each page's boxes are kept by page (BOXES, which a reload keeps: survives_reload): another page drawn in the same
+        place leaves them be, and they're as they were on coming back, and on the page drawn afresh after a reload."""
+        html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
+        part = lambda start, end: html[html.index(start):html.index(end, html.index(start))]
+        code = (part("function installed(m)", "\nfunction lettered(") + part("function swap(el, made)", "\n// the logo's tile"))
+        js = r"""
+// a stand-in DOM: enough of one for h(), swap() and keepOpen() (elements, attributes, innerHTML as markup, <details> open)
+class Node0 { constructor(tag) { this.tagName = tag.toUpperCase(); this.attrs = new Map(); this.childNodes = []; } }
+class El extends Node0 {
+  get nodeType() { return 1; }
+  set className(v) { this.attrs.set("class", v); }
+  setAttribute(k, v) { this.attrs.set(k, String(v)); } getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+  removeAttribute(k) { this.attrs.delete(k); } addEventListener() {}
+  get open() { return this.attrs.has("open"); } set open(v) { if (v) this.attrs.set("open", ""); else this.attrs.delete("open"); }
+  append(...kids) { for (const k of kids) this.childNodes.push(typeof k === "string" ? {nodeType: 3, textContent: k} : k); }
+  replaceChildren(...kids) { this.childNodes = []; this.append(...kids); }
+  get textContent() { return this.childNodes.map(k => k.textContent).join(""); }
+  get innerHTML() { return this.childNodes.map(k => k.nodeType === 3 ? k.textContent : k.outerHTML).join(""); }
+  get outerHTML() { const t = this.tagName.toLowerCase(); return "<" + t + [...this.attrs].map(([k, v]) => " " + k + '="' + v + '"').join("") + ">" + this.innerHTML + "</" + t + ">"; }
+  querySelectorAll(tag) { const out = []; const walk = (e) => { for (const k of e.childNodes) if (k.nodeType === 1) { if (k.tagName === tag.toUpperCase()) out.push(k); walk(k); } }; walk(this); return out; }
+  querySelector(tag) { return this.querySelectorAll(tag)[0] || null; }
+}
+const document = {createElement: (t) => new El(t)};
+let VIEW = null, WHERE = "dhtml";
+""" + code + r"""
+// a tool page as the page draws it: a box of what was checked (shut, as it's drawn), and one open by default
+const page = (n) => h("div", {}, h("div", {class: "card"}, h("details", {}, h("summary", {}, n + " files checked"), h("div", {class: "log"}, "a.html"))),
+  h("details", {open: true}, h("summary", {}, "1 failure"), "why"));
+const main = new El("main");
+swap(main, page(7));
+const [box, failure] = main.querySelectorAll("details");
+const out = {first: [box.open, failure.open]};
+box.open = true; failure.open = false;   // (the person opens the one and shuts the other)
+swap(main, page(7));                     // (the next poll)
+const [box2, failure2] = main.querySelectorAll("details");
+out.redrawn = [box2.open, failure2.open, box2 === box];
+swap(main, page(8));                     // (a new count: the same box)
+const [box3, failure3] = main.querySelectorAll("details");
+out.counted = [box3.open, failure3.open, box3.textContent.startsWith("8 files checked")];
+WHERE = "types"; swap(main, page(3));    // (another page: its own boxes, as drawn)
+out.other = main.querySelectorAll("details").map(d => d.open);
+WHERE = "dhtml"; swap(main, page(8));    // (and back)
+out.back = main.querySelectorAll("details").map(d => d.open);
+const kept = JSON.parse(JSON.stringify(BOXES)), fresh = new El("main");   // (a reload: the page drawn afresh, what was kept put back)
+BOXES = kept; swap(fresh, page(8));
+out.reloaded = fresh.querySelectorAll("details").map(d => d.open);
+console.log(JSON.stringify(out));
+"""
+        got = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=60)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        said = json.loads(got.stdout)
+        self.assertEqual(said["first"], [False, True])
+        self.assertEqual(said["redrawn"], [True, False, True])   # (as the person left them; nothing else changed, so the very same box)
+        self.assertEqual(said["counted"], [True, False, True])
+        self.assertEqual(said["other"], [False, True])
+        self.assertEqual(said["back"], [True, False])
+        self.assertEqual(said["reloaded"], [True, False])
+
+    @needs(command="node")   # (the cell is built as the page builds it)
+    def test_a_findings_table_reads_from_the_project_root(self):
+        """Every check tool's findings table (devui.html's KINDS.checks) shows each finding's path from the project's
+        root, the full one on hover, its folders and line:col dimmed and free to wrap after a slash; its message has room
+        to read (not a word to a line), and one the tool's --fix makes says "fixable" in a badge, not a bare [*]."""
+        html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
+        css = _read(os.path.join(DEVLIB, "devui.css"), encoding="utf-8")
+        body = html[html.index("  checks(d) {"):html.index("  tests(d) {")]
+        for said in ("whereCell(f)", 'h("td", {class: "fwhat"}, f.message', '"fixable")'):
+            self.assertIn(said, body)
+        for gone in ('" [*]"', 'f.path + ":" + f.line'):
+            self.assertNotIn(gone, body)
+        for rule in (".tbl td.fwhere{", ".tbl td.fwhere .dir,.tbl td.fwhere .at{color:var(--muted)}", ".tbl td.fwhat{min-width:18em}"):
+            self.assertIn(rule, css)
+        # the cell itself, as the page builds it (a stand-in h: each element as [tag, attrs, ...kids])
+        cell = html[html.index("function whereCell("):html.index("\nfunction tile(")]
+        js = ("const h = (tag, attrs, ...kids) => [tag, attrs || {}, ...kids.filter(k => k !== null)];\n" + cell +
+              "\nconsole.log(JSON.stringify([{path: '/home/me/p/tests/t.py', where: 'tests/t.py', line: 8040, col: 9},"
+              " {path: 'a.py', line: 1, col: 2}, {path: '', where: '', line: 0, col: 0}].map(whereCell)));")
+        got = json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=60, check=True).stdout)
+        self.assertEqual(got[0], ["td", {"class": "fwhere", "title": "/home/me/p/tests/t.py:8040:9"}, ["span", {"class": "dir"}, "tests/", ["wbr", {}]], "t.py", ["span", {"class": "at"}, ":8040:9"]])
+        self.assertEqual(got[1], ["td", {"class": "fwhere", "title": "a.py:1:2"}, "a.py", ["span", {"class": "at"}, ":1:2"]])   # (no where: the tool's own path)
+        self.assertEqual(got[2], ["td", {"class": "fwhere", "title": None}, ""])   # (a finding of no file: nothing to say)
+
     def test_a_guest_run_measures_each_tool_and_says_what_the_code_meets(self):
         # a guest run of a check tool: what it finds is said as information (never a failure), each of its settings is
         # measured against the code as it stands, the run says what the code meets, and the measure is kept as the
@@ -3456,6 +4029,8 @@ class GuestModeTests(unittest.TestCase):
 
             self.assertEqual(set(told()), plain | {"measured"})
             self.assertEqual(told()["measured"]["options"]["ruff_line"]["value"], 79)
+            # each finding's page row is told its path from the project's root (where), beside the tool's own (path)
+            self.assertEqual([(f["path"], f["where"]) for f in told()["findings"]], [(os.path.join(root, "pkg/a.py"), "pkg/a.py")] * 2)
             kept = measure.read(root, "typecheck")["ruff"]
             self.assertEqual((kept["errors"], kept["findings"], kept["version"]), (1, 2, "0.9.0"))
             self.assertEqual(kept["options"]["ruff_line"], {"value": 79, "from": 88, "tried": [[79, {"errors": 1, "findings": 2}]]})
@@ -3763,7 +4338,9 @@ class CheckToolTests(unittest.TestCase):
 
     # (the board tools that aren't checks, each by its kind: a runner whose bar is its own work, drawn by the shared bar
     # (progress.Progress) and its result line said by the shared code (progress.said). Every other kind is a check)
-    RUNNERS = {"tests": "a run of tests: its bar the tests", "previews": "a build: its bar the steps"}
+    RUNNERS = {"tests": "a run of tests: its bar the tests", "previews": "a build: its bar the steps",
+               "upkeep": "the day's look at what's new: its bar the dependencies asked about",
+               "style": "the looks against the guide: its bar the looks compared, or sampled"}
 
     def test_every_board_tool_draws_the_standard_block(self):
         """Every tool callboard puts on the board — whatever its kind: a checks integration, My standard, the Theme Kit,
@@ -4006,6 +4583,68 @@ class CheckToolTests(unittest.TestCase):
             gate.set()
             self.assertEqual(run([Check("A", lambda: Outcome("A", "1.0", [])), b]), 0)
             self.assertEqual((sent[0], sent[-1][:2]), ((0, 2, "checks done"), (2, 2)))
+
+    def test_the_bar_fills_as_each_tool_reads_not_only_once_the_slowest_ends(self):
+        """Tools at once over the same files: the count is still the files every tool is done with, but the bar fills by
+        the work done — each tool's share of what it reads, as it says it's done with a file (checks.seen) or a step of
+        its own (checks.part), and all of it once it ends — so a block moves while its slowest tool is at work."""
+        from callboard import checks
+        from callboard.checks import Check, Outcome
+        go, said = threading.Event(), threading.Event()
+
+        def reader():   # (says each file as it reads it, then waits)
+            checks.seen("x.py")
+            time.sleep(0.25)   # (past the bar's few-times-a-second: each mark sent)
+            checks.seen("y.py")
+            said.set()
+            go.wait(10)
+            return Outcome("B", "2.0", [])
+
+        def stepper():
+            checks.part(1, 4)
+            time.sleep(0.25)
+            go.wait(10)
+            return Outcome("C", "1.0", [])
+        a = Check("A", lambda: Outcome("A", "1.0", []), lambda: ["x.py", "y.py"])
+        b = Check("B", reader, lambda: ["x.py", "y.py", "z.py", "w.py"])
+        sent = []
+        with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}), \
+                mock.patch("callboard.progress.Progress._feed", lambda self: sent.append((self.done, self.total, self.share))):
+            threading.Timer(1.0, go.set).start()
+            self.assertEqual(checks.run([a, b], stream=io.StringIO()), 0)
+        self.assertIn((2, 4, 4 / 6), sent)   # (A ended, B read x.py and y.py: those two counted; 4 of 6 file reads done)
+        self.assertTrue(any(d < t and s and d / t < s < 1 for d, t, s in sent))   # (the bar further on than the count)
+        self.assertEqual(sent[-1][:2], (4, 4))
+        sent.clear()
+        go.clear()
+        with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}), \
+                mock.patch("callboard.progress.Progress._feed", lambda self: sent.append((self.done, self.total, self.share))):
+            threading.Timer(1.0, go.set).start()
+            self.assertEqual(checks.run([Check("A", lambda: Outcome("A", "1.0", [])), Check("C", stepper)], stream=io.StringIO()), 0)
+        self.assertIn((1, 2, (1 + 0.25) / 2), sent)   # (checks counted: A done, C a quarter through its own steps)
+        self.assertEqual(sent[-1][:2], (2, 2))
+
+    def test_a_tool_opens_its_bar_before_its_checks_and_a_commands_progress_moves_it(self):
+        """checks.getting_ready: a check tool's bar at once on the board (its steps before its checks: the board sweeps
+        while there's no count), the checks carrying on on it; and a command's progress records on stderr (checks.streamed:
+        Ghostlight's steps, callboard/webcheck.js's files) moving the bar while it runs, the rest of its stderr kept."""
+        from callboard import checks
+        from callboard.progress import FEED, record
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}), mock.patch("sys.stdout", out):
+            checks.getting_ready("audit", "reading the audits")
+            got = checks.streamed([sys.executable, "-c", "import sys, json\n"
+                                   f"sys.stderr.write({FEED!r} + json.dumps({{'step': 'placing each audit', 'done': 1, 'of': 3}}) + '\\n')\n"
+                                   "sys.stderr.write('a warning\\n'); print('{}')"], 30, bar="audit")
+        recs = [r for r in (record(x) for x in out.getvalue().split("\n")) if r]
+        self.assertEqual([(r["bar"], r["label"], r["done"], r["total"]) for r in recs],
+                         [("audit", "reading the audits", 0, 0), ("audit", "placing each audit", 1, 3)])
+        self.assertEqual((got.returncode, got.stdout.strip(), got.stderr), (0, "{}", "a warning\n"))   # (the record not kept as an error)
+        with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": ""}), mock.patch("sys.stdout", io.StringIO()) as quiet:
+            checks.getting_ready("x", "anything")
+        self.assertEqual(quiet.getvalue(), "")   # (off the board: nothing)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            checks.streamed([sys.executable, "-c", "import time; time.sleep(30)"], 0.5)
 
     def test_a_release_binary_is_the_one_named(self):
         from callboard import checks
@@ -5158,7 +5797,7 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(lines[1], "What it would do:")
         self.assertIn(f"  - make a Python environment for this project in {os.path.basename(folder)}/.venv, from ", got.stdout)
         self.assertIn("  - install these Python packages into .venv using its pip: no-such-dist-here>=1 no_such_package_here", got.stdout)   # (json: here already)
-        self.assertIn("What it can't do for you (install these yourself):\n  - install no-such-command-here (Web needs it). On a Mac: brew install no-such-command-here", got.stdout)
+        self.assertIn("What it can't do for you (install these yourself):\n  - install no-such-command-here (Web needs it): ", got.stdout)   # (then how, here: setup.install_hint)
         self.assertIn("Worth knowing:\n  - a test needs no_such_package_here, but pyproject.toml's [dependency-groups] dev doesn't list it: add it there", got.stdout)
         self.assertFalse(os.path.exists(os.path.join(folder, ".venv")))   # (a dry run: nothing made)
 
@@ -5200,13 +5839,85 @@ class EnvironmentTests(unittest.TestCase):
         self.assertIn("(the Python it was made from is gone)", got.stdout)
 
     def test_setup_installs_a_missing_command_with_homebrew_on_a_mac(self):
-        """A command the tests need is installed with Homebrew on a Mac that has it: docker as Colima, docker and Compose,
-        so it runs with no app; elsewhere, or with no Homebrew, it's only said."""
+        """A command the tests need is installed with Homebrew where it's there, on a Mac or Linux: docker as Colima, docker
+        and Compose, so it runs with no app; cargo with Rust, mvn as Maven. With no Homebrew, or on another system, it's only
+        said: on Linux as its package manager installs it (with sudo, the person's to run), else as Homebrew does."""
         from callboard import setup
         self.assertEqual(setup.brew_install("docker", "darwin", "/opt/homebrew/bin/brew"), ["/opt/homebrew/bin/brew", "install", "colima", "docker", "docker-compose"])
         self.assertEqual(setup.brew_install("node", "darwin", "/opt/homebrew/bin/brew"), ["/opt/homebrew/bin/brew", "install", "node"])
-        self.assertIsNone(setup.brew_install("docker", "linux", "/home/linuxbrew/.linuxbrew/bin/brew"))
+        self.assertEqual(setup.brew_install("cargo", "darwin", "/opt/homebrew/bin/brew"), ["/opt/homebrew/bin/brew", "install", "rust"])
+        self.assertEqual(setup.brew_install("mvn", "linux", "/home/linuxbrew/.linuxbrew/bin/brew"), ["/home/linuxbrew/.linuxbrew/bin/brew", "install", "maven"])
         self.assertIsNone(setup.brew_install("docker", "darwin", ""))
+        self.assertIsNone(setup.brew_install("docker", "win32", "C:/brew"))
+        only = lambda name: (lambda cmd: "/usr/bin/" + cmd if cmd == name else None)
+        self.assertEqual(setup.install_hint("ruby", "linux", only("apt-get")), "sudo apt-get install ruby-full")
+        self.assertEqual(setup.install_hint("mvn", "linux", only("dnf")), "sudo dnf install maven")
+        self.assertEqual(setup.install_hint("cargo", "linux", only("pacman")), "sudo pacman -S rust")
+        self.assertEqual(setup.install_hint("cargo", "darwin", only("apt-get")), "brew install rust")
+        self.assertEqual(setup.install_hint("luarocks", "linux", only("zypper")), "brew install luarocks")   # (a manager it doesn't know: Homebrew's words)
+
+    def test_a_tool_is_here_where_npx_and_its_installer_find_it(self):
+        """A tool npx runs is here where npx takes it from npm's global tree at its pin, as from npm's own cache; and what
+        a tool needs first is said by the command it is: node, luarocks, Maven, and a Ruby that's not macOS's own 2.6."""
+        from callboard import checks
+        tool = checks.tools()["pyright"]
+        root, empty = tempfile.mkdtemp(dir=TMP), tempfile.mkdtemp(dir=TMP)
+        os.makedirs(os.path.join(root, "pyright"))
+        for version, here in ((tool["version"], True), ("0.0.1", False)):
+            with open(os.path.join(root, "pyright", "package.json"), "w", encoding="utf-8") as fh:
+                json.dump({"name": "pyright", "version": version}, fh)
+            with mock.patch.object(checks, "npm_global", lambda: root), mock.patch.dict(os.environ, {"npm_config_cache": empty}):
+                self.assertEqual(checks.fetched("pyright", tool), here, version)
+        mac_only = {"gem": "/usr/bin/gem", "ruby": "/usr/bin/ruby", "npx": "/opt/homebrew/bin/npx"}
+        with mock.patch.object(checks.shutil, "which", mac_only.get), mock.patch.object(checks.sys, "platform", "darwin"), \
+                mock.patch.object(checks, "RUBIES", ()):
+            self.assertEqual([checks.prerequisite(k) for k in ("rubocop", "luacheck", "pmd", "pyright")], ["ruby", "luarocks", "mvn", ""])
+
+    def test_setup_installs_what_a_tool_needs_first_and_never_asks_twice_for_what_didnt_work(self):
+        """A tool the tests were missing that needs a command first (luacheck: luarocks) has that installed before it, by
+        Homebrew. A step that didn't work is remembered with why: the next dry run (the board's question) doesn't offer it
+        again while nothing it depends on has changed (exit 4: nothing to ask), and says it was tried and why; once
+        something has (here, luarocks put on the PATH), or with --retry, it's offered again."""
+        import subprocess
+
+        from callboard.needs import saved_name
+        folder, env = self.project("")
+        with open(os.path.join(folder, "cache", "callboard", "needs", saved_name(folder)), "w", encoding="utf-8") as fh:
+            json.dump({"missing": [{"what": "luacheck", "kind": "tool", "tests": ["T.test_lua"]}]}, fh)
+        bin_ = os.path.join(folder, "bin")
+        os.makedirs(bin_)
+        with open(os.path.join(bin_, "brew"), "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\necho 'Error: no bottle for this here' >&2\nexit 1\n")
+        os.chmod(os.path.join(bin_, "brew"), 0o755)
+        env = env | {"PATH": bin_ + os.pathsep + "/usr/bin:/bin"}
+        run = [sys.executable, os.path.join(DEVLIB, "setup.py")]
+        if shutil.which("luarocks", path=env["PATH"]):
+            self.skipTest("luarocks is installed here: nothing for luacheck to need first")
+        got = subprocess.run([*run, "--dry-run"], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        steps = [ln for ln in got.stdout.splitlines() if ln.startswith("  - ")]
+        self.assertEqual(steps[:2], ["  - install luarocks with Homebrew (brew install luarocks): luacheck needs it",
+                                     "  - install no-such-command-here with Homebrew (brew install no-such-command-here): Web needs it"])
+        self.assertTrue(steps[2].startswith("  - download luacheck (the version pinned in "), steps)   # (after what it needs)
+        got = subprocess.run(run, cwd=folder, env=env, capture_output=True, text=True, timeout=300)
+        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+        self.assertIn("didn't work: brew couldn't install it: Error: no bottle for this here", got.stdout)
+        self.assertIn("didn't work: luacheck needs luarocks (Lua), which isn't installed", got.stdout)
+        got = subprocess.run([*run, "--dry-run"], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(got.returncode, 4, got.stdout + got.stderr)   # (nothing to ask: the board says it and asks nothing)
+        self.assertNotIn("What it would do:", got.stdout)
+        self.assertIn("Tried before and didn't work, and nothing it needs has changed since (callboard setup --retry tries again):\n"
+                      "  - install luarocks with Homebrew (brew install luarocks): luacheck needs it\n"
+                      "    brew couldn't install it: Error: no bottle for this here\n", got.stdout)
+        got = subprocess.run([*run, "--dry-run", "--retry"], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual((got.returncode, "What it would do:" in got.stdout), (0, True), got.stdout + got.stderr)
+        with open(os.path.join(bin_, "luarocks"), "w", encoding="utf-8") as fh:   # (something changed: luarocks is here now)
+            fh.write("#!/bin/sh\nexit 1\n")
+        os.chmod(os.path.join(bin_, "luarocks"), 0o755)
+        got = subprocess.run([*run, "--dry-run"], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        self.assertIn("  - download luacheck (the version pinned in ", got.stdout)
+        self.assertNotIn("Tried before", got.stdout)
 
     def test_the_board_offers_setup_on_the_environment_block(self):
         from callboard import plan, policy
@@ -5227,7 +5938,7 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(board.SETUP_NOTHING, (setup.NOTHING_MISSING, setup.YOURS_ONLY))
         env_block = types.SimpleNamespace(key={"key": "i", "cmd": "callboard setup", "cwd": "/p"}, cwd="/p", state="warn")
         fake = types.SimpleNamespace(sections=[env_block], stdin_tty=True, tty=True)
-        quiet = {"CI": "", "GITHUB_ACTIONS": "", "CALLBOARD_GATE": ""}
+        quiet = {"CI": "", "GITHUB_ACTIONS": "", "CALLBOARD_GATE": "", "CALLBOARD_CACHE": tempfile.mkdtemp(dir=TMP)}   # (an N kept in a cache of the test's own)
         plan = "Setting up p (dry run: nothing changed)\nWhat it would do:\n  - install cargo with Homebrew (brew install cargo): the tests need it\n"
 
         def dry(rc: int, out: str) -> Any:
@@ -5244,6 +5955,19 @@ class EnvironmentTests(unittest.TestCase):
             self.assertIn("What it would do:\n  - install cargo with Homebrew (brew install cargo): the tests need it\n", said)
             self.assertIn('y: it does each thing under "What it would do", and nothing else.', said)
             self.assertIn("N: nothing changes. Tests that need these are skipped, and the Environment block keeps warning.", said)
+        # said N to: the same list isn't asked about again, one line says so; something new to install asks again
+        out = io.StringIO()
+        with mock.patch.object(board.subprocess, "run", side_effect=dry(0, plan)), mock.patch("builtins.input") as asked, \
+                mock.patch.dict(os.environ, quiet), contextlib.redirect_stdout(out):
+            board.offer_setup(cast(Any, fake))
+        self.assertEqual(asked.call_count, 0)
+        self.assertIn("callboard setup can install 1 thing the tests need, which you said no to before", out.getvalue())
+        more = plan + "  - install ruby with Homebrew (brew install ruby): rubocop needs it\n"
+        with mock.patch.object(board.subprocess, "run", side_effect=dry(0, more)), mock.patch("builtins.input", return_value="") as asked, \
+                mock.patch.dict(os.environ, quiet), contextlib.redirect_stdout(io.StringIO()):
+            board.offer_setup(cast(Any, fake))
+        self.assertEqual(asked.call_count, 1)
+        self.assertEqual(board.offered("What it would do:\n  - a\n    why\n  - b\nWhat it can't do for you (install these yourself):\n  - c\n"), ["a", "b"])
         # setup has nothing it would do: what it said, and no question
         for rc, stale in ((setup.NOTHING_MISSING, True), (setup.YOURS_ONLY, False)):
             out = io.StringIO()
@@ -5526,8 +6250,15 @@ class CatalogTests(unittest.TestCase):
         self.assertTrue(got["unit"]["enabled"] and got["unit"]["found"] and got["unit"]["in_file"])
         # the catalogue's the file hasn't got: unticked, by "catalog:<id>"; Coverage found with the Python tests
         self.assertEqual((got["catalog:coverage"]["in_file"], got["catalog:coverage"]["found"], got["catalog:style"]["found"]), (False, True, False))
-        # a tool of the project's own it needs and hasn't got: said, and it can't be ticked
-        self.assertEqual((got["catalog:audit"]["needs"], got["catalog:audit"]["can"]), ("dev/audit.py", False))
+        # every tool is callboard's own: none needs a script of the project's (Wardrobe's is callboard/style.py)
+        self.assertEqual((got["catalog:style"]["needs"], got["catalog:style"]["can"]), ("", True))
+        self.assertTrue(all(e["kind"] == "tests" or f.startswith("callboard/") for e in got.values() for f in [policy.KIND_FILES.get(e["kind"], "callboard/")]))
+        # the Security Audit runs Ghostlight, which isn't on every computer: where it isn't, not listed at all
+        with mock.patch.object(shutil, "which", lambda n: None if n == "ghostlight" else "/bin/" + n):
+            self.assertNotIn("catalog:audit", {e["key"] for e in catalog.entries(cfg, repo)})
+        with mock.patch.object(shutil, "which", lambda n: "/bin/" + n):
+            audit = {e["key"]: e for e in catalog.entries(cfg, repo)}["catalog:audit"]
+        self.assertEqual((audit["cmd"], audit["can"], audit["needs"], audit["group"]), ("callboard tool audit", True, "", "security"))
         # the tools Python Validation runs: their pins, and each one's toggle (pyright and Ruff on unless set, mypy off)
         self.assertEqual([(t["id"], t["option"], t["default"]) for t in got["types"]["tools"]],
                          [("pyright", "pyright", True), ("ruff", "ruff", True), ("mypy", "mypy", False), ("govet", "govet", False),
@@ -5563,24 +6294,25 @@ class CatalogTests(unittest.TestCase):
         at = {e["id"]: n for n, e in enumerate(listed)}
         self.assertEqual(at["coverage"], at["unit"] + 1)
         self.assertEqual(listed[at["coverage"]]["group"], listed[at["unit"]]["group"])
-        # one that only waits for another (Release checks, after the Unit Tests) stays in its own group: Release and project care
+        # one that only waits for another (Release checks, after the Unit Tests) stays in its own group: Release and delivery
         self.assertEqual((listed[at["release"]]["group"], listed[at["release"]]["after"]), ("care", ["unit"]))
         self.assertEqual([e["group"] for e in listed], sorted((e["group"] for e in listed), key=catalog.GROUPS.index))   # (one heading each)
 
     def test_tools_not_fetched_yet_are_said_until_their_first_run(self):
         """A check tool's first run fetches it (callboard/checks.py): until then, the Integrations page says its tools will
         install (yellow), each tool's row too; once they're here, nothing. Here is where that first run puts them: pip's
-        venv and a release's binary in the project's tools cache, npx's package in npm's own cache. Only the tools it will
-        run count: one turned off (mypy, unless ticked) isn't fetched, so it's never said."""
+        venv and a release's binary in the project's tools cache, npx's package in npm's own cache (or npm's global tree:
+        none here, whatever this computer has). Only the tools it will run count: one turned off (mypy, unless ticked)
+        isn't fetched, so it's never said."""
         from callboard import catalog, checks, policy
-        cache, npm = tempfile.mkdtemp(dir=TMP), tempfile.mkdtemp(dir=TMP)
+        cache, npm, no_global = tempfile.mkdtemp(dir=TMP), tempfile.mkdtemp(dir=TMP), tempfile.mkdtemp(dir=TMP)
         pins = checks.tools()
 
         def _write(path, text):
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(text)
         repo = self.project(self.BASE, **{"tests__test_a.py": ""})
-        with mock.patch.dict(os.environ, {"CALLBOARD_CACHE": cache, "npm_config_cache": npm}):
+        with mock.patch.dict(os.environ, {"CALLBOARD_CACHE": cache, "npm_config_cache": npm}), mock.patch.object(checks, "npm_global", lambda: no_global):
             tools = os.path.join(cache, "tools")
             cfg = policy.Config(os.path.join(repo, "callboard.toml"), local=False)
             got = {e["key"]: e for e in catalog.entries(cfg, repo)}
@@ -5913,13 +6645,59 @@ class CatalogTests(unittest.TestCase):
                     'rows.push(withInfo(h("div", {class: "row"}', 'out.push(withInfo(h("div", {class: "rule"}'):
             self.assertIn(row, html)
         self.assertEqual(html.count('h("div", {class: "brow"}'), html.count('withInfo(h("div", {class: "brow"}'))
-        # (a row that only shows something, with no field in it, has nothing to explain: every other is made by withInfo)
-        for m in re.finditer(r'(?<!withInfo\()h\("div", \{class: "row"\}, h\("div", \{class: "grow"\}', html):
-            self.assertNotRegex(html[m.end():html.index("\n", m.end())], r'h\("(input|select|textarea)"|, field\)', html[m.end():m.end() + 80])
+        # (a row that only shows something, with no field in it, has nothing to explain: every other is made by withInfo,
+        # whichever integration's panel draws it and however many lines its code runs over — the Tour's once had none,
+        # its field written on the line after its row's, where a look at the row's own line didn't see it)
+        self.assertEqual(_bare_option_rows(html), [])
+        tour = html[html.index("function tourPanel("):html.index("const save = async", html.index("function tourPanel("))]
+        self.assertEqual(tour.count('withInfo(h("div", {class: "row"}'), tour.count('h("div", {class: "row"}') - tour.count('class: "det mono"'))   # (all but what a push runs: shown, not set)
+        for said in ('"t:" + F.id + ":" + s.name, s.name.replace(/_/g, " "), ["Content", sentence(s.info)]', '"t:formula", "formula", ["Content", sentence(TOUR_FORMULA_INFO)]'):
+            self.assertIn(said, tour)
         for name in re.findall(r'\brow\("([^"]+)"', html[html.index("function browserBase("):html.index("function toolsSec(")]):
             self.assertIn('"' + name + '": "', html[html.index("const BROW_INFO"):html.index("const SPEC_INFO")], name)
         for rule in (".info{", ".rule.ib{", ".brow.ib{"):
             self.assertIn(rule, css)
+
+    def test_a_row_with_a_field_and_no_info_button_is_found(self):
+        """The rule's own reading of the page's code (_bare_option_rows): a row with a field and no info button is
+        found whether the field is on the row's line, the line after it, or handed in; one made by withInfo, and one
+        that only shows something, are not."""
+        field = 'h("input", {type: "text", "aria-label": "host"})'
+        row = 'h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, "host")),'
+        for code in (f"{row} {field});", f"{row}\n      {field});", f"{row}\n  // where it is (a comment, with a paren\n  h(\"select\", {{}}, ...opts));",
+                     'h("div", {class: "row"}, h("div", {class: "grow"}, what), field);', f'h("div", {{class: "brow"}}, what,\n {field});',
+                     f'h("div", {{class: "row wide"}}, what,\n\n {field});', f'out.push(h("div", {{class: "rule"}}, what,\n {field}));'):
+            with self.subTest(code=code):
+                self.assertEqual(len(_bare_option_rows("const x = " + code)), 1)
+        for code in (f'withInfo({row}\n      {field}), "t:host", "host", ["Content", sentence(s.info)]);', 'h("div", {class: "row"}, h("div", {class: "grow"}, what),\n  h("div", {class: "det mono"}, "an input, said"));',
+                     f'h("div", {{class: "arrow"}}, {field});'):
+            with self.subTest(code=code):
+                self.assertEqual(_bare_option_rows("const x = " + code), [])
+
+    def test_every_setting_of_a_formula_says_what_it_is_and_where_to_find_it(self):
+        """A Tour formula's settings are options of the Integrations page like any other: each has its info button's
+        words (``info``: what it is and where to find it), the shipped ones and one of this computer's own alike — a
+        formula with a setting that has none can't be used (callboard tool tour check says so), and the page is given
+        each setting's."""
+        import copy
+
+        from callboard import tour
+
+        for name in sorted(os.listdir(os.path.join(DEVLIB, "formulas"))):
+            with open(os.path.join(DEVLIB, "formulas", name), "rb") as fh:
+                good = tomllib.load(fh)
+            self.assertEqual(tour.check(good, name[:-5]), [], name)
+            for k, s in good["settings"].items():
+                with self.subTest(formula=name, setting=k):
+                    self.assertRegex(s["info"], r"^[A-Z].{60,}\.$")   # (a sentence or more: what it is, and where it's found)
+                    for change in (lambda d, k=k: d["settings"][k].pop("info"), lambda d, k=k: d["settings"][k].update(info=" "), lambda d, k=k: d["settings"][k].update(info=7)):
+                        data = copy.deepcopy(good)
+                        change(data)
+                        self.assertIn(f"[settings] {k}: needs info", "\n".join(tour.check(data, name[:-5])))
+        got = tour.facts({}, {}, ROOT)
+        self.assertEqual(sorted(f["id"] for f in got["formulas"]), sorted(n[:-5] for n in os.listdir(os.path.join(DEVLIB, "formulas"))))
+        for f in got["formulas"]:
+            self.assertTrue(f["settings"] and all(s["info"].strip() for s in f["settings"]), f["id"])
 
     def test_every_info_bubble_says_its_parts_in_labeled_paragraphs(self):
         """Every info bubble the page makes (withInfo, its one maker) says each of its parts in a paragraph of its own,
@@ -5943,29 +6721,7 @@ class CatalogTests(unittest.TestCase):
         self.assertIn(".infopop .ipara{margin:0}.infopop .ipara+.ipara{margin-top:", css)
 
         def args(at):   # the top-level arguments of the call whose "(" is at ``at``
-            out, depth, start, i, quote = [], 0, at + 1, at, ""
-            while True:
-                c = html[i]
-                if quote:
-                    if c == "\\":
-                        i += 1
-                    elif c == quote:
-                        quote = ""
-                elif c in "\"'`":
-                    quote = c
-                elif html.startswith("//", i):   # (a comment: to its line's end)
-                    i = html.index("\n", i) - 1
-                elif c in "([{":
-                    depth += 1
-                elif c in ")]}":
-                    depth -= 1
-                    if depth == 0:
-                        out.append(html[start:i].strip())
-                        return out
-                elif c == "," and depth == 1:
-                    out.append(re.sub(r"^(//[^\n]*\n\s*)+", "", html[start:i].strip()))
-                    start = i + 1
-                i += 1
+            return _call_args(html, at)
 
         part = re.compile(rf'^\[\s*"({"|".join(labels)})",')
         calls = [m.end() - 1 for m in re.finditer(r"(?<!function )\bwithInfo\(", html)]
@@ -5995,6 +6751,9 @@ class CatalogTests(unittest.TestCase):
         from callboard import policy, toolsettings
         docs = [(f"{k}.{n}", s.doc) for k in policy.KIND_FILES for n, s in policy.schema(k).settings.items()]
         docs += [(f"{t}.{o['name']}", o.get("info", "")) for t, opts in toolsettings.OPTIONS.items() for o in opts]
+        from callboard import tour
+        docs += [(f"tour.{f['id']}.{s['name']}", s["info"]) for f in tour.facts({}, {}, ROOT)["formulas"] for s in f["settings"]]
+        docs.append(("TOUR_FORMULA_INFO", _hit(re.search(r'^const TOUR_FORMULA_INFO = "((?:[^"\\]|\\.)*)";$', html, re.M)).group(1)))
         for table in ("BROW_INFO", "SPEC_INFO"):
             block = html[html.index(f"const {table} = {{"):]
             docs += [(f"{table}.{k}", v) for k, v in re.findall(r'^\s+"([^"]+)": "((?:[^"\\]|\\.)*)",$', block[:block.index("\n};")], re.M)]
@@ -6501,6 +7260,806 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("every tool is turned off", said)
 
 
+class AuditToolTests(unittest.TestCase):
+    """The Security Audit block (callboard/audit.py): Ghostlight's report, said through the check tools' shared code and
+    held to callboard.toml's [audit] rules; and what a run says where Ghostlight isn't on the computer."""
+
+    REPORT = {"project": "p", "notes": ["2 files in no language"], "unread": [], "exit_code": 4, "outcomes": [
+        {"name": "Findings", "facts": ["1 open finding"], "findings": [
+            {"file": "app/login.py", "line": 12, "severity": "warning", "message": "F-1 high: the session never expires", "tag": "finding", "level": "warn"}]},
+        {"name": "Coverage", "facts": ["40 lines no audit has seen"], "findings": [
+            {"file": "app/new.py", "line": 0, "severity": "warning", "message": "40 lines no audit has seen", "tag": "unaudited", "level": "warn"}]},
+        {"name": "Publishing", "facts": ["1 thing to publish or release"], "findings": [
+            {"file": "security", "line": 0, "severity": "information", "message": "1 public half held back until a release", "tag": "advisory", "level": "info"}]}]}
+
+    def project(self, rules: str, report: dict | None = None) -> tuple[str, dict[str, str], str]:
+        """A project whose Security Audit runs callboard's tool, a ``ghostlight`` that prints ``report`` and notes how it
+        was asked, and the environment a run there has: (folder, env, the file ghostlight's arguments go to)."""
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        fake = os.path.join(folder, "bin")
+        os.makedirs(fake)
+        with open(os.path.join(folder, "report.json"), "w", encoding="utf-8") as fh:
+            json.dump(self.REPORT if report is None else report, fh)
+        with open(os.path.join(fake, "ghostlight"), "w", encoding="utf-8") as fh:
+            fh.write(f'#!/bin/sh\necho "$*" >> {folder}/asked\ncat {folder}/report.json\nexit 4\n')
+        os.chmod(os.path.join(fake, "ghostlight"), 0o755)
+        with open(os.path.join(folder, "callboard.toml"), "w", encoding="utf-8") as fh:
+            fh.write('[config]\nversion = 2\n\n[integrations.audit]\ntitle = "Security Audit"\nkind = "audit"\ncmd = "callboard tool audit"\n\n' + rules)
+        env = dict(os.environ, PATH=fake + os.pathsep + os.environ.get("PATH", ""), CALLBOARD_INTEGRATION="audit", XDG_STATE_HOME=os.path.join(folder, "state"))
+        for k in ("PLEXCACHE_PROGRESS", "CALLBOARD_RULES", "CALLBOARD_GATE", "CALLBOARD_DIFF", "CALLBOARD_BASE", "GITHUB_ACTIONS"):
+            env.pop(k, None)
+        return folder, env, os.path.join(folder, "asked")
+
+    def run_tool(self, folder: str, env: dict[str, str], *args: str) -> tuple[int, str]:
+        got = subprocess.run([sys.executable, os.path.join(DEVLIB, "audit.py"), *args], cwd=folder, env=env, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        return got.returncode, got.stdout + got.stderr
+
+    def test_ghostlights_report_is_held_to_the_projects_audit_rules(self):
+        """Each of Ghostlight's findings is held at the level callboard.toml gives its rule (an open finding a failure
+        here, whatever Ghostlight held it as; one held off not said), one of no rule of callboard's at Ghostlight's own;
+        the release rules are asked for where they're held."""
+        folder, env, asked = self.project('[audit.push]\nfindings = "fail"\nunaudited = "off"\n')
+        rc, out = self.run_tool(folder, dict(env, CALLBOARD_RULES="push"))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("F-1 high: the session never expires", out)
+        self.assertIn("app/login.py:12", out)
+        self.assertNotIn("40 lines no audit has seen\n", out.replace("Coverage", ""))   # (held off: its finding isn't said)
+        self.assertIn("(2 files in no language)", out)
+        self.assertEqual(_read(asked, encoding="utf-8").split("\n")[0], "check --json")   # (no release rule held: not asked for)
+        folder, env, asked = self.project('[audit.push]\nfindings = "warn"\nunaudited = "warn"\nrelease_rules = "fail"\n')
+        rc, out = self.run_tool(folder, dict(env, CALLBOARD_RULES="push"))
+        self.assertEqual(rc, 4, out)   # (warnings: orange)
+        self.assertEqual(_read(asked, encoding="utf-8").split("\n")[0], "check --json --release")
+        clean = {"project": "p", "notes": [], "unread": [], "exit_code": 0, "outcomes": [{"name": "Findings", "facts": ["no open findings"], "findings": []}]}
+        folder, env, _ = self.project('[audit.push]\nfindings = "fail"\n', clean)
+        self.assertEqual(self.run_tool(folder, dict(env, CALLBOARD_RULES="push"))[0], 0)
+
+    def test_without_ghostlight_a_run_says_so_and_never_passes_a_rule_held_as_a_failure(self):
+        """Ghostlight isn't on this computer: told and nothing more (grey) where no audit rule is a failure; where one
+        is, the block couldn't run (2) — never a pass for want of the tool. What it prints that's no report is said too."""
+        folder, env, _ = self.project('[audit.push]\nfindings = "warn"\n')
+        bare = dict(env, PATH=os.pathsep.join(p for p in env["PATH"].split(os.pathsep) if p != os.path.join(folder, "bin") and not os.path.isfile(os.path.join(p, "ghostlight"))), CALLBOARD_RULES="push")
+        rc, out = self.run_tool(folder, bare)
+        self.assertEqual((rc, "Ghostlight isn't on this computer" in out), (3, True), out)
+        folder, env, _ = self.project('[audit.push]\nfindings = "fail"\n')
+        bare = dict(bare, PATH=bare["PATH"])
+        rc, out = self.run_tool(folder, bare)
+        self.assertEqual((rc, "holds an audit rule as a failure" in out), (2, True), out)
+        with open(os.path.join(folder, "report.json"), "w", encoding="utf-8") as fh:
+            fh.write("no ghostlight.toml here\n")
+        rc, out = self.run_tool(folder, dict(env, CALLBOARD_RULES="push"))
+        self.assertEqual((rc, "Ghostlight check: no ghostlight.toml here" in out), (2, True), out)
+
+
+class ReleaseToolTests(unittest.TestCase):
+    """The release checks (callboard/release.py): a general tool, the project's own details callboard.toml's — where the
+    version is ([config] version_file), its own checks ([release] own_checks), and the checks that are another
+    integration's only where the project has that integration."""
+
+    def project(self, version: str = "0.3.0", own: str = "", extra: str = "", level: str = "fail") -> tuple[str, dict[str, str]]:
+        """A project in git: main released at 0.2.0 (tag v0.2.0, origin/main), dev saying ``version``; (folder, env)."""
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        git = lambda *a: subprocess.run(["git", "-C", folder, *a], check=True, capture_output=True, text=True,
+                                        env=dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")).stdout
+        os.makedirs(os.path.join(folder, "pkg"))
+
+        def write(rel: str, text: str) -> None:
+            with open(os.path.join(folder, rel), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        write("pkg/__init__.py", '__version__ = "0.2.0"\n')
+        write("callboard.toml", '[config]\nversion = 2\nversion_file = "pkg/__init__.py"\n\n[branches]\nrelease = "main"\n\n[tags]\nrelease = "v{version}"\n\n'
+              '[integrations.release]\ntitle = "Release checks"\nkind = "release"\ncmd = "callboard tool release --callboard"\n\n' + extra +
+              '[release]\nnotes_dir = "changes"\n' + own +
+              f'\n[release.release]\nversion = "{level}"\nown = "{level}"\nlooks = "{level}"\nchange_notes = "{level}"\nmanual = "{level}"\n')
+        git("init", "-q", "-b", "main")
+        git("add", "-A")
+        git("commit", "-qm", "one")
+        git("tag", "v0.2.0")
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        git("checkout", "-q", "-b", "dev")
+        write("pkg/__init__.py", f'__version__ = "{version}"\n')
+        os.makedirs(os.path.join(folder, "changes"))
+        write("changes/new-thing.md", "A new thing.\n")
+        env = dict(os.environ, CALLBOARD_INTEGRATION="release", CALLBOARD_RULES="release", XDG_STATE_HOME=os.path.join(folder, "state"))
+        for k in ("PLEXCACHE_PROGRESS", "CALLBOARD_CONTEXT", "CALLBOARD_GATE", "CALLBOARD_DIFF", "CALLBOARD_REPO", "GITHUB_ACTIONS", "CALLBOARD_DETAIL"):
+            env.pop(k, None)
+        return folder, env
+
+    def run_tool(self, folder: str, env: dict[str, str], *args: str) -> tuple[int, str]:
+        got = subprocess.run([sys.executable, os.path.join(DEVLIB, "release.py"), *args], cwd=folder, env=env, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        return got.returncode, got.stdout + got.stderr
+
+    def test_the_version_and_notes_are_read_where_callboard_toml_says(self):
+        """A new X.Y.0 above what's released, in the file [config] version_file names, with a change note written: ready.
+        A version that isn't new fails, naming that file; bump moves it (and the files version_also names); a project
+        with no Wardrobe or Translations hasn't those checks."""
+        folder, env = self.project()
+        rc, out = self.run_tool(folder, env)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("✔ Version: 0.3.0, a new release (tag v0.2.0)", out)
+        self.assertIn("✔ Change notes: 1 written since v0.2.0: new-thing.md", out)
+        self.assertNotIn("Looks", out)   # (no Wardrobe here: not a check of this project's)
+        self.assertNotIn("Translations", out)
+        folder, env = self.project(version="0.2.5", own='version_also = ["tool.py"]\n')
+        with open(os.path.join(folder, "tool.py"), "w", encoding="utf-8") as fh:
+            fh.write('import sys\n__version__ = "0.2.5"\n')
+        rc, out = self.run_tool(folder, env)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("✘ Version: 0.2.5 isn't a new X.Y.0", out)
+        self.assertIn("set the version in pkg/__init__.py to 0.3.0", out)
+        self.assertEqual(self.run_tool(folder, env, "bump"), (0, "0.3.0\n"))
+        self.assertIn('__version__ = "0.3.0"', _read(os.path.join(folder, "pkg", "__init__.py"), encoding="utf-8"))
+        self.assertIn('__version__ = "0.3.0"', _read(os.path.join(folder, "tool.py"), encoding="utf-8"))
+        self.assertEqual(self.run_tool(folder, env, "notes"), (0, "A new thing.\n"))
+
+    def test_a_projects_own_checks_and_its_other_integrations_are_release_checks(self):
+        """[release] own_checks: each "Name: command" is a requirement, met where the command exits 0, its last line
+        what came of it. And an integration the project has (the Wardrobe) is one too: its own command, run as a release
+        holds it — not met where it fails there."""
+        own = 'own_checks = ["Docs in step: sh -c \'echo the table is missing a row; echo 1 topic not in the README; exit 1\'", "Schema: sh -c \'echo the schema is current\'"]\n'
+        style = '[integrations.style]\ntitle = "Wardrobe"\nkind = "style"\ncmd = "sh -c \'echo 2 looks waiting for approval; exit 1\'"\n\n'
+        folder, env = self.project(own=own, extra=style)
+        rc, out = self.run_tool(folder, env)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("✘ Docs in step: 1 topic not in the README", out)
+        self.assertIn("    the table is missing a row", out)
+        self.assertIn("✔ Schema: the schema is current", out)
+        self.assertIn("✘ Looks: 2 looks waiting for approval", out)
+        folder, env = self.project(own=own, extra=style, level="info")   # (between releases: told, never a failure)
+        rc, out = self.run_tool(folder, env, "--callboard")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("To go: looks, docs in step", out)
+
+
+class TranslationsToolTests(unittest.TestCase):
+    """Translations (callboard/i18n.py): a general tool — the catalogs found, or named in callboard.toml; the texts read
+    from the project's scripts, pages and Python, through the calls it names; each language held to its target."""
+
+    def project(self, settings: str = "", target: int = 100) -> tuple[str, dict[str, str]]:
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        files = {"app/web/app.js": 'el.textContent = T("Save");\nlabel(P(n, "{n} file", "{n} files"));\nconst later = N("Later");\nshow(tr("Cancel"));\n',
+                 "app/web/index.html": '<button data-i18n>Open</button>\n',
+                 "app/server.py": 'def f():\n    return M("Not found")\n',
+                 "app/web/i18n/de.json": json.dumps({"Save": "Speichern", "{n} files": {"one": "{n} Datei", "other": "{n} Dateien"}, "Later": None, "Open": "Öffnen", "Not found": "Nicht gefunden"}),
+                 "app/web/i18n/fr.json": json.dumps({"Save": "Enregistrer", "{n} files": {"one": "{n} fichier", "many": "{n} de fichiers", "other": "{n} fichiers"},
+                                                     "Later": "Plus tard", "Open": "Ouvrir", "Not found": "Introuvable"}),
+                 "app/web/i18n/en-GB.json": "{}",
+                 "callboard.toml": '[config]\nversion = 2\n\n[integrations.i18n]\ntitle = "Translations"\nkind = "i18n"\ncmd = "callboard tool i18n --callboard"\n\n'
+                                   f'[i18n]\n{settings}\n[i18n.push]\ntargets = {{"*" = {target}}}\n'}
+        for rel, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(folder, rel)), exist_ok=True)
+            with open(os.path.join(folder, rel), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        env = dict(os.environ, CALLBOARD_INTEGRATION="i18n", CALLBOARD_RULES="push", XDG_STATE_HOME=os.path.join(folder, "state"))
+        for k in ("PLEXCACHE_PROGRESS", "CALLBOARD_CONTEXT", "CALLBOARD_GATE", "CALLBOARD_DIFF", "CALLBOARD_REPO", "GITHUB_ACTIONS", "CALLBOARD_DETAIL"):
+            env.pop(k, None)
+        return folder, env
+
+    def run_tool(self, folder: str, env: dict[str, str], *args: str) -> tuple[int, str]:
+        got = subprocess.run([sys.executable, os.path.join(DEVLIB, "i18n.py"), *args], cwd=folder, env=env, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        return got.returncode, got.stdout + got.stderr
+
+    def test_the_catalogs_are_found_and_each_language_held_to_its_target(self):
+        """With nothing said, the catalogs' folder is found (app/web/i18n), the texts read from the scripts and pages
+        beside it and the Python around them, en-GB a spelling variant; German, one text short of its 100%, is a failure
+        and French isn't. sync, status and missing work on that folder."""
+        folder, env = self.project()
+        self.assertEqual(self.run_tool(folder, env, "keys"), (0, "Save\n{n} files\nLater\nOpen\nNot found\n"))
+        rc, out = self.run_tool(folder, env, "status")
+        self.assertEqual((rc, out), (0, "5 texts\nde         4 translated   80%\nfr         5 translated  100%\n"))
+        rc, out = self.run_tool(folder, env, "--callboard")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("app/web/i18n/de.json", out)
+        self.assertIn("80.0% translated, under its target of 100%", out)
+        self.assertNotIn("fr.json", out)
+        self.assertEqual(json.loads(self.run_tool(folder, env, "missing", "de")[1]), {"Later": "Later"})
+        folder, env = self.project(target=50)   # (a lower bar: both languages at their target)
+        self.assertEqual(self.run_tool(folder, env, "--callboard")[0], 0)
+
+    def test_callboard_toml_says_where_the_catalogs_are_and_which_calls_carry_a_text(self):
+        """[i18n] catalogs, sources and text_calls: another folder, the files named, another call (tr) — its text is one
+        more to translate. A project with no catalogs says so, and how to name them."""
+        folder, env = self.project('catalogs = "app/web/i18n"\nsources = ["app/web/*.js"]\ntext_calls = ["T", "tr"]\n')
+        self.assertEqual(self.run_tool(folder, env, "keys"), (0, "Save\n{n} files\nLater\nCancel\n"))   # (the scripts alone, and tr()'s text)
+        bare = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        with open(os.path.join(bare, "callboard.toml"), "w", encoding="utf-8") as fh:
+            fh.write('[config]\nversion = 2\n\n[integrations.i18n]\ntitle = "Translations"\nkind = "i18n"\ncmd = "callboard tool i18n --callboard"\n')
+        rc, out = self.run_tool(bare, env, "--callboard")
+        self.assertEqual((rc, "No translation catalogs found here" in out), (2, True), out)
+
+
+class DependenciesToolTests(unittest.TestCase):
+    """Dependencies (callboard/upkeep.py, and its CVEs: callboard/cves.py): a general tool — the npm and Python packages,
+    the Dockerfile's base images and the project's own check tools found by themselves, the rest listed in
+    callboard.toml ([upkeep] also). Upstream is a table here (nothing is asked over the network)."""
+
+    DRIVER = r'''
+import json, os, sys, urllib.error
+sys.path.insert(0, sys.argv[1])
+from callboard import cves, upkeep
+FAKE = os.environ["FAKE_UPSTREAM"]
+PAGES = json.load(open(FAKE, encoding="utf-8"))
+def _get(url, accept="*/*"):
+    if url not in PAGES:
+        raise urllib.error.URLError(f"not in the test's table: {url}")
+    return PAGES[url] if isinstance(PAGES[url], str) else json.dumps(PAGES[url])
+def npm_install(folder, pins, prefix=""):
+    with open(FAKE + ".npm", "a", encoding="utf-8") as fh:
+        fh.write(json.dumps([os.path.basename(folder), pins, prefix]) + "\n")
+def get_json(url, body=None, headers=None):
+    if "querybatch" in url:
+        return {"results": [{"vulns": [{"id": "GHSA-flask"}]} if q["package"]["name"] == "flask" and q["version"] == "3.0.0" else {} for q in body["queries"]]}
+    if "/v1/vulns/" in url:
+        return {"id": "GHSA-flask", "aliases": ["CVE-2026-0001"], "published": "2026-01-01T00:00:00Z", "summary": "a hole",
+                "affected": [{"package": {"ecosystem": "PyPI", "name": "flask"}, "ranges": [{"events": [{"introduced": "0"}, {"fixed": "3.1.0"}]}]}]}
+    if "nvd.nist.gov" in url:
+        return {"vulnerabilities": []}
+    raise OSError(f"not in the test's table: {url}")
+upkeep._get, upkeep._exists, upkeep._sha256_of, upkeep.npm_install = _get, (lambda url: True), (lambda url: "ab" * 32), npm_install
+cves.get_json = get_json
+cves.build_local = lambda src, dockerfile, status=None: ("", "no docker here")
+cves.scan = lambda image, local=False: [cves.Vuln("CVE-2026-0002", "libc6", "2.41-1", "debian", "2.41-2", 1.0, image=image, built=1.0, distro="debian")]
+sys.exit(upkeep.main(["upkeep", *sys.argv[2:]]))
+'''
+
+    PAGES = {
+        "https://endoflife.date/api/debian.json": [{"cycle": "13", "codename": "Trixie", "releaseDate": "2025-08-09"}, {"cycle": "12", "codename": "Bookworm", "releaseDate": "2023-06-10"}],
+        "https://endoflife.date/api/nodejs.json": [{"cycle": "25", "releaseDate": "2025-10-15", "lts": False}, {"cycle": "24", "releaseDate": "2025-05-06", "lts": "2025-10-28"}],
+        "https://endoflife.date/api/python.json": [{"cycle": "3.16", "releaseDate": "2999-10-01"}, {"cycle": "3.15", "releaseDate": "2026-10-01"}, {"cycle": "3.14", "releaseDate": "2025-10-07"}],
+        "https://ffmpeg.org/releases/": "ffmpeg-7.1.2.tar.xz ffmpeg-8.0.tar.xz ffmpeg-8.1.tar.xz ffmpeg-8.1.tar.xz.asc",
+        "https://pypi.org/pypi/homeassistant/json": {"info": {"version": "2026.3.0"}, "releases": {"2026.1.0": [{}], "2026.3.0": [{}], "2026.4.0b1": [{}]}},
+        "https://pypi.org/pypi/requests/json": {"info": {"version": "2.32.5"}, "releases": {"2.31.0": [{}], "2.32.5": [{}]}},
+        "https://pypi.org/pypi/flask/json": {"info": {"version": "3.1.0"}, "releases": {"3.0.0": [{}], "3.1.0": [{}], "3.2.0": [{"yanked": True}]}},
+        "https://registry.npmjs.org/eslint/latest": {"version": "10.0.0"},
+        "https://registry.npmjs.org/left-pad/latest": {"version": "1.3.1"},
+        "https://hub.docker.com/v2/repositories/library/python/tags/3.14-slim-trixie": {"digest": "sha256:bbbb"},
+    }
+
+    def project(self, move: str = "all") -> tuple[str, dict[str, str]]:
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        files = {"Dockerfile": 'ARG PYTHON_TAG=3.14-slim-trixie@sha256:aaaa\nARG FFMPEG=8.0\nARG FFMPEG_SHA256=""\nFROM debian:trixie-slim AS build\n'
+                               "FROM node:24-slim AS web\nFROM python:${PYTHON_TAG}\nCOPY --from=build /x /x\n",
+                 "web/package.json": json.dumps({"devDependencies": {"eslint": "9.1.0", "left-pad": "^1.3.0", "mine": "file:../x"}}),
+                 "requirements.txt": 'requests==2.31.0\nflask[async]==3.0.0 ; python_version > "3.8"\n# a note\nnumpy>=1.0\n',
+                 "app/keys.py": 'CHECKED = "2026.1.0"\n',
+                 "upstream.json": json.dumps(self.PAGES),
+                 "callboard.toml": '[config]\nversion = 2\n\n[integrations.upkeep]\ntitle = "Dependencies"\nkind = "upkeep"\ncmd = "callboard tool upkeep --callboard"\n\n'
+                                   f'[upkeep]\nmove = "{move}"\nstale_days = 90\ndebian_grace_days = 8\nalso = [\n'
+                                   '  "ffmpeg: ARG FFMPEG from page:https://ffmpeg.org/releases/ /ffmpeg-(\\\\d+(?:\\\\.\\\\d+)+)\\\\.tar\\\\.xz/; cve=cpe:ffmpeg:ffmpeg; '
+                                   'sum=FFMPEG_SHA256@https://ffmpeg.org/releases/ffmpeg-{version}.tar.xz",\n'
+                                   '  "Keys: app/keys.py /CHECKED = \\"([^\\"]+)\\"/ from pypi:homeassistant; major=0; check=echo the keys need changing first; test {version} != 2026.3.0",\n'
+                                   '  "not a line",\n]\nhold = ["requests: 2.99"]\n\n[upkeep.push]\nbehind = "warn"\ncves = "warn"\n'}
+        for rel, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(folder, rel)), exist_ok=True)
+            with open(os.path.join(folder, rel), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        subprocess.run(["git", "-C", folder, "init", "-q", "-b", "dev"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", folder, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"], check=True, capture_output=True)
+        env = dict(os.environ, CALLBOARD_INTEGRATION="upkeep", CALLBOARD_RULES="push", XDG_STATE_HOME=os.path.join(folder, "state"),
+                   CALLBOARD_CACHE=os.path.join(folder, "cache"), FAKE_UPSTREAM=os.path.join(folder, "upstream.json"))
+        for k in ("PLEXCACHE_PROGRESS", "CALLBOARD_CONTEXT", "CALLBOARD_GATE", "CALLBOARD_DIFF", "CALLBOARD_REPO", "GITHUB_ACTIONS", "CALLBOARD_DETAIL",
+                  "CALLBOARD_UPKEEP", "CALLBOARD_COPY", "CALLBOARD_BRANCH", "GITHUB_TOKEN", "GH_TOKEN"):
+            env.pop(k, None)
+        return folder, env
+
+    def run_tool(self, folder: str, env: dict[str, str], *args: str) -> tuple[int, str]:
+        got = subprocess.run([sys.executable, "-c", self.DRIVER, os.path.dirname(DEVLIB), *args], cwd=folder, env=env, capture_output=True, text=True,
+                             timeout=120, stdin=subprocess.DEVNULL)
+        return got.returncode, got.stdout + got.stderr
+
+    def read(self, folder: str, rel: str) -> str:
+        with open(os.path.join(folder, rel), encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_the_dependencies_are_found_and_the_rest_read_from_callboard_toml(self):
+        """A look that moves nothing (--report): the Dockerfile's base images (Debian by its code name, Node against its
+        newest LTS, Python a cycle behind — a release not out yet isn't counted), the two listed ones, the Python
+        packages pinned with == and the npm packages pinned at a version; a held one says so; a line of [upkeep] also
+        that can't be read is said, and nothing else is lost to it."""
+        folder, env = self.project()
+        rc, out = self.run_tool(folder, env, "--report")
+        self.assertEqual(rc, 1, out)   # (something is left to you: the prompts)
+        for line in ("Debian 13: current", "Node 24: current", "Python 3.14: 3.15 is out — behind (ARG PYTHON_TAG in Dockerfile)",
+                     "ffmpeg 8.0 → 8.1: to be moved", "Keys 2026.1.0 → 2026.3.0: to be moved", "requests 2.31.0: 2.32.5 is out, held by choice (its pin in requirements.txt)",
+                     "flask 3.0.0 → 3.1.0: to be moved", "eslint 9.1.0: 10.0.0 is out — a major release behind (its pin in web/package.json)",
+                     "left-pad 1.3.0 → 1.3.1: to be moved"):
+            self.assertIn(line, out)
+        self.assertNotIn("numpy", out)   # (a range: pip's to resolve, not a pin)
+        self.assertNotIn("mine", out)
+        self.assertIn("""[upkeep] also: 'not a line' isn't "<name>: <where its pin is> from <where its releases are>\"""", out)
+        self.assertIn("this copy's image not built (no docker here)", out)
+        self.assertEqual(self.read(folder, "requirements.txt").splitlines()[1], 'flask[async]==3.0.0 ; python_version > "3.8"')   # (nothing moved)
+
+    def test_minor_releases_are_moved_where_the_pin_is_and_a_major_is_left_to_you(self):
+        """A run that moves: each pin a minor or patch release behind is moved in its own file — the Dockerfile's ARG
+        (and the download hash listed with it), the requirements line (its extras and marker kept), the package.json
+        with npm (its ^ kept) — and the move that fixes a CVE says so; a listed one whose own check fails isn't moved,
+        and says what the check said; a major, and a new base image, are prompts; a base image pinned by digest follows
+        its tag. The box callboard shows holds it as [upkeep] says (behind: a warning)."""
+        folder, env = self.project()
+        rc, out = self.run_tool(folder, env, "--callboard")
+        self.assertEqual(rc, 4, out)
+        self.assertEqual(out.splitlines()[0], "behind")
+        dockerfile = self.read(folder, "Dockerfile")
+        self.assertIn("ARG FFMPEG=8.1\n", dockerfile)
+        self.assertIn('ARG FFMPEG_SHA256="' + "ab" * 32 + '"\n', dockerfile)
+        self.assertIn("ARG PYTHON_TAG=3.14-slim-trixie@sha256:bbbb\n", dockerfile)   # (the tag's digest now; the tag itself is yours to move)
+        self.assertEqual(self.read(folder, "requirements.txt").splitlines()[:2], ["requests==2.31.0", 'flask[async]==3.1.0 ; python_version > "3.8"'])
+        self.assertEqual(self.read(folder, "app/keys.py"), 'CHECKED = "2026.1.0"\n')
+        self.assertEqual([json.loads(ln) for ln in self.read(folder, "upstream.json.npm").splitlines()], [["web", {"left-pad": "1.3.1"}, "^"]])
+        flat = " ".join(out.split())
+        self.assertIn("flask: requirements.txt: 3.0.0 → 3.1.0 (fixes CVE-2026-0001)", flat)
+        self.assertIn("Moved here (dev): run the tests, then commit them.", flat)
+        self.assertIn("ffmpeg: Dockerfile: 8.0 → 8.1; FFMPEG_SHA256 with it", flat)
+        self.assertIn("Keys 2026.1.0 → 2026.3.0", flat)
+        self.assertIn("the keys need changing first", flat)
+        self.assertIn("eslint 9.1.0 → 10.0.0 (a major release)", flat)
+        self.assertIn("Python 3.14 → 3.15", flat)
+        self.assertNotIn("to act on", flat)   # (the one CVE is fixed by a move: nothing asked)
+
+    def test_the_projects_own_check_tools_are_dependencies_and_githubs_look_only_warns(self):
+        """A project that pins its check tools itself (dev/tools.toml) has each as a dependency, at its version there;
+        one without has none (the install's pins are callboard's own to keep). And --cves, GitHub's look at the image
+        it built: each CVE to act on a warning annotation, nothing moved, never a failure."""
+        from callboard import upkeep
+        folder, env = self.project()
+        before = self.read(folder, "Dockerfile")
+        rc, out = self.run_tool(folder, env, "--cves", "app:test")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("::warning title=CVE to act on: CVE-2026-0002 in libc6 2.41-1 (Debian, in app:test)::Fixed in 2.41-2", out)
+        self.assertEqual(before, self.read(folder, "Dockerfile"))
+        self.assertEqual(upkeep.tool_deps(folder), [])
+        os.makedirs(os.path.join(folder, "dev"))
+        with open(os.path.join(DEVLIB, "tools.toml"), "rb") as fh:
+            ours = tomllib.load(fh)
+        shutil.copy(os.path.join(DEVLIB, "tools.toml"), os.path.join(folder, "dev", "tools.toml"))
+        found = {d.name: d for d in upkeep.tool_deps(folder)}
+        self.assertEqual(found["Ruff"].have(), ours["ruff"]["version"])
+        self.assertEqual((found["Ruff"].kind, found["Ruff"].where, found["Ruff"].major), ("tool", "its version in dev/tools.toml", int(ours["ruff"].get("major") or 1)))
+
+    def test_a_branch_that_moves_nothing_only_reports_and_a_current_project_is_green(self):
+        """[upkeep] move = "none": reported, nothing touched. And a project with nothing to find is current: said, with
+        where to list what isn't found by itself."""
+        folder, env = self.project(move="none")
+        before = {rel: self.read(folder, rel) for rel in ("Dockerfile", "requirements.txt", "web/package.json")}
+        rc, out = self.run_tool(folder, env)
+        self.assertIn("reported only; this branch moves nothing", out)
+        self.assertEqual(before, {rel: self.read(folder, rel) for rel in before})
+        self.assertFalse(os.path.exists(os.path.join(folder, "upstream.json.npm")))
+        for rel in ("Dockerfile", "requirements.txt", "web/package.json", "app/keys.py"):
+            os.remove(os.path.join(folder, rel))
+        with open(os.path.join(folder, "callboard.toml"), encoding="utf-8") as fh:
+            toml = fh.read()
+        with open(os.path.join(folder, "callboard.toml"), "w", encoding="utf-8") as fh:
+            fh.write(toml[:toml.index("also = [")] + toml[toml.index("[upkeep.push]"):])
+        rc, out = self.run_tool(folder, env, "--callboard")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out.splitlines()[0], "current")
+        self.assertIn("No dependencies found here", " ".join(out.split()))
+
+
+class WardrobeToolTests(unittest.TestCase):
+    """Wardrobe (callboard/style.py): a general tool — the app's web files found by themselves, its themes, its demo and
+    the rest read from callboard.toml ([style]); no script of the project's own."""
+
+    DRIVER = r'''
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+from callboard import style
+what = sys.argv[2]
+if what == "tool":
+    sys.exit(style.main(["style", *sys.argv[3:]]))
+if what == "approve":   # (as the maintainer's approval writes it: every look as it is now)
+    style.write_guide(style.looks(), {"date": "2026-01-01", "on": "test"})
+if what == "settings":
+    print(json.dumps({"web": style.WEB_REL, "stylesheets": style.STYLESHEETS, "scripts": style.SCRIPTS, "pages": style.PAGES, "looks": style.LOOKS,
+                      "first": style.THEME_FIRST, "guide": style.GUIDE_REL, "sample": os.path.relpath(style.SAMPLE, style.ROOT), "demo": style.DEMO,
+                      "env": [style.DEMO_ENV, style.BEFORE_ENV], "ready": style.READY, "static": style.STATIC, "data": style.DATA_AT, "tree": style.DEMO_TREE,
+                      "fixed": style.FIXED_PAGES, "every": style.app_pages(), "opens": {k: [*style.OPEN_PARTS[k], v.pattern] for k, v in style.OPENS.items()},
+                      "words": style.WORDS, "made_from": style.MADE_FROM, "store": style.THEME_STORE, "urls": style.THEME_URLS,
+                      "judged": [style.judged_by(x, [style.WEB_REL + "/new.svg"]) for x in sys.argv[3:]],
+                      "look_file": [style.look_file(x) for x in sys.argv[3:]], "find": style.finder("css #pop .x", "color:red")}))
+if what == "looks":
+    print(json.dumps(style.looks()))
+if what == "before":
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = style.before_tree(sys.argv[3], tmp, {})
+        out = {}
+        for base, _d, files in os.walk(tree):
+            for f in files:
+                with open(os.path.join(base, f), encoding="utf-8") as fh:
+                    out[os.path.relpath(os.path.join(base, f), tree)] = fh.read()
+        print(json.dumps(out))
+'''
+
+    TOML = '[config]\nversion = 2\n\n[integrations.style]\ntitle = "Wardrobe"\nkind = "style"\ncmd = "callboard tool style check"\n\n[style.push]\nwaiting = "warn"\n\n'
+    SITE = {"site/main.css": "body{color:#111}\n.btn:hover{color:red}\n",
+            "site/index.html": '<!doctype html><html><head><link rel="stylesheet" href="main.css"></head><body><p style="margin:0">hi</p></body></html>\n',
+            "site/main.js": 'el.style.color = "red";\n'}
+
+    def project(self, settings: str = "", **files: str) -> tuple[str, dict[str, str]]:
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        for rel, text in {**self.SITE, **{(k if "/" in k else k.replace("__", "/")): v for k, v in files.items()}, "callboard.toml": self.TOML + settings}.items():
+            os.makedirs(os.path.dirname(os.path.join(folder, rel)), exist_ok=True)
+            with open(os.path.join(folder, rel), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        subprocess.run(["git", "-C", folder, "init", "-q", "-b", "dev"], check=True, capture_output=True)
+        env = dict(os.environ, CALLBOARD_INTEGRATION="style", CALLBOARD_RULES="push", XDG_STATE_HOME=os.path.join(folder, "state"), CALLBOARD_CACHE=os.path.join(folder, "cache"))
+        for k in ("PLEXCACHE_PROGRESS", "CALLBOARD_CONTEXT", "CALLBOARD_GATE", "CALLBOARD_DIFF", "CALLBOARD_REPO", "GITHUB_ACTIONS", "CALLBOARD_DETAIL", "CALLBOARD_SAMPLE", "CALLBOARD_RECHECK"):
+            env.pop(k, None)
+        return folder, env
+
+    def drive(self, folder: str, env: dict[str, str], *args: str) -> tuple[int, str]:
+        got = subprocess.run([sys.executable, "-c", self.DRIVER, os.path.dirname(DEVLIB), *args], cwd=folder, env=env, capture_output=True, text=True,
+                             timeout=120, stdin=subprocess.DEVNULL)
+        return got.returncode, got.stdout + got.stderr
+
+    def test_a_site_of_plain_files_is_checked_with_nothing_said(self):
+        """A project that says nothing in [style]: its web folder is found (the folder with a stylesheet and a page), every
+        stylesheet, script and page of it read, and its demo is the folder served as it is. With no guide yet every look
+        is new; once approved the check is met, and a look that changes after is flagged, held as [style.push] says."""
+        from callboard import policy
+        folder, env = self.project()
+        rc, out = self.drive(folder, env, "settings")
+        got = json.loads(out)
+        self.assertEqual((got["web"], got["stylesheets"], got["scripts"], got["pages"]), ("site", ["main.css"], ["main.js"], ["index.html"]))
+        self.assertEqual((got["guide"], got["sample"], got["looks"]), ("style-guide.json", "style-sample", [["default", "light", "As it comes"]]))
+        self.assertEqual((got["demo"], got["fixed"], got["every"], got["static"]), ("python3 -m http.server {port} --bind 127.0.0.1 --directory site", ["index.html"], ["index.html"], "/"))
+        self.assertEqual((got["tree"], got["made_from"], got["words"]), (["site"], ["site"], ["document", "/main.js"]))
+        rc, out = self.drive(folder, env, "tool", "check")
+        self.assertEqual(rc, policy.WARN, out)
+        for line in ("new: css .btn:hover", "new: css body", "new: inline margin:0", "new: scripted color", "4 looks not in the style guide", "callboard tool style review"):
+            self.assertIn(line, out)
+        self.assertNotIn("dev/style.py", out)
+        self.assertEqual(self.drive(folder, env, "approve")[0], 0)
+        rc, out = self.drive(folder, env, "tool", "check")
+        self.assertEqual((rc, out.strip().splitlines()[0]), (0, "Every look is in the style guide."), out)
+        with open(os.path.join(folder, "site", "main.css"), "a", encoding="utf-8") as fh:
+            fh.write("body{color:#222}\n.new{margin:0}\n")
+        rc, out = self.drive(folder, env, "tool", "check")
+        self.assertEqual(rc, policy.WARN, out)
+        self.assertIn("new: css .new", out)
+        self.assertIn("changed: css body", out)
+        # the guide edited by hand isn't the maintainer's approval
+        with open(os.path.join(folder, "style-guide.json"), encoding="utf-8") as fh:
+            guide = json.load(fh)
+        guide["looks"]["css .new"] = "margin:0"
+        with open(os.path.join(folder, "style-guide.json"), "w", encoding="utf-8") as fh:
+            json.dump(guide, fh)
+        self.assertIn("style-guide.json wasn't written by callboard/style.py approve", self.drive(folder, env, "tool", "check")[1])
+        # a project with no web files at all: said, with the setting that says where they are
+        empty = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        with open(os.path.join(empty, "callboard.toml"), "w", encoding="utf-8") as fh:
+            fh.write(self.TOML)
+        rc, out = self.drive(empty, env, "tool", "check")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("[style] web", out)
+
+    def test_the_themes_and_the_rest_are_callboard_tomls(self):
+        """[style] says what the app is: the themes it can wear (each photographed in turn, one first), the file they're
+        written in (JSON here: each colour, font and decoration a look), the decoration script judged by what it draws
+        (the project's command for it), the folders that aren't looks, the demo and where it serves things, every page
+        read from a script, and a part of a page that has to be opened."""
+        settings = ('[style]\nweb = "app/web"\nstylesheets = ["app.css", "extra.css"]\nscripts = ["app.js", "decor.js"]\nnot_looks = ["i18n"]\n'
+                    'draws = ["decor.js: ' + sys.executable.replace("\\", "/") + ' draws.py {file}"]\nguide = "dev/guide.json"\n'
+                    'themes = ["classic/light: Classic light", "classic/dark", "night/dark: Night"]\ntheme_first = "night/dark"\ntheme_file = "app/themes.json"\n'
+                    'theme_store = "my-theme"\ntheme_urls = ["/theme.css"]\ndemo = "python3 demo.py {port}"\ndemo_env = ["SHOW=1"]\nbefore_env = ["OLD=1"]\n'
+                    'demo_ready = "/api/state"\ndemo_static = "/static"\ndemo_data = "/data/"\ndemo_tree = ["app", "dev/cli.py"]\nsample_pages = ["home", "tools"]\n'
+                    "page_names = 'app.js /PAGES = \\{(.*?)\\};/ /([a-z]+):/'\nopens = [\"info: #pop opened by .info[data-info] id data-info\"]\nmade_from = [\"demo.py\"]\n")
+        files = {"app__web__app.css": "body{color:#111}\n", "app__web__extra.css": ".x{margin:0}\n", "app__web__index.html": "<!doctype html><html><body></body></html>\n",
+                 "app__web__app.js": "const PAGES = { home: pageHome, tools: pageTools, about: pageAbout };\n", "app__web__decor.js": "// draws\nvar a = 1;\n",
+                 "app__web__i18n__flag.svg": "<svg/>", "app__web__logo.svg": "<svg/>",
+                 "app__themes.json": json.dumps({"themes": [{"id": "classic", "light": {"colors": {"bg": "#fff"}}, "dark": {"colors": {"bg": "#000"}}, "fonts": {"body": "Inter"}, "decor": {"vines": True}},
+                                                              {"id": "night", "dark": {"colors": {"bg": "#012"}}}], "fonts": {"Inter": "Inter, sans-serif"}}),
+                 "draws.py": "import json, sys\nprint(json.dumps({'body > main | reel at 0': open(sys.argv[1]).read().count('var')}))\n".replace("open(sys.argv[1]).read().count('var')", "'reel ' + str(open(sys.argv[1]).read().count('var'))")}
+        folder, env = self.project(settings, **files)
+        rc, out = self.drive(folder, env, "settings", "theme classic/dark bg", "file app/web/logo.svg", "css .x", "app/themes.json", "app/web/extra.css", "app/web/i18n/flag.svg", "app/x.py")
+        got = json.loads(out)
+        self.assertEqual(got["looks"], [["classic", "light", "Classic light"], ["classic", "dark", "Classic dark"], ["night", "dark", "Night"]])
+        self.assertEqual((got["first"], got["store"], got["urls"], got["guide"], got["sample"]), ("night/dark", "my-theme", ["/theme.css"], "dev/guide.json", "dev/style-sample"))
+        self.assertEqual((got["demo"], got["env"], got["ready"], got["static"], got["data"]), ("python3 demo.py {port}", [{"SHOW": "1"}, {"OLD": "1"}], "/api/state", "/static/", "/data/"))
+        self.assertEqual((got["tree"], got["made_from"], got["fixed"], got["every"]), (["app", "dev/cli.py"], ["app", "demo.py"], ["home", "tools"], ["home", "tools", "about"]))
+        self.assertEqual((got["opens"], got["find"].get("open")), ({"info": ["#pop", ".info[data-info]", "data-info", "[.#]pop\\b"]}, "info"))
+        # words aren't a look: the Before takes the pages, the scripts that write them and the translations from today's app
+        self.assertEqual(got["words"], ["document", "/static/app.js", "/static/i18n/"])
+        # a theme's look is judged on the theme alone, a shipped image on itself, anything else on the whole Before
+        self.assertEqual(got["judged"][:3], [{"only": ["/theme.css"]}, {"only": ["/static/logo.svg"]}, {"except": ["/static/new.svg", "document", "/static/app.js", "/static/i18n/"]}])
+        self.assertEqual(got["look_file"][3:], [True, True, False, False])
+        looks = json.loads(self.drive(folder, env, "looks")[1])
+        for look, value in {"css body": "color:#111", "css extra.css | .x": None, "theme classic/light bg": "#fff", "theme classic/dark bg": "#000", "theme night/dark bg": "#012",
+                            "theme classic font body": "Inter", "theme classic decor vines": "true", "theme font Inter": "Inter, sans-serif"}.items():
+            self.assertIn(look, looks)
+            if value is not None:
+                self.assertEqual(looks[look], value, look)
+        # the decoration script: a look for what it draws (by its hash), none for how it's written; a folder that isn't looks: none
+        self.assertEqual([k for k in looks if "decor.js" in k], ["mark decor.js draws | body > main | reel at 0"])
+        self.assertEqual(looks["mark decor.js draws | body > main | reel at 0"], hashlib.sha256(b"reel 1").hexdigest())
+        self.assertEqual([k for k in looks if k.startswith("file ")], ["file app/web/logo.svg"])
+
+    def test_the_before_is_the_demos_tree_with_the_approved_files_over_it(self):
+        """The sample's Before: what the demo runs ([style] demo_tree: folders whole, a single file with an empty
+        __init__.py standing in for its package's own), with the approved look files put over today's and a look file
+        the approved app hadn't taken out."""
+        settings = '[style]\nweb = "app/web"\ndemo = "python3 demo.py {port}"\ndemo_tree = ["app", "dev/cli.py"]\n'
+        files = {"app__web__app.css": "body{color:#222}\n", "app__web__index.html": "<html></html>\n", "app__web__new.svg": "<svg/>", "app__server.py": "# today's\n",
+                 "dev/__init__.py": "import callboard\n", "dev__cli.py": "# cli\n", "dev__other.py": "# not the demo's\n",
+                 "approved__app__web__app.css": "body{color:#111}\n", "approved__app__web__index.html": "<html></html>\n"}
+        folder, env = self.project(settings, **files)
+        rc, out = self.drive(folder, env, "before", os.path.join(folder, "approved"))
+        self.assertEqual(rc, 0, out)
+        tree = json.loads(out)
+        self.assertEqual(sorted(tree), ["app/server.py", "app/web/app.css", "app/web/index.html", "dev/__init__.py", "dev/cli.py"])
+        self.assertEqual((tree["app/web/app.css"], tree["app/server.py"]), ("body{color:#111}\n", "# today's\n"))
+        self.assertNotIn("import callboard", tree["dev/__init__.py"])
+
+    def test_the_sample_is_the_installs_own_and_names_nothing_of_one_project(self):
+        """The pictures are taken by callboard's own scripts (style-sample.js, still.js), told what the app is by the plan
+        style.py writes — the themes, where the theme is kept, what's served where, the parts to open — so neither names
+        a project's own files, and a change to either makes a sample out of date (MADE_WITH)."""
+        js = _read(os.path.join(DEVLIB, "style-sample.js"), encoding="utf-8")
+        still = _read(os.path.join(DEVLIB, "still.js"), encoding="utf-8")
+        src = _read(os.path.join(DEVLIB, "style.py"), encoding="utf-8")
+        for word in ("plexcache", "dionysus", "Dionysus", "pc-theme", "infopop", "decor.js", "tests/demo.py"):
+            self.assertNotIn(word, js, word)
+            self.assertNotIn(word, still, word)
+        self.assertEqual([w for w in ("plexcache", "dionysus", "pc-theme", "infopop") if w in src.split('"""', 2)[2]], [])
+        for key in ("plan.store", "plan.first", "plan.static", "plan.theme_urls", "plan.opens", "plan.packages", "plan.data"):
+            self.assertIn(key, js, key)
+        for key in ('"store": THEME_STORE', '"first": THEME_FIRST', '"static": STATIC', '"theme_urls"', '"opens"', '"packages": PACKAGES', '"data": DATA_AT'):
+            self.assertIn(key, src, key)
+        self.assertIn('MADE_WITH = (devpage.__file__, os.path.abspath(__file__), os.path.join(HERE, "style-sample.js"), os.path.join(HERE, "still.js"))', src)
+        for name in ("style-sample.js", "still.js"):
+            got = subprocess.run(["node", "--check", os.path.join(DEVLIB, name)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(got.returncode, 0, got.stderr)
+
+
+class CVETests(unittest.TestCase):
+    """callboard/cves.py, the dependency check's CVEs: each rule of what's shown (only what needs doing, always a warning)
+    and what's left alone, from made-up answers of OSV, NVD and Trivy; never upstream."""
+
+    WINDOWS = {"stale": 90.0, "dormant": 365.0, "debian_grace": 8.0, "review": 182.0}   # ([upkeep]'s *_days, as a project sets them)
+
+    NOW = 2_000_000_000.0
+    DAY = 24 * 3600
+
+    def vuln(self, **kw):
+        from callboard import cves
+        base = {"id": "CVE-1", "package": "pkg", "version": "1.0.0", "kind": "npm", "dep": "pkg", "published": self.NOW - 5 * self.DAY}
+        return cves.Vuln(**{**base, **kw})
+
+    def judged(self, *vulns, plan=None, released=None, decided=None):
+        from callboard import cves
+        with mock.patch.object(cves, "windows", return_value=dict(self.WINDOWS)), mock.patch.object(cves, "decisions", return_value=decided or {}):
+            return cves.judge(list(vulns), plan or {}, released, now=self.NOW)
+
+    def test_a_fix_upkeep_moves_itself_is_only_noted(self):
+        j = self.judged(self.vuln(fixed="1.0.1"), plan={"pkg": ("1.0.0", "1.0.2", "move")})
+        self.assertEqual((j.act, j.handled), ([], {"pkg": ["CVE-1"]}))
+        j = self.judged(self.vuln(fixed="1.0.1"), plan={"pkg": ("1.0.0", "1.0.2", "report")})   # (moves on dev by itself)
+        self.assertEqual(j.handled, {"pkg": ["CVE-1"]})
+
+    def test_a_fix_only_in_a_major_or_a_held_version_is_shown(self):
+        j = self.judged(self.vuln(fixed="2.0.0"), plan={"pkg": ("1.0.0", "2.0.0", "behind")})
+        self.assertEqual(len(j.act), 1)
+        self.assertIn("a major release, yours to move", j.act[0][1])
+        j = self.judged(self.vuln(fixed="1.1.0"), plan={"pkg": ("1.0.0", "1.1.0", "held")})
+        self.assertIn("held at 1.0.0 by choice", j.act[0][1])
+
+    def test_a_fix_a_parent_package_doesnt_take_is_quiet_then_shown(self):
+        via = {"kind": "npm-via", "dep": "eslint", "fixed": "1.0.1"}
+        self.assertEqual(self.judged(self.vuln(**via)).quiet, 1)
+        j = self.judged(self.vuln(**via, published=self.NOW - 91 * self.DAY))
+        self.assertIn("eslint still asks for 1.0.0", j.act[0][1])
+        self.assertIn("overrides", j.act[0][1])
+
+    def test_no_fix_is_quiet_until_none_is_coming(self):
+        self.assertEqual(self.judged(self.vuln()).quiet, 1)   # (new: upstream is at it)
+        j = self.judged(self.vuln(published=self.NOW - 90 * self.DAY))
+        self.assertIn("No fix coming (no fix after 90 days)", j.act[0][1])
+        self.assertIn("replace it, patch it ourselves, or move to a maintained fork", j.act[0][1])
+        j = self.judged(self.vuln(), released={"pkg": self.NOW - 400 * self.DAY})   # (new, but upstream's gone quiet)
+        self.assertIn("no release of pkg in 400 days", j.act[0][1])
+
+    def test_a_debian_cve_with_no_fix_is_counted_not_shown(self):
+        j = self.judged(self.vuln(kind="debian", image="img"), self.vuln(id="CVE-2", kind="debian", image="img"))
+        self.assertEqual((j.act, j.debian, j.quiet), ([], 2, 0))
+
+    def test_an_image_fix_is_shown_only_when_the_image_still_lacks_it_days_on(self):
+        new = self.vuln(kind="debian", package="libc6", fixed="2.41-2", image="img", seen=self.NOW - 3 * self.DAY, built=self.NOW - self.DAY)
+        self.assertEqual(self.judged(new).quiet, 1)
+        old = self.vuln(kind="debian", package="libc6", fixed="2.41-2", image="img", seen=self.NOW - 9 * self.DAY, built=self.NOW - 20 * self.DAY)
+        j = self.judged(old)
+        self.assertIn("last built 20 days ago, so rebuild it", j.act[0][1])
+        self.assertIn("apt-get install --only-upgrade libc6", j.act[0][1])
+
+    def test_an_image_packages_cves_are_one_line(self):
+        a = self.vuln(kind="base", package="urllib3", version="2.7.0", fixed="2.8.0", image="img", seen=self.NOW - 30 * self.DAY)
+        b = self.vuln(id="CVE-2", kind="base", package="urllib3", version="2.7.0", fixed="2.8.1", image="img", seen=self.NOW - 30 * self.DAY)
+        from callboard import cves
+        with mock.patch.object(cves, "drops_pip", return_value=False):   # (a Dockerfile that keeps pip: to act on)
+            j = self.judged(a, b)
+        self.assertEqual((len(j.act), j.shown), (1, 2))
+        self.assertTrue(j.act[0][0].startswith("CVE-1, CVE-2 in urllib3 2.7.0"))
+        self.assertIn("Fixed in 2.8.1", j.act[0][1])
+
+    def test_a_decision_quiets_a_cve_until_a_fix_or_the_review(self):
+        from callboard import cves
+        when = "2033-05-01"   # (NOW is 2033-05-18)
+        patched = {"CVE-1": ("patch", when, "patched in our fork")}
+        self.assertEqual(self.judged(self.vuln(published=self.NOW - 100 * self.DAY), decided=patched).decided, 1)
+        self.assertEqual(len(self.judged(self.vuln(published=self.NOW - 100 * self.DAY, fixed="2.0.0"),
+                                         plan={"pkg": ("1.0.0", "2.0.0", "behind")}, decided=patched).act), 1)   # (a fix since: shown)
+        self.assertEqual(self.judged(self.vuln(kind="npm-via", fixed="1.0.1", published=self.NOW - 100 * self.DAY),
+                                     decided={"CVE-1": ("not reachable", when, "only in a dev tool's tests")}).decided, 1)
+        self.assertEqual(len(self.judged(self.vuln(published=self.NOW - 600 * self.DAY), decided={"CVE-1": ("patch", "2032-01-01", "old")}).act), 1)   # (past the review)
+        with mock.patch("callboard.upkeep.rules_now", return_value=None):   # (no [upkeep] here: nothing decided)
+            self.assertEqual(cves.decisions(), {})
+        with mock.patch("callboard.upkeep.said", return_value=["CVE-1: not reachable, 2033-05-01, never given untrusted input, ever", "CVE-2: nonsense, 2033-05-01", "junk"]):
+            self.assertEqual(cves.decisions(), {"CVE-1": ("not reachable", "2033-05-01", "never given untrusted input, ever")})   # (callboard.toml's lines; one that isn't a choice left out)
+
+    def test_the_same_cve_twice_is_one(self):
+        v = self.vuln(published=self.NOW - 100 * self.DAY)
+        self.assertEqual(len(self.judged(v, v).act), 1)
+
+    def test_what_pulls_a_package_in(self):
+        from callboard import cves
+        lock = {"packages": {"": {}, "node_modules/eslint": {"version": "9.0.0", "dependencies": {"esquery": "^1"}},
+                             "node_modules/esquery": {"version": "1.5.0", "dependencies": {"estraverse": "^5"}},
+                             "node_modules/estraverse": {"version": "5.3.0"}}}
+        self.assertEqual(sorted(cves.lock_packages(lock, {"eslint"})),
+                         [("eslint", "9.0.0", ""), ("esquery", "1.5.0", "eslint"), ("estraverse", "5.3.0", "eslint")])
+
+    def test_osv_nvd_and_trivy_answers(self):
+        from callboard import cves
+        adv = {"id": "GHSA-x", "aliases": ["CVE-2026-1"], "published": "2026-10-01T00:00:00Z", "summary": "bad",
+               "database_specific": {"severity": "high"},
+               "affected": [{"package": {"ecosystem": "npm", "name": "esquery"}, "ranges": [{"events": [{"introduced": "0"}, {"fixed": "1.6.0"}]}]}]}
+
+        def answer(url, body=None, headers=None):
+            if url.endswith("querybatch"):
+                assert body is not None
+                return {"results": [{"vulns": [{"id": "GHSA-x"}]} if q["package"]["name"] == "esquery" else {} for q in body["queries"]]}
+            return adv
+        d = tempfile.mkdtemp(dir=TMP)
+        with open(os.path.join(d, "lock.json"), "w") as fh:
+            json.dump({"packages": {"node_modules/eslint": {"version": "9.0.0", "dependencies": {"esquery": "1"}},
+                                    "node_modules/esquery": {"version": "1.5.0"}}}, fh)
+        with open(os.path.join(d, "package.json"), "w") as fh:
+            json.dump({"devDependencies": {"eslint": "9.0.0"}}, fh)
+        with mock.patch.object(cves, "get_json", answer):
+            got = cves.npm_vulns(os.path.join(d, "lock.json"), os.path.join(d, "package.json"))
+        self.assertEqual([(v.id, v.package, v.kind, v.fixed, v.dep, v.severity) for v in got],
+                         [("CVE-2026-1", "esquery", "npm-via", "1.6.0", "eslint", "HIGH")])
+        nvd = {"vulnerabilities": [{"cve": {"id": "CVE-2026-2", "published": "2026-09-01T00:00:00.000",
+                                            "descriptions": [{"lang": "en", "value": "overflow"}],
+                                            "metrics": {"cvssMetricV31": [{"cvssData": {"baseSeverity": "CRITICAL"}}]},
+                                            "configurations": [{"nodes": [{"cpeMatch": [{"vulnerable": True, "criteria": "cpe:2.3:a:ffmpeg:ffmpeg:*:*",
+                                                                                         "versionEndExcluding": "8.0.1"}]}]}]}},
+                                   {"cve": {"id": "CVE-2026-3", "vulnStatus": "Rejected"}}]}
+        with mock.patch.object(cves, "get_json", return_value=nvd):
+            got = cves.nvd_vulns([("ffmpeg", "ffmpeg", "ffmpeg", "8.0")], pause=0)
+        self.assertEqual([(v.id, v.dep, v.fixed, v.severity) for v in got], [("CVE-2026-2", "ffmpeg", "8.0.1", "CRITICAL")])
+        trivy = {"Metadata": {"ImageConfig": {"created": "2026-10-30T00:00:00Z"}},
+                 "Results": [{"Class": "os-pkgs", "Vulnerabilities": [
+                     {"VulnerabilityID": "CVE-2026-4", "PkgName": "libc6", "InstalledVersion": "2.41-1", "FixedVersion": "2.41-2, 2.42-1"},
+                     {"VulnerabilityID": "CVE-2026-5", "PkgName": "libc6", "InstalledVersion": "2.41-1", "Status": "not_affected"}]},
+                     {"Class": "lang-pkgs", "Vulnerabilities": [{"VulnerabilityID": "CVE-2026-6", "PkgName": "urllib3", "InstalledVersion": "2.7.0"}]}]}
+        got = cves.trivy_vulns(trivy, "img")
+        self.assertEqual([(v.id, v.kind, v.fixed) for v in got], [("CVE-2026-4", "debian", "2.41-2"), ("CVE-2026-6", "base", "")])
+        self.assertTrue(got[0].built)
+
+    def test_a_fix_nvd_dates_in_upstreams_git_is_checked_against_our_release(self):
+        """NVD gives some fixes only as a date in upstream's git (git-master before a commit): a release made after it
+        has the fix, so it's left out; one older, or that can't be dated, is shown as that, never as "no fix coming"."""
+        from callboard import cves
+        nvd = {"vulnerabilities": [{"cve": {"id": "CVE-2025-25468", "published": "2025-02-18T00:00:00.000",
+                                            "configurations": [{"nodes": [{"cpeMatch": [{"vulnerable": True, "criteria": "cpe:2.3:a:ffmpeg:ffmpeg:*:*",
+                                                                                         "versionEndExcluding": "2025-01-13"}]}]}]}}]}
+        asked = []
+
+        def answer(made):
+            def get(url, body=None, headers=None):
+                if "api.github.com" in url:
+                    asked.append(url)
+                    if made is None:
+                        raise OSError("not reached")
+                    return {"commit": {"committer": {"date": made}}}
+                return nvd
+            return get
+        tags = {"ffmpeg": ("FFmpeg/FFmpeg", "n{version}")}   # (the listed dependency's repo= and tag=)
+        with mock.patch.object(cves, "get_json", answer("2026-06-01T00:00:00Z")):
+            self.assertEqual(cves.nvd_vulns([("ffmpeg", "ffmpeg", "ffmpeg", "9.0.2")], tags, pause=0), [])   # (made after the fix: it has it)
+        self.assertEqual(asked, ["https://api.github.com/repos/FFmpeg/FFmpeg/commits/n9.0.2"])
+        with mock.patch.object(cves, "get_json", answer("2024-12-01T00:00:00Z")):
+            older = cves.nvd_vulns([("ffmpeg", "ffmpeg", "ffmpeg", "7.1")], tags, pause=0)
+        with mock.patch.object(cves, "get_json", answer(None)):
+            undated = cves.nvd_vulns([("ffmpeg", "ffmpeg", "ffmpeg", "9.0.2")], tags, pause=0)
+        for got in (older, undated):
+            self.assertEqual([(v.id, v.fixed) for v in got], [("CVE-2025-25468", "2025-01-13")])
+            j = self.judged(*got, plan={"ffmpeg": (got[0].version, got[0].version, "current")})
+            self.assertEqual(len(j.act), 1)
+            self.assertIn("Fixed in ffmpeg's git on 2025-01-13 (NVD names no release)", j.act[0][1])
+            self.assertNotIn("No fix coming", j.act[0][1])
+        self.assertEqual(self.judged(*older, decided={"CVE-2025-25468": ("not reachable", "2033-05-01", "checked: has the fix")}).decided, 1)   # (a decision holds for one: there's no release to move to)
+
+    def test_an_image_on_another_os_is_not_told_to_apt_get(self):
+        """A published image built from an older Dockerfile (Alpine): its package's fix comes with the next build from this one."""
+        from callboard import cves
+        trivy = {"Metadata": {"OS": {"Family": "alpine"}, "ImageConfig": {"created": "2026-10-16T00:00:00Z"}},
+                 "Results": [{"Class": "os-pkgs", "Vulnerabilities": [
+                     {"VulnerabilityID": "CVE-2026-85091", "PkgName": "zlib", "InstalledVersion": "1.3.2-r0", "FixedVersion": "1.3.2-r1"}]}]}
+        v = cves.trivy_vulns(trivy, "img")[0]
+        self.assertEqual((v.kind, v.distro), ("debian", "alpine"))
+        v.seen, v.built = self.NOW - 60 * self.DAY, self.NOW - 18 * self.DAY
+        j = self.judged(v)
+        self.assertEqual((j.act, j.shown, j.waited), ([], 0, 1))   # (fixed by the next build: waiting, not counted)
+        self.assertEqual(j.waiting[0][0], "CVE-2026-85091 in zlib 1.3.2-r0 (Alpine, in img)")
+        self.assertIn("built from an older Dockerfile", j.waiting[0][1])
+        self.assertNotIn("apt-get", j.waiting[0][1])
+        j = self.judged(self.vuln(kind="debian", package="libc6", fixed="2.41-2", image="img", distro="debian",
+                                  seen=self.NOW - 9 * self.DAY, built=self.NOW - 20 * self.DAY))
+        self.assertIn("apt-get install --only-upgrade libc6", j.act[0][1])   # (a Debian image: as before)
+
+    def test_pips_own_packages_once_the_dockerfile_drops_pip(self):
+        from callboard import cves
+        v = self.vuln(kind="base", package="urllib3", version="2.7.0", fixed="2.8.0", image="img", seen=self.NOW - 30 * self.DAY)
+        with mock.patch.object(cves, "drops_pip", return_value=True):
+            j = self.judged(v)
+            self.assertEqual((j.act, j.shown, j.waited), ([], 0, 1))
+            self.assertIn("the Dockerfile now takes pip out", j.waiting[0][1])
+        with mock.patch.object(cves, "drops_pip", return_value=False):
+            j = self.judged(v)
+            self.assertEqual((j.shown, j.waiting), (1, []))
+            self.assertIn("remove pip from the Dockerfile's final stage", j.act[0][1])
+        d = tempfile.mkdtemp(dir=TMP)
+        with open(os.path.join(d, "Dockerfile"), "w", encoding="utf-8") as fh:
+            fh.write("FROM python:3.15-slim\nRUN pip uninstall -y pip\n")
+        with mock.patch.dict(os.environ, {"CALLBOARD_COPY": d}), mock.patch("callboard.upkeep.text_of", return_value=""):
+            self.assertTrue(cves.drops_pip())   # (the copy's Dockerfile says so)
+
+    def test_each_branch_looks_at_its_own_image(self):
+        """[upkeep] images names what each branch publishes: a branch's look is of its own; one with none, all of them."""
+        from callboard import cves
+        named = ["main: ghcr.io/someone/app:latest", "dev: ghcr.io/someone/app:dev"]
+        with mock.patch("callboard.upkeep.said", return_value=named):
+            self.assertEqual(cves.images("dev"), ["ghcr.io/someone/app:dev"])
+            self.assertEqual(cves.images("main"), ["ghcr.io/someone/app:latest"])
+            self.assertEqual(cves.images(""), ["ghcr.io/someone/app:latest", "ghcr.io/someone/app:dev"])
+        with mock.patch("callboard.upkeep.said", return_value=[]):
+            self.assertEqual(cves.images("dev"), [])
+
+    def test_the_days_look_is_kept_and_a_project_with_no_dockerfile_has_no_image_to_look_at(self):
+        """What the copy pins is asked once a day: the Python packages and a listed one of OSV, a listed one's CPE of
+        NVD; the same pins again ask nothing, a pin moved asks again. No Dockerfile: no build, no Trivy, no note."""
+        from callboard import cves
+        asked = []
+
+        def answer(url, body=None, headers=None):
+            asked.append(url)
+            if url.endswith("querybatch"):
+                return {"results": [{"vulns": [{"id": "GHSA-y"}]} if q["package"]["name"] == "flask" else {} for q in (body or {})["queries"]]}
+            if "/v1/vulns/" in url:
+                return {"id": "GHSA-y", "aliases": ["CVE-2026-9"], "published": "2026-10-01T00:00:00Z",
+                        "affected": [{"package": {"ecosystem": "PyPI", "name": "flask"}, "ranges": [{"events": [{"fixed": "3.1.0"}]}]}]}
+            return {"vulnerabilities": []}
+        d = tempfile.mkdtemp(dir=TMP)
+        inv = {"locks": [], "osv": [("Flask", "PyPI", "flask", "3.0.0"), ("oxipng", "crates.io", "oxipng", "10.0.0")], "cpe": [("ffmpeg", "ffmpeg", "ffmpeg", "8.0")],
+               "repos": {}, "tags": {}, "pypi": ["flask"], "dockerfile": ""}
+        steps = []
+        with mock.patch.object(cves, "get_json", answer), mock.patch.object(cves, "_saved", lambda name: os.path.join(d, name)), \
+                mock.patch.object(cves, "build_local", side_effect=AssertionError("no Dockerfile: nothing to build")), \
+                mock.patch.object(cves, "scan", side_effect=AssertionError("no image to look at")), mock.patch.object(cves.time, "sleep"):
+            vulns, released, notes = cves.look(inv, step=steps.append)
+            self.assertEqual([(v.id, v.package, v.kind, v.fixed, v.dep) for v in vulns], [("CVE-2026-9", "Flask", "pin", "3.1.0", "Flask")])
+            self.assertEqual((notes, len(steps), cves.parts(None, d)), ([], 3, 3))
+            n = len(asked)
+            self.assertEqual(cves.look(inv)[0], vulns)
+            self.assertEqual(len(asked), n)   # (the day's answers: nothing asked)
+            cves.look(dict(inv, cpe=[("ffmpeg", "ffmpeg", "ffmpeg", "8.1")]))
+            self.assertGreater(len(asked), n)   # (a pin moved: asked again)
+
+
 class PreviewsTests(unittest.TestCase):
     """Previews (callboard/previews.py): the project's tests on what comes next — the next Python, the pre-releases it
     names — in an environment of its own, run by the Unit Tests' runner, held to its integration's rules."""
@@ -6932,6 +8491,361 @@ class TourTests(unittest.TestCase):
         self.assertEqual(rc, 4, out)
         self.assertIn("restarted Home Assistant, but it hasn't come back after 1 s: check that the SSH add-on is running", out)
         self.assertEqual(asked()[0], "core restart")
+
+
+    def test_a_tour_host_may_be_several_addresses_each_held_and_the_first_its_own(self):
+        """A remote at more than one address (its LAN name, its tailnet one): [tour] host a list, or one line with commas.
+        Each is held to a host's letters; the first is the remote's own (its steps, its help), and bin/callboard is told
+        them all (TOUR_HOSTS) to try in turn. The Integrations page's push says them too."""
+        from callboard import tour
+        project, _, _ = self.ha_project()
+        for said in (["ha.local", "ha.tail1234.ts.net"], "ha.local, ha.tail1234.ts.net", "ha.local ha.tail1234.ts.net"):
+            t = tour.resolve({"formula": "home-assistant", "host": said}, project)
+            self.assertEqual((t["settings"]["host"], t["hosts"]), ("ha.local", ["ha.local", "ha.tail1234.ts.net"]))
+            lines = dict(ln.split("=", 1) for ln in tour.shell_lines(t))
+            self.assertEqual((lines["TN_HOST"], lines["TOUR_HOSTS"]), ("ha.local", "ha.local ha.tail1234.ts.net"))
+        t = tour.resolve({"formula": "home-assistant", "host": "ha.local"}, project)
+        self.assertEqual((t["hosts"], dict(ln.split("=", 1) for ln in tour.shell_lines(t))["TOUR_HOSTS"]), (["ha.local"], "ha.local"))
+        for bad in (["ha.local", "-oProxyCommand=evil"], [], ["ha.local", 7]):
+            with self.assertRaises(tour.FormulaError):
+                tour.resolve({"formula": "home-assistant", "host": bad}, project)
+        self.assertEqual(tour.facts({"formula": "home-assistant"}, {"host": ["a.local", "b.ts.net"]}, project)["push"]["hosts"], ["a.local", "b.ts.net"])
+
+    @needs(command="rsync")   # (callboard copies with it)
+    @needs(command="bash")
+    def test_a_push_tries_each_of_the_remotes_addresses_and_goes_to_the_first_that_answers(self):
+        """With several addresses, a push asks each in turn and goes to the first that answers, its copy and restart
+        there too; none answering is said with every address tried."""
+        project, folder, env = self.ha_project(host=cast(Any, ["dead.example", "ha.example"]))
+        with open(os.path.join(folder, "bin", "ssh"), "w", encoding="utf-8") as fh:   # (dead.*: never answers)
+            fh.write(f'#!/bin/bash\nwhile [ $# -gt 0 ]; do case "$1" in -o|-p|-l) shift 2 ;; -O) exit 0 ;; -*) shift ;; *) break ;; esac; done\n'
+                     f'echo "$1" >> {folder}/ssh-log\n'
+                     'case "$1" in *@dead*) echo "ssh: connect to host ${1#*@} port 22: Operation timed out" >&2; exit 255 ;; esac\n'
+                     'shift; [ $# -eq 0 ] && exit 0; exec bash -c "$*"\n')
+        rc, out = self.push(project, env)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Copied 2 files · restarted Home Assistant", out)
+        tried = _read(os.path.join(folder, "ssh-log"), encoding="utf-8").split()
+        self.assertEqual(tried[:2], ["root@dead.example", "root@ha.example"])
+        self.assertEqual(tried.count("root@dead.example"), 1)   # (asked once: the copy and the restart went where it answered)
+        with open(os.path.join(project, "callboard.local.toml"), "w", encoding="utf-8") as fh:
+            fh.write(f'[tour]\nformula = "home-assistant"\nhost = ["dead.example", "dead2.example"]\nconfig = "{folder}/config"\n')
+        rc, out = self.push(project, env)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("can't connect", out.lower())
+        self.assertIn("one of dead.example, dead2.example (each was tried)", out)
+
+    def test_a_tour_names_its_remotes_each_with_what_it_shares_and_its_own(self):
+        """A [tour] with remotes ([tour.remotes.<name>]): what [tour] says is every remote's whose formula has that
+        setting, a remote's own says over it, and this computer's file lays its host on the remote of that name. The
+        default is [tour] default (else the first one on); --to names one, several, or all that are on. A [tour] that
+        names none is the one remote it always was, and the file is written back a table a remote."""
+        from callboard import policy, tour
+        shared = {"formula": "truenas-app", "paths": ["app"], "app": "myapp", "default": "nas2",
+                  "remotes": {"nas": {"dest": "/mnt/tank/apps/myapp"}, "nas2": {"dest": "/mnt/pool/apps/myapp", "app": "other"},
+                              "box": {"formula": "home-assistant", "domain": "my_thing", "enabled": False}}}
+        local = {"remotes": {"nas": {"host": "10.0.0.1"}, "nas2": {"host": "10.0.0.2", "user": "admin"}, "box": {"host": "ha.example"}}}
+        table = tour.laid(shared, local)
+        tour.validate(table)
+        each = tour.remotes(table)
+        self.assertEqual(list(each), ["nas", "nas2", "box"])
+        self.assertEqual(each["nas"], {"formula": "truenas-app", "paths": ["app"], "app": "myapp", "dest": "/mnt/tank/apps/myapp", "host": "10.0.0.1"})
+        self.assertEqual((each["nas2"]["app"], each["nas2"]["user"]), ("other", "admin"))
+        # (a Home Assistant box has no app, and its own paths: [tour]'s are the TrueNAS remotes' alone)
+        self.assertEqual(each["box"], {"formula": "home-assistant", "domain": "my_thing", "enabled": False, "host": "ha.example"})
+        self.assertEqual((tour.default_remote(table), tour.targets(table), tour.targets(table, "nas"), tour.targets(table, "nas2,nas,nas2"), tour.targets(table, "all")),
+                         ("nas2", ["nas2"], ["nas"], ["nas2", "nas"], ["nas", "nas2"]))
+        self.assertEqual(tour.default_remote({k: v for k, v in table.items() if k != "default"}), "nas")
+        self.assertTrue(tour.set_up(table))
+        self.assertFalse(tour.set_up({**table, "enabled": False}))
+        self.assertEqual(tour.targets({**table, "remotes": {**table["remotes"], "nas": {**table["remotes"]["nas"], "enabled": False}}}, "all"), ["nas2"])
+        t = tour.resolve(table, ROOT)
+        self.assertEqual((t["remote"], t["others"], t["name"], t["dest"], t["settings"]["host"], t["settings"]["user"], t["paths"]),
+                         ("nas2", ["nas"], "other", "/mnt/pool/apps/myapp", "10.0.0.2", "admin", ["app"]))
+        t = tour.resolve(table, ROOT, {"host": "from.the.old.file", "app": "old"}, "nas")   # (the KEY=value files: never a named remote's)
+        self.assertEqual((t["remote"], t["others"], t["name"], t["settings"]["host"], t["settings"]["user"]), ("nas", ["nas2"], "myapp", "10.0.0.1", "truenas_admin"))
+        lines = dict(ln.split("=", 1) for ln in tour.shell_lines(t))
+        self.assertEqual((lines["TOUR_REMOTE"], lines["TOUR_OTHERS"], lines["TN_HOST"]), ("nas", "nas2", "10.0.0.1"))
+        # one remote, no name: as it always was
+        flat = {"app": "myapp", "dest": "/mnt/tank/apps/myapp", "host": "nas.example"}
+        t = tour.resolve(flat, ROOT)
+        self.assertEqual((tour.remotes(flat), tour.default_remote(flat), tour.targets(flat), tour.targets(flat, "all"), t["remote"], t["others"]),
+                         ({"": flat}, "", [""], [""], "", []))
+        lines = dict(ln.split("=", 1) for ln in tour.shell_lines(t))
+        self.assertEqual((lines["TOUR_REMOTE"], lines["TOUR_OTHERS"]), ("", ""))
+        # what can't be: said
+        for bad, to, why in ((table, "box", "that remote is off"), (table, "nope", "no such remote (this project's: nas, nas2, box)"),
+                             (flat, "nas", "this project's Tour is one remote, with no name"),
+                             ({**table, "remotes": {"nas": {"enabled": False}}, "default": "nas"}, "all", "none of this project's remotes is on")):
+            with self.subTest(to=to), self.assertRaises(tour.FormulaError) as e:
+                tour.targets(bad, to)
+            self.assertIn(why, str(e.exception))
+        table = {k: v for k, v in table.items() if k != "default"}
+        for bad, why in (({**table, "default": "gone"}, "[tour] default = 'gone': not one of the remotes (nas, nas2, box)"),
+                         ({**flat, "default": "nas"}, "[tour] default: the remote a push goes to"),
+                         ({**table, "remotes": {"NAS": {}}}, "[tour.remotes.NAS]: a remote's name is lower-case letters, digits and -"),
+                         ({**table, "remotes": {"all": {}}}, "[tour.remotes.all]: a remote's name"),
+                         ({**table, "remotes": "nas"}, "[tour.remotes]: a table for each remote"),
+                         ({**table, "remotes": {"nas": {"dest": "/d", "config": "/config"}}}, "[tour.remotes.nas] config: not a setting of the Tour"),
+                         ({**table, "remotes": {"nas": {"dest": "relative"}}}, "TN_DEST must be an absolute path"),
+                         ({**table, "nope": 1}, "[tour] nope: not a setting of any remote's formula here"),
+                         ({**table, "app": "Not An App"}, "TN_APP 'Not An App' doesn't look like a TrueNAS app name"),
+                         ({**table, "remotes": {"nas": {"formula": "nope"}}}, "no such formula")):
+            with self.subTest(why=why), self.assertRaises(tour.FormulaError) as e:
+                tour.validate(bad)
+            self.assertIn(why, str(e.exception))
+        with self.assertRaises(tour.FormulaError) as e:   # (a setting a remote needs, missing: said by that remote's table)
+            tour.resolve({"remotes": {"nas": {"app": "a", "dest": "/d"}}}, ROOT)
+        self.assertEqual(str(e.exception), "TN_HOST isn't set: [tour.remotes.nas] host in callboard.toml or callboard.local.toml")
+        # the file, written back (the Integrations page's save): [tour], then a table a remote
+        text = policy.dumps({"config": {"version": 2}, "tour": shared})
+        self.assertIn('\n[tour]\nformula = "truenas-app"\npaths = ["app"]\napp = "myapp"\ndefault = "nas2"\n\n[tour.remotes.nas]\ndest = "/mnt/tank/apps/myapp"\n\n[tour.remotes.nas2]\n', text)
+        self.assertEqual(tomllib.loads(text)["tour"], shared)
+        # the Integrations page's facts: each remote as it resolves, the page's own push the default's
+        got = tour.facts(shared, local, ROOT)
+        self.assertEqual([(r["name"], r["default"], r["on"], bool(r["push"])) for r in got["remotes"]],
+                         [("nas", False, True, True), ("nas2", True, True, True), ("box", False, False, True)])
+        self.assertEqual((got["default_remote"], got["set_up"], got["push"]["remote"], got["push"]["host"], got["error"]), ("nas2", True, "nas2", "10.0.0.2", ""))
+        self.assertEqual((tour.facts(flat, {}, ROOT)["remotes"], tour.facts(flat, {}, ROOT)["push"]["remote"]), ([], ""))
+
+    def two_boxes(self) -> tuple[str, str, dict[str, str]]:
+        """ha_project, its Tour two remotes: ``one`` (the default: the box's config) and ``dev`` (a second box's, config2 —
+        named as a code is, which a remote may be), what they share said once in callboard.toml."""
+        project, folder, env = self.ha_project()
+        os.makedirs(os.path.join(folder, "config2"))
+        with open(os.path.join(project, "callboard.toml"), "a", encoding="utf-8") as fh:
+            fh.write('\n[tour]\nformula = "home-assistant"\n\n[tour.remotes.one]\n\n[tour.remotes.dev]\n')
+        with open(os.path.join(project, "callboard.local.toml"), "w", encoding="utf-8") as fh:
+            fh.write(f'[tour.remotes.one]\nhost = "one.example"\nconfig = "{folder}/config"\n\n[tour.remotes.dev]\nhost = "dev.example"\nconfig = "{folder}/config2"\n')
+        return project, folder, env
+
+    def test_a_push_goes_to_the_remote_named_and_a_check_shows_each(self):
+        """A Tour of two remotes: a push goes to the default one, --to to the one named (a name that's a code's too), --to
+        all to each in turn; callboard status answers for one (--json) or each; and a check's board has a block for the
+        other remote, saying how it stands and how to push it — grey, failing nothing."""
+        project, folder, env = self.two_boxes()
+        one, dev = (os.path.join(folder, d, "custom_components", "my_thing", "__init__.py") for d in ("config", "config2"))
+        status = lambda *args: subprocess.run([os.path.join(CALLBOARD, "bin", "callboard"), "status", "local", *args], cwd=project, env=env,
+                                              capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        rc, out = self.push(project, env)   # (no remote named: the default, the first)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Tour: one", out)
+        self.assertIn("Copied 2 files · restarted Home Assistant", out)
+        self.assertTrue(os.path.isfile(one))
+        self.assertFalse(os.path.exists(dev))
+        st = json.loads(status("--json").stdout)
+        self.assertEqual((st["remote"], st["others"], st["host"], st["changes"]["total"]), ("one", ["dev"], "one.example", 0))
+        st = json.loads(status("--json", "--to", "dev").stdout)
+        self.assertEqual((st["remote"], st["others"], st["host"], st["dest"], st["changes"]["total"]), ("dev", ["one"], "dev.example", f"{folder}/config2", 2))
+        got = status("--to", "all")
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        self.assertEqual([ln for ln in got.stdout.split("\n") if ln.startswith(("Remote:", "In sync", "2 files"))],
+                         ["Remote: one", "In sync", "Remote: dev", "2 files to push · 2 new"])
+        got = status("--json", "--to", "all")
+        self.assertEqual((got.returncode, got.stdout), (1, ""))
+        self.assertIn("callboard status --json answers for one remote at a time (--to one)", got.stderr)
+        # a check: this run's remote in its Sync block, the other's a block of its own
+        got = subprocess.run([os.path.join(CALLBOARD, "bin", "callboard"), "local"], cwd=project, env=env, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        out = got.stdout + got.stderr
+        self.assertEqual(got.returncode, 0, out)
+        self.assertIn("Tour: dev", out)
+        self.assertIn("2 files to push · 2 new · to push it: callboard push local --to dev", out)
+        self.assertFalse(os.path.exists(dev))   # (asked, nothing copied)
+        # --to dev: that remote alone (dev the remote, local the code)
+        rc, out = self.push(project, env, "push", "local", "--to", "dev")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Tour: dev", out)
+        self.assertEqual(_read(dev, encoding="utf-8"), "one\n")
+        # --to all: each in turn, the checks alongside the first
+        with open(os.path.join(project, "custom_components", "my_thing", "__init__.py"), "w", encoding="utf-8") as fh:
+            fh.write("two\n")
+        os.remove(os.path.join(folder, "ha-log"))
+        rc, out = self.push(project, env, "push", "local", "--to=all")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual((_read(one, encoding="utf-8"), _read(dev, encoding="utf-8")), ("two\n", "two\n"))
+        self.assertEqual(out.count("Copied 1 file · restarted Home Assistant"), 2, out)
+        self.assertEqual(_read(os.path.join(folder, "ha-log"), encoding="utf-8").split("\n")[:-1], ["core check", "core restart", "core info"] * 2)
+        self.assertEqual(out.count("Unit Tests: PASSED"), 1, out)   # (the unit tests: once, with the first)
+        # a remote that isn't there, and several on a check: said, nothing run
+        for args, why in ((("push", "local", "--to", "nope"), "--to nope: no such remote (this project's: one, dev)"),
+                          (("local", "--to", "all"), "--to all: a check is one remote's push away"),
+                          (("push", "local", "--to", "One"), "--to One: a remote's name is lower-case letters, digits and -")):
+            with self.subTest(args=args):
+                rc, out = self.push(project, env, *args)
+                self.assertIn(rc, (1, 2), out)
+                self.assertIn(why, out)
+
+    def test_the_integrations_page_keeps_a_tours_remotes(self):
+        """The Tour's panel saves what [tour] says for all its remotes: each remote's own table, in either file, and which
+        is the default stay as they were; what a push runs is the default remote's, each remote listed as it resolves."""
+        from callboard import catalog, devui, policy
+        project, folder, _env = self.two_boxes()
+        read = lambda name: tomllib.loads(_read(os.path.join(project, name), encoding="utf-8"))["tour"]
+        e = next(x for x in catalog.entries(policy.Config(os.path.join(project, "callboard.toml")), project) if x["key"] == "tour")
+        self.assertEqual((e["enabled"], e["ready"], e["tour"]["default_remote"], e["tour"]["push"]["host"]), (True, True, "one", "one.example"))
+        self.assertEqual([(r["name"], r["default"], r["on"], r["push"]["host"], r["push"]["dest"]) for r in e["tour"]["remotes"]],
+                         [("one", True, True, "one.example", f"{folder}/config"), ("dev", False, True, "dev.example", f"{folder}/config2")])
+        data = devui.Data(runs=tempfile.mkdtemp(dir=TMP), root=project)
+        data.tour({"shared": {"formula": "home-assistant", "domain": "my_thing"}, "local": {"user": "me"}})
+        self.assertEqual(read("callboard.toml"), {"formula": "home-assistant", "domain": "my_thing", "remotes": {"one": {}, "dev": {}}})
+        self.assertEqual(read("callboard.local.toml"), {"user": "me", "remotes": {"one": {"host": "one.example", "config": f"{folder}/config"},
+                                                                                   "dev": {"host": "dev.example", "config": f"{folder}/config2"}}})
+        t = policy.Config(os.path.join(project, "callboard.toml")).table("tour")
+        from callboard import tour
+        self.assertEqual([tour.resolve(t, project, None, n)["settings"]["user"] for n in ("one", "dev")], ["me", "me"])
+        with self.assertRaisesRegex(ValueError, "not a setting of any remote's formula here"):   # (held to the remotes' formulas before anything is written)
+            data.tour({"shared": {"formula": "home-assistant", "app": "x"}, "local": {}})
+        data.tour({"on": False})   # (unticked: every remote off, each kept)
+        self.assertFalse(policy.tour_set_up(policy.Config(os.path.join(project, "callboard.toml"))))
+        self.assertEqual(sorted(read("callboard.toml")["remotes"]), ["dev", "one"])
+
+    def test_the_tool_shows_each_remote(self):
+        """callboard tool tour show: the default remote's Tour, --to another's, --to all each of them, by name."""
+        project, folder, env = self.two_boxes()
+        show = lambda *args: subprocess.run([sys.executable, os.path.join(DEVLIB, "tour.py"), "show", *args], cwd=project, env=env, capture_output=True, text=True, timeout=60)
+        got = show()
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual(got.stdout.split("\n")[0], "one: Home Assistant (home-assistant, untested) · root@one.example port 22")
+        got = show("--to", "dev")
+        self.assertIn(f"to  dev.example:{folder}/config2/custom_components/my_thing/", got.stdout)
+        got = show("--to=all")
+        self.assertEqual([ln.split(":")[0] for ln in got.stdout.split("\n") if ln.startswith(("one:", "dev:"))], ["one", "dev"])
+        got = show("--to", "nope")
+        self.assertEqual((got.returncode, got.stdout), (2, ""))
+        self.assertIn("--to nope: no such remote", got.stderr)
+
+    def test_the_tour_on_the_integrations_page_reads_this_computers_file_as_a_push_does(self):
+        from callboard import catalog, policy, tour
+        # The NAS's host, user and port in this computer's KEY=value file (bin/callboard's GLOBAL_CONF, every project's),
+        # the app and its folder in the project's [tour]: the push reads both, so the page's Tour is ready, with them.
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        conf = os.path.join(folder, "config")
+        with open(conf, "w", encoding="utf-8") as fh:
+            fh.write("# this computer's\nTN_HOST=nas.local\nTN_USER='admin'\nTN_PORT=\"2222\"  # ssh\n")
+        project = os.path.join(folder, "project")
+        os.mkdir(project)
+        path = _toml(project, unit="echo 1 test passed")
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write('\n[tour]\napp = "my-app"\ndest = "/mnt/tank/apps/my-app"\npaths = ["src"]\n')
+        with mock.patch.dict(os.environ, {"CALLBOARD_CONFIG": conf}):
+            self.assertEqual(tour.computer_file(), conf)
+            e = next(x for x in catalog.entries(policy.Config(path), project) if x["key"] == "tour")
+            self.assertEqual((e["enabled"], e["ready"], e["tour"]["error"]), (True, True, ""))
+            self.assertEqual((e["tour"]["push"]["host"], e["tour"]["push"]["user"], e["tour"]["push"]["port"]), ("nas.local", "admin", "2222"))
+            self.assertEqual(e["tour"]["legacy"], {"host": "nas.local", "user": "admin", "port": "2222"})
+            with open(os.path.join(project, ".callboard"), "w", encoding="utf-8") as fh:   # (the project's .callboard over it)
+                fh.write("TN_HOST=other.local\n")
+            self.assertEqual(policy._tour_legacy(project), {"host": "other.local", "user": "admin", "port": "2222"})
+        with mock.patch.dict(os.environ, {"CALLBOARD_CONFIG": path}):   # (a check's run names the project's callboard.toml: never this file)
+            self.assertNotEqual(tour.computer_file(), path)
+        os.remove(conf)   # (no such file: not ready, and the page says where host goes)
+        os.remove(os.path.join(project, ".callboard"))
+        with mock.patch.dict(os.environ, {"CALLBOARD_CONFIG": conf}):
+            e = next(x for x in catalog.entries(policy.Config(path), project) if x["key"] == "tour")
+            self.assertFalse(e["ready"])
+            self.assertIn(f"TN_HOST in {conf}", e["tour"]["error"])
+
+    def test_a_home_assistant_tours_panel_shows_the_host_its_push_goes_to(self):
+        """This computer's KEY=value file names the NAS (TN_HOST, TN_USER, TN_PORT): a TrueNAS Tour's, never a Home Assistant
+        push's. The Integrations panel's fields are what that push reads, so they never hold the NAS's host as if it were
+        the box's: blank, and the push the formula's default; the host saved there (callboard.local.toml) is the push's."""
+        import tomllib
+
+        from callboard import catalog, devui, policy, tour
+        project, _box, _env = self.ha_project()
+        os.remove(os.path.join(project, "callboard.local.toml"))
+        conf = os.path.join(os.path.dirname(project), "computer-config")
+        with open(conf, "w", encoding="utf-8") as fh:
+            fh.write("# tnsync shared settings\nTN_HOST=192.168.50.222\nTN_USER=admin\nTN_PORT=22\n")
+        path = os.path.join(project, "callboard.toml")
+        with open(path, "a", encoding="utf-8") as fh:   # (the project names its formula; where the box is, this computer's)
+            fh.write('\n[tour]\nformula = "home-assistant"\n')
+        entry = lambda: next(x for x in catalog.entries(policy.Config(path), project) if x["key"] == "tour")
+        with mock.patch.dict(os.environ, {"CALLBOARD_CONFIG": conf}):
+            self.assertEqual(policy._tour_legacy(project)["host"], "192.168.50.222")   # (the file is read: a TrueNAS Tour's)
+            e = entry()
+            self.assertEqual(e["tour"]["legacy"], {})   # (none of it the panel's: its fields blank, as the push has them)
+            self.assertEqual((e["tour"]["push"]["host"], e["tour"]["push"]["user"]), ("homeassistant.local", "root"))
+            devui.Data(runs=tempfile.mkdtemp(dir=TMP), root=project).tour(
+                {"shared": {"formula": "home-assistant"}, "local": {"host": "192.168.50.137", "user": "admin", "port": 22}})
+            self.assertEqual(tomllib.loads(_read(os.path.join(project, "callboard.local.toml"), encoding="utf-8"))["tour"],
+                             {"host": "192.168.50.137", "user": "admin", "port": 22})
+            push = entry()["tour"]["push"]
+            self.assertEqual((push["host"], push["user"], push["port"]), ("192.168.50.137", "admin", "22"))
+            # (and bin/callboard's own read of it, with the KEY=value file's NAS in its environment as load_conf leaves it)
+            got = subprocess.run([sys.executable, os.path.join(DEVLIB, "policy.py"), "tour", "--repo", project], cwd=project,
+                                 env={**os.environ, "CALLBOARD_PROJECT": project, "CALLBOARD_TOUR_HOST": "192.168.50.222",
+                                      "CALLBOARD_TOUR_USER": "admin", "CALLBOARD_TOUR_PORT": "22"},
+                                 capture_output=True, text=True, check=False)
+            self.assertEqual(got.returncode, 0, got.stderr)
+            lines = dict(ln.split("=", 1) for ln in got.stdout.splitlines() if "=" in ln)
+            self.assertEqual((lines["TN_HOST"], lines["TN_USER"], lines["TN_PORT"]), ("192.168.50.137", "admin", "22"))
+        # (a TrueNAS Tour still takes the file's NAS, on the panel and in the push)
+        self.assertEqual(tour.facts({"formula": "truenas-app", "app": "a", "dest": "/mnt/a"}, {}, project, {"host": "nas.local"})["legacy"], {"host": "nas.local"})
+        self.assertEqual(tour.facts({"formula": "home-assistant"}, {}, project, {"host": "nas.local"})["legacy"], {})
+
+    def test_the_tour_is_on_the_integrations_page_ticked_and_saved_there(self):
+        """The Tour is listed on the Integrations page (callboard/catalog.py's tour_entry), last in Release and delivery:
+        not there until ticked, which names the formula that fits; its settings saved from its panel, where the remote
+        is and who signs in to this computer's callboard.local.toml and the rest to callboard.toml; what a push would run
+        said from what's saved, nothing run; unticked, its settings are kept (enabled = false) and the project has no Tour."""
+        import tomllib
+
+        from callboard import catalog, devui, policy
+        project = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        _toml(project, unit="echo 1 test passed")
+        read = lambda name: tomllib.loads(_read(os.path.join(project, name), encoding="utf-8"))
+        entry = lambda: next(x for x in catalog.entries(policy.Config(os.path.join(project, "callboard.toml")), project) if x["key"] == "tour")
+        data = devui.Data(runs=tempfile.mkdtemp(dir=TMP), root=project)
+        e = entry()
+        self.assertEqual((e["key"], e["group"], e["in_file"], e["enabled"], e["can"]), ("tour", "care", False, False, True))
+        self.assertEqual([f["id"] for f in e["tour"]["formulas"]][:2], ["home-assistant", "truenas-app"])
+        self.assertEqual([s["name"] for s in e["tour"]["formulas"][1]["settings"] if s["computer"]], ["host", "user", "port"])
+        self.assertIsNone(e["tour"]["push"])
+        data.tour({"on": True})   # (ticked: the default formula, nothing of a Home Assistant integration here)
+        self.assertEqual(read("callboard.toml")["tour"], {"formula": "truenas-app"})
+        e = entry()
+        self.assertEqual((e["enabled"], e["ready"]), (True, False))   # (a Tour, its settings still to give)
+        self.assertIn("TN_HOST isn't set", e["tour"]["error"])
+        data.tour({"shared": {"formula": "truenas-app", "app": "my-app", "dest": "/mnt/tank/apps/my-app/code", "paths": ["src"]},
+                   "local": {"host": "192.168.4.104", "port": 2222}})
+        self.assertEqual(read("callboard.toml")["tour"], {"formula": "truenas-app", "app": "my-app", "dest": "/mnt/tank/apps/my-app/code", "paths": ["src"]})
+        self.assertEqual(read("callboard.local.toml")["tour"], {"host": "192.168.4.104", "port": 2222})
+        e = entry()
+        self.assertEqual((e["enabled"], e["ready"], e["tour"]["error"]), (True, True, ""))
+        push = e["tour"]["push"]
+        self.assertEqual((push["host"], push["user"], push["port"], push["dest"], push["paths"]), ("192.168.4.104", "truenas_admin", "2222", "/mnt/tank/apps/my-app/code", ["src"]))
+        self.assertEqual([(s["step"], s["run"]) for s in push["steps"]], [("activate", "midclt call -j app.redeploy my-app")])
+        self.assertIn("tour", policy.modules(policy.Config(os.path.join(project, "callboard.toml"))))
+        with self.assertRaisesRegex(ValueError, "TN_DEST must be an absolute path"):   # (held to the formula before anything is written)
+            data.tour({"shared": {"formula": "truenas-app", "app": "my-app", "dest": "apps/x"}, "local": {}})
+        with self.assertRaisesRegex(ValueError, "not a setting of the Tour"):
+            data.tour({"shared": {"formula": "home-assistant", "app": "my-app"}, "local": {}})
+        self.assertEqual(read("callboard.toml")["tour"]["dest"], "/mnt/tank/apps/my-app/code")
+        data.tour({"on": False})   # (unticked: kept, off — no Tour, nothing pushed or asked)
+        self.assertIs(read("callboard.toml")["tour"]["enabled"], False)
+        self.assertEqual(read("callboard.toml")["tour"]["app"], "my-app")
+        cfg = policy.Config(os.path.join(project, "callboard.toml"))
+        self.assertFalse(policy.tour_set_up(cfg))
+        self.assertNotIn("tour", policy.modules(cfg))
+        self.assertEqual((entry()["enabled"], entry()["in_file"]), (False, True))
+        data.tour({"on": True})
+        self.assertEqual(read("callboard.toml")["tour"], {"formula": "truenas-app", "app": "my-app", "dest": "/mnt/tank/apps/my-app/code", "paths": ["src"]})
+        # a Home Assistant integration's project: ticking names its formula; and the settings from the .callboard of before are the panel's
+        ha, _box, _env = self.ha_project()
+        os.remove(os.path.join(ha, "callboard.toml"))
+        os.remove(os.path.join(ha, "callboard.local.toml"))
+        _toml(ha, unit="echo 1 test passed")
+        devui.Data(runs=tempfile.mkdtemp(dir=TMP), root=ha).tour({"on": True})
+        self.assertEqual(tomllib.loads(_read(os.path.join(ha, "callboard.toml"), encoding="utf-8"))["tour"], {"formula": "home-assistant"})
+        old = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        _toml(old, unit="echo 1 test passed")
+        with open(os.path.join(old, ".callboard"), "w", encoding="utf-8") as fh:
+            fh.write("TN_APP=old-app\nTN_DEST=/mnt/tank/old\n")
+        listed = catalog.entries(policy.Config(os.path.join(old, "callboard.toml")), old)
+        self.assertEqual([x["id"] for x in listed if x["group"] == "care"][-1], "tour")   # (last in Release and delivery)
+        e = next(x for x in listed if x["key"] == "tour")
+        self.assertEqual((e["in_file"], e["enabled"], e["tour"]["legacy"]), (True, True, {"app": "old-app", "dest": "/mnt/tank/old"}))
 
 
 class PinTests(unittest.TestCase):
@@ -8362,7 +10276,7 @@ class LanguageLintTests(unittest.TestCase):
 
         def ran(cmd, **kw):
             calls.append(cmd)
-            if cmd[0] == "gem":
+            if os.path.basename(cmd[0]) == "gem":   # (the Ruby's own gem, wherever it is: checks.gem_command)
                 os.makedirs(os.path.join(cmd[cmd.index("--bindir") + 1]), exist_ok=True)
                 open(os.path.join(cmd[cmd.index("--bindir") + 1], "rubocop"), "w").close()
             if "build-classpath" in " ".join(cmd):

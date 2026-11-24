@@ -115,10 +115,10 @@ RESERVED = (*TABLES, "into", "github", "level", "diff", "branches", "focus")   #
 PHASES = ("alpha", "preview", "freeze")   # (a tag's; "release" is a tag too, but its phase is over: the code is shipped)
 # What a release gate holds a version tag to, by its phase: the gate whose rules, and the level nothing goes above.
 PHASE_RULES = {"alpha": ("merge", ""), "preview": ("release", "warn"), "freeze": ("release", ""), "release": ("release", "")}
-# Where each kind of integration's schema is (its tool's SCHEMA): the project's own tool for that kind when it has one
-# (from its root: tests/run.py, dev/<tool>.py), else the one this install ships (callboard/<tool>.py).
-KIND_FILES = {"tests": "tests/run.py", "previews": "callboard/previews.py", "checks": "callboard/checks.py", "coverage": "callboard/coverage.py", "audit": "dev/audit.py",
-              "i18n": "dev/i18n.py", "release": "dev/release.py", "upkeep": "dev/upkeep.py", "style": "dev/style.py",
+# Where each kind of integration's schema is (its tool's SCHEMA): this install's tool (callboard/<tool>.py) — but the
+# unit tests', whose runner is the project's own where it has one (tests/run.py).
+KIND_FILES = {"tests": "tests/run.py", "previews": "callboard/previews.py", "checks": "callboard/checks.py", "coverage": "callboard/coverage.py", "audit": "callboard/audit.py",
+              "i18n": "callboard/i18n.py", "release": "callboard/release.py", "upkeep": "callboard/upkeep.py", "style": "callboard/style.py",
               "themekit": "callboard/themekit.py", "mystandard": "callboard/standard.py"}
 
 
@@ -127,7 +127,7 @@ def kind_file(kind: str) -> tuple[str, str, str]:
     path = KIND_FILES[kind]
     base = os.path.basename(path)
     if os.path.isfile(os.path.join(ROOT, path)):
-        return os.path.join(ROOT, path), path, ("dev." + base[:-3] if path.startswith("dev/") else "")
+        return os.path.join(ROOT, path), path, ""
     return os.path.join(home.LIB, base), f"callboard/{base}", "callboard." + base[:-3]
 GITHUB_ACTIONS = os.environ.get("GITHUB_ACTIONS") == "true"
 # The board's own keys (bin/callboard: p pushes, a opens the audits page, r the wardrobe, the style review, i installs what
@@ -154,7 +154,7 @@ class Setting:
     lang: str = ""            # a toggle on where the file doesn't set it only if the project has code (tests) in that
                               # language: a Unit Tests runner's (python, go, node, jvm…: callboard/install.py's test_languages,
                               # where the project has those tests set up), gomod (a go.mod: go vet's) or swiftcode (any Swift: swift-format's)
-    label: str = ""           # a rule's few words, as a gate's row says it ("Changed lines covered": "… below 90%")
+    label: str = ""           # a rule's few words, as a gate's row says it ("Coverage of changed lines": "… below 90%")
     grade: str = ""           # how a setting two layers both say is taken: "" the project's stands; "union" each layer's
                               # counts together (the target browsers: read layer by layer, callboard/browsers.py)
     of: str = ""              # a setting of an outside tool's own (callboard/toolsettings.py): shown under that tool
@@ -236,10 +236,49 @@ def options_for(sch: Schema, cmd: str) -> Schema:
     return sch if len(keep) == len(sch.settings) else Schema(sch.kind, sch.title, keep, sch.doc)
 
 
+def fitted(tables: dict, integrations: dict) -> tuple[dict, list[str]]:
+    """My standard's tables as the project can hold them: each integration's settings and rules that its kind has as
+    the project runs it (``integrations``: their specs; ``options_for``), and what was left out, a note each. A project's
+    own test runner (its tests/run.py's SCHEMA) may know fewer rules than callboard's: the rest wait in my standard."""
+    out: dict = {}
+    notes: list[str] = []
+    for id_, table in tables.items():
+        spec = integrations.get(id_)
+        if not isinstance(spec, dict) or not isinstance(table, dict):
+            out[id_] = table
+            continue
+        try:
+            sch = options_for(schema(str(spec.get("kind") or "")), str(spec.get("cmd") or ""))
+        except ConfigError:   # (a kind that can't be read is said where the project's own is checked)
+            out[id_] = table
+            continue
+
+        def kept(t: dict, where: str, extra: tuple[str, ...], sch=sch, id_=id_) -> dict:   # (this table's own, bound as it's defined)
+            got = {}
+            for k, v in t.items():
+                if k in sch.settings or k in extra:
+                    got[k] = v
+                else:
+                    notes.append(f"my standard's {where} {k}: not a setting of [integrations.{id_}] as it runs here ({', '.join(sch.settings)}): left out")
+            return got
+        mine = kept({k: v for k, v in table.items() if k not in TABLES}, f"[{id_}]", ())
+        for g in TABLES:
+            if isinstance(table.get(g), dict):
+                gate = kept({k: v for k, v in table[g].items() if k != "into"}, f"[{id_}.{g}]", ("github",))
+                if isinstance(table[g].get("into"), dict):
+                    gate["into"] = {b: kept(t, f"[{id_}.{g}.into.{json.dumps(b)}]", ("github",)) if isinstance(t, dict) else t
+                                    for b, t in table[g]["into"].items()}
+                mine[g] = gate
+            elif g in table:
+                mine[g] = table[g]
+        out[id_] = mine
+    return out, notes
+
+
 def schema(kind: str) -> Schema:
     """The schema of that kind of integration, loaded once: the SCHEMA of the tool that's running or already imported
-    (a tool is held to its own), else the project's tool for the kind, else this install's (``kind_file``), else the
-    one callboard keeps for a kind whose tool a project brings itself (callboard/schemas.py)."""
+    (a tool is held to its own), else the one callboard keeps for its own tools (callboard/schemas.py), else the
+    tool's file's (``kind_file``: this install's, or the project's own test runner)."""
     if kind in _SCHEMAS:
         return _SCHEMAS[kind]
     if kind not in KIND_FILES:
@@ -248,12 +287,15 @@ def schema(kind: str) -> Schema:
     full, path, name = kind_file(kind)
     mods = [sys.modules.get(name)] if name else []
     mods += [sys.modules.get("__main__")]
-    mods += [m for n, m in list(sys.modules.items()) if n.startswith(("dev.", "callboard."))]
+    mods += [m for n, m in list(sys.modules.items()) if n.startswith("callboard.")]
     for mod in mods:   # (a tool the process has: its SCHEMA as it stands)
         s = getattr(mod, "SCHEMA", None)
         if type(s).__name__ == "Schema" and getattr(s, "kind", "") == kind:
             got = s
             break
+    if got is None and path.startswith("callboard/"):   # (this install's tool: its schema is callboard's own, with no need to run the tool for it)
+        from callboard import schemas
+        got = schemas.BY_KIND.get(kind)
     if got is None and os.path.isfile(full):
         import importlib.util
         spec = importlib.util.spec_from_file_location(f"callboard_schema_{kind}", full)
@@ -498,15 +540,9 @@ def _tour():
 
 
 def _tour_legacy(root: str) -> dict[str, str]:
-    """The Tour's settings from the KEY=value .callboard from before [tour], by their names now."""
-    tour = _tour()
-    try:
-        with open(os.path.join(root, ".callboard"), encoding="utf-8") as fh:
-            said = dict(ln.split("#", 1)[0].strip().split("=", 1) for ln in fh if "=" in ln.split("#", 1)[0])
-    except OSError:
-        return {}
-    said = {k.strip(): v.strip().strip("\"'") for k, v in said.items()}
-    return {k: said[v] for k, v in tour.SHELL.items() if said.get(v)}
+    """The Tour's settings from the KEY=value files from before [tour] (this computer's, then the project's .callboard
+    over it: as bin/callboard reads them), by their names now."""
+    return _tour().legacy_files(root)
 
 
 def tour_set_up(cfg: Config) -> bool:
@@ -633,10 +669,11 @@ class Config:
                 _, self.missing = standard.shortfalls(self.data, self.standard)   # (the integrations it asks for: checked for, never added)
                 # (an integration's rules where the project has it: the rest wait in my standard until it's added — a table
                 # of rules with no integration of its own isn't one of callboard.toml's)
-                has = set(self.table("integrations"))
-                self.data, notes = stricter(self.data, {k: v for k, v in self.standard.items()
-                                                        if k not in ("integrations", standard.CHECK_ID) and (k in OWN_TABLES or k in has)})
-                self.notes += [n.replace(LOCAL, "my standard").replace(f"the project's ({FILE})", "what's under it") for n in notes if ": looser than " not in n]
+                has = self.table("integrations")
+                over, left = fitted({k: v for k, v in self.standard.items()
+                                     if k not in ("integrations", standard.CHECK_ID) and (k in OWN_TABLES or k in has)}, has)
+                self.data, notes = stricter(self.data, over)
+                self.notes += left + [n.replace(LOCAL, "my standard").replace(f"the project's ({FILE})", "what's under it") for n in notes if ": looser than " not in n]
                 if standard.CHECK_ID not in self.table("integrations"):
                     self.brought = {standard.CHECK_ID: dict(standard.CHECK)}
                     # (how hard it's held: as my standard says, its [mine.mystandard] or [everywhere.mystandard]; a warning where it doesn't)
@@ -645,9 +682,11 @@ class Config:
                     self.data = laid(self.data, {"integrations": self.brought, standard.CHECK_ID: said or standard.CHECK_RULES})
             elif self.standard:
                 self.brought = dict(self.standard.get("integrations") or {})
-                self.data, notes = stricter(self.data, self.standard, found=self.defaults)
+                # (each integration's rules as the one that runs here has them: the project's, else the one my standard brings)
+                over, left = fitted(self.standard, {**self.brought, **self.table("integrations")})
+                self.data, notes = stricter(self.data, over, found=self.defaults)
                 # (a rule of mine a project already holds higher isn't news: it's met; the rest is said)
-                self.notes += [n.replace(LOCAL, "my standard").replace(f"the project's ({FILE})", "what's under it") for n in notes if ": looser than " not in n]
+                self.notes += left + [n.replace(LOCAL, "my standard").replace(f"the project's ({FILE})", "what's under it") for n in notes if ": looser than " not in n]
 
     def baseline_rows(self, id_: str) -> list[dict]:
         """What the project's own tools already hold of that integration's rules, a row each with where it's said
@@ -1652,7 +1691,9 @@ def dumps(data: dict) -> str:
             return True
         if path[0] in grouped:
             return len(path) == 1
-        if path[0] in ("tags", "branches", "config", "github", "tour"):
+        if path[0] == "tour":   # ([tour.remotes.<name>]: each remote a Tour names, callboard/tour.py)
+            return (len(path) == 1 and k == "remotes") or (len(path) == 2 and path[1] == "remotes")
+        if path[0] in ("tags", "branches", "config", "github"):
             return False
         if path[0] == "templates":   # ([templates.<name>], its .checks and .leave_out: callboard/templates.py's opt-outs)
             return len(path) == 1 or (len(path) == 2 and k in ("checks", "leave_out"))
@@ -1890,15 +1931,17 @@ def main(argv: list[str] | None = None) -> int:
         print((__doc__ or "").split("\n\n")[1])
         return 0
     cmd, rest = args[0], args[1:]
-    opts: dict[str, str] = {"code": "", "gate": "", "branch": "", "diff": "", "repo": "", "write": "", "focus": "", "pin": ""}
+    opts: dict[str, str] = {"code": "", "gate": "", "branch": "", "diff": "", "repo": "", "write": "", "focus": "", "pin": "", "to": "", "names": ""}
     while rest:
         a = rest.pop(0)
         if a == "--diff":
             opts["diff"] = "1"
         elif a == "--write":
             opts["write"] = "1"
-        elif a in ("--code", "--gate", "--branch", "--repo", "--focus") and rest:
+        elif a in ("--code", "--gate", "--branch", "--repo", "--focus", "--to") and rest:
             opts[a[2:]] = rest.pop(0)
+        elif a == "--names" and cmd == "tour":
+            opts["names"] = "1"
         elif cmd == "focus" and not a.startswith("-") and not opts["pin"]:
             opts["pin"] = a
         else:
@@ -1986,7 +2029,15 @@ def main(argv: list[str] | None = None) -> int:
             if not tour.set_up(cfg.table("tour"), before):
                 return 0   # (no Tour: nothing said, and the checks run alone)
             try:
-                print("\n".join(tour.shell_lines(tour.resolve(cfg.table("tour"), cfg.root, before))))
+                # (--to: which of its remotes, callboard push --to nas2; --names: the remotes --to names, a line each,
+                # for a push to several — bin/callboard runs itself for each)
+                names = tour.targets(cfg.table("tour"), opts["to"])
+                if opts["names"]:
+                    print("\n".join(names))
+                    return 0
+                if len(names) != 1:
+                    raise ConfigError(f"--to {opts['to']}: one remote at a time here")
+                print("\n".join(tour.shell_lines(tour.resolve(cfg.table("tour"), cfg.root, before, names[0]))))
             except ValueError as e:
                 raise ConfigError(str(e)) from None
             return 0
@@ -2022,5 +2073,5 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     from callboard import cli  # (callboard/cli.py: what every tool's command line does the same)
-    _rc = cli.front(sys.argv[1:], __doc__, "callboard config", options=("--diff", "--write", "--code=", "--gate=", "--branch=", "--repo=", "--focus="), commands=("env", "integrations", "show", "check", "notes", "tour", "json", "migrate", "init", "focus"))
+    _rc = cli.front(sys.argv[1:], __doc__, "callboard config", options=("--diff", "--write", "--names", "--code=", "--gate=", "--branch=", "--repo=", "--focus=", "--to="), commands=("env", "integrations", "show", "check", "notes", "tour", "json", "migrate", "init", "focus"))
     sys.exit(main() if _rc is None else _rc)

@@ -21,7 +21,7 @@ each ticked on or off there, opened for its tools, its rules' levels and its pla
 a Config tab per integration (its rules as they stand for each role — callboard/policy.py's reading — and the file's own
 tables, saved back to callboard.toml from the page unless [config] read_only: the whole file written again, never
 committed), and the Gates page (the gates and what GitHub runs of them, the tags and phases, the change notes written
-since the last release, and the manual release items, ticked here: python3 dev/release.py tick).
+since the last release, and the manual release items, ticked here: callboard tool release tick).
 
 The board opens it too (u, or a block's letter: --record is that run's, --open the block; --from-board: what it says
 goes to ui.log in the record, the terminal being the board's), and tells an open page which block to show ("wanted" in
@@ -31,6 +31,7 @@ guide: no approval is asked for the dev tools' pages). It closes once the page i
 """
 
 import base64
+import copy
 import json
 import os
 import re
@@ -48,6 +49,12 @@ from callboard import home  # noqa: E402 — where the install is, and the proje
 
 ROOT = home.on_path()   # (the project: the folder with the callboard.toml, the code a check reads)
 MODULE_OF = {"sync": "tour"}   # (a block's module, where it isn't the integration of its id: the Tour's copy and restart)
+
+
+def module_of(block_id: str) -> str:
+    """A block's module: the integration of its id, or the Tour for its copy and for each of its other remotes' blocks
+    (sync_<remote>: bin/callboard's, on a check's board)."""
+    return "tour" if block_id.startswith("sync_") else MODULE_OF.get(block_id, block_id)
 
 from callboard import catalog, devpage, gate, install, memo, notes, pins, plan, policy, standard  # noqa: E402
 
@@ -212,9 +219,9 @@ class Data:
         # out, or the Tour's copy where there's no Tour, isn't shown, whatever an older record says.
         mods = self.modules()
         if mods is not None:
-            blocks = [b for b in blocks if MODULE_OF.get(b["id"], b["id"]) in mods]
+            blocks = [b for b in blocks if module_of(b["id"]) in mods]
         else:   # (no file to say what it has: nothing hidden but the Tour's, which is only where one is set up)
-            blocks = [b for b in blocks if MODULE_OF.get(b["id"], b["id"]) != "tour"]
+            blocks = [b for b in blocks if module_of(b["id"]) != "tour"]
         # and one ticked on the board since the last run (the Integrations page's checkbox): its block, not run yet, so the
         # menu and the hub have every integration that's on, the next run its first
         blocks += self.not_run(blocks)
@@ -642,6 +649,60 @@ class Data:
             raise ValueError(f"{policy.FILE}: {e}") from None
         return {"ok": True, "path": cfg.path, "text": text}
 
+    def tour(self, q: dict) -> dict:
+        """The Tour's [tour] table saved from the Integrations page: ticked on or off (``on``: callboard/catalog.py's
+        switch_tour), or its settings (``shared``: the project's callboard.toml's; ``local``: this computer's, callboard.local.toml's
+        — where the remote is and who signs in). Each file is written as the Config tabs write it, held to the formula first."""
+        from callboard import tour
+        cfg = self._cfg()
+        entry = catalog.tour_entry(cfg, self.root)["tour"]
+        one = cfg.local_only or cfg.defaults   # (one file here: this computer's own setup holds all of it)
+        shared, local = dict(entry["shared"]), dict(entry["local"])
+        if "on" in q:
+            if not entry["formulas"]:
+                raise ValueError(entry["error"] or "no Tour formula here")
+            if shared or not local:
+                shared = catalog.switch_tour({**entry["legacy"], **shared} if not shared and not q["on"] else shared, bool(q["on"]), entry["formulas"], entry["default"])
+            else:
+                local = catalog.switch_tour(local, bool(q["on"]), entry["formulas"], entry["default"])
+        else:
+            if not isinstance(q.get("shared"), dict) or not isinstance(q.get("local"), dict):
+                raise ValueError("no Tour settings to save")
+            shared, local = q["shared"], ({} if one else q["local"])
+            if one:
+                shared = {**q["shared"], **q["local"]}
+            # (a Tour that names its remotes: the panel saves what [tour] says for all of them; each remote's own table,
+            # and which is the default, stay as the files have them)
+            shared, local = dict(shared), dict(local)
+            for k in tour.REMOTE_KEYS:
+                for table, was in ((shared, entry["shared"]), (local, entry["local"])):
+                    if k in was and k not in table:
+                        table[k] = was[k]
+        try:
+            tour.validate(tour.laid(shared, local))
+        except tour.FormulaError as e:
+            raise ValueError(str(e)) from None
+
+        def put(data: dict, table: dict) -> dict:
+            data = copy.deepcopy(data)
+            if table:
+                data["tour"] = table
+            else:
+                data.pop("tour", None)
+            return data
+        try:
+            if cfg.defaults:
+                return self._alone(put(cfg.own, shared))
+            out = {"ok": True, "path": cfg.path}
+            if shared != entry["shared"]:
+                out["text"] = policy.save(cfg, put(cfg.own, shared))
+            if not one and local != entry["local"]:
+                out["local_path"], _ = policy.save_local(cfg, put(cfg.local or {}, local))
+                install.exclude(self.root, True)
+            return out
+        except policy.ConfigError as e:
+            raise ValueError(str(e)) from None
+
     def switch_standard(self, cfg: policy.Config, key: str, on: bool, scope: str) -> dict:
         """An integration my standard brings ticked on (a catalogue entry, added whole to [everywhere] or [mine] with its
         starter rules) or off (taken out of both)."""
@@ -858,7 +919,7 @@ WORKFLOW = os.path.join(".github", "workflows", "gates.yml")   # (what GitHub ru
 
 def rule_rows(cfg: policy.Config, id_: str, g: str) -> list[dict]:
     """An integration's rules at a gate, as the Gates page's rows: {"level", "text", "github"} each — a level rule one
-    row, a number's one per bar ("Changed lines covered below 90%"), targets one; worst first."""
+    row, a number's one per bar ("Coverage of changed lines below 90%"), targets one; worst first."""
     try:
         r = cfg.rules(id_, policy.Context(rules=g))   # (full mode: every rule it has there, a full-only one among them)
     except policy.ConfigError as e:
@@ -902,7 +963,7 @@ def baseline_rows(cfg: policy.Config, id_: str) -> list[dict]:
 
 
 class _env:
-    """The environment set for a while (the project the page serves, told to dev/release.py's functions)."""
+    """The environment set for a while (the project the page serves, told to callboard/release.py's functions)."""
 
     def __init__(self, env: dict[str, str]):
         self.env, self.saved = env, dict(os.environ)
@@ -956,25 +1017,44 @@ def identicon_js() -> str:
     return _ui("identicon.js").strip()
 
 
-# The project's own icon, found when callboard.toml doesn't name one ([config] icon). The kinds, best first: a favicon
-# (ICON_NAMES: an SVG before a PNG before an ICO, wherever it is); an Apple touch icon (TOUCH_NAMES: a web app's home
-# screen icon); a web app manifest's icons (MANIFESTS, *.webmanifest, a browser extension's manifest.json: what the app
-# is installed with); an app's icon (an Xcode asset catalogue's *.appiconset, the Dock's icon on a Mac; an Android app's
-# mipmap-*/ic_launcher.png; a Home Assistant integration's brand/icon.png; a Tauri app's src-tauri/icons; an Electron
-# app's build/icon.png or build/icons); an icon by its name (ICON_STEMS: icon.svg, app-icon.png..., in assets/, public/,
-# static/, images/, resources/, wherever); else a logo (LOGO_STEMS: logo.svg, a README's or docs/'s), a square one only,
-# not a wordmark. Of a kind, the one nearest the project's top (by name, an SVG before a PNG before an ICO), in no hidden
-# folder (but SHOWN's: .github, where a README's pictures often are) or one of SKIP's (what's built or installed, not the
-# project's own), at most ICON_DEPTH folders down; by its name, never a test's own (TEST_DIRS). Of an icon in its sizes,
-# the smallest of at least ICON_PX pixels (sharp at the size the page shows it, and small). One bigger than ICON_MAX isn't
+# The project's own icon, found when callboard.toml doesn't name one ([config] icon). The kinds, best first:
+#   a favicon (ICON_NAMES: an SVG before a PNG before an ICO, wherever it is);
+#   one a page or a site's settings name as its icon (LINKED: an index.html's <link rel="icon">, Create React App's and
+#     Vite's among them; MkDocs' theme favicon, Sphinx's html_favicon, Docusaurus' favicon);
+#   a home screen icon (TOUCH: an Apple touch icon, a favicon generator's android-chrome-*.png and mstile-*.png);
+#   a web app manifest's icons (MANIFESTS, *.webmanifest, a browser extension's manifest.json: what the app is
+#     installed with);
+#   an app's icon (APP: an Xcode asset catalogue's *.appiconset, the Dock's icon on a Mac; an Android app's
+#     mipmap-*/ic_launcher.png, its round one, its ic_launcher-playstore.png; a Home Assistant integration's
+#     brand/icon.png; a Tauri app's src-tauri/icons; an Electron app's build/icon.png or build/icons, or package.json's
+#     build icon; a VS Code extension's package.json icon; an Expo app's app.json icon; a Flutter app's
+#     flutter_launcher_icons image_path in pubspec.yaml; a Linux app's, its .desktop file's Icon, and
+#     icons/hicolor/<size>/apps);
+#   an icon by its name (NAMED: ICON_STEMS and ICON_SIZED, icon.svg, app-icon.png, icon-192.png, a Windows app's
+#     app.ico..., in assets/, public/, static/, images/, resources/, wherever; or a picture named for the project,
+#     harman_easytouch_resolver.png for Harman-EASY-Touch-Resolver);
+#   else a logo (LOGO: LOGO_STEMS and LOGO_SIZED, logo.svg, brand.svg, mark.svg, logo-512.png...; MkDocs' theme
+#     logo, Sphinx's html_logo, Docusaurus' navbar logo; the first picture in the README at the project's top, in
+#     .github/ or docs/), a square one only, not a wordmark.
+# Of a kind, the one nearest the project's top (by its sizes, an SVG, else the smallest PNG of at least ICON_PX pixels:
+# size_sub), in no hidden folder (but SHOWN's: .github, where a README's pictures often are) or one of SKIP's (what's
+# built or installed, not the project's own), at most ICON_DEPTH folders down; by its name, never a test's own
+# (TEST_DIRS). A file a setting names is the project's (never an address, never outside it); one in a format a page
+# can't show (a Mac's .icns) stands for its PNG, SVG or ICO beside it, where there is one. Of an icon in its sizes, the
+# smallest of at least ICON_PX pixels (sharp at the size the page shows it, and small). One bigger than ICON_MAX isn't
 # a tab icon: the next one found stands.
 ICON_NAMES = ("favicon.svg", "favicon.png", "favicon.ico")
 TOUCH_NAMES = ("apple-touch-icon.png", "apple-touch-icon-precomposed.png", "apple-icon.png")
+TOUCH_SIZED = re.compile(r"^(android-chrome|mstile)-\d+x\d+\.png$")
 MANIFESTS = ("manifest.json", "manifest.webmanifest", "site.webmanifest")
+LAUNCHERS = ("ic_launcher.png", "ic_launcher_round.png", "ic_launcher-playstore.png")
 ICON_STEMS = ("icon", "app-icon", "app_icon", "appicon")
-LOGO_STEMS = ("logo", "logo-icon", "logo-square", "logo-mark", "logomark")
-NAMED_TYPES = (".svg", ".png", ".ico")   # (an icon or a logo by its name: the order one's taken in, at the same depth)
-TOUCH, MANIFEST, APP, NAMED, LOGO = range(len(ICON_NAMES), len(ICON_NAMES) + 5)   # (the kinds after a favicon, best first)
+ICON_SIZED = re.compile(r"^(app[-_]?)?icon[-_]?\d+(x\d+)?(@\dx)?$")
+LOGO_STEMS = ("logo", "logo-icon", "logo-square", "logo-mark", "logomark", "brand", "mark", "symbol", "avatar")
+LOGO_SIZED = re.compile(r"^logo[-_]?\d+(x\d+)?(@\dx)?$")
+README_HEAD = 4096   # (how far into a README its picture is looked for: its top, where a project's logo is)
+NAMED_TYPES = (".svg", ".png", ".ico")   # (an icon or a logo by its name)
+LINKED, TOUCH, MANIFEST, APP, NAMED, LOGO = range(len(ICON_NAMES), len(ICON_NAMES) + 6)   # (the kinds after a favicon, best first)
 ICON_TYPES = {".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon"}
 ICON_DEPTH = 5
 ICON_PX = 64
@@ -1068,14 +1148,122 @@ def manifest_icon(path: str) -> str:
     return min(best)[3] if best else ""
 
 
-def find_icon(root: str) -> str:
-    """The project's own icon (a favicon, a touch icon, a manifest's, an app's, an icon or a logo by its name: as above),
-    its path; "" when it has none."""
+def size_sub(path: str) -> int:
+    """Where an icon stands among its sizes, the lower the better: an SVG first (every size at once), then the smallest
+    PNG of at least ICON_PX pixels, then the biggest of the rest; what says no size (an ICO) last."""
+    if path.lower().endswith(".svg"):
+        return 0
+    w = png_width(path)
+    return w if w >= ICON_PX else 2 ** 20 - w
+
+
+def stem_key(name: str) -> str:
+    """A name as a file named for it is matched: its letters and digits, in lower case (Harman-EASY-Touch-Resolver and
+    harman_easytouch_resolver alike)."""
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def resolve(base: str, ref: object, root: str, tops: tuple[str, ...] = ("", "public", "static")) -> str:
+    """The picture a setting names (``ref``, beside the file that names it, or in one of ``tops`` there: a leading / is
+    a site's top, its public/ or static/), its path; "" for an address, what isn't there, or what's outside ``root``.
+    One a page can't show (a Mac's .icns, a name with no extension) stands for its PNG, SVG or ICO beside it."""
+    if not isinstance(ref, str) or not ref.strip() or re.match(r"^([a-z][a-z0-9+.-]*:|//)", ref.strip(), re.I):
+        return ""
+    rel = ref.strip().replace("%PUBLIC_URL%", "").split("?")[0].split("#")[0].lstrip("/")
+    stem, ext = os.path.splitext(rel)
+    tries = [rel] if ext.lower() in ICON_TYPES else [stem + e for e in NAMED_TYPES]
+    for top in tops:
+        for t in tries:
+            path = os.path.realpath(os.path.join(base, top, t))
+            if os.path.isfile(path) and os.path.commonpath([root, path]) == root:
+                return path
+    return ""
+
+
+def _settings_text(path: str) -> str:
+    """A settings file's text, its first ICON_MAX bytes; "" for one that can't be read."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return fh.read(ICON_MAX)
+    except OSError:
+        return ""
+
+
+def _settings(path: str) -> dict:
+    """A settings file's JSON, {} for one that isn't an object."""
+    try:
+        got = json.loads(_settings_text(path))
+    except ValueError:
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def declared(folder: str, names: list[str], root: str, readme: bool = False) -> tuple[list[tuple[int, str]], set[str]]:
+    """The icons the files in ``folder`` name (as find_icon's kinds: LINKED, APP, LOGO), [(kind, path)]; and the
+    icons a Linux app's .desktop file names by a theme's name, not a file's (found by that name: find_icon). With
+    ``readme``, the first picture in the README here too."""
+    got: list[tuple[int, str]] = []
+    themed: set[str] = set()
+    for n in names:
+        low, path = n.lower(), os.path.join(folder, n)
+        if low in ("index.html", "index.htm"):
+            for tag in re.findall(r"<link\b[^>]*>", _settings_text(path), re.I):
+                rel = re.search(r"\brel\s*=\s*[\"']([^\"']*)[\"']", tag, re.I)
+                href = re.search(r"\bhref\s*=\s*[\"']([^\"']*)[\"']", tag, re.I)
+                if rel and href and "icon" in rel[1].lower().split():   # (icon, shortcut icon; a touch icon is its own)
+                    got.append((LINKED, resolve(folder, href[1], root)))
+        elif low == "package.json":   # (a VS Code extension's icon; an Electron app's, electron-builder's build icon)
+            data = _settings(path)
+            build = data.get("build")
+            got += [(APP, resolve(folder, ref, root, ("", "build"))) for ref in (data.get("icon"), build.get("icon") if isinstance(build, dict) else None)]
+        elif low in ("app.json", "app.config.json"):   # (an Expo app's: expo.icon)
+            data = _settings(path)
+            expo = data.get("expo")
+            got.append((APP, resolve(folder, (expo if isinstance(expo, dict) else data).get("icon"), root)))
+        elif low == "pubspec.yaml":   # (a Flutter app's: flutter_launcher_icons' image_path)
+            got += [(APP, resolve(folder, ref, root)) for ref in re.findall(r"^\s*image_path(?:_\w+)?\s*:\s*[\"']?([^\"'\s#]+)", _settings_text(path), re.M)]
+        elif low.endswith(".desktop"):   # (a Linux app's: Icon=, a file, else a name in the icon theme)
+            for ref in re.findall(r"^Icon\s*=\s*(\S+)\s*$", _settings_text(path), re.M):
+                if os.path.splitext(ref)[1].lower() in ICON_TYPES or "/" in ref:
+                    got.append((APP, resolve(folder, ref, root)))
+                else:
+                    themed.add(stem_key(ref))
+        elif low in ("mkdocs.yml", "mkdocs.yaml"):   # (MkDocs' theme favicon and logo, in its docs_dir)
+            text = _settings_text(path)
+            docs = re.search(r"^docs_dir\s*:\s*[\"']?([^\"'\s#]+)", text, re.M)
+            for key, kind in (("favicon", LINKED), ("logo", LOGO)):
+                got += [(kind, resolve(os.path.join(folder, docs[1] if docs else "docs"), ref, root, ("",)))
+                        for ref in re.findall(rf"^\s+{key}\s*:\s*[\"']?([^\"'\s#]+)", text, re.M)]
+        elif low == "conf.py":   # (Sphinx's html_favicon and html_logo)
+            text = _settings_text(path)
+            for key, kind in (("html_favicon", LINKED), ("html_logo", LOGO)):
+                ref = re.search(rf"^{key}\s*=\s*[\"']([^\"']+)[\"']", text, re.M)
+                got.append((kind, resolve(folder, ref[1], root, ("", "_static")) if ref else ""))
+        elif low.startswith("docusaurus.config."):   # (Docusaurus' favicon and navbar logo, in static/)
+            text = _settings_text(path)
+            fav = re.search(r"\bfavicon\s*:\s*[\"'`]([^\"'`]+)", text)
+            logo = re.search(r"\blogo\s*:\s*\{[^}]*?\bsrc\s*:\s*[\"'`]([^\"'`]+)", text, re.S)
+            got += [(LINKED, resolve(folder, fav[1], root, ("static",)) if fav else ""),
+                    (LOGO, resolve(folder, logo[1], root, ("static",)) if logo else "")]
+        elif readme and low in ("readme.md", "readme.markdown"):   # (the README's first picture: a project's logo, at its top)
+            pic = re.search(r"!\[[^\]]*\]\(\s*<?([^)\s>]+)|<img\b[^>]*?\bsrc\s*=\s*[\"']([^\"']+)", _settings_text(path)[:README_HEAD], re.I)
+            got.append((LOGO, resolve(folder, (pic[1] or pic[2]) if pic else "", root, ("",))))
+    return [(k, p) for k, p in got if p], themed
+
+
+def find_icon(root: str, name: str = "") -> str:
+    """The project's own icon (a favicon, one a page or a site's settings name, a home screen icon, a manifest's, an
+    app's, an icon or a logo by its name: as above), its path; "" when it has none. ``name``, the project's (else its
+    folder's): a picture named for it is an icon by its name."""
+    root = os.path.realpath(root)
     found: list[tuple[int, int, int, str]] = []
+    pictures: list[tuple[int, str, str]] = []   # (what may be named for the project or a .desktop's icon: depth, key, path)
+    wanted: dict[int, set[str]] = {APP: set(), NAMED: {stem_key(name or os.path.basename(root))} - {""}}
     top = root.rstrip(os.sep).count(os.sep)
     for dirpath, dirs, names in os.walk(root):
         depth = dirpath.rstrip(os.sep).count(os.sep) - top
         tested = bool(TEST_DIRS.intersection(os.path.relpath(dirpath, root).split(os.sep)))
+        base, parent = os.path.basename(dirpath), os.path.basename(os.path.dirname(dirpath))
         for n in names:
             low, path = n.lower(), os.path.join(dirpath, n)
             stem, ext = os.path.splitext(low)
@@ -1083,16 +1271,27 @@ def find_icon(root: str) -> str:
                 found.append((ICON_NAMES.index(low), depth, 0, path))
             elif low in TOUCH_NAMES:
                 found.append((TOUCH, depth, TOUCH_NAMES.index(low), path))
+            elif TOUCH_SIZED.match(low):
+                found.append((TOUCH, depth, len(TOUCH_NAMES) + size_sub(path), path))
             elif low in MANIFESTS or ext == ".webmanifest":
                 if got := manifest_icon(path):
                     found.append((MANIFEST, depth, 0, got))
-            elif ext in NAMED_TYPES and not tested and stem in ICON_STEMS:
-                found.append((NAMED, depth, NAMED_TYPES.index(ext), path))
-            elif ext in NAMED_TYPES and not tested and stem in LOGO_STEMS and square(path):
-                found.append((LOGO, depth, NAMED_TYPES.index(ext), path))
-        base, parent = os.path.basename(dirpath), os.path.basename(os.path.dirname(dirpath))
+            elif low in LAUNCHERS and (base.startswith("mipmap-") or low == "ic_launcher-playstore.png"):
+                found.append((APP, depth, LAUNCHERS.index(low), path))
+            elif base == "apps" and f"{os.sep}hicolor{os.sep}" in dirpath and ext in NAMED_TYPES:
+                found.append((APP, depth, size_sub(path), path))
+            elif tested or ext not in NAMED_TYPES:
+                continue
+            elif stem in ICON_STEMS or ICON_SIZED.match(stem) or (stem == "app" and ext == ".ico"):
+                found.append((NAMED, depth, size_sub(path), path))
+            elif (stem in LOGO_STEMS or LOGO_SIZED.match(stem)) and square(path):
+                found.append((LOGO, depth, size_sub(path), path))
+            else:
+                pictures.append((depth, stem_key(stem), path))
+        made, themed = declared(dirpath, names, root, readme=depth == 0 or base in SHOWN or (depth == 1 and base == "docs"))
+        found += [(kind, depth, 0, p) for kind, p in made if kind != LOGO or square(p)]
+        wanted[APP] |= themed
         apps = [app_icon(dirpath, names) if base.endswith(".appiconset") or (base == "icons" and parent == "src-tauri") else
-                os.path.join(dirpath, "ic_launcher.png") if base.startswith("mipmap-") and "ic_launcher.png" in names else
                 app_icon(dirpath, [n for n in names if n.lower().startswith("icon")]) if base == "brand" else ""]
         if "build" in dirs:   # (an Electron app's, in build/: looked in though what's built isn't)
             built = os.path.join(dirpath, "build")
@@ -1101,6 +1300,7 @@ def find_icon(root: str) -> str:
                         if os.path.isdir(os.path.join(built, "icons")) else "")
         found += [(APP, depth, 0, a) for a in apps if a]
         dirs[:] = sorted(d for d in dirs if (not d.startswith(".") or d in SHOWN) and d not in SKIP) if depth < ICON_DEPTH else []
+    found += [(kind, depth, size_sub(p), p) for depth, key, p in pictures for kind in (APP, NAMED) if key in wanted[kind]]
 
     def fits(path: str) -> bool:
         try:
@@ -1123,7 +1323,7 @@ def project(root: str = ROOT) -> dict:
         own = {}
     name = own.get("name") if isinstance(own.get("name"), str) and own["name"].strip() else os.path.basename(root)
     named = own.get("icon") if isinstance(own.get("icon"), str) else ""
-    path = os.path.realpath(os.path.join(root, named)) if named else find_icon(root)
+    path = os.path.realpath(os.path.join(root, named)) if named else find_icon(root, str(name))
     kind = ICON_TYPES.get(os.path.splitext(path)[1].lower(), "")
     icon = ""
     if path and kind and os.path.commonpath([root, path]) == root:   # (never a file outside the project)
@@ -1160,6 +1360,13 @@ def files() -> dict[str, str]:
     return out
 
 
+# How long the page can go without a tab's beat before it counts as closed (a tab that said goodbye counts sooner).
+# A browser holds back a tab that's out of sight: Chrome lets its timers run once a minute after five minutes hidden
+# (and on a Mac, a window covered by another is hidden). Shorter, the server stopped under a tab still open, and
+# everything the page asked for after was "Failed to fetch".
+BEAT_GONE = 150.0
+
+
 def serve(data: Data, open_browser: bool = True, port: int = 0, ready=None, first: str = "", scan: bool = True,
           idle: float = 3600.0) -> int:
     """The page, until it's closed (or Ctrl-C): a fresh scan of the checks started first when nothing is under way."""
@@ -1181,8 +1388,8 @@ def serve(data: Data, open_browser: bool = True, port: int = 0, ready=None, firs
                    "/api/config": data.save_config, "/api/integration": data.switch, "/api/pins": data.move_pin, "/api/tick": data.tick,
                    "/api/hook": data.hook, "/api/github": data.github, "/api/project-file": data.make_project, "/api/mine": data.mark_mine,
                    "/api/template": data.template, "/api/browsers": data.browsers, "/api/fetch-tools": data.fetch_tools,
-                   "/api/tool-setting": data.tool_setting}
-    devpage.serve("callboard", served, routes_get, routes_post, files=files(), gone=(3.0, 30.0), busy=data.busy,
+                   "/api/tool-setting": data.tool_setting, "/api/tour": data.tour}
+    devpage.serve("callboard", served, routes_get, routes_post, files=files(), gone=(3.0, BEAT_GONE), busy=data.busy,
                   idle=(idle, "callboard ui"), port=port, open_browser=open_browser, ready=ready,
                   note="Ctrl-C to stop; it stops by itself once the page is closed and nothing is running")
     if data.busy():

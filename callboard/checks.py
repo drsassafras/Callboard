@@ -48,7 +48,7 @@ from callboard import home  # noqa: E402 — where the install is, and the proje
 
 ROOT = home.on_path()   # (the project: the folder with the callboard.toml, the code a check reads)
 from callboard import policy, settingcheck, standards, toolsettings  # noqa: E402 — what each finding is held to (callboard.toml), each tool's saved settings held up against it (a setting it doesn't take said, never a crash), and the PEPs the Python is held to (standards.toml)
-from callboard.progress import Progress, counted, detail, feeding, result, said, status, tell  # noqa: E402 — the dev tools' bar and result line
+from callboard.progress import Progress, counted, detail, feeding, issue, result, said, status  # noqa: E402 — the dev tools' bar and result line
 
 # The checks (DHTML, Python Validation, Build Validation: callboard/typecheck.py, callboard/buildcheck.py…): what a finding of each
 # severity is held as. Every check's tool follows this one schema; its rules are the integration's in callboard.toml.
@@ -208,6 +208,58 @@ def _one_fetch(key: str) -> threading.Lock:
 
 
 _BAR: list[Progress] = []   # the bar run() draws, while it runs: a tool fetched the first time says so on it
+_READY: dict[str, Progress] = {}   # (a tool's bar opened before its checks run, by its name: getting_ready)
+_HERE = threading.local()   # (the check a thread is running inside run(): what seen and part move)
+
+
+def getting_ready(bar: str, label: str, done: int = 0, of: int = 0) -> None:
+    """On callboard's board, a check tool's bar opened at once, before its checks run, so its block is never blank while
+    the tool gets going: what it's doing (``label``: "building the page plan"), counted where it goes in steps (``done``
+    of ``of``: a release's requirements, each as it's looked at); with nothing to count, the board's sweep. The checks
+    the tool then runs (``run``, the same ``bar``) carry on on it. Nothing off the board: there a tool says its own way."""
+    if not feeding():
+        return
+    with _FETCHING_LOCK:
+        got = _READY.get(bar)
+        if got is None:
+            got = _READY[bar] = Progress(0, bar=bar, unit="steps done")
+    got.at(done, of, label, ticking=True)
+
+
+def seen(path: str) -> None:
+    """A check at work, inside ``run`` (in its own thread), done with one of the files it reads: the bar moves as it
+    reads them, not only once the check ends. Anywhere else nothing."""
+    mark = getattr(_HERE, "mark", None)
+    if mark is not None:
+        mark(path, None)
+
+
+def part(done: int, of: int) -> None:
+    """A check at work, inside ``run``, ``done`` of ``of`` of its own steps through (the pages axe-core has drawn, of the
+    plan's): its share of the bar moved to that. Anywhere else nothing."""
+    mark = getattr(_HERE, "mark", None)
+    if mark is not None and of > 0:
+        mark(None, min(1.0, max(0.0, done / of)))
+
+
+def heard(line: str, bar: str = "") -> bool:
+    """A line of a check's command's errors (its stderr), as ``json_out`` reads it while it runs: a progress record
+    (FEED, then {"seen": a file} or {"part": [done, of]}: what callboard/webcheck.js says as it goes) passed to ``seen``
+    or ``part``; with ``bar``, a step of the tool's own before its checks run ({"step": what, "done", "of"}: Ghostlight's)
+    to ``getting_ready``. Returns whether it was one (not kept with the command's errors)."""
+    from callboard.progress import record
+    rec = record(line.rstrip("\n"))
+    if rec is None:
+        return False
+    if isinstance(rec.get("seen"), str):
+        seen(rec["seen"])
+    got = rec.get("part")
+    if isinstance(got, list) and len(got) == 2 and all(isinstance(x, int) for x in got):
+        part(got[0], got[1])
+    if bar and isinstance(rec.get("step"), str):
+        done, of = rec.get("done"), rec.get("of")
+        getting_ready(bar, rec["step"], done if isinstance(done, int) else 0, of if isinstance(of, int) else 0)
+    return True
 
 
 def _fetching(tool: dict) -> None:
@@ -236,6 +288,24 @@ def npm_cache() -> str:
     return os.environ.get("npm_config_cache") or os.environ.get("NPM_CONFIG_CACHE") or os.path.expanduser("~/.npm")
 
 
+_NPM_GLOBAL: list[str] = []
+
+
+def npm_global() -> str:
+    """npm's global node_modules (npm root -g), where npx takes a package installed there at the version asked for before
+    its own cache: "" where there's no npm. Asked once."""
+    if not _NPM_GLOBAL:
+        root = ""
+        if shutil.which("npm"):
+            try:
+                got = subprocess.run(["npm", "root", "-g"], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+                root = got.stdout.strip() if got.returncode == 0 else ""
+            except (OSError, subprocess.TimeoutExpired):
+                root = ""
+        _NPM_GLOBAL.append(root)
+    return _NPM_GLOBAL[0]
+
+
 def fetched(key: str, tool: dict, cache: str | None = None) -> bool:
     """Whether tool ``key`` (its dev/tools.toml table) is on this computer at its pin already, so its next run neither
     fetches it nor asks the internet: pip's venv or a release's binary where _pip and _release put them (``cache``: the
@@ -244,7 +314,8 @@ def fetched(key: str, tool: dict, cache: str | None = None) -> bool:
     cache = cache or CACHE
     get = tool.get("get") or ""
     if get == "npx":
-        for path in glob.glob(os.path.join(npm_cache(), "_npx", "*", "node_modules", str(tool["package"]), "package.json")):
+        for path in [*glob.glob(os.path.join(npm_cache(), "_npx", "*", "node_modules", str(tool["package"]), "package.json")),
+                     *([os.path.join(g, str(tool["package"]), "package.json")] if (g := npm_global()) else [])]:
             try:
                 with open(path, encoding="utf-8") as fh:
                     if str(json.load(fh).get("version")) == str(tool["version"]):
@@ -305,6 +376,71 @@ def _gem_folder(key: str, tool: dict, cache: str) -> tuple[str, str]:
     return folder, os.path.join(folder, "bin", tool.get("binary") or tool["package"])
 
 
+RUBIES = ("/opt/homebrew/opt/ruby/bin", "/usr/local/opt/ruby/bin")   # (Homebrew's Ruby, kept off the PATH: brew install ruby)
+
+
+def gem_command() -> str:
+    """The gem a Ruby tool is installed with: Homebrew's Ruby where it's there, else the PATH's — but never macOS's own
+    (/usr/bin: Ruby 2.6, too old for today's gems); "" when there's none of those."""
+    for folder in RUBIES:
+        if os.access(os.path.join(folder, "gem"), os.X_OK):
+            return os.path.join(folder, "gem")
+    found = shutil.which("gem") or ""
+    return "" if not found or (sys.platform == "darwin" and os.path.realpath(found).startswith("/usr/bin/")) else found
+
+
+def prerequisite(key: str) -> str:
+    """The command tool ``key`` needs before it can be fetched or run that isn't on this computer ("" when there's none
+    missing): node for npx and npm, ruby for a gem (a current one), luarocks, Maven for one fetched from Maven Central
+    (Gradle does too), java to run a JVM tool."""
+    tool = tools().get(key) or {}
+    get = tool.get("get") or ""
+    if get in ("npx", "npm"):
+        return "" if shutil.which(get) else "node"
+    if get == "gem":
+        return "" if gem_command() else "ruby"
+    if get == "luarocks":
+        return "" if shutil.which("luarocks") else "luarocks"
+    if get == "maven":
+        if not (shutil.which("mvn") or shutil.which("gradle")):
+            return "mvn"
+        return "java" if tool.get("main") and not shutil.which("java") else ""
+    return ""
+
+
+def fetch_tool(key: str) -> str:
+    """Tool ``key`` put on this computer at its pin, as its first run would ("" when it's here, else why not), for
+    callboard setup: one npx runs, into npm's cache; a build tool's plugin (JaCoCo), into Maven's own repository."""
+    known = tools()
+    tool = known.get(key)
+    if tool is None:
+        return f"{key} has no version in {rel(TOOLS)}: add its [{key}] (as callboard/tools.toml has it)"
+    if fetched(key, tool):
+        return ""
+    if tool["get"] == "npx":
+        if not shutil.which("npm"):
+            return f"{tool['name']} needs npx (Node), which isn't installed"
+        cmd = ["npm", "exec", "--yes", f"--package={tool['package']}@{tool['version']}", "--", "node", "-e", ""]
+    elif tool["get"] == "maven" and not tool.get("main"):
+        mvn = shutil.which("mvn")
+        if not mvn:
+            return f"{tool['name']} needs Maven to fetch it, and it isn't installed"
+        resolver = tool.get("resolver") or next((t["resolver"] for t in known.values() if t.get("resolver")), "")
+        cmd = [mvn, "-B", "-q", f"{resolver}:get", f"-Dartifact={tool['package']}:{tool['version']}"]
+    elif tool["get"] == "npm":
+        got, why = packages(key)
+        return "" if got else why
+    else:
+        got, why = command(key)
+        return "" if got else why
+    _fetching(tool)
+    try:
+        subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=TIMEOUT, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+        return _failed(tool, e)
+    return "" if fetched(key, tool) else f"{tool['name']} {tool['version']} was fetched, but isn't where its checks look for it"
+
+
 def _gem(key: str, tool: dict) -> tuple[list[str] | None, str]:
     """A Ruby tool (get = "gem"): installed by the project's own gem into a folder of its own, run with that folder as
     its gems' home (nothing goes into the Ruby's own)."""
@@ -312,13 +448,14 @@ def _gem(key: str, tool: dict) -> tuple[list[str] | None, str]:
     run = ["env", f"GEM_HOME={folder}", f"GEM_PATH={folder}", exe]
     if os.path.exists(exe):
         return run, ""
-    if not shutil.which("gem"):
-        return None, f"{tool['name']} needs gem (Ruby), which isn't installed"
+    gem = gem_command()
+    if not gem:
+        return None, f"{tool['name']} needs gem (a current Ruby: macOS's own is too old), which isn't installed"
     tmp = ""
     _fetching(tool)
     try:
         tmp = _scratch(folder)
-        subprocess.run(["gem", "install", "--install-dir", tmp, "--bindir", os.path.join(tmp, "bin"), "--no-document", tool["package"], "-v", tool["version"]],
+        subprocess.run([gem, "install", "--install-dir", tmp, "--bindir", os.path.join(tmp, "bin"), "--no-document", tool["package"], "-v", tool["version"]],
                        check=True, capture_output=True, text=True, timeout=TIMEOUT)
         _whole(tmp, folder, exe)
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
@@ -608,6 +745,14 @@ def rel(path: str) -> str:
 
 
 WORD_OF = {"fail": "error", "warn": "warning", "info": "information"}   # (a finding's word, from what it's held as)
+ISSUE_OF = {"fail": "error", "warn": "warning", "info": "notice"}   # (and what it is among the board's issues: progress.LEVELS)
+
+
+def said_of(f: Finding) -> str:
+    """A finding as the board's issues say it: where, its message and its rule — its level is the issue's own."""
+    code = f" ({f.tool} {f.code})" if f.code else f" ({f.tool})"
+    where = f"{rel(f.path)}:{f.line}:{f.col} - " if f.path else ""
+    return f"{where}{f.message}{code}{' [*]' if f.fixable else ''}"
 
 
 def say(f: Finding) -> str:
@@ -830,7 +975,7 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
     config, ``rules`` or levels()) — 0 nothing, 1 a fail, 2 a check couldn't run, 3 only notes, 4 warnings; a finding held
     off isn't shown. ``notes``: the note the board shows beside the title per level ({"warn": "tests to add"}); else a
     count. ``more``: what the tool adds to its page's detail beyond the checks (callboard/coverage.py's files; its "kind"
-    names the page). ``met``: each check is a requirement (dev/release.py's, a language of dev/i18n.py's), and once they're
+    names the page). ``met``: each check is a requirement (callboard/release.py's, a language of callboard/i18n.py's), and once they're
     done the bar counts the ones met, in that unit ("requirements met"): a check that found nothing is met, one whose miss
     is held as fail counts failed, as warn a warning, as info neither (the bar's grey rest). ``facts``: the result line's
     facts, in place of each check's own (each requirement's own line is its finding). ``judge``: for a tool whose
@@ -857,6 +1002,7 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
             for f in r or []:
                 readers.setdefault(f, set()).add(i)
     progress = None
+    _READY.pop(bar, None)   # (its bar as it got ready: these checks carry on on it)
     if feeding():
         progress = Progress(len(readers), unit="files checked", bar=bar, stream=stream) if readers else \
             Progress(len(checks), unit="checks done", bar=bar, stream=stream)
@@ -864,15 +1010,67 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
         progress.show(", ".join(c.name for c in checks), ticking=True)
         _BAR.append(progress)
     outcomes: list[Outcome | None] = [None] * len(checks)
-    told = [False] * len(checks)   # (what a check found, told as it came: progress.tell)
+    told = [False] * len(checks)   # (what a check found, said as it came: ``report``)
     lock = threading.Lock()
+    # how far each check has got while it runs: the files it said it's done with (``seen``) and its share of its own
+    # steps (``part``). The count is the files every check that reads them is done with; the bar is filled by the work
+    # done — each check's share of the files it reads — so it moves as each tool reads, and as each ends, not only once
+    # the slowest is done with every file
+    marked: list[set[str]] = [set() for _ in checks]
+    parts = [0.0] * len(checks)
+    sent = [0.0]   # (when the bar was last sent for a mark: no more than a few times a second)
+    own = [sum(1 for who in readers.values() if j in who) for j in range(len(checks))]   # (the files each reads)
+    pairs = sum(own)
+
+    def moved(label: str | None = None) -> None:
+        """The bar as the checks stand (``lock`` held): the files done, and the work done; ``label`` a check that ended."""
+        if progress is None:
+            return
+        if readers:
+            def has(j: int, f: str) -> bool:
+                return outcomes[j] is not None or f in marked[j]
+            done = sum(1 for f, who in readers.items() if all(has(j, f) for j in who))
+            work = 0.0
+            for j, n in enumerate(own):   # (each check's share of its own files: all of them once it's ended)
+                if outcomes[j] is not None:
+                    work += n
+                elif n:
+                    work += n * max(parts[j], sum(1 for f in marked[j] if j in readers.get(f, ())) / n)
+            progress.share = work / pairs if pairs else None
+            progress.at(done, len(readers), progress.label if label is None else label)
+        else:
+            progress.share = (sum(1 for o in outcomes if o is not None) + sum(p for p, o in zip(parts, outcomes, strict=True) if o is None)) / len(checks) if checks else None
+            if label is not None:
+                progress.draw(label)
+            else:
+                progress.show(progress.label, ticking=progress.since is not None)
 
     def found(o: Outcome) -> str:
         if o.findings is None:
             return f"  {o.why}\n"
         return "".join(say(f) + "\n" + (annotate(f) + "\n" if ON_GITHUB else "") for f in o.findings)
 
+    def report(o: Outcome) -> bool:
+        """What a check found, said as it ends — every finding, whatever its level, through the one way a finding is
+        reported (progress.issue: on the board, above it at once under the section's title and with its level, and in
+        its Issues at the end); never only what fails, and never once the slowest check is done. Returns whether it was
+        said (False off the board: printed with the rest, at the end)."""
+        if o.findings is None:   # (it couldn't run: an error, said as that)
+            return issue("error", o.why.strip() or f"{o.tool} didn't run", stream=stream, log=found(o))
+        return bool(o.findings) and all([issue(ISSUE_OF.get(f.level, "notice"), said_of(f), stream=stream,
+                                               log=say(f) + ("\n" + annotate(f) if ON_GITHUB else "")) for f in o.findings])
+
     def one(i: int, c: Check):
+        def mark(path: str | None, share: float | None) -> None:
+            with lock:
+                if path is not None:
+                    marked[i].update({path, rel(path)})
+                if share is not None:
+                    parts[i] = max(parts[i], share)
+                if time.time() - sent[0] >= 0.2:
+                    sent[0] = time.time()
+                    moved()
+        _HERE.mark = mark
         try:
             got = c.run()
         except Exception as e:   # noqa: BLE001 — one tool falling over is said as that, the others still report
@@ -894,18 +1092,14 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
                 got.findings = kept
         with lock:
             outcomes[i] = got
-            # a check that failed (or couldn't run) says what it found now, not once the slowest is done: on the board,
-            # above it as it comes, as the tests' failures are
-            if got.bad() or got.findings is None:
-                told[i] = tell(found(got), stream)
+            # what it found (or that it couldn't run), said now, not once the slowest is done: on the board, above it
+            # as it comes, as the tests' failures are — its warnings and notes as its errors
+            told[i] = report(got)
             bad = sum(1 for o in outcomes if o and (o.bad() or o.findings is None))
             name = f"{c.name} {got.version}".strip()
-            if progress and readers:   # (a file is checked once every check that reads it is done)
-                done = sum(1 for who in readers.values() if all(outcomes[j] is not None for j in who))
+            if progress:   # (a file is checked once every check that reads it is done with it)
                 progress.bad = bad
-                progress.at(done, len(readers), name)
-            elif progress:
-                progress.draw(name, bad=bad)
+                moved(name)
 
     threads = [threading.Thread(target=one, args=(i, c), name=c.name) for i, c in enumerate(checks)]
     for t in threads:
@@ -978,7 +1172,8 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
             "tools": [
         {"name": checks[i].name, "tool": o.tool, "version": o.version, "ran": o.findings is not None and not o.fix, "why": o.why, "fix": o.fix,
          "facts": [f for f in o.said() if f.strip()],
-         "failed": o.bad(), "level": o.level(), "findings": [{k: v for k, v in asdict(f).items() if k != "rule" or v} for f in o.findings or []],   # (the rule it names, where it names one)
+         "failed": o.bad(), "level": o.level(), "findings": [{k: v for k, v in asdict(f).items() if k != "rule" or v} | ({"where": rel(f.path)} if f.path else {})
+                                                     for f in o.findings or []],   # (the rule it names, where it names one; where: its path from the project's root)
          # (only where there's one to say, so every other run's detail is as its page has always read it: a trial run's
          # whole count — what callboard/measure.py reads —, and the tool's measure in the run that measured it)
          **({"counts": o.counts} if trying else {}), **({"measured": measured[key]} if (key := tool_key(checks[i].name)) in measured else {})}
@@ -1011,11 +1206,46 @@ def repo_at() -> tuple[str, str] | None:
     return (repo, commit) if repo and commit else None
 
 
-def json_out(cmd: list[str], **kw) -> tuple[object | None, subprocess.CompletedProcess]:
-    """A tool's JSON output (its findings), or None when it didn't give any (``timeout``: a slow tool's own, in seconds)."""
+def streamed(cmd: list[str], timeout: float, bar: str = "", **kw) -> subprocess.CompletedProcess:
+    """``call`` with its output captured, its errors read as they come: each progress record in them (``heard``; its
+    steps on ``bar``) moves the bar while it runs; the rest kept, as ``call`` keeps them. subprocess.TimeoutExpired
+    past ``timeout`` seconds."""
+    def start() -> subprocess.Popen:   # (a tool just fetched can be busy a moment: ``call``'s waits)
+        for wait in (0.05, 0.1, 0.2, 0.4, 0.8, 1.6):
+            try:
+                return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **kw)
+            except OSError as e:
+                if e.errno != errno.ETXTBSY:
+                    raise
+                time.sleep(wait)
+        return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **kw)
+    proc = start()
+    out: list[str] = []
+    reader = threading.Thread(target=lambda: out.append(proc.stdout.read() if proc.stdout else ""), daemon=True)
+    reader.start()
+    killed: list[bool] = []
+    timer = threading.Timer(timeout, lambda: (killed.append(True), proc.kill()))
+    timer.start()
+    err: list[str] = []
+    try:
+        for line in proc.stderr or ():
+            if not heard(line, bar):
+                err.append(line)
+        reader.join()
+        rc = proc.wait()
+    finally:
+        timer.cancel()
+    if killed:
+        raise subprocess.TimeoutExpired(cmd, timeout)
+    return subprocess.CompletedProcess(cmd, rc, "".join(out), "".join(err))
+
+
+def json_out(cmd: list[str], streaming: bool = False, **kw) -> tuple[object | None, subprocess.CompletedProcess]:
+    """A tool's JSON output (its findings), or None when it didn't give any (``timeout``: a slow tool's own, in seconds).
+    ``streaming``: its errors read as they come, its progress records moving the bar (``streamed``)."""
     kw.setdefault("timeout", TIMEOUT)
     try:
-        got = call(cmd, cwd=ROOT, capture_output=True, text=True, **kw)
+        got = streamed(cmd, cwd=ROOT, **kw) if streaming else call(cmd, cwd=ROOT, capture_output=True, text=True, **kw)
     except subprocess.TimeoutExpired:
         return None, subprocess.CompletedProcess(cmd, 124, "", f"no answer within {kw['timeout']} seconds")
     try:

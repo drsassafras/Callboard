@@ -33,6 +33,48 @@
    "path": "/#gates",
    "label": "gates",
    "scheme": "light"
+  },
+  {
+   "server": "ui",
+   "path": "/#env",
+   "label": "env",
+   "scheme": "light"
+  },
+  {
+   "server": "ui",
+   "path": "/#unit",
+   "label": "unit",
+   "scheme": "light"
+  },
+  {
+   "server": "ui",
+   "path": "/#types",
+   "label": "types",
+   "scheme": "light"
+  },
+  {
+   "server": "ui",
+   "path": "/#build",
+   "label": "build",
+   "scheme": "light"
+  },
+  {
+   "server": "ui",
+   "path": "/#coverage",
+   "label": "coverage",
+   "scheme": "light"
+  },
+  {
+   "server": "ui",
+   "path": "/#themekit",
+   "label": "themekit",
+   "scheme": "light"
+  },
+  {
+   "server": "ui",
+   "path": "/#dhtml",
+   "label": "dhtml",
+   "scheme": "light"
   }
  ],
  "wait_for": "#main",

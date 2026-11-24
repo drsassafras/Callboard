@@ -6,8 +6,9 @@
 #   title, kind, cmd       the integration as callboard.toml has it (kind: which tool's schema its rules follow)
 #   group                  where the page lists it, by what it checks: setup (this computer, first as on the board), unit (unit tests), integration (integration and
 #                          browser tests), analysis (the code read without running it), build (build and pipeline files),
-#                          coverage, security (security and dependencies), care (release and project care)
-#   project_tool           it runs a tool of the project's own (its kind's dev/<tool>.py): it needs that file
+#                          coverage, security (security and dependencies), care (release and delivery)
+#   hidden_without         a command that isn't on every computer (Ghostlight): where it isn't here, the page doesn't list
+#                          the entry at all
 #
 # One entry is one logical check, one bar on the board, however many tools do the work: its ``tools`` are each a
 # checkbox when it's opened (a pinned check tool, or one of its ``runners``: a language's own toolchain).
@@ -189,18 +190,19 @@ why = "Shows the code a test should have reached and didn't, mostly what you jus
 title = "Security Audit"
 kind = "audit"
 group = "security"
-project_tool = true
-cmd = "python3 dev/audit.py"
+cmd = "callboard tool audit"
+requires = ["ghostlight"]
+hidden_without = "ghostlight"
 slow = true
-about = "Which app code the security audits have seen, the open findings, and the release rules."
-why = "A project that keeps its security audits beside its code."
+about = "Which app code the security audits have seen, the open findings, and the release rules, as Ghostlight keeps them."
+why = "A project whose security audits Ghostlight keeps track of."
 
 [i18n]
 title = "Translations"
 kind = "i18n"
 group = "care"
-project_tool = true
-cmd = "python3 dev/i18n.py --callboard"
+cmd = "callboard tool i18n --callboard"
+langs = ["JavaScript", "HTML", "Python"]
 about = "How far each language's catalog is translated, and whether the catalogs are in step with the code."
 why = "An app shipped in more than one language."
 
@@ -208,18 +210,16 @@ why = "An app shipped in more than one language."
 title = "Release checks"
 kind = "release"
 group = "care"
-project_tool = true
-cmd = "python3 dev/release.py --callboard"
+cmd = "callboard tool release --callboard"
 after = ["unit"]
-about = "What has to be true before a release: the version, the change notes, the manual items ticked."
+about = "What has to be true before a release: the version a new one, what the project's other checks hold at the release gate, its own release checks, the change notes, the manual items ticked."
 why = "A project with a release routine worth writing down."
 
 [upkeep]
 title = "Dependencies"
 kind = "upkeep"
 group = "security"
-project_tool = true
-cmd = "python3 dev/upkeep.py --callboard"
+cmd = "callboard tool upkeep --callboard"
 network = true
 about = "The dependencies: what's current, what's behind upstream, and the CVEs to act on."
 why = "Keeps the pinned versions moving and the known vulnerabilities in sight."
@@ -228,8 +228,7 @@ why = "Keeps the pinned versions moving and the known vulnerabilities in sight."
 title = "Wardrobe"
 kind = "style"
 group = "care"
-project_tool = true
-cmd = "python3 dev/style.py check"
+cmd = "callboard tool style check"
 about = "The looks the app wears, against the approved style guide."
 why = "A UI whose looks are reviewed and approved before they ship."
 

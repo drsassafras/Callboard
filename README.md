@@ -120,6 +120,44 @@ callboard tool tour show         # this project's Tour as it resolves: every com
 callboard tool tour check FILE   # a formula of your own, held to the format
 ```
 
+A project that pushes to more than one remote names each, `[tour.remotes.<name>]`. What `[tour]` says is every
+remote's (where its formula has that setting), a remote's own table says otherwise, and each can have its own formula;
+where each is reached from this computer goes in `callboard.local.toml` under the same name:
+
+```toml
+[tour]                       # callboard.toml
+formula = "truenas-app"
+paths = ["app", "compose.yaml"]
+default = "nas"              # where a push goes when none is named (left out: the first one that's on)
+[tour.remotes.nas]
+app = "myapp"
+dest = "/mnt/tank/apps/myapp"
+[tour.remotes.nas2]
+app = "myapp"
+dest = "/mnt/pool/apps/myapp"
+
+[tour.remotes.nas]           # callboard.local.toml
+host = "192.168.4.10"
+[tour.remotes.nas2]
+host = "192.168.4.11"
+```
+
+```sh
+callboard push local --to nas2   # that remote (restart and status take --to as well)
+callboard push local --to all    # each remote that's on, in turn (--to nas,nas2: those); the checks run with the first
+callboard tool tour show --to nas2
+```
+
+A check's board has this run's remote in its Sync block (p pushes it) and a grey block for each of the others, saying
+how it stands and how to push it; one that's out of sync or out of reach fails nothing. `enabled = false` in a remote's
+table keeps its settings, off. A `[tour]` that names no remotes is one remote, as before, and the `TN_HOST` files from
+before `[tour]` are only ever that one's.
+
+The UI's Integrations page lists the Tour too, last under Release and delivery: tick it to set one up (the formula that
+fits the project is named), and its panel has the formula, its settings and, as saved, every command a push would run.
+Where the remote is and who signs in (`host`, `user`, `port`) are saved to `callboard.local.toml`, this computer's; the
+rest to `callboard.toml`. Unticked, the table is kept with `enabled = false`: no Tour, nothing pushed or asked.
+
 A formula is data in a closed format: a step's command is a list of plain words, never a shell line, and every setting
 is held to its type, so nothing in one can be read as a second command or reach outside its folder. The ones callboard
 ships are in `callboard/formulas/`; your own go in `~/.config/callboard/formulas/` (shown as custom: a cloned
@@ -141,6 +179,11 @@ repository can't bring one). A project without a Tour runs its checks alone and 
 | `callboard/typecheck.py`, `buildcheck.py`, `coverage.py` | Code Validation (pyright and Ruff, each on unless set false: `[types] ruff = false`; mypy an option a project ticks: `[types] mypy = true`; go vet on where there's a go.mod, at the project's own Go: `[types] govet`), Build Validation (ShellCheck, actionlint, hadolint), Coverage. |
 | `callboard/webcheck.py`, `webcheck.js` | DHTML: the web's CSS, scripts and pages — Stylelint (as written, and as the oldest target browsers get it), ESLint, TypeScript where there's a jsconfig, html-validate, and axe-core's accessibility check where it's ticked (`[dhtml] axe = true`: it needs a browser). The targets and each tool's settings are the project's package.json's (`browserslist`, `graceful`, `stylelint`, `eslint`, `htmlvalidate`); a tool that package.json names is the project's own install, else each is fetched at its pin. `[dhtml] folders` says where the web's files are, `[dhtml] plan` a command of the project's that names what else to check (pages as the app draws them, the pages axe-core draws). |
 | `callboard/previews.py` | Previews: the project's tests on what comes next — the next Python, and the pre-releases of the packages it names (`[future] interpreter`, `prereleases`), every deprecation an error — in an environment of its own, run by the Unit Tests' runner. A project with a route of its own runs that instead: `callboard tool previews -- <its command>`. |
+| `callboard/audit.py` | Security Audit: Ghostlight's report (`ghostlight check --json`) said as every check is, each finding held at the level `[audit]` gives its rule. Ghostlight is a program of its own, not on every computer: where it isn't, the Integrations page doesn't list the Security Audit, and a run says so (it couldn't run, where a rule is held as a failure). |
+| `callboard/release.py` | Release checks: the version a new X.Y.0 above what's released (`[config] version_file`), what the project's Translations, Coverage, Security Audit and Wardrobe hold at the release gate (each only where the project has it), the project's own checks (`[release] own_checks`: each `"Name: command"`, met where it exits 0), the change notes and the manual items. Its commands too: `callboard tool release start`, `candidate`, `hotfix`, `tick`, `notes`, `bump`. |
+| `callboard/i18n.py`, `iso639.py` | Translations: every translatable text found in the project's scripts, pages and Python, and each language's catalog (`<code>.json`) held to its target, CLDR's plural forms, BCP 47's codes and the quality checks. `[i18n]` says what the project is where the defaults don't fit: `catalogs`, `sources`, the calls a text goes through (`text_calls`, `marker_calls`, `plural_calls`, `python_calls`), `base`, `variants`, `languages`. `callboard tool i18n status`, `sync`, `missing <code>`, `merge <code> <file>`, `quality`, `leftovers`. |
+| `callboard/upkeep.py`, `cves.py` | Dependencies: each version the project pins against the newest release upstream, and the known vulnerabilities in them. It finds the npm packages (each `package.json`), the Python packages pinned with `==`, the project's own check tools (`dev/tools.toml`) and the Dockerfile's base images by itself; anything else is a line in `callboard.toml` (`[upkeep] also = ["ffmpeg: ARG FFMPEG from page:https://ffmpeg.org/releases/ /ffmpeg-(\\d+(?:\\.\\d+)+)\\.tar\\.xz/"]`: where its pin is, and where its releases are). A minor or patch release is moved where the branch's `move` says so; a major is yours. The CVEs come from OSV, NVD and Trivy, are judged against what's moving, and are only ever a warning; `[upkeep] hold`, `decisions` and `images` are the project's own choices. `callboard tool upkeep --help` |
+| `callboard/style.py`, `style-sample.js`, `still.js` | Wardrobe, the style guide: every look the app wears (each CSS rule, inline style, drawing, theme colour, font and shipped image) against the guide the maintainer approved; `sample` photographs what's new Before and After in each theme, `review` is the page with the Approve buttons. What the app is, `callboard.toml`'s `[style]` says: its web folder (`web`, found by itself), the themes it can wear (`themes = ["classic/dark: Classic dark", …]`, `theme_file`, `theme_store`), the demo the pictures are taken of (`demo = "python3 tests/demo.py {port}"`), and the rest (`callboard tool style --help` lists each). |
 | `callboard/tour.py`, `formulas/` | The Tour's formulas: what a kind of remote system is to the push (a TrueNAS app, a Home Assistant box), as data. `bin/callboard` runs the steps a formula says. |
 | `callboard/unittests.py`, `testfeed.py` | Unit Tests for a project with no test runner of its own: its pytest suite, or unittest's, with the bar every run of tests has. A whole run saves its coverage where callboard.toml has a Coverage block. |
 | `callboard/needs.py`, `envcheck.py`, `setup.py` | What a test needs from this computer (`@needs(package="pytest")`, `tool=`, `command=`): where it isn't here the test is held to `[unit] missing`, never a quiet skip. The Environment block (`callboard tool envcheck`) checks the project's Python against the version it supports, its development packages (pyproject.toml's `[dependency-groups] dev`) in its .venv, each integration's commands, and what the last test run was missing; `callboard setup` (i on the board) makes the .venv and installs or fetches it. Each project keeps its own record of what its tests were missing, so two projects sharing a cache never read each other's. After a run on a terminal, the board asks before installing, with setup's own plan (what it would install, and where; what it can't; what y and N do), and asks nothing when setup has nothing to do. |

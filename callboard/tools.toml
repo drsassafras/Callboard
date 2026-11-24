@@ -1,5 +1,5 @@
 # The check tools: each at one version, fetched at it by callboard/checks.py the first time it's needed (into
-# ~/.cache/plex-cache/tools/), so callboard's board and GitHub run the same one. dev/upkeep.py moves a patch or minor release
+# ~/.cache/plex-cache/tools/), so callboard's board and GitHub run the same one. callboard/upkeep.py moves a patch or minor release
 # here by itself and makes a major a prompt (``major``: how many leading numbers make one, as its Dep says); dev/future.py
 # tries each one's newest pre-release where there is one.
 #
@@ -17,10 +17,10 @@
 #   get = "gem"      installed by gem into a folder of its own in the cache, its gems' home (``package``: its gem)
 #   get = "luarocks" installed by luarocks into a tree of its own in the cache (``package``: its rock)
 #   get = "release"  a release binary for this computer: ``url`` with {version} and {asset} (this platform's entry of
-#                    ``assets``), checked against this platform's ``sha256`` (moved with the version by dev/upkeep.py);
+#                    ``assets``), checked against this platform's ``sha256`` (moved with the version by callboard/upkeep.py);
 #                    ``binary`` is the file in an archive ({version} filled in), or nothing when the download is it
 #
-# ``upstream`` is where dev/upkeep.py asks for the newest release: npm, pypi or github:<owner>/<repo>.
+# ``upstream`` is where callboard/upkeep.py asks for the newest release: npm, pypi or github:<owner>/<repo>.
 
 [pyright]
 name = "pyright"
@@ -327,7 +327,7 @@ get = "npm"
 package = "playwright"
 upstream = "npm"
 
-# The dependency check's image scan (dev/cves.py, in callboard's Dependency Versions block): the CVEs in what the published
+# The dependency check's image scan (callboard/cves.py, in callboard's Dependency Versions block): the CVEs in what the published
 # images carry (Debian's packages, the Python and pip of the base image).
 [trivy]
 name = "Trivy"

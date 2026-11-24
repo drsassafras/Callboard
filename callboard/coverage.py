@@ -61,16 +61,16 @@ DAY = 24 * 3600
 # The rules (callboard.toml's [coverage], read through callboard/policy.py: nothing here decides a number or a level).
 SCHEMA = policy.Schema("coverage", "Coverage", {
     "fresh_days": policy.Setting("window", "a line changed within this many days (or not committed) is fresh", unit="days"),
-    "fresh": policy.Setting("level", "a fresh function or route no test reaches", label="New code no test reaches"),
-    "settled": policy.Setting("threshold", "the share of the settled lines the tests must run", unit="%", label="Settled lines covered"),
-    "every_line": policy.Setting("threshold", "the share of every line the tests must run", full_only=True, unit="%", label="Every line covered"),
-    "each_file": policy.Setting("threshold", "the share of each file's lines the tests must run", full_only=True, unit="%", label="Each file covered"),
-    "changed": policy.Setting("threshold", "the share of the changed lines the tests must run (diff mode)", unit="%", label="Changed lines covered"),
+    "fresh": policy.Setting("level", "a fresh function or route no test reaches", label="Coverage misses new code"),
+    "settled": policy.Setting("threshold", "the share of the settled lines the tests must run", unit="%", label="Coverage of settled lines"),
+    "every_line": policy.Setting("threshold", "the share of every line the tests must run", full_only=True, unit="%", label="Coverage of every line"),
+    "each_file": policy.Setting("threshold", "the share of each file's lines the tests must run", full_only=True, unit="%", label="Coverage of each file"),
+    "changed": policy.Setting("threshold", "the share of the changed lines the tests must run (diff mode)", unit="%", label="Coverage of changed lines"),
     "unedited_every_line": policy.Setting("level", "edited code whose tests run a smaller share of every line than the unedited code's did",
-                                          label="Every line (as found)"),
+                                          label="Coverage as found: every line"),
     "unedited_each_file": policy.Setting("level", "a file whose tests run a smaller share of it than they did before the edits (a new file: than the unedited code's lowest)",
-                                         label="Lowest per file (as found)"),
-    "not_measured": policy.Setting("level", "the tests saved no coverage (not run yet, or a runner of the project's own run without --coverage)", label="No coverage was measured"),
+                                         label="Coverage as found: each file"),
+    "not_measured": policy.Setting("level", "the tests saved no coverage (not run yet, or a runner of the project's own run without --coverage)", label="Coverage wasn't measured"),
 }, "What of the code the tests reach, from the coverage the last test run saved.")
 TOOL = sys.monitoring.COVERAGE_ID
 

@@ -17,9 +17,7 @@ import copy
 import functools
 import threading
 from collections.abc import Callable, Iterator
-from typing import Any, TypeVar
-
-F = TypeVar("F", bound=Callable[..., Any])
+from typing import Any
 
 _HERE = threading.local()   # (each request is served on its own thread: what's kept is that read's alone)
 _CLEARED: list[dict] = []
@@ -40,7 +38,7 @@ def once() -> Iterator[None]:
         _HERE.kept = None
 
 
-def kept(fn: F) -> F:
+def kept[F: Callable[..., Any]](fn: F) -> F:
     """``fn``, its answer within a read the first one for those arguments (a copy each time); outside a read, ``fn`` itself."""
     @functools.wraps(fn)
     def wrapped(*args: Any, **kwargs: Any) -> Any:
@@ -60,7 +58,7 @@ def cleared(d: dict) -> dict:
     return d
 
 
-def read(fn: F) -> F:
+def read[F: Callable[..., Any]](fn: F) -> F:
     """``fn``, each call of it one read (``once``)."""
     @functools.wraps(fn)
     def wrapped(*args: Any, **kwargs: Any) -> Any:

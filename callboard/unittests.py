@@ -170,6 +170,7 @@ class Tally:
         self.known: set[str] = set()   # (runners done, or that said their own total: just what they said)
         self.workers = 1   # (how many processes run the Python tests: at the bar's right on the board)
         self.failed = self.skipped = self.warned = 0
+        self.warn_level = "warning"   # (what a warning the run prints is among the board's issues, as [unit] warnings holds it: main sets it; "" off)
         self.missing: dict[str, list[str]] = {}   # (what a test needed and didn't have, "pytest (package)": the tests)
         self.skips: list[dict] = []   # (each test skipped, not as missing what it needs: {"test", "why"} — why, as it said)
         self.failures: list[dict] = []
@@ -202,11 +203,14 @@ class Tally:
         else:
             self.progress.total = self.total()
 
-    def warn(self, n: int) -> None:
-        """``n`` more warnings, said on the bar."""
+    def warn(self, n: int, text: str = "") -> None:
+        """``n`` more warnings, said on the bar; and what it is (``text``, as the runner said it) one of the board's
+        issues as it comes, as a failure is: never only a count."""
         self.warned += n
         if self.progress:
             self.progress.warned = self.warned
+        if self.warn_level:
+            issue(self.warn_level, text or counted(n, "warning") + " printed by the tests, with nothing said of what")
 
     def end(self, name: str, failed: bool = False, skipped: bool = False, text: str = "", counted: bool = True, missing: str = "",
             why: str = "", fix: str = "") -> None:
@@ -277,7 +281,7 @@ def run_python(t: Tally, args: list[str], cover: bool = False, n: int = 1, pytho
                 if totals[0] == len(procs):   # (every worker's share said: the suite's whole total, not a guess)
                     t.settle()
             elif "warned" in ev:
-                t.warn(int(ev["warned"]))
+                t.warn(int(ev["warned"]), str(ev.get("text") or ""))
             elif "done" in ev or "failed_after" in ev:
                 name = str(ev.get("id") or ev.get("done") or ev.get("failed_after"))
                 text = str(ev.get("text") or "")
@@ -1308,6 +1312,7 @@ def main(argv: list[str] | None = None) -> int:
     started = time.monotonic()
     on = [lang for lang in install.UNIT_RUNNERS if wanted(held, lang)]
     t = Tally(expect(on) if not args else {})   # (a part of the suite, -k …: no guess from the whole's)
+    t.warn_level = SKIP_ISSUE.get(held.level("warnings") if held else "warn", "")
     if not on and held is not None and held.guest:   # (guest mode: nothing of the project's asks for tests — a warning, never a failure)
         warned = "no tests to run: none set up here. This project has no callboard.toml, so that's a warning, not a failure"
         print("warning: " + warned)
@@ -1432,10 +1437,10 @@ def conclude(t: Tally, held: policy.Rules | None, started: float, feed: bool, wh
     elif (skip_level := SKIP_ISSUE.get(held.level("skipped") if held else "info", "")):
         for s in t.skips:
             issue(skip_level, f"skipped: {s['test']}" + (f" ({s['why']})" if s["why"] else ""))
-    for what, names in t.missing.items():   # (on the board as each failure is told; by hand, printed)
+    for what, names in t.missing.items():   # (on the board one of its issues, as [unit] missing holds it; by hand, printed)
         line = f"{counted(len(names), 'test')} not run: {what.split(' ')[0].replace(',', ', ')} not on this computer (callboard setup puts it here)"
         if feed:
-            tell(line)
+            issue(SKIP_ISSUE.get(held.level("missing") if held else "warn", "") or "notice", line, log=line)
         else:
             print(line)
     gaps = [f"{counted(len(names), 'test')} {'needs' if len(names) == 1 else 'need'} {what.split(' ')[0].replace(',', ', ')}" for what, names in t.missing.items()]

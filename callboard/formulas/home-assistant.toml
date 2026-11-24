@@ -13,12 +13,12 @@ help = "check that the SSH add-on is running with your key, and that the ha comm
 files = ["custom_components/*/manifest.json"]
 
 [settings]
-host = {type = "host", default = "homeassistant.local"}
-user = {type = "user", default = "root"}
-port = {type = "port", default = 22}
-web_port = {type = "port", default = 8123}
-config = {type = "path", default = "/config"}
-domain = {type = "name", from = "custom_components/*/manifest.json", key = "domain"}
+host = {type = "host", default = "homeassistant.local", info = "Home Assistant's address on your network: the one you open it at in a browser, without the http:// and the :8123 (homeassistant.local, or its IP address, which Home Assistant's Settings › System › Network shows)."}
+user = {type = "user", default = "root", info = "The user the SSH add-on lets in: the username on that add-on's Configuration tab (Settings › Add-ons in Home Assistant, then the SSH add-on). The Terminal & SSH add-on always signs in as root."}
+port = {type = "port", default = 22, info = "The port the SSH add-on listens on: on that add-on's Configuration tab, under Network (Settings › Add-ons in Home Assistant, then the SSH add-on). It has to be given a number there before another computer can reach it."}
+web_port = {type = "port", default = 8123, info = "The port Home Assistant's own web page answers on: the number after the last colon in the address you open it at. It's 8123 unless server_port in configuration.yaml says another."}
+config = {type = "path", default = "/config", info = "Home Assistant's config folder, the one that holds configuration.yaml, by its path when signed in over SSH. It's /config on Home Assistant OS. The integration is copied into its custom_components folder."}
+domain = {type = "name", from = "custom_components/*/manifest.json", key = "domain", info = "The integration's domain: the domain its manifest.json says, which is also its folder's name under custom_components in this project. Give it only where the project holds more than one integration."}
 
 [copy]
 dest = "{config}"

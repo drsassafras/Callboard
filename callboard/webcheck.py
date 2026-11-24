@@ -188,7 +188,7 @@ def tool_run(key: str, job: dict, pinned) -> Outcome:
     path = os.path.join(job["scratch"], f"{key}.json")
     with open(path, "w", encoding="utf-8") as fh:
         json.dump({k: v for k, v in job.items() if k not in ("package", "folder", "scratch", "lacks")} | {"packages": where}, fh)
-    got, run = checks.json_out(["node", HARNESS, key, path], timeout=TOOL_TIMEOUT)
+    got, run = checks.json_out(["node", HARNESS, key, path], timeout=TOOL_TIMEOUT, streaming=True)   # (what it's done with, as it goes: the bar)
     if not isinstance(got, dict):
         return Outcome(name, "", None, f"{name} didn't run: {checks.last_line(run)}")
     if got.get("error"):
@@ -251,13 +251,17 @@ def main() -> int:
     ap.add_argument("--only", action="append", choices=list(TOOLS), default=[], metavar="TOOL", help="that tool alone, of the ones ticked (may be given again)")
     ap.add_argument("--skip", action="append", choices=list(TOOLS), default=[], metavar="TOOL", help="every ticked tool but that one (may be given again)")
     args = ap.parse_args()
+    checks.getting_ready("dhtml", "reading the settings", 0, 3)   # (its block's bar at once: the steps before its tools run)
     rules = checks.tool_rules("webcheck")
     folder = package_folder(rules)
     package = package_json(folder)
     files = web_files(checks.listed(rules, "folders"))
     plan_cmd = checks.setting(rules, "plan").strip()
     with tempfile.TemporaryDirectory(prefix="callboard-web-") as scratch:
+        if plan_cmd:
+            checks.getting_ready("dhtml", f"building the page plan ({plan_cmd})", 1, 3)
         plan, plan_why = planned(plan_cmd, scratch) if plan_cmd else ({}, "")
+        checks.getting_ready("dhtml", "the target browsers and each tool's settings", 2, 3)
         made = [{"path": str(f["path"]), "as": str(f.get("as") or os.path.basename(str(f["path"]))), "made": True}
                 for f in plan.get("files") or [] if isinstance(f, dict) and f.get("path")]
         every = [{"path": os.path.join(ROOT, f), "as": f} for f in files] + made

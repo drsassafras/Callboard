@@ -146,7 +146,7 @@ def entries(cfg: policy.Config, root: str) -> list[dict]:
     """The page's list: each of the file's integrations (as policy reads it: on the board or not, its letter), the
     catalogue entry it is where it's one, then each catalogue entry the file hasn't got; by group, in the catalogue's
     order, the project's own last in the file's. Each says what its tags are made of: found (callboard init would add
-    it here), missing (the commands it runs that aren't installed), needs (the project's own tool it runs, missing),
+    it here), missing (the commands it runs that aren't installed), needs (always "": every tool is callboard's own),
     the tools it runs (their pins), and whether it can be ticked here (``can``, else ``why_not``)."""
     cat = catalog()
     here = evidence(root)
@@ -167,9 +167,14 @@ def entries(cfg: policy.Config, root: str) -> list[dict]:
     for cid, e in cat.items():
         if cid not in taken:
             out.append(_entry(e, cid, None, here, pins, root, False))
+    # (one that runs a command not every computer has, Ghostlight: where it isn't here, not listed at all — one of the
+    # file's with a command of its own for that entry still is)
+    gone = {cid for cid, e in cat.items() if e.get("hidden_without") and shutil.which(e["hidden_without"]) is None}
+    out = [x for x in out if x["catalog"] not in gone or (x["in_file"] and x["cmd"] != cat[x["catalog"]]["cmd"])]
+    out.append(tour_entry(cfg, root))
     order = {g: n for n, g in enumerate(GROUPS)}
     keys = list(cat)
-    listed = sorted(out, key=lambda x: (order[x["group"]], keys.index(x["catalog"]) if x["catalog"] else 0))
+    listed = sorted(out, key=lambda x: (order[x["group"]], keys.index(x["catalog"]) if x["catalog"] else len(keys) if x["key"] == TOUR else 0))   # (the Tour: last of its group)
     # the board's order (callboard/plan.py's beneath) where one is part of what it waits for (its catalogue entry's
     # found_with: Coverage, found with the Unit Tests): directly under it, in that one's group. One that only waits for
     # another (Release checks, after the Unit Tests) stays in its own group, by what it checks: its tag says what it waits for
@@ -183,14 +188,48 @@ def entries(cfg: policy.Config, root: str) -> list[dict]:
     return listed
 
 
+TOUR = "tour"   # (the Tour's entry: its key and id on the page. Not an integration: callboard.toml's [tour], no block of checks)
+
+
+def tour_entry(cfg: policy.Config, root: str) -> dict:
+    """The Tour (the copy to a remote system and its restart: callboard/tour.py) as the Integrations page lists it, last
+    in Release and delivery: ticked where the project has one set up, its panel the formula and its settings (``tour``:
+    callboard/tour.py's facts). It's the [tour] table, in either file — never an [integrations] entry."""
+    from callboard import tour
+    said, said_here = cfg.own.get("tour"), None if cfg.local_only else (cfg.local or {}).get("tour")
+    shared = said if isinstance(said, dict) else {}
+    local = said_here if isinstance(said_here, dict) else {}
+    try:
+        got = tour.facts(shared, local, root, policy._tour_legacy(root))
+    except (tour.FormulaError, OSError) as e:
+        got = {"formulas": [], "default": tour.DEFAULT, "shared": shared, "local": local, "legacy": {}, "set_up": False, "off": False, "push": None, "error": str(e)}
+    return {"key": TOUR, "id": TOUR, "catalog": "", "group": "care", "title": "Tour", "kind": "", "cmd": "callboard push",
+            "about": "The copy to a remote system and its restart: Push and Restart on the Hub, p on the board.",
+            "why": "A project that runs somewhere else: a TrueNAS app, a Home Assistant box.", "langs": [],
+            "in_file": bool(shared or local or got["legacy"]), "enabled": got["set_up"], "ready": got["set_up"] and not got["error"],
+            "letter": "p", "after": [], "local": False, "standard": False, "mycheck": False, "found": any(f.get("fits") for f in got["formulas"]),
+            "evidence": [], "to_fetch_ids": [], "missing": [n for n in ("ssh", "rsync") if got["set_up"] and shutil.which(n) is None], "needs": "", "tools": [], "to_fetch": [],
+            "slow": False, "network": False, "can": True, "why_not": "", "tour": got}
+
+
+def switch_tour(table: dict, on: bool, formulas: list[dict], default: str) -> dict:
+    """A [tour] table ticked on or off: off keeps its settings (enabled = false); on takes that away, and where there's
+    no table yet names the formula that fits the project (else the default's), its settings to fill in."""
+    out = dict(table)
+    if not on:
+        out["enabled"] = False
+        return out
+    out.pop("enabled", None)
+    if not out:
+        out["formula"] = next((f["id"] for f in formulas if f.get("fits")), default)
+    return out
+
+
 def _entry(e: dict, cid: str, i: dict | None, here: dict[str, list[dict]], pins: dict[str, dict], root: str, shared: bool, rules=None) -> dict:
     kind = (i or {}).get("kind") or e.get("kind", "")
     cmd = (i or {}).get("cmd") if i else e.get("cmd", "")
     requires = (i or {}).get("requires") or e.get("requires") or []
     needs = ""
-    if e.get("project_tool"):
-        tool = policy.KIND_FILES[kind]
-        needs = "" if os.path.isfile(os.path.join(root, tool)) else tool
     sch = None
     try:
         sch = policy.options_for(policy.schema(kind), str(cmd)) if kind else None
@@ -255,7 +294,7 @@ def _entry(e: dict, cid: str, i: dict | None, here: dict[str, list[dict]], pins:
     local = bool(i and i.get("local")) and not mine_std and not mycheck
     why_not = ("callboard adds it in your own projects: how hard it's held is set on the My standard tab" if mycheck
                else "it's this computer's own (callboard.local.toml): change it there" if local and not shared
-               else f"it needs {needs}, a tool of the project's own" if needs and not i else "")
+               else "")
     return {"key": i["id"] if i else "catalog:" + cid, "id": i["id"] if i else cid, "catalog": cid,
             "group": e.get("group") or "own", "title": (i or {}).get("title") or e.get("title") or cid, "kind": kind, "cmd": cmd,
             "about": str((i or {}).get("doc") or e.get("about") or ""), "why": str(e.get("why") or ""), "langs": list(e.get("langs") or []),

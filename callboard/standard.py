@@ -306,18 +306,23 @@ def requirements(cfg, missing: list[str]) -> list[tuple[str, list[tuple[str, str
     return [(n, lines.get(n, [])) for n in names]
 
 
-def shared_tests(root: str) -> list[tuple[str, list[tuple[str, str]]]]:
+def shared_tests(root: str, seen: list[dict] | None = None) -> list[tuple[str, list[tuple[str, str]]]]:
     """Each shared test of my standard (callboard/templates.py), as a requirement: (its title and name, [(a line that
     says what's wrong, its kind: test_missing, test_edited, test_behind or no_reason)]). Every one is in each of my
-    projects, its copy as the template has it; one left out (or a check of it) only with the reason in callboard.toml."""
+    projects, its copy as the template has it; one left out (or a check of it) only with the reason in callboard.toml.
+    ``seen``: each one's state (templates.state, or its name, title and error) added to it, for its page (``page``)."""
     from callboard import templates
     out = []
     for name, t in templates.registry().items():
         label = f"{t['title']} ({name})"
         if t.get("error"):
             out.append((label, [(f"{label}: {t['error']}", "test_missing")]))
+            if seen is not None:
+                seen.append({"name": name, "title": t["title"], "error": t["error"]})
             continue
         st = templates.state(root, name)
+        if seen is not None:
+            seen.append(st)
         lines = [(f"{label}: {line}", "no_reason") for line in st["unexplained"]]
         kind = {"missing": "test_missing", "edited": "test_edited", "behind": "test_behind"}.get(st["state"])
         if kind:
@@ -327,6 +332,59 @@ def shared_tests(root: str) -> list[tuple[str, list[tuple[str, str]]]]:
             lines += [(f"{label}: {line}: {fix}", kind) for line in st["lines"]]
         out.append((label, lines))
     return out
+
+
+def _asks(table: object) -> list[str]:
+    """What my standard holds one tool to, a line each: its settings ("fresh_days 14"), then each gate's rules ("merge:
+    failures fail, changed fail 90 · on GitHub too")."""
+    if not isinstance(table, dict):
+        return []
+    def told(v: object) -> str:   # (as the file says it: true, not True)
+        return str(v).lower() if isinstance(v, bool) else _said(v)
+    lines = [", ".join(f"{k} {told(v)}" for k, v in table.items() if not isinstance(v, dict))]
+    for gate, rules in table.items():
+        if isinstance(rules, dict):
+            said = ", ".join(f"{k} {told(v)}" for k, v in rules.items() if k != "github")
+            lines.append(f"{gate}: {said or 'no rule of its own'}" + (" · on GitHub too" if rules.get("github") else ""))
+    return [line for line in lines if line]
+
+
+def page(cfg, std: dict, tests: list[dict]) -> dict:
+    """The My standard block's page beyond its checks (checks.run's ``more``): where my standard is and whose projects it
+    counts as mine, then each requirement it holds this project to — an integration it asks for (what it is, the rules
+    it lays over it, where it holds, whether the project has it) or a shared test (what it checks, its checks, the state
+    of the project's copy) — and the rest of its rules, laid over tools it doesn't ask for."""
+    from callboard import catalog
+    try:
+        known = catalog.catalog()
+    except (OSError, policy.ConfigError):
+        known = {}
+    asks = (cfg.standard or {}).get("integrations")
+    asks = asks if isinstance(asks, dict) else {}
+    own = ((std.get("mine") or {}).get("integrations") or {}) if isinstance(std.get("mine"), dict) else {}
+    lacking = {line.split(": ", 1)[0]: line.split(": ", 1)[1] for line in cfg.missing}
+    reqs = []
+    for id_, spec in asks.items():
+        spec = spec if isinstance(spec, dict) else {}
+        title = str(spec.get("title") or id_)
+        entry = known.get(catalog.match(known, spec, id_)) or {}
+        why = lacking.get(f"{title} ({id_})", "")
+        reqs.append({"type": "integration", "id": id_, "title": title, "about": str(spec.get("doc") or entry.get("about") or ""),
+                     "where": "mine" if id_ in own else "everywhere", "asks": _asks(cfg.standard.get(id_)),
+                     "state": ("off" if why.endswith("has it off") else "missing") if why else "here"})
+    for st in tests:
+        if st.get("error"):
+            reqs.append({"type": "test", "id": st["name"], "title": st["title"], "about": st["error"], "where": "mine", "asks": [], "state": "broken"})
+            continue
+        checks = st.get("checks") or []
+        reqs.append({"type": "test", "id": st["name"], "title": st["title"], "about": st.get("about", ""), "where": "mine",
+                     "folder": st.get("folder", ""), "opt_out": st.get("opt_out") or "",
+                     "asks": [f"{c['id']}: {c['about']}" + (f" (left out here: {c['opt_out']})" if c.get("opt_out") else "") for c in checks],
+                     "state": st.get("state", "")})
+    laid = [{"id": k, "title": str((known.get(k) or {}).get("title") or k), "asks": _asks(v)}
+            for k, v in (cfg.standard or {}).items() if k not in ("integrations", "tour", CHECK_ID) and k not in asks and isinstance(v, dict)]
+    return {"kind": "mystandard", "path": cfg.standard_path, "owners": owners(std), "why": mine(cfg.root, std)[1],
+            "requirements": reqs, "laid": [x for x in laid if x["asks"]]}
 
 
 def sync(root: str) -> int:
@@ -378,7 +436,8 @@ def check() -> int:
     rules = checks.levels(CHECK_ID)
     kinds = ("missing", "test_missing", "test_edited", "test_behind", "no_reason")
     level = {k: rules.level(k) if rules else CHECK_RULES["push"][k] for k in kinds}
-    tests = shared_tests(cfg.root)
+    seen: list[dict] = []
+    tests = shared_tests(cfg.root, seen)
     units = [unit(name, lines, level) for name, lines in requirements(cfg, cfg.missing)] + [unit(name, lines, level) for name, lines in tests]
     short = [n for n, lines in tests if lines]
     if cfg.missing or short:
@@ -391,7 +450,8 @@ def check() -> int:
         n = len(units) - len(tests)
         facts = [counted(n, "integration") + " your standard asks for " + ("is" if n == 1 else "are") + " here" +
                  (", and " + counted(len(tests), "shared test") + " current" if tests else ""), "its rules and settings hold through the cascade"]
-    return checks.run(units, bar=BAR, rules=rules, met=MET, facts=facts, notes=dict.fromkeys(policy.LEVELS, "short of my standard"))
+    return checks.run(units, bar=BAR, rules=rules, met=MET, facts=facts, notes=dict.fromkeys(policy.LEVELS, "short of my standard"),
+                      more=page(cfg, load(cfg.standard_path), seen))
 
 
 def main(args: list[str]) -> int:

@@ -164,7 +164,7 @@ def move(root: str, key: str, version: str, fetch=None, run=None, trial=None) ->
 
 TRIAL_WAIT = 900   # seconds a trial run may take (the tool fetched at its new version, then run over the project)
 # Which of callboard's check tools runs each tool (its settings' runner, callboard/toolsettings.py's RUNNER; the web's
-# tools that have none of their own settings, here): a tool none of them runs (Trivy, dev/cves.py's) isn't tried.
+# tools that have none of their own settings, here): a tool none of them runs (Trivy, callboard/cves.py's) isn't tried.
 RUNS = {"typescript": "webcheck", "axe": "webcheck", "pages": "webcheck", "caniuse": "webcheck",
         **{k: "typecheck" for k in ("rubocop", "luacheck", "clangtidy", "ktlint", "pmd")}}   # (each language's linter: Code Validation's)
 

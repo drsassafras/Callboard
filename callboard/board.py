@@ -67,7 +67,7 @@ from callboard import home  # noqa: E402 — where the install is, and the proje
 
 ROOT = home.on_path()   # (the project: the folder with the callboard.toml, the code a check reads)
 
-from callboard.progress import DIM, FAILED, MODE_VARS, OFF, PASSED, RED, WARNED, ZERO, Progress, capsule, counted, fields, record, wider  # noqa: E402 — the bar the dev tools share
+from callboard.progress import DIM, FAILED, LEVELS, MODE_VARS, OFF, PASSED, RED, WARNED, ZERO, Progress, capsule, counted, fields, record, wider  # noqa: E402 — the bar the dev tools share
 
 # blue: under way (running, or waiting its turn); then what came of it — green passed, orange a warning (stopped with
 # Enter, the dependencies behind), red failed, grey for the record (not run, skipped, already in sync): callboard's colours
@@ -162,15 +162,20 @@ def folded(found: list[dict]) -> list[dict]:
 
 
 def issue_lines(title: str, found: list[dict]) -> list[str]:
-    """A section's issues as they're listed, above the board as they're found and in the Issues at the end: its title,
-    then one a line, a fix on its own line (to paste as it is)."""
-    out = [f"    {title}"]
+    """A section's issues as they're listed, above the board as they're found and in the Issues at the end: headed with
+    whose they are and what they are ("Environment · warning", as what's told in full is: Section.heading), then one a
+    line under it, a fix on its own line (to paste as it is). Those of one level in a row share a heading."""
+    out: list[str] = []
+    level = None
     for i in found:   # (what it was found on, when that isn't this machine: its fix runs it there)
-        out.append(f"      {i['level']:<8} {i['text']}" + (f" · {i['where']}" if i.get("where") else ""))
+        if i["level"] != level:
+            level = i["level"]
+            out.append(f"    {title} · {level}")
+        out.append(f"      {i['text']}" + (f" · {i['where']}" if i.get("where") else ""))
         if i.get("more"):
-            out.append(f"      {'':<8} {i['more']}")
+            out.append(f"        {i['more']}")
         if i["fix"]:
-            out.append(f"      {'':<8} {i['fix']}")
+            out.append(f"        {i['fix']}")
     return out
 
 
@@ -261,7 +266,7 @@ class Section:
         self.reported = False         # (what it had to say beyond its block: said)
         self.telling: list[str] = []  # (failures said as they came, not yet put above the board)
         self.told_above: list[str] = []   # (those already put above it: in its output too, not said again at its end)
-        self.live_tell = False        # (the board on a terminal: those go above it at once)
+        self.owed_said = False        # (ended red or orange with nothing found said at that level: its result said as one, once)
         self.first = ""               # (the dependencies: the first line of the command that counts)
         self.looked = ""              # (the first line of its first step's)
         self.then_work: int | None = None   # (what its second step has to do, as its first said: 0, it isn't run)
@@ -336,10 +341,27 @@ class Section:
         running (the board loading), or done — so its page opens at any time, not only once it has warned."""
         return bool(self.key) and self.live
 
-    def heading(self, where: str = "") -> str:
-        """Whose a failure told above the board is: its section's title, and what it ran on when that isn't this machine
-        (``where``, as the tool said it: progress.tell's) — "Previews · Python 3.16.0a1 image (plex-cache:future)"."""
-        return f"{self.title} · {where}" if where else self.title
+    def heading(self, where: str = "", level: str = "error") -> str:
+        """Whose what's told above the board is, and what it is: its section's title, its level (an error, a warning or
+        a notice: progress.tell's), and what it ran on when that isn't this machine (``where``, as the tool said it) —
+        "Previews · error · Python 3.16.0a1 image (plex-cache:future)"."""
+        return " · ".join(x for x in (self.title, level if level in LEVELS else "error", where) if x)
+
+    def owed(self) -> list[dict]:
+        """What a section that ended red or orange still owes the board: its result as an issue at that level, when
+        nothing it found was said at it (a tool that reports outside the shared code, or only counts) — so no block is
+        ever red or orange with nothing said of it, whose it is and what it is. [] for any other."""
+        # (orange too for a run of tests that passed and printed warnings: its bar's count, with none of them said)
+        level = {"fail": "error", "warn": "warning"}.get(self.state, "warning" if self.state == "pass" and self.warned else "")
+        if not self.done or not level or any(i["level"] == level for i in self.issues):
+            return []
+        if level == "warning" and self.issues:   # (orange for what it did say, a notice held as one: nothing owed)
+            return []
+        last = self.said or self.last   # (a tool that said nothing under its bar, "": what it printed last)
+        if self.state == "pass":
+            last = ""   # (its result line says it passed: what's owed is its note, "passed · 3 warnings")
+        text = last or (f"failed and printed nothing (exit {self.rc}: {self.cmd})" if level == "error" else status(self.note or SAID[self.state]).lower())
+        return [{"level": level, "text": text, "fix": ""}]
 
     @property
     def goes(self) -> bool:
@@ -427,17 +449,20 @@ class Section:
             self.lights.update({str(k): str(v) for k, v in rec["lights"].items()})
             self.lights_why = {str(k): str(v) for k, v in (rec.get("why") or {}).items()} if isinstance(rec.get("why"), dict) else {}
             return
-        if rec is not None and isinstance(rec.get("issue"), dict):   # (something it found: above the board now, as a failure told is, and in the board's Issues at the end)
+        if rec is not None and isinstance(rec.get("issue"), dict):   # (something it found: said now, as it comes, and in the board's Issues at the end)
+            # (every tool's findings, the one way: no finding waits for the run's end, with a terminal or without)
             self.issues.append({k: str(rec["issue"].get(k) or "") for k in ("level", "text", "fix", "where")})
-            if self.live_tell:
-                self.fresh.append(self.issues[-1])
+            self.fresh.append(self.issues[-1])
+            kept = str(rec["issue"].get("log") or "").rstrip("\n")
+            if kept:   # (and as the tool's own output has it, in its log: said already, so not again at its end)
+                self.out.write(kept + "\n")
+                self.told_above.append(kept)
             return
-        if rec is not None and isinstance(rec.get("tell"), str):   # (a failure as it comes: above the board now, on a terminal)
-            # (headed with whose it is, and what it ran on when the tool said: above the board, no block beside it says so)
-            told = f"{self.heading(str(rec.get('where') or ''))}\n{rec['tell']}"
-            if self.live_tell:
-                self.telling.append(told)
-                self.told_above.append(told)
+        if rec is not None and isinstance(rec.get("tell"), str):   # (what there is to read of one, in full, as it comes: said now)
+            # (headed with whose it is, what it is, and what it ran on when the tool said: no block beside it says so)
+            told = f"{self.heading(str(rec.get('where') or ''), str(rec.get('level') or 'error'))}\n{rec['tell']}"
+            self.telling.append(told)
+            self.told_above.append(told)
             # (and in its output as it came, the log the callboard UI shows: the same text, what's above the board is what's there)
             self.out.write(told + "\n")
             return
@@ -471,6 +496,7 @@ class Section:
             return
         if self.final_phase == 1:   # (its action done: its check again next, the end state its)
             self.final_phase, self.phase, self.state = 2, 2, "waiting"
+            self.issues, self.owed_said = [], False   # (what it found is its check's again: said as that run finds it)
             return
         if self.final_phase == 2:
             self.final_phase = 3
@@ -494,7 +520,7 @@ class Section:
         self.ended = time.time()
         if self.info is not None:   # (a section that only tells: its header the same, red when its command failed)
             self.state, self.note = "info" if rc == 0 else "fail", str(self.info)
-        elif self.upkeep:   # (its first line is the word; its exit code, what callboard.toml holds that as: dev/upkeep.py's verdict)
+        elif self.upkeep:   # (its first line is the word; its exit code, what callboard.toml holds that as: callboard/upkeep.py's verdict)
             self.state = {"current": "pass", "behind": "warn", "cves": "warn"}.get(self.first, "skipped")
             if self.state != "skipped" and rc in (1, 3, 4):   # (what callboard.toml holds that as, when its exit code says: fail, a note, a warning)
                 self.state = {1: "fail", 3: "info", 4: "warn"}[rc]
@@ -720,7 +746,6 @@ class Board:
         self.pressed = False     # (a section's key has been pressed)
         for s in self.sections:
             s.live = self.stdin_tty
-            s.live_tell = tty
 
     def last_times(self) -> dict[str, float]:
         """How long each section took the last time it ran to an end (passed, warned or told) in the records beside this
@@ -857,7 +882,8 @@ class Board:
                     self.said(s)
 
     def said(self, s: Section):
-        """Without a terminal: a line as each section ends."""
+        """Without a terminal: a line as each section ends, what it found said first (its "check above" is above it)."""
+        self.above(self.telling(s))
         said = status(s.then["fail_note"]) if s.then_failed else status(s.note or SAID[s.state])
         last = s.said if s.said is not None else s.last   # (what the tool says of it, as its block's last line has it)
         print(f"    {s.title}: {said}" + (f" ({last})" if last else ""), flush=True)
@@ -908,7 +934,7 @@ class Board:
             if s.doing and not s.done and not s.note:
                 said = status(s.doing)
             bars = [{"name": b.bar, "done": b.done, "total": b.total, "bad": b.bad, "warned": b.warned, "skipped": b.skipped, "passed": b.passed, "label": b.label,
-                     "unit": b.unit, "workers": b.workers, "tests": b.tests, "ticking": b.since is not None}
+                     "unit": b.unit, "workers": b.workers, "tests": b.tests, "ticking": b.since is not None, "share": b.share}
                     for b in s.bars.values() if b.done or b.label]
             out["sections"].append({
                 "id": s.id, "title": s.title, "page": s.page, "key": s.key.get("key", ""), "state": s.state, "shown": s.shown,
@@ -1060,7 +1086,7 @@ class Board:
 
     def tally(self) -> tuple[str, str]:
         """How far the board is, on the header's right: its sections' counts in every bar's capsule — failed,
-        warnings, passed / total (" 0 │ 1 │ 6 / 7 "), no space kept (the bars' widths aren't its) — on a deep shade of the
+        warnings, not run, passed / total (" 0 │ 1 │ 0 │ 6 / 7 "), no space kept (the bars' widths aren't its) — on a deep shade of the
         header's teal. Drawn, and plain."""
         failed = sum(s.held == "fail" for s in self.sections)
         warned = sum(s.held == "warn" for s in self.sections)
@@ -1084,6 +1110,9 @@ class Board:
             self.collect_stopped()
             for s in self.sections:
                 s.helped()
+            if not self.tty:   # (without a terminal: what was found since, said as it comes — no frame to wait for)
+                for s in self.sections:
+                    self.above(self.telling(s))
             if time.time() - last >= FRAME:
                 self.frame()
                 self.write_state()
@@ -1118,8 +1147,14 @@ class Board:
             sys.stdout.flush()
 
     def telling(self, s: Section) -> str:
-        """The failures a section said as they came (tests/run.py's "tell" records), since the last frame: above the board."""
+        """What a section found since the last frame, as it came — the one way anything found is said while the board
+        runs: what it told in full (progress.tell), then its issues (progress.issue), each under its section's title
+        and with its level; and of a section that ended red or orange with nothing said at that level, its result as
+        one (Section.owed)."""
         text, s.telling = "".join(f"\n{t.rstrip()}\n" for t in s.telling), []
+        if s.done and not s.owed_said and not self.finale_due(s) and s.final_phase in (0, 3):
+            s.owed_said = True
+            s.fresh += s.owed()
         if s.fresh:   # (what it found since the last frame, as the Issues at the end list it: every tool's, the one way)
             # (tests skipped for a reason already said here: not said again as each comes — the Issues count them)
             keys = [skip_key(i) for i in s.fresh]
@@ -1167,18 +1202,11 @@ class Board:
     def found(self, s: Section) -> list[dict]:
         """A section's issues: what it said it found; or, a section that failed (or warned) and said nothing of it,
         its result as one — so every red or yellow block is in the Issues."""
-        got = folded(s.issues)
-        last = s.said or s.last   # (a tool that said nothing under its bar, "": what it printed last)
-        if s.state == "fail" and not any(i["level"] == "error" for i in got):
-            got.insert(0, {"level": "error", "text": last or f"failed and printed nothing (exit {s.rc}: {s.cmd})", "fix": ""})
-        elif s.state == "warn" and not got:
-            got.append({"level": "warning", "text": last or status(s.note or SAID[s.state]).lower(), "fix": ""})
-        return got
+        return folded(s.owed() + s.issues)   # (the same one it said above itself when it ended: Section.owed)
 
     def issues(self) -> str:
         """The Issues, under the board: how many of each, then each section's, one a line, worst first, a fix on its own
         line (to paste as it is); nothing when there are none."""
-        from callboard.progress import LEVELS
         per = [(s, sorted(self.found(s), key=lambda i: LEVELS.index(i["level"]) if i["level"] in LEVELS else 9)) for s in self.sections]
         per = [(s, f) for s, f in per if f]
         if not per:
@@ -1248,12 +1276,54 @@ def main() -> int:
     return 0
 
 
+def declined_path(root: str) -> str:
+    """Where the board keeps what setup offered that the person said N to: the project's cache, setup/declined-<project>.json."""
+    from callboard import needs
+    return os.path.join(home.cache(root), "setup", "declined-" + needs.saved_name(root))
+
+
+def offered(said: str) -> list[str]:
+    """The steps of setup's "What it would do", from its dry run's words."""
+    out, inside = [], False
+    for line in said.splitlines():
+        if line == "What it would do:":
+            inside = True
+        elif inside and line.startswith("  - "):
+            out.append(line[4:])
+        elif inside and not line.startswith("    "):
+            break
+    return out
+
+
+def declined(root: str) -> list[str]:
+    """The steps the person last said N to (none when they haven't)."""
+    try:
+        with open(declined_path(root), encoding="utf-8") as fh:
+            got = json.load(fh).get("steps") or []
+        return [str(x) for x in got] if isinstance(got, list) else []
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
+def decline(root: str, steps: list[str]) -> None:
+    """Those steps kept as said N to, so the same question isn't asked again."""
+    path = declined_path(root)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".tmp", "w", encoding="utf-8") as fh:
+            json.dump({"steps": steps}, fh, indent=1)
+        os.replace(path + ".tmp", path)
+    except OSError:
+        pass   # (not kept: asked again next time, nothing worse)
+
+
 def offer_setup(board: Board) -> None:
     """After a run on a terminal whose Environment block found something missing: callboard setup's dry run, which says
     what it would install and where (and what it can't), then what y and N each do, and "Install now? [y/N]"; on y, it
     run there. Where setup has nothing it would do (exit 3: the block looked before this run's tests had finished, or
-    only the person can install what's missing), what it said, and no question. Never anywhere else — a gate, a hook
-    (git gives it no terminal), CI, a pipe: those only warn, as the block did."""
+    only the person can install what's missing), what it said, and no question. An N is kept: while setup would do only
+    what was said N to, one line says so, and nothing is asked (something new to install asks again). Never anywhere
+    else — a gate, a hook (git gives it no terminal), CI, a pipe: those only warn, as the block did."""
     s = next((s for s in board.sections if s.key.get("cmd") == "callboard setup" and s.state in ("warn", "fail")), None)
     if s is None or not (board.stdin_tty and board.tty) or os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS") or os.environ.get("CALLBOARD_GATE"):
         return
@@ -1268,6 +1338,11 @@ def offer_setup(board: Board) -> None:
     if got.returncode != 0:   # (setup couldn't say: its own words, and nothing asked)
         sys.stdout.write("\ncallboard setup couldn't work out what's missing:\n" + said + (got.stderr or ""))
         return
+    steps = offered(said)
+    if steps and set(steps) <= set(declined(cwd)):   # (said N to all of it before: not asked again)
+        sys.stdout.write(f"\ncallboard setup can install {counted(len(steps), 'thing')} the tests need, which you said no to before: "
+                         "run callboard setup (or press i on the board) whenever you want them.\n")
+        return
     sys.stdout.write("\nSome things the checks or tests need aren't on this computer. callboard setup can put them here.\n" + said
                      + "\n  y: it does each thing under \"What it would do\", and nothing else. Your code, settings and git are left alone.\n"
                      "  N: nothing changes. Tests that need these are skipped, and the Environment block keeps warning.\n"
@@ -1279,9 +1354,12 @@ def offer_setup(board: Board) -> None:
         sys.stdout.write("\n")
         return
     if yes:
+        decline(cwd, [])
         subprocess.run(["bash", "-c", s.key["cmd"]], cwd=cwd)
     else:
-        sys.stdout.write("Nothing installed. callboard setup (or i on the board) does it whenever you like.\n")
+        decline(cwd, steps)
+        sys.stdout.write("Nothing installed, and this isn't asked again until there's something new to install. "
+                         "callboard setup (or i on the board) does it whenever you like.\n")
 
 if __name__ == "__main__":
     from callboard import cli  # (callboard/cli.py: what every tool's command line does the same)

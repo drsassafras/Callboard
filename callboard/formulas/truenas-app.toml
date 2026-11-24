@@ -9,14 +9,14 @@ name = "{app}"
 help = "check the app name, and that {user} may run midclt (see the callboard README)"
 
 [settings]
-host = {type = "host"}
-user = {type = "user", default = "truenas_admin"}
-port = {type = "port", default = 22}
-app = {type = "app"}
-web_port = {type = "port", default = 8642}
-dest = {type = "path"}
-paths = {type = "paths", default = ["."]}
-exclude = {type = "patterns", default = [".git", ".DS_Store", "__pycache__", "*.pyc"]}
+host = {type = "host", info = "The TrueNAS machine's address on your network: its IP address or its name, the one you open TrueNAS's web page at, without the http://. TrueNAS's Network page shows its IP address under Interfaces."}
+user = {type = "user", default = "truenas_admin", info = "The TrueNAS account a push signs in as over SSH. TrueNAS lists them under Credentials › Users (truenas_admin is the one a new install makes). It needs your SSH key, and leave to run midclt, which restarts the app."}
+port = {type = "port", default = 22, info = "The port TrueNAS's SSH service listens on. TrueNAS shows it under System › Services, with the pencil beside SSH. It's 22 unless it was changed there."}
+app = {type = "app", info = "The app a push restarts, by the name TrueNAS's Apps page lists it under: the name it was installed with, in small letters."}
+web_port = {type = "port", default = 8642, info = "The port the app's own web page answers on: the number after the last colon in the address the app's Web UI button on TrueNAS's Apps page opens. The app's Edit page shows it with its network settings."}
+dest = {type = "path", info = "The folder on the NAS the app runs its files from: the copy goes there, mirrored, so a file gone from the project is removed there too. The app's Edit page on TrueNAS names it under Storage, as a host path that starts with /mnt/."}
+paths = {type = "paths", default = ["."], info = "What of this project is copied: files or folders, as paths from the project's own folder. Left blank, the whole project is copied."}
+exclude = {type = "patterns", default = [".git", ".DS_Store", "__pycache__", "*.pyc"], info = "What of the project is left out of the copy: names, or patterns such as *.log, matched as rsync matches them."}
 
 [copy]
 dest = "{dest}"

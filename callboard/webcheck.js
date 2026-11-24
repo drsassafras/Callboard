@@ -58,6 +58,13 @@ function finding(file, line, col, severity, message, code) {
   return { path: file ? file.as : "", line: Number(line) || 0, col: Number(col) || 0, severity, message, code: code || "" };
 }
 
+// How far a tool has got, as it goes: on stderr, one record a line (the record separator, then JSON), which
+// callboard/checks.py's json_out reads while it runs and moves DHTML's bar by — {"seen": a file it's done with} or
+// {"part": [done, of]} of its own steps. Its findings stay one JSON object on stdout, at the end.
+const FEED = "\x1e";
+function seen(file) { if (file && !file.made) process.stderr.write(FEED + JSON.stringify({ seen: file.as }) + "\n"); }
+function part(done, of) { if (of > 0) process.stderr.write(FEED + JSON.stringify({ part: [done, of] }) + "\n"); }
+
 const filesOf = (...exts) => (JOB.files || []).filter((f) => exts.includes(path.extname(f.path)));
 const byPath = (files) => new Map(files.map((f) => [fs.existsSync(f.path) ? fs.realpathSync(f.path) : f.path, f]));
 
@@ -94,13 +101,16 @@ async function stylelint() {
       for (const w of r.warnings) found.push(finding(given.get(r.source), w.line, w.column, SEVERITY[w.severity] || "error", w.text.replace(/\s*\([\w/-]+\)$/, ""), w.rule));
       for (const w of r.invalidOptionWarnings || []) found.push(finding(null, 0, 0, "error", `stylelint settings: ${w.text}`, "settings"));
     }
+    part(1, JOB.nocompat ? 1 : 2);   // (as written: its first pass, every file at once)
   }
   // as the targets get it: no CSS feature a target lacks (partly: what's there is what the pages use), but the ones the
   // pages can do without; found, it's told by the line it was written on
   const graceful = Object.keys(JOB.graceful || {}).filter((id) => !id.includes("."));
   const compat = { plugins: ["stylelint-no-unsupported-browser-features"],
     rules: { "plugin/no-unsupported-browser-features": [true, { ignorePartialSupport: true, ignore: graceful }] } };
+  let looked = 0;
   for (const file of JOB.nocompat ? [] : files) {   // (nocompat: every layer that speaks of browsers says not to check)
+    looked++;
     const built = await forTargets(file.path);
     const got = await lint.lint({ code: built.css, codeFilename: file.path, config: compat, configBasedir: JOB.packages });
     for (const r of got.results) {
@@ -111,6 +121,8 @@ async function stylelint() {
           : finding(file, 0, 0, "error", `${text} (as the targets get it, line ${w.line})`, w.rule));
       }
     }
+    seen(file);   // (both its passes done)
+    part(files.length + looked, 2 * files.length);
   }
   return { version: versionOf("stylelint"), findings: found };
 }
@@ -197,8 +209,11 @@ async function eslint() {
     const cwd = common(paths);
     const node = forNodeAll(paths).map((p) => asPattern(cwd, p));
     const linter = new ESLint({ cwd, overrideConfigFile: true, overrideConfig: eslintConfig(node), errorOnUnmatchedPattern: true });
-    for (const r of await linter.lintFiles(paths)) {
-      for (const m of r.messages) found.push(finding(given.get(r.filePath), m.line, m.column, SEVERITY[m.severity] || "error", m.message, m.ruleId || ""));
+    for (const one of paths) {   // (a file at a time, the one linter: each said as it's done)
+      for (const r of await linter.lintFiles([one])) {
+        for (const m of r.messages) found.push(finding(given.get(r.filePath), m.line, m.column, SEVERITY[m.severity] || "error", m.message, m.ruleId || ""));
+      }
+      seen(given.get(one));
     }
   }
   return { version: versionOf("eslint"), findings: found };
@@ -310,6 +325,7 @@ async function htmlvalidate() {
     for (const r of report.results) {
       for (const m of r.messages) found.push(finding(file, m.line, m.column, SEVERITY[m.severity] || "error", m.message, m.ruleId || ""));
     }
+    seen(file);
   }
   return { version: versionOf("html-validate"), findings: found };
 }
@@ -374,6 +390,7 @@ async function axe() {
           found.get(key).where.push(job.label || job.url || job.path);
         }
         pages++;
+        part(pages, jobs.length);   // (each page as it's drawn and read)
       } finally {
         await ctx.close();
       }

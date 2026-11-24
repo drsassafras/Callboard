@@ -73,29 +73,30 @@ after = ["unit"]
 [integrations.audit]
 title = "Security Audit"
 kind = "audit"
-cmd = "python3 dev/audit.py"
-needs = ["dev/audit.toml"]
+cmd = "callboard tool audit"
+requires = ["ghostlight"]
+needs = ["ghostlight.toml"]
 
 [integrations.i18n]
 title = "Translations"
 kind = "i18n"
-cmd = "python3 dev/i18n.py --callboard"
+cmd = "callboard tool i18n --callboard"
 
 [integrations.release]
 title = "Release checks"
 kind = "release"
-cmd = "python3 dev/release.py --callboard"
+cmd = "callboard tool release --callboard"
 after = ["unit"]
 
 [integrations.upkeep]
 title = "Dependencies"
 kind = "upkeep"
-cmd = "python3 dev/upkeep.py --callboard"
+cmd = "callboard tool upkeep --callboard"
 
 [integrations.style]
 title = "Wardrobe"
 kind = "style"
-cmd = "python3 dev/style.py check"
+cmd = "callboard tool style check"
 
 [integrations.themekit]
 title = "Theme Kit"
@@ -247,8 +248,7 @@ manual_items = ["Read the release notes through", "Check the README's screenshot
 github = true
 version = "info"
 translations = "info"
-mqtt_settings = "info"
-mqtt_docs = "info"
+own = "info"
 looks = "info"
 change_notes = "info"
 manual = "info"
@@ -257,8 +257,7 @@ manual = "info"
 github = true
 version = "fail"
 translations = "fail"
-mqtt_settings = "fail"
-mqtt_docs = "fail"
+own = "fail"
 coverage = "fail"
 audits = "fail"
 looks = "fail"

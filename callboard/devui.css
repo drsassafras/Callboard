@@ -149,6 +149,7 @@ select.pick{font:inherit;font-size:14px;font-weight:600;min-height:44px;border:1
 .catsec .row{padding:9px 0}
 .catsec input[type=text]{width:220px}
 .catsec input.short{width:60px}
+.catsec input.wide{width:340px}   /* (the Tour's panel: a folder's path fits) */
 .linkbtn{background:none;border:0;padding:6px 0;color:var(--accent);font:600 14px var(--sans);cursor:pointer}
 .tools{display:flex;flex-direction:column;margin-top:4px}
 .toolrow{display:flex;gap:12px;align-items:flex-start;padding:11px 0;border-top:1px solid var(--guide-line);cursor:pointer}
@@ -411,6 +412,7 @@ button.addr{cursor:pointer}
 .revert:disabled{opacity:.4;cursor:default}
 .revert:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .tlab .what{display:flex;align-items:flex-start;gap:6px}.tlab .revert{flex:none;margin:-1px 0 0}
+.catsec .what .lyr{margin-left:8px}.catdetail.one .fields .what{white-space:nowrap}   /* (the Tour's panel: "Local" beside a setting's name; after the plainer rules for .what and .lyr above) */
 .tchips{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:4px}
 .tchip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:999px;padding:3px 10px;font:500 12.5px var(--mono);background:var(--panel);color:var(--ink)}
 .tchip.held{background:var(--guide-bg)}
@@ -463,3 +465,6 @@ button.addr{cursor:pointer}
 .glight.g-off>i{width:10px;height:2px;margin:5px 1px;border-radius:1px;background:#A3ABA6}   /* (a dash: the check isn't that gate's) */
 .gbar .gtext span{min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:600}
 .tally .minibar>i{display:block;height:100%;background:var(--run);transition:width .3s}.tally .minibar.m-ok>i{background:var(--ok)}.tally .minibar.m-warn>i{background:var(--warn)}.tally .minibar.m-fail>i{background:var(--bad)}
+.tbl td.fwhere{font-family:var(--mono);font-size:13px;max-width:34ch}   /* (a finding's Where: from the project's root, free to wrap after a slash) */
+.tbl td.fwhere .dir,.tbl td.fwhere .at{color:var(--muted)}.tbl td.fwhere .at{white-space:nowrap}
+.tbl td.fwhat{min-width:18em}   /* (a finding's message: room to read on a line, not a word to a line) */

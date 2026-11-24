@@ -5,7 +5,9 @@ lets in only the first (callboard/devpage.py's Session). Test-only: never run it
     python3 tests/pagechecks_server.py PORT
 
 The sample project is a copy of callboard's own callboard.toml in a folder of its own (its runs, its state, my standard
-none), so nothing the checks type or click is saved anywhere that's kept; it's removed when the server stops.
+none), so nothing the checks type or click is saved anywhere that's kept; it's removed when the server stops. It has a
+run already (record): each block's page has what a run leaves on it (a check tool's "7 files checked", its output) for
+the checks to open and wait on while the page draws itself again.
 """
 
 import atexit
@@ -44,7 +46,42 @@ def sample() -> str:
                  "CALLBOARD_MYSTANDARDS": "", "CALLBOARD_LOCAL": ""}.items():
         os.environ[k] = v
     os.makedirs(os.path.join(base, "runs"))
+    record(os.path.join(base, "runs"), project)
     return project
+
+
+def record(runs: str, project: str) -> None:
+    """A run of the sample, ended: each integration of its callboard.toml passed, and each check tool (kind "checks") with
+    the page it writes, the files it read in a box that opens (devui.html's KINDS.checks)."""
+    import json
+    import time
+    import tomllib
+    with open(os.path.join(project, "callboard.toml"), "rb") as fh:
+        ints = [(k, v) for k, v in (tomllib.load(fh).get("integrations") or {}).items() if isinstance(v, dict) and v.get("enabled", True)]
+    folder = os.path.join(runs, "20260101-000000-1")
+    for sub in ("logs", "detail"):
+        os.makedirs(os.path.join(folder, sub))
+    now = time.time()
+    files = [f"web/page{i}.html" for i in range(1, 8)]
+    sections, plan = [], []
+    for n, (sid, spec) in enumerate(ints):
+        page = str(spec.get("letter") or sid[0])
+        plan.append({"id": sid, "title": spec.get("title") or sid, "page": page, "cmd": spec.get("cmd") or ""})
+        checks = spec.get("kind") == "checks"
+        sections.append({"id": sid, "title": spec.get("title") or sid, "page": page, "key": page, "state": "pass", "shown": "pass", "status": "PASS",
+                         "note": "", "last": "0 findings", "rc": 0, "issues": [], "started": now - 60 + n, "ended": now - 50 + n,
+                         "bar": {"done": len(files), "total": len(files), "unit": "files checked", "label": ""} if checks else None})
+        with open(os.path.join(folder, "logs", f"{sid}.log"), "w", encoding="utf-8") as fh:
+            fh.write(f"{spec.get('title') or sid}: done\n")
+        if checks:
+            with open(os.path.join(folder, "detail", f"{sid}.json"), "w", encoding="utf-8") as fh:
+                json.dump({"kind": "checks", "result": "0 findings", "files": files, "level": "", "rc": 0, "note": "", "context": {}, "rules": [], "skipped": [],
+                           "tools": [{"name": sid, "tool": "sample", "version": "1.0", "ran": True, "why": "", "fix": "", "facts": ["0 sample findings"],
+                                      "failed": False, "level": "", "findings": []}]}, fh)
+    with open(os.path.join(folder, "plan.json"), "w", encoding="utf-8") as fh:
+        json.dump({"kind": "run", "mode": "local", "started": now - 60, "sections": plan}, fh)
+    with open(os.path.join(folder, "state.json"), "w", encoding="utf-8") as fh:
+        json.dump({"done": True, "started": now - 60, "ended": now - 40, "sections": sections}, fh)
 
 
 def main(argv: list[str]) -> int:

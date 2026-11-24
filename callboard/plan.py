@@ -12,7 +12,7 @@ put the same blocks on, with the same rules (callboard/policy.py). The request:
      "orig_args": ["dev", "--tests-first"],   # (what callboard was run with: the copy's own section runs it again)
      "env": {"CALLBOARD_RULES": "…", …},       # what every check is told (callboard/policy.py's context)
      "tty": true, "dry_run": false, "tests_first": false, "no_sample": false, "skip_tests": false, "skip_future": false,
-     "only": "", "sync": {…} | null, "changes": 12, "passed": {"when": "4 minutes ago (…)", "last": {"unit": "…"}},
+     "only": "", "sync": {…} | null, "sync_more": [{…}], "changes": 12, "passed": {"when": "4 minutes ago (…)", "last": {"unit": "…"}},
      "future_passed": true, "label": "Local Copy on Dev", "commit": "a1b2c3d + uncommitted", "action": "check",
      "sync_only": false, "checks_only": false, "ui": {"cmd": "python3 …/devui.py", "cwd": "…"}}
 
@@ -238,9 +238,11 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
         if isinstance(sync.get("go"), dict) and sync["go"].get("after") == "__AFTER__":
             sync["go"] = dict(sync["go"], after=after)
         sections.insert(0, sync)
+    more = [dict(s) for s in req.get("sync_more") or [] if isinstance(s, dict)]
+    sections[1 if sync else 0:1 if sync else 0] = more   # (the Tour's other remotes, how each stands: after this run's own)
     upkeep = next((i for i in ints if i["kind"] == "upkeep"), None)
     if upkeep and not req.get("sync_only") and (not only or only == upkeep["id"]):
-        # (in your folder, where its pins move; its CVEs are of the copy being checked: CALLBOARD_COPY, dev/cves.py)
+        # (in your folder, where its pins move; its CVEs are of the copy being checked: CALLBOARD_COPY, callboard/cves.py)
         e = dict(env, CALLBOARD_INTEGRATION=upkeep["id"], CALLBOARD_COPY=src)
         sections.append({"id": upkeep["id"], "title": upkeep["title"], "cmd": f"export CALLBOARD_UPKEEP=look; {upkeep['cmd']}", "cwd": root,
                          "env": e, "upkeep": True, **page(upkeep), **lit(upkeep),

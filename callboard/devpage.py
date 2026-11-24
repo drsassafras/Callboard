@@ -1,4 +1,4 @@
-"""What the dev tools' own pages share (dev/style.py's review page, dev/auditgui.py's audits page, callboard/devui.py's callboard
+"""What the dev tools' own pages share (callboard/style.py's review page, callboard/devui.py's callboard
 page): their colours, light and dark, and their tab icon (callboard's stage: icons), so they look like one set of tools. Not the app's look: the app's pages are the style guide's. And how their
 servers answer: to the browser that opened the address they printed only (Session), with the same headers (send)."""
 
@@ -42,7 +42,7 @@ def iconed(page: str) -> str:
     return page.replace("<head>", "<head>" + icons(), 1)
 
 
-# The Wardrobe's logo (dev/style.py's review page): its tile (callboard/wardrobe-icon-128.svg) beside its name, "ward" and
+# The Wardrobe's logo (callboard/style.py's review page): its tile (callboard/wardrobe-icon-128.svg) beside its name, "ward" and
 # "robe" as callboard's "call" and "board", over a rail like callboard's stage edge, with three hangers in its footlights'
 # colours, raised so the rail runs through them. Drawn with classes only (a dev page's CSP takes no style="...").
 _HANGERS = "".join(
