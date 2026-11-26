@@ -8,7 +8,9 @@
 
 What counts: every line of the package that holds code — not a docstring, nor a ``def`` or ``class`` line (they run on
 import, whatever the tests do), nor the ``if __name__ == "__main__":`` tail a test imports rather than runs. Nothing is
-left out beyond that: a line no test can reach is a test to write, or the maintainer's say.
+left out beyond that: a line no test can reach is a test to write, or the maintainer's say. A line counts as run whether
+the tests run it themselves or a Python program they start does (a tool tested as a program of its own, the board, a
+worker: callboard/children/sitecustomize.py counts in each, while the tracer here counts).
 
 git says how long each line has stood (``git blame``), so nobody marks code fresh or settled:
 
@@ -30,8 +32,10 @@ orange), 1 a rule held as fail not met (red), 3 only notes, 2 no coverage saved 
 import ast
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -73,6 +77,12 @@ SCHEMA = policy.Schema("coverage", "Coverage", {
     "not_measured": policy.Setting("level", "the tests saved no coverage (not run yet, or a runner of the project's own run without --coverage)", label="Coverage wasn't measured"),
 }, "What of the code the tests reach, from the coverage the last test run saved.")
 TOOL = sys.monitoring.COVERAGE_ID
+# The Python programs the tests start count too (a tool run as a program of its own, as most of callboard's are tested):
+# while a Tracer counts, CHILDREN tells each one where to leave what it ran, read by the sitecustomize in CHILDREN_PATH,
+# put first on PYTHONPATH. (Not a CALLBOARD_ name: tests start their tools with none of callboard's own settings, and
+# this one has to reach them all the same.)
+CHILDREN = "CB_COVERAGE_CHILDREN"
+CHILDREN_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "children")
 
 
 # ---------------------------------------------------------------- what's code
@@ -163,11 +173,15 @@ class Tracer:
     """Every line of the package that runs, in every thread (the app does much in background threads): each line seen once,
     then no longer watched (sys.monitoring's DISABLE), so the tests run at nearly their own speed."""
 
-    def __init__(self, tool: int = TOOL):
-        """A tracer that counts the package's lines as they run, on sys.monitoring's ``tool`` id."""
+    def __init__(self, tool: int = TOOL, children: bool = True):
+        """A tracer that counts the package's lines as they run, on sys.monitoring's ``tool`` id; ``children``: in the
+        Python programs started while it counts as well (a tool a test runs as a program of its own)."""
         self.hit: dict[str, set[int]] = {}
         self.lock = threading.Lock()
         self.tool = tool
+        self.children = children
+        self.parts = ""   # (where the programs started meanwhile leave what they ran: callboard/children/sitecustomize.py)
+        self.before: dict[str, str | None] = {}   # (the environment as it was, put back when the counting stops)
 
     def start(self) -> Tracer:
         """Counting begun: every line of the package that runs, on every thread, noted once."""
@@ -182,7 +196,36 @@ class Tracer:
         mon.use_tool_id(self.tool, "callboard-coverage")
         mon.register_callback(self.tool, mon.events.LINE, on_line)
         mon.set_events(self.tool, mon.events.LINE)
+        if self.children:   # (every Python started from here on counts its own lines of the package, and leaves them in parts)
+            self.parts = tempfile.mkdtemp(prefix="callboard-coverage-children-")
+            self.before = {k: os.environ.get(k) for k in (CHILDREN, "PYTHONPATH")}
+            os.environ[CHILDREN] = json.dumps({"parts": self.parts, "package": PKG, "root": ROOT})
+            os.environ["PYTHONPATH"] = os.pathsep.join([CHILDREN_PATH, *([self.before["PYTHONPATH"]] if self.before["PYTHONPATH"] else [])])
         return self
+
+    def from_children(self) -> list[dict[str, list[int]]]:
+        """What the programs started while counting ran of the package, each one's as it left it; the environment put
+        back as it was, their folder gone."""
+        got: list[dict[str, list[int]]] = []
+        if not self.parts:
+            return got
+        for k, v in self.before.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        for name in sorted(os.listdir(self.parts)):
+            if name.endswith(".json"):
+                try:
+                    with open(os.path.join(self.parts, name), encoding="utf-8") as fh:
+                        part = json.load(fh)
+                except (OSError, ValueError):
+                    continue
+                if isinstance(part, dict):
+                    got.append({str(rel): [n for n in lines if isinstance(n, int)] for rel, lines in part.items() if isinstance(lines, list)})
+        shutil.rmtree(self.parts, ignore_errors=True)
+        self.parts = ""
+        return got
 
     def stop(self) -> dict[str, list[int]]:
         """Counting stopped and the tool id given back: the lines that ran, per file from the project's root."""
@@ -190,7 +233,7 @@ class Tracer:
         mon.set_events(self.tool, 0)
         mon.register_callback(self.tool, mon.events.LINE, None)
         mon.free_tool_id(self.tool)
-        return {os.path.relpath(f, ROOT): sorted(lines) for f, lines in self.hit.items()}
+        return merge([{os.path.relpath(f, ROOT): sorted(lines) for f, lines in self.hit.items()}, *self.from_children()])
 
 
 def merge(parts: list[dict[str, list[int]]]) -> dict[str, list[int]]:
@@ -329,22 +372,32 @@ def go_module(root: str = "") -> str:
     return ""
 
 
+def template_copy(folder: str) -> bool:
+    """Whether a folder is a shared template's copy (callboard/templates.py: tests/callboard_<name>/, with its manifest):
+    MyStandards' code, kept in step with it and never edited in a project, so no project's tests can raise it — not
+    the project's code, and not measured as it."""
+    from callboard import templates
+    return templates._manifest(folder) is not None
+
+
 def go_files(root: str = "") -> list[str]:
     """The module's Go code (not its tests), from the project's root, in order: the folders go itself skips (``_x``,
-    ``.x``, testdata) and vendor left out."""
+    ``.x``, testdata), vendor and the shared templates' copies left out."""
     root = root or ROOT
     if not go_module(root):
         return []
     out = []
     for dirpath, dirs, files in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if not d.startswith((".", "_")) and d not in ("testdata", "vendor", "node_modules"))
+        dirs[:] = sorted(d for d in dirs if not d.startswith((".", "_")) and d not in ("testdata", "vendor", "node_modules")
+                         and not template_copy(os.path.join(dirpath, d)))
         out += [os.path.relpath(os.path.join(dirpath, f), root) for f in sorted(files) if f.endswith(".go") and not f.endswith("_test.go")]
     return out
 
 
 def lang_files(lang: str, root: str = "") -> list[str]:
     """A language's code (not its tests: callboard/covreport.py's is_test), from the project's root, in order: its files
-    by callboard/languages.toml's globs, the folders of what's built or fetched, hidden and _ ones, left out."""
+    by callboard/languages.toml's globs, the folders of what's built or fetched, hidden and _ ones, and the shared templates'
+    copies, left out."""
     import fnmatch
 
     from callboard import covreport, languages
@@ -354,7 +407,7 @@ def lang_files(lang: str, root: str = "") -> list[str]:
     globs = languages.languages()[lang].get("files") or []
     out = []
     for dirpath, dirs, files in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if not d.startswith((".", "_")) and d not in covreport.SKIP_DIRS)
+        dirs[:] = sorted(d for d in dirs if not d.startswith((".", "_")) and d not in covreport.SKIP_DIRS and not template_copy(os.path.join(dirpath, d)))
         for f in sorted(files):
             rel = os.path.relpath(os.path.join(dirpath, f), root).replace(os.sep, "/")
             if any(fnmatch.fnmatch(f, g) for g in globs) and not covreport.is_test(rel):
@@ -668,9 +721,7 @@ def measure_unedited(commit: str) -> dict | None:
     """The unedited code's shares, measured now (none kept: the tests weren't run on it before the edits): ``commit``'s
     files copied out of git (git archive: the project's folder and its .git untouched) into a temporary folder, its
     tests run there once with the tracer, the copy gone after. None when that can't be done."""
-    import shutil
     import tarfile
-    import tempfile
     # (the system's temporary folder: nowhere under a callboard.toml — the cache holds defaults mode's — that the copy's
     # tests would take for their project's)
     if not package_files() and not here():   # (nothing to measure here: no copy's tests run for nothing)

@@ -4,7 +4,6 @@
 # Not the formatter: the code keeps its own layout.
 target-version = "py315"
 line-length = 200   # (only how a sorted import is wrapped: a long line isn't a finding, E501 isn't on; callboard's imports carry their reason on the line)
-extend-exclude = [".from-plexcache"]
 
 [lint]
 select = [

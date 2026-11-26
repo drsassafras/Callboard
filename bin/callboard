@@ -16,10 +16,10 @@
 #   callboard remove           take callboard out of this checkout: the hook, and this computer's callboard.local.toml
 #   callboard setup            what the Environment block says is missing, put here: the project's .venv with its
 #                             development packages (pyproject.toml's [dependency-groups] dev), the tools its tests need
-#   callboard gate <name>      the checks as that gate holds them (push, merge, release: callboard/gate.py), the same as GitHub runs
-#   callboard hook install     a pre-push hook that runs the push gate (callboard hook remove takes it out)
+#   callboard gate <name>      the checks as git's event meets them (push, merge, release: callboard/gate.py), the same as GitHub runs
+#   callboard hook install     a pre-push hook that runs a push's checks (callboard hook remove takes it out)
 #   callboard config show      every integration's rules as they stand for this code (callboard/policy.py show)
-#   callboard focus            the gate a run by hand is coloured by here, and why (callboard focus push pins one for this
+#   callboard focus            the gate a run by hand is coloured by here, and why (callboard focus stable pins one for this
 #                             checkout, in callboard.local.toml; callboard focus auto unpins it)
 #   callboard ui               the callboard UI in your browser: the last run's board, each block's page, Push, Restart
 #                             and Run again
@@ -36,12 +36,12 @@
 #   --tests-first    push nothing until the checks have passed (with push, or p on the board)
 #   --skip-tests     don't run the project's tests and checks at all (nor install the packages they use)
 #   --skip-future    run the unit tests only, not the future ones
-#   --gate <name>    the checks as that gate runs them (push, merge, release: callboard.toml's [gates]), diff mode where
-#                    the gate says so: only what changed since the gate's base
+#   --gate <name>    the checks as git's event meets them (push, merge, release: the gate its branch or tag belongs to),
+#                    diff mode where the run says so ([gates.<name>]): only what changed since its base
 #   --diff           diff mode on its own: only what changed since the branch's upstream
-#   --focus <gate>   the gate this run's board is coloured by (dev, push, merge, release; auto when left out: the
-#                    development gate while there are uncommitted changes, else the project's first gate, the release's
-#                    in a freeze or a preview). The other gates' verdicts on the same run are the letters on each block
+#   --focus <gate>   the gate this run's board is coloured by (dev, stable, release; auto when left out: the gate the
+#                    code belongs to, its branch's or its tag's; dev outside a git checkout). The other gates' verdicts
+#                    on the same run are the letters on each block
 #   --no-sample      Wardrobe only checks: no sample made of the looks waiting, and no review opened once the
 #                    rest is done (r makes the sample first then)
 #   --checks-only    the checks alone: nothing copied, no NAS asked (the UI's Run again)
@@ -66,8 +66,8 @@
 # audits (which code no audit has seen), the translations (how far the catalogs are), the release checks (what has to
 # be true before the code is released) — and, in your folder, the dependencies and the looks waiting for your approval.
 # What each one is held to — a failure (red), a warning (orange) or only told (grey) — is callboard.toml's for the gate
-# the code is at: push, merge or release, each integration with its own rules there (by hand, with no gate: its nearest
-# one). A beta tag holds the release's rules as warnings, an alpha the merge's ([tags]). callboard/policy.py works that out
+# the code is at: dev, stable or release ([gate.<name>]: the gate its branch or tag belongs to), each integration with its
+# own rules there (by hand: the dev gate's). A beta tag may hold its gate's rules as warnings (warn_tags). callboard/policy.py works that out
 # once and every check reads it there (CALLBOARD_RULES and the rest of its context in each block's environment), so the board,
 # the UI and GitHub can't disagree: a check exits 0 passed, 1 failed, 2 couldn't run, 3 only telling, 4 a warning, 5
 # not set up. A push can't fail on what only a release needs; the same code at the release gate (a version tag) is
@@ -127,18 +127,17 @@ PROJECT_FILE=".callboard"   # (the project's settings)
 
 # ----------------------------------------------------------------- output
 if [ -t 1 ]; then
-    C_RED=$'\033[31m'; C_GRN=$'\033[32m'; C_YEL=$'\033[33m'; C_BLU=$'\033[34m'; C_OFF=$'\033[0m'
+    C_RED=$'\033[31m'; C_YEL=$'\033[33m'; C_BLU=$'\033[34m'; C_OFF=$'\033[0m'
     # (the board's colours too, callboard/board.py: blue under way, then green, orange, red, or grey for the record)
     C_BAD=$'\033[1;97;48;5;88m'    # bold white on deep red
     C_GOOD=$'\033[1;97;48;5;22m'   # bold white on forest green
     C_MEH=$'\033[1;30;48;5;214m'   # bold black on orange
     C_GREY=$'\033[1;97;48;5;240m'  # bold white on grey: a run that couldn't be set up, not one that failed
 else
-    C_RED=""; C_GRN=""; C_YEL=""; C_BLU=""; C_OFF=""; C_BAD=""; C_GOOD=""; C_MEH=""; C_GREY=""
+    C_RED=""; C_YEL=""; C_BLU=""; C_OFF=""; C_BAD=""; C_GOOD=""; C_MEH=""; C_GREY=""
 fi
 say()  { printf '%s\n' "$*"; }
 info() { printf '%s==>%s %s\n' "$C_BLU" "$C_OFF" "$*"; }
-ok()   { printf '%s✔%s %s\n' "$C_GRN" "$C_OFF" "$*"; }
 warn() { printf '%sWarning:%s %s\n' "$C_YEL" "$C_OFF" "$*" >&2; }
 die()  { printf '%scallboard:%s %s\n' "$C_RED" "$C_OFF" "$*" >&2; exit 1; }
 misuse() { printf '%scallboard:%s %s\n' "$C_RED" "$C_OFF" "$*" >&2; exit 2; }   # (a command line callboard can't read: exit 2, as everywhere)
@@ -217,9 +216,9 @@ while [ $# -gt 0 ]; do
         --skip-future)   SKIP_FUTURE=1 ;;
         --tests-first)   TESTS_FIRST=1 ;;
         --release)       die "--release is gone: a release starts with a tag (callboard.toml's [tags]: a beta previews, a release candidate freezes), and the checks hold the code to the release's rules from then on; --gate release runs the release gate" ;;
-        --gate)          [ -n "${2:-}" ] || die "--gate takes a gate's name (push, merge, release)"; GATE="$2"; shift ;;
+        --gate)          [ -n "${2:-}" ] || die "--gate takes a git event's run (push, merge, release)"; GATE="$2"; shift ;;
         --diff)          DIFF=1 ;;
-        --focus)         [ -n "${2:-}" ] || die "--focus takes a gate's name (dev, push, merge, release) or auto"; FOCUS="$2"; shift ;;
+        --focus)         [ -n "${2:-}" ] || die "--focus takes a gate's name (dev, stable, release) or auto"; FOCUS="$2"; shift ;;
         --no-sample)     NO_SAMPLE=1 ;;
         --checks-only)   CHECKS_ONLY=1 ;;
         --sync-only)     SYNC_ONLY=1; SKIP_TESTS=1; [ "$ACTION" = "push" ] || die "--sync-only goes with push: callboard push <code> --sync-only" ;;
@@ -248,8 +247,8 @@ esac
 if [ "$ACTION" = "status" ] && [ -z "${CALLBOARD_STEP:-}" ]; then exec 3>&1 1>&2; fi
 if [ "$ACTION" = "restart" ] || [ "$ACTION" = "status" ]; then SKIP_TESTS=1; SYNC_ONLY=1; fi   # (no checks, no dependencies)
 [[ "$ONLY" =~ ^[a-z0-9_]*$ ]] || die "--only $ONLY: not a block (an integration's id in callboard.toml)"
-case "$GATE" in ""|push|merge|release) ;; *) die "--gate $GATE: not a gate (push, merge, release)" ;; esac
-case "$FOCUS" in auto|dev|push|merge|release) ;; *) die "--focus $FOCUS: not a focus (dev, push, merge, release, or auto)" ;; esac
+case "$GATE" in ""|push|merge|release) ;; *) die "--gate $GATE: not a git event's run (push, merge, release)" ;; esac
+case "$FOCUS" in auto|dev|stable|release) ;; *) die "--focus $FOCUS: not a focus (dev, stable, release, or auto)" ;; esac
 [ -z "$GATE" ] || [ "$FOCUS" = "auto" ] || die "--gate and --focus can't go together: --gate $GATE is that gate's own run, --focus a run by hand coloured by a gate"
 [ "$CHECKS_ONLY$SYNC_ONLY" != 11 ] || die "--sync-only and --checks-only (or --only) can't go together"
 [[ "$TO" =~ ^[a-z0-9,-]*$ ]] || misuse "--to $TO: a remote's name is lower-case letters, digits and - (several: commas between; all: every one)"
@@ -277,7 +276,6 @@ TOUR_REMOTE=""; TOUR_OTHERS=""   # (the remote this run is for, of a Tour that n
 TOUR_CHECK=""; TOUR_CHECK_SAYS=""; TOUR_CHECK_LOGIN=""
 TOUR_ACTIVATE=""; TOUR_FALLBACK=""; TOUR_ACTIVATE_LOGIN=""
 TOUR_VERIFY=""; TOUR_VERIFY_SAYS=""; TOUR_VERIFY_LOGIN=""; TOUR_WAIT="0"
-MOVED_KEYS=""   # (the old check keys met in .callboard: they live in callboard.toml now — move_old_keys takes them out)
 
 # Read KEY=value lines. The file is parsed, never executed.
 load_conf() {   # load_conf <file> [formula] — formula: the Tour's resolved formula, which alone may set the TOUR_ keys
@@ -301,7 +299,6 @@ load_conf() {   # load_conf <file> [formula] — formula: the Tour's resolved fo
             TN_HOST|TN_USER|TN_PORT|TN_APP|TN_WEB_PORT|TN_DEST|TN_PATHS|TN_EXCLUDE) printf -v "$key" '%s' "$val" ;;
             TOUR_HOSTS|TOUR_REMOTE|TOUR_OTHERS|TOUR_FORMULA|TOUR_TITLE|TOUR_HELP|TOUR_SAYS|TOUR_CHECK|TOUR_CHECK_SAYS|TOUR_CHECK_LOGIN|TOUR_ACTIVATE|TOUR_FALLBACK|TOUR_ACTIVATE_LOGIN|TOUR_VERIFY|TOUR_VERIFY_SAYS|TOUR_VERIFY_LOGIN|TOUR_WAIT)
                 if [ -n "$formula" ]; then printf -v "$key" '%s' "$val"; else warn "$file line $n: $key is the Tour's formula's to say, not a setting"; fi ;;
-            TN_TEST|TN_VALIDATE|TN_TYPES|TN_BUILD|TN_COVERAGE|TN_I18N|TN_AUDIT|TN_FUTURE|TN_STYLE|TN_RELEASE|TN_UPKEEP) MOVED_KEYS="${MOVED_KEYS:+$MOVED_KEYS }$key" ;;
             *) warn "$file line $n: unknown setting $key" ;;
         esac
     done < "$file"
@@ -342,18 +339,6 @@ find_project_root() {
     die "no callboard.toml (or callboard.local.toml) here or in a folder above it, and this isn't a git repository. In your project, run: callboard init"
 }
 
-# A .callboard from before callboard.toml: its check keys (MOVED_KEYS: the integrations' commands now, in callboard.toml). Kept
-# aside in .callboard.before-toml, so nothing of yours is lost, and taken out of .callboard, which keeps this computer's
-# settings alone. Done on any run that meets them (the file is your own: never committed, nobody else's to write).
-move_old_keys() {
-    local file="$1" old='^[[:space:]]*TN_(TEST|VALIDATE|TYPES|BUILD|COVERAGE|I18N|AUDIT|FUTURE|STYLE|RELEASE|UPKEEP)='
-    grep -qE "$old" "$file" || return 0
-    cp "$file" "$file.before-toml" || die "couldn't keep $file aside as $file.before-toml"
-    grep -E "$old" "$file.before-toml" | sed 's/^/  /' || true
-    grep -vE "$old" "$file.before-toml" > "$file" || true   # (grep -v: 1 when nothing is left, still written)
-    ok "moved the checks' settings out of $file (the lines above; kept in $file.before-toml): they're callboard.toml's [integrations] now"
-}
-
 if [ "$MODE" = "ui" ]; then   # (the UI, callboard/devui.py: the runs' records, and callboard itself for Sync and Run again)
     command -v python3 >/dev/null 2>&1 || die "python3 isn't installed: the callboard UI (callboard/devui.py) needs it"
     exec python3 "$LIB/devui.py" "${UI_ARGS[@]}"
@@ -364,7 +349,6 @@ ROOT="$(find_project_root)" || exit 1
 load_conf "$GLOBAL_CONF"
 load_conf "$ROOT/$PROJECT_FILE"
 
-[ -z "$MOVED_KEYS" ] || [ -n "${CALLBOARD_STEP:-}" ] || move_old_keys "$ROOT/$PROJECT_FILE"   # (met: taken out now, once)
 POLICY="$LIB/policy.py"   # (callboard.toml, read: the context each check is told, the integrations on the board)
 PLAN="$LIB/plan.py"       # (the board's plan from it)
 # (the file the run reads: callboard.toml, this computer's callboard.local.toml laid over it, add only; or the local file

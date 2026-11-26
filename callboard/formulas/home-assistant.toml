@@ -3,7 +3,7 @@
 # is half-written when Home Assistant reads it, and a restart that fails is said here.
 [formula]
 id = "home-assistant"
-title = "Home Assistant"
+title = "Home Assistant Integration"
 status = "untested"
 about = "A custom integration copied into a Home Assistant box's config over SSH, the configuration checked, and Home Assistant restarted."
 name = "Home Assistant"
@@ -12,13 +12,76 @@ help = "check that the SSH add-on is running with your key, and that the ha comm
 [detect]
 files = ["custom_components/*/manifest.json"]
 
-[settings]
-host = {type = "host", default = "homeassistant.local", info = "Home Assistant's address on your network: the one you open it at in a browser, without the http:// and the :8123 (homeassistant.local, or its IP address, which Home Assistant's Settings › System › Network shows)."}
-user = {type = "user", default = "root", info = "The user the SSH add-on lets in: the username on that add-on's Configuration tab (Settings › Add-ons in Home Assistant, then the SSH add-on). The Terminal & SSH add-on always signs in as root."}
-port = {type = "port", default = 22, info = "The port the SSH add-on listens on: on that add-on's Configuration tab, under Network (Settings › Add-ons in Home Assistant, then the SSH add-on). It has to be given a number there before another computer can reach it."}
-web_port = {type = "port", default = 8123, info = "The port Home Assistant's own web page answers on: the number after the last colon in the address you open it at. It's 8123 unless server_port in configuration.yaml says another."}
-config = {type = "path", default = "/config", info = "Home Assistant's config folder, the one that holds configuration.yaml, by its path when signed in over SSH. It's /config on Home Assistant OS. The integration is copied into its custom_components folder."}
-domain = {type = "name", from = "custom_components/*/manifest.json", key = "domain", info = "The integration's domain: the domain its manifest.json says, which is also its folder's name under custom_components in this project. Give it only where the project holds more than one integration."}
+# Each setting a project may give: what it's held to (type), what holds when it's blank (default; or from and key: read
+# from a file of the project's), the line beside it on the Integrations page (summary), and its info button's words,
+# in three parts — what it does, when to use it, its configuration (what to give it).
+
+[settings.host]
+label = "Host"
+type = "host"
+default = "homeassistant.local"
+summary = "The remote's hostname or IP address. Separate several with commas."
+
+[settings.host.info]
+does = "Tells a push which Home Assistant box to copy the integration to and restart. Every step of a push runs over one SSH connection opened to it."
+when = "Leave it blank where homeassistant.local answers from this computer. Give it when it doesn't, and add a second one, such as a Tailscale name, to push from outside your home network."
+config = "The address you open Home Assistant at in a browser, without the http:// and the :8123. Settings › System › Network in Home Assistant shows its IP address."
+
+[settings.user]
+label = "SSH User"
+type = "user"
+default = "root"
+summary = "The username to sign in with over SSH"
+
+[settings.user.info]
+does = "Sets the user a push signs in to Home Assistant's SSH add-on as. That add-on decides which users it lets in."
+when = "Leave it blank with the Terminal & SSH add-on, which always signs in as root. Give it with an add-on set up for another username."
+config = "The username on the SSH add-on's Configuration tab, under Settings › Add-ons in Home Assistant."
+
+[settings.port]
+label = "SSH Port"
+type = "port"
+default = 22
+summary = "The port SSH listens on"
+
+[settings.port.info]
+does = "Tells a push which port Home Assistant's SSH add-on is listening on, for the one connection every step of the push is run over."
+when = "Leave it blank where the add-on was given 22. Give it where the add-on was put on another number, which many are, since the box itself may hold 22."
+config = "The number on the SSH add-on's Configuration tab, under Network. It has to be given one there before another computer can reach it."
+
+[settings.web_port]
+label = "App Web Port"
+type = "port"
+default = 8123
+summary = "The port Home Assistant's web page is served on"
+
+[settings.web_port.info]
+does = "Tells callboard where Home Assistant's web page answers, so the Hub's Connected to card can reach it and show that the box is up."
+when = "Leave it blank for a Home Assistant on 8123. Give it only where server_port in configuration.yaml moved it to another number."
+config = "The number after the last colon in the address you open Home Assistant at in a browser."
+
+[settings.config]
+label = "Config Folder"
+type = "path"
+default = "/config"
+summary = "The path to Home Assistant's config folder on the remote"
+
+[settings.config.info]
+does = "Sets the folder on the box that the integration is copied into: it lands in the custom_components folder inside it, mirrored, so a file deleted here is deleted there."
+when = "Leave it blank on Home Assistant OS, where it is /config. Give it on an install of another kind, a container or a Python one, that keeps its files elsewhere."
+config = "The path of the folder that holds configuration.yaml, as it is when signed in over SSH."
+
+[settings.domain]
+label = "Integration Domain"
+type = "name"
+from = "custom_components/*/manifest.json"
+key = "domain"
+summary = "The integration's domain, as in its manifest.json"
+
+[settings.domain.info]
+does = "Names the one integration a push copies to the box, by the folder it lives in under custom_components in this project."
+when = "Leave it blank where the project holds a single integration, which is found by itself. Give it once a second is added, to say which one is pushed."
+config = "Copy the value beside domain in that file, for example my_thing: small letters, digits and underscores, the same as the name of the folder holding it."
 
 [copy]
 dest = "{config}"
@@ -40,6 +103,17 @@ says = "waiting for Home Assistant to come back"
 run = ["ha", "core", "info"]
 login_shell = true
 wait = 300
+
+# What a look at the remote asks it (the Integrations page's lights: callboard/discover.py): the version its config folder says.
+[setup]
+ssh = "In Home Assistant, open Settings › Add-ons and install Terminal & SSH. On its Configuration tab, set the SSH port under Network to 22, then start the add-on."
+key = "In Home Assistant, open Settings › Add-ons › Terminal & SSH › Configuration. Paste the key under Authorized keys, save, and restart the add-on."
+dest = "Home Assistant OS keeps its configuration in /config. Another kind of install shows the folder under Settings › System › Repairs › System information."
+web = "Home Assistant's own page is on port 8123 unless it was changed: it's the number after the colon in the address you open it at."
+
+[discover.system]
+says = "Home Assistant"
+run = ["cat", "{config}/.HA_VERSION"]
 
 [tested]
 with = "Home Assistant OS with an SSH add-on that has rsync"

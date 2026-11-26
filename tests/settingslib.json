@@ -1,0 +1,6 @@
+{
+ "file": "callboard/settings.toml",
+ "code": ["callboard/*.py", "callboard/devui.html"],
+ "runtime": {"callboard/settingslib": ["settingslib.py", "settings.js"]},
+ "saved": {}
+}

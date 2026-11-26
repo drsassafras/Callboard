@@ -482,8 +482,8 @@ def _lint_run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     """A linter's run in the project (its own settings found there), within the tools' timeout."""
     try:
         return checks.call(cmd, cwd=ROOT, capture_output=True, text=True, timeout=kw.pop("timeout", checks.TIMEOUT), stdin=subprocess.DEVNULL, **kw)
-    except subprocess.TimeoutExpired:
-        return subprocess.CompletedProcess(cmd, 124, "", f"no answer within {checks.TIMEOUT} seconds")
+    except subprocess.TimeoutExpired as e:
+        return subprocess.CompletedProcess(cmd, 124, "", checks.no_answer(e))
 
 
 def _vendored(rel: str) -> bool:

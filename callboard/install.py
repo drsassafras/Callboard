@@ -47,8 +47,8 @@ if HOME not in sys.path:
     sys.path.insert(0, HOME)
 from callboard import memo, policy  # noqa: E402 — the files' names, how one is written and checked; work done once a read
 
-HOOK = ('#!/bin/sh\n# callboard: the push gate (callboard.toml: each integration\'s [<id>.push]) before each push. callboard hook remove takes this out.\n'
-        'command -v callboard >/dev/null 2>&1 || { echo "callboard is not on your PATH: the push gate was not run" >&2; exit 1; }\n'
+HOOK = ('#!/bin/sh\n# callboard: a push\'s run (callboard.toml: the gate its branch belongs to) before each push. callboard hook remove takes this out.\n'
+        'command -v callboard >/dev/null 2>&1 || { echo "callboard is not on your PATH: the push\'s checks were not run" >&2; exit 1; }\n'
         'exec callboard gate push\n')
 HEADER = """# callboard.toml — what this project's checks are, and what each finding is held to. Written by `callboard init` from
 # what it found here; yours to change (by hand, or the Config tabs of `callboard ui`). A rule not set here is off.
@@ -376,37 +376,36 @@ def python_package(root: str, files: list[str] | None = None) -> str:
 # rule the starter would set is shown as information, and a number it would set (coverage's 98%) isn't set at all. What
 # a check tool finds is said as information too, and its settings measured against the code (callboard/measure.py).
 def guest_rules(rules: dict, held: set[str]) -> dict:
-    """The starter's rules for one integration as guest mode holds them: none, at one gate (push: "All code" until a
-    pre-push hook is in). What the project itself holds is its baseline's (laid under every run's rules), and every
-    other rule, and every other gate, waits for a config to set it."""
+    """The starter's rules for one integration as guest mode holds them: none, at the dev gate alone. What the project
+    itself holds is its baseline's (laid under every run's rules), and every rule, and every later gate, waits for a
+    config to set it."""
     out: dict = {}
     for key, table in rules.items():
-        if key not in policy.GATES or not isinstance(table, dict):
+        if key not in policy.STAGES or not isinstance(table, dict):
             out[key] = table
-            continue
-        if key != policy.GATES[0]:   # (one gate: all code, changed code once the hook is in — Merge and Release are a config's to add)
-            continue
-        kept: dict = {}
-        for name, v in table.items():
-            if isinstance(v, dict):   # (a number: the project's own, where it has one, is its floor)
-                continue
-            if name == "github" or not isinstance(v, str):   # (a rule is a config's to set: the project's own hold as its
-                kept[name] = v                                # baseline, and callboard sets none on its own account)
-        out[key] = kept
-    out.setdefault(policy.GATES[0], {})   # (every integration at that one gate, though the starter starts it at others)
+        elif key == policy.DEV:   # (a rule is a config's to set: the project's own hold as its baseline, and callboard sets none on its own account)
+            out[key] = {name: v for name, v in table.items() if not isinstance(v, (dict, str))}
+    out.setdefault(policy.DEV, {})   # (every integration at the dev gate, though the starter starts it at others)
     return out
 
 
+
 def config_for(root: str, guest: bool = False) -> tuple[dict, list[dict]]:
-    """A callboard.toml for the project as it is: its branches, the starter's tags, the integrations found here and
+    """A callboard.toml for the project as it is: its gates (the starting point that fits its branches, with the
+    starter's GitHub events where the gate has what they need), the starter's tags, the integrations found here and
     the starter's rules for each at each gate (a project's file is only ever written from the starter here, at init).
     ``guest``: for defaults mode (write_defaults) — the project's own requirements alone (guest_rules): Coverage's
     shares as information, unless the project sets coverage's fail_under."""
     base = starter()
     found = detect(root)
-    data: dict = {"config": {"version": 2, "read_only": False}, "branches": branches(root)}
+    data: dict = {"config": {"version": 2, "read_only": False}}
     for k in ("tags", "github"):
         data[k] = base[k]
+    names = branches(root)
+    kinds = [k for k in policy.TAG_KINDS if data["tags"].get(k)]
+    # (a guest's gates are its branches' too — where a pull request lands, my standard's [others] hold — but GitHub never
+    # runs callboard there)
+    data["gate"] = policy.layout(starting_point(root), names.get("release") or "main", names.get("development") or "", kinds, None if guest else base.get("gate"))
     data["integrations"] = {}
     for i in found:
         spec = {"title": i["title"], **({"letter": i["letter"]} if i.get("letter") else {}), "kind": i["kind"], "cmd": i["cmd"]}
@@ -414,6 +413,9 @@ def config_for(root: str, guest: bool = False) -> tuple[dict, list[dict]]:
             spec["requires"] = i["requires"]
         if i.get("after"):
             spec["after"] = i["after"]
+        skip = (base.get("integrations") or {}).get(i["rules"], {}).get("skip")
+        if skip and not guest:   # (the git events the starter leaves it out of)
+            spec["skip"] = list(skip)
         if i.get("package"):
             data["config"]["package"] = i["package"]
         data["integrations"][i["id"]] = spec
@@ -425,7 +427,20 @@ def config_for(root: str, guest: bool = False) -> tuple[dict, list[dict]]:
             settings = policy.options_for(policy.schema(i["kind"]), i["cmd"]).settings
             rules = guest_rules(rules, {r["name"] for r in baseline.held(own, i["kind"], i["cmd"], settings)})
         data[i["id"]] = rules | i.get("options", {})
-    return data, found
+    used = policy.stages(data)   # (a gate the project doesn't use holds nothing)
+    for id_, table in policy.rule_tables(data):
+        data[id_] = {k: v for k, v in table.items() if k not in policy.STAGES or k in used}
+    return policy.tidy(data), found
+
+
+def starting_point(root: str) -> str:
+    """The starting point for what belongs to each gate (policy.LAYOUTS), from the branches the repository has: release
+    lines where it has release/… branches, a stable main branch released by tag where it has a dev branch beside it,
+    else one branch and its tags."""
+    names = set(git(["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes/origin"], root).replace("origin/", "").split())
+    if any(n.startswith("release/") for n in names):
+        return "lines"
+    return "main" if names & {"dev", "develop"} else "one"
 
 
 def exclude(root: str, add: bool) -> bool:
@@ -459,7 +474,7 @@ def hook_path(root: str) -> str:
 
 
 def hook_state(root: str) -> str:
-    """The pre-push hook in this checkout: "callboard" (the push gate runs before each push), "own" (a hook of the
+    """The pre-push hook in this checkout: "callboard" (a push's checks run before each push), "own" (a hook of the
     project's own: callboard's line isn't in it), "none", or "nogit" (not a repository)."""
     path = hook_path(root)
     if not path:
@@ -472,7 +487,7 @@ def hook_state(root: str) -> str:
 
 
 def install_hook(root: str) -> str:
-    """The pre-push hook: the push gate before each push. What was done, said."""
+    """The pre-push hook: a push's checks before each push. What was done, said."""
     path = hook_path(root)
     if not path:
         return "not a git repository: no hook"
@@ -480,12 +495,12 @@ def install_hook(root: str) -> str:
         with open(path, encoding="utf-8", errors="replace") as fh:
             if "callboard gate push" in fh.read():
                 return f"{path} is callboard's already"
-        return f"{path} is a hook of your own: left as it is (add `callboard gate push` to it to run the push gate)"
+        return f"{path} is a hook of your own: left as it is (add `callboard gate push` to it to run a push's checks)"
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(HOOK)
     os.chmod(path, 0o755)  # noqa: S103 — (a hook is a command git runs: executable, as git's own samples are)
-    return f"wrote {path}: the push gate runs before each push (callboard hook remove takes it out)"
+    return f"wrote {path}: a push's checks run before each push, held to its branch's gate (callboard hook remove takes it out)"
 
 
 def remove_hook(root: str) -> str:
@@ -516,6 +531,15 @@ def said_found(found: list[dict]) -> None:
         print(f"  {i['title']}: {i['cmd']}" + (f"   (not installed here: {', '.join(missing)})" if missing else ""))
     if not found:
         print("  no tests or checks found: add them under [integrations] (callboard's README: Use it in a project)")
+
+
+def said_gates(root: str, data: dict) -> None:
+    """The starting point the gates were given, and what belongs to each (the Gates page changes it)."""
+    print(f"  gates: started from \"{policy.LAYOUT_NAMES[starting_point(root)]}\" (the Gates page changes what belongs to each)")
+    for g in policy.stages(data):
+        spec = policy.stage_spec(data, g)
+        has = [*spec.get("branches", []), *(f"{k} tags" for k in spec.get("tags", []))]
+        print(f"    {g.capitalize()}: " + (", ".join(has) if has else "") + (("; " if has else "") + "every branch no other gate lists" if g == "dev" else ""))
 
 
 def as_setup(data: dict) -> dict:
@@ -571,6 +595,7 @@ def init(root: str, local: bool, yes: bool) -> int:
             write_alone(root, data)
             print(f"wrote {own}: this computer's alone, nothing of it in git, no hook")
             said_found(found)
+            said_gates(root, data)
         if exclude(root, True):
             print("listed it in .git/info/exclude: git never sees it")
         return 0
@@ -582,9 +607,10 @@ def init(root: str, local: bool, yes: bool) -> int:
         write_project(root, data)
         print(f"wrote {shared}: commit it, and everyone who clones the project has these checks")
         said_found(found)
+        said_gates(root, data)
     if not hook_path(root):
         return 0
-    if ask("Run the push gate before each push (a pre-push hook in this checkout)?", True, yes):
+    if ask("Run a push's checks before each push (a pre-push hook in this checkout)?", True, yes):
         print(install_hook(root))
     else:
         print("no hook: callboard hook install adds it later")

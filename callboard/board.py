@@ -97,7 +97,7 @@ ROWS = 3   # each section's lines, kept from the start
 # in the colour of its verdict on this same run (callboard/policy.py's lights), in a capsule like the counts' — green
 # passes there, yellow warns, red would stop it, pale only a note; a grey letter where it isn't known (not yet, or a
 # check that doesn't say), a grey dot where the check isn't that gate's
-GATE_ORDER = ("dev", "push", "merge", "release")
+GATE_ORDER = ("dev", "stable", "release")
 NOTE = "\033[22;38;2;214;214;214m"
 LIGHT = {"pass": PASSED, "warn": WARNED, "fail": FAILED, "info": NOTE, "notrun": NOTE}
 WORSE = ("fail", "warn", "", "?", "notrun", "info", "pass", "-")   # (the whole board's light at a gate: the worst of its blocks')
@@ -106,12 +106,12 @@ WORSE = ("fail", "warn", "", "?", "notrun", "info", "pass", "-")   # (the whole 
 BUSY = "\033[1;38;2;125;175;235m"   # (a light while its check runs: the blue of a block at work)
 
 
-GATE_WORD = {"dev": "Dev", "push": "Push", "merge": "Merge", "release": "Release"}
+GATE_WORD = {"dev": "Dev", "stable": "Stable", "release": "Release"}
 SHORT = {"pass": "Pass", "fail": "Fail", "warn": "Warn", "info": "Note", "notrun": "Skip", "skipped": "Skip", "waiting": "Wait", "running": "Run",
          "stopped": "Stop", "-": "–"}   # (how the gate looked at as is said in the capsule: four letters, so nothing moves)
 
 
-def gate_box(gates: tuple[str, ...], lights: dict[str, str], bg: str, at: str = "", busy: bool = False, word: str = "") -> tuple[str, int]:
+def gate_box(gates: tuple[str, ...], lights: dict[str, str], bg: str, at: str = "", busy: bool = False, word: str = "", words: dict[str, str] | None = None) -> tuple[str, int]:
     """The lights' capsule for those gates, and how wide it reads: " D P M R " on ``bg``, each a letter in the colour
     ``lights`` has its gate at — every row the same width, the gate the board is looked at as (``at``; the header names
     it) a letter like the rest: its block's status says how it stands there. ("", 0) with no gates to show."""
@@ -120,7 +120,7 @@ def gate_box(gates: tuple[str, ...], lights: dict[str, str], bg: str, at: str = 
     # (a dash where the check isn't that gate's; blue while it runs and that gate's verdict is still to come; grey for a
     # grey conclusion: a note, not run, or not known)
     unsaid = BUSY if busy else ZERO
-    cells = [f"{ZERO}–" if lights.get(g) == "-" else f"{LIGHT.get(lights.get(g, ''), unsaid)}{g[0].upper()}" for g in gates]
+    cells = [f"{ZERO}–" if lights.get(g) == "-" else f"{LIGHT.get(lights.get(g, ''), unsaid)}{(words or GATE_WORD).get(g, g)[0].upper()}" for g in gates]
     wide = 2 * len(gates) + 1
     return f"{bg} {' '.join(cells)} ", wide
 SKIP = re.compile(r"^(\S+) skipped: (.+)$", re.S)   # (a test skipped, as a runner says it: its name, then why)
@@ -234,6 +234,7 @@ class Section:
         self.lit = bool(spec.get("lights"))   # (a check: its title row ends with the other gates' lights)
         self.gates: tuple[str, ...] = ()      # (the gates those are: every one but the one the board is looked at as — Board sets it)
         self.lights_why: dict[str, str] = {}   # (a gate whose light isn't known, "?": why, as the check said)
+        self.words: dict[str, str] = {}       # (each gate's word: its letter is the light's — Board sets it)
         self.own = ""                         # (the board's focus: the gate it ran as)
         self.view = ""                        # (another gate the board is looked at as, g: its block drawn as that gate holds it; "" as it ran)
         # how each gate holds what it found: "-" for the gates it isn't one of, the rest from progress.lights once it has its result
@@ -322,8 +323,12 @@ class Section:
 
     @property
     def lamps(self) -> dict[str, str]:
-        """Its lights, with the focus gate's the state it ended in (a check that doesn't say its lights has that one)."""
-        return {**self.lights, self.own: self.state} if self.own and self.done and not self.aside else self.lights
+        """Its lights, with the focus gate's the state it ended in (a check that doesn't say its lights has that one) —
+        or, still running with a failure (``failing``), red there already: its block is red by it, and a failure can't
+        get better by the end. The other gates' stay to come (blue) until it says them: their rules may hold it otherwise."""
+        if self.own and not self.aside and (self.done or self.failing):
+            return {**self.lights, self.own: self.state if self.done else "fail"}
+        return self.lights
 
     @property
     def held(self) -> str:
@@ -607,7 +612,7 @@ class Section:
             took = f"{n} worker{'s' if n != 1 else ''} · {took}"
         room = width - len(took) - 3
         box, boxed = gate_box(self.gates if self.lit else (), self.lamps, CAPSULE[self.shown], self.view or self.own, busy=self.state in ("running", "waiting"),   # (its letters blue as its block is, at work or yet to start)
-                               word=SHORT["-"] if (self.aside and not self.view and self.done) or self.lamps.get(self.view or self.own) == "-" else SHORT.get(self.shown, ""))
+                               word=SHORT["-"] if (self.aside and not self.view and self.done) or self.lamps.get(self.view or self.own) == "-" else SHORT.get(self.shown, ""), words=self.words)
         if boxed and room - boxed < TITLE + 12:   # (a terminal too narrow for both: the status stays)
             box, boxed = "", 0
         if room < TITLE + 12 and " · " in took:   # (narrower yet: the time alone)
@@ -734,6 +739,9 @@ class Board:
         for sid, secs in self.last_times().items():   # (what a block that counts nothing fills its bar by)
             if sid in self.by_id:
                 self.by_id[sid].expected = secs
+        said = plan.get("gates") if isinstance(plan.get("gates"), dict) else None   # (the project's gates and their words: Dev, Stable, Release — or all three)
+        self.words = {str(k): str(v) for k, v in said.items()} if said else dict(GATE_WORD)
+        self.order = tuple(self.words) if said else GATE_ORDER
         self.focus = str(plan.get("focus") or "")   # (a run by hand's focus: the gate the blocks are coloured by; the others are lights)
         self.look(self.focus)
         self.tty = tty
@@ -898,7 +906,7 @@ class Board:
                 self.open_ui("")
                 continue
             if self.focus and ch == "g":   # (the next gate's view of this same run, round to the focus's own)
-                self.look(GATE_ORDER[(GATE_ORDER.index(self.view) + 1) % len(GATE_ORDER)])
+                self.look(self.order[(self.order.index(self.view) + 1) % len(self.order)] if self.view in self.order else self.focus)
                 continue
             for s in self.sections:
                 if s.goes and s.go.get("key") == ch:
@@ -947,9 +955,9 @@ class Board:
         """The board looked at as that gate holds it (g; the focus: as it ran): each check's block in its light there,
         the lights the other gates'. Nothing is run again, and the run's outcome stays its focus's."""
         self.view = gate
-        self.gates = GATE_ORDER if self.focus else ()   # (every gate's light, the one looked at as among them: its letter underlined)
+        self.gates = self.order if self.focus else ()   # (every gate's light, the one looked at as among them: its letter underlined)
         for s in self.sections:
-            s.gates, s.own, s.view = self.gates, self.focus, "" if gate == self.focus else gate
+            s.gates, s.own, s.view, s.words = self.gates, self.focus, "" if gate == self.focus else gate, self.words
 
     def lights(self) -> dict[str, str]:
         """The whole board's light at each of the other gates: the worst of its checks' there ("-" where none is that
@@ -1042,7 +1050,7 @@ class Board:
         if self.focus and self.stdin_tty:
             keys.append({"key": "g", "does": "Gate"})
         if self.view != self.focus:
-            header[0] += f" · seen as the {self.view} gate holds it"
+            header[0] += f" · seen as the {self.view.capitalize()} gate holds it"
         last = [s for s in self.sections if s.final_phase in (1, 2) and not s.done]
         if last:   # (a last step under way: Enter skips it)
             keys = [{"key": "Enter", "does": last[0].finale.get("enter", "Skip")}]
@@ -1056,7 +1064,7 @@ class Board:
             right, drawn = (took, took) if i == 0 else self.tally()[::-1] if i == 1 else ("", "")
             box, boxed = gate_box(self.gates if i == 0 and any(s.lit for s in self.sections) else (), self.lights(), HEAD_CAPSULE, self.view,
                                    busy=any(s.lit and not s.done for s in self.sections),
-                                   word="Run" if any(s.lit and not s.done for s in self.sections) else SHORT.get(self.lights().get(self.view, ""), ""))
+                                   word="Run" if any(s.lit and not s.done for s in self.sections) else SHORT.get(self.lights().get(self.view, ""), ""), words=self.words)
             tail = "  "
             if boxed and width - 4 - len(right) - boxed - 2 >= TITLE + 12:   # (the whole board's lights, after its time: against the right edge)
                 right, drawn, tail = right + " " * (boxed - 1), f"{drawn}{body} {box}", ""

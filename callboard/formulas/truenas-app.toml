@@ -2,21 +2,100 @@
 # always meant (no formula named: this one).
 [formula]
 id = "truenas-app"
-title = "TrueNAS app"
+title = "TrueNAS App"
 status = "tested"
 about = "The project copied into a TrueNAS app's folder, and TrueNAS told to redeploy the app."
 name = "{app}"
 help = "check the app name, and that {user} may run midclt (see the callboard README)"
 
-[settings]
-host = {type = "host", info = "The TrueNAS machine's address on your network: its IP address or its name, the one you open TrueNAS's web page at, without the http://. TrueNAS's Network page shows its IP address under Interfaces."}
-user = {type = "user", default = "truenas_admin", info = "The TrueNAS account a push signs in as over SSH. TrueNAS lists them under Credentials › Users (truenas_admin is the one a new install makes). It needs your SSH key, and leave to run midclt, which restarts the app."}
-port = {type = "port", default = 22, info = "The port TrueNAS's SSH service listens on. TrueNAS shows it under System › Services, with the pencil beside SSH. It's 22 unless it was changed there."}
-app = {type = "app", info = "The app a push restarts, by the name TrueNAS's Apps page lists it under: the name it was installed with, in small letters."}
-web_port = {type = "port", default = 8642, info = "The port the app's own web page answers on: the number after the last colon in the address the app's Web UI button on TrueNAS's Apps page opens. The app's Edit page shows it with its network settings."}
-dest = {type = "path", info = "The folder on the NAS the app runs its files from: the copy goes there, mirrored, so a file gone from the project is removed there too. The app's Edit page on TrueNAS names it under Storage, as a host path that starts with /mnt/."}
-paths = {type = "paths", default = ["."], info = "What of this project is copied: files or folders, as paths from the project's own folder. Left blank, the whole project is copied."}
-exclude = {type = "patterns", default = [".git", ".DS_Store", "__pycache__", "*.pyc"], info = "What of the project is left out of the copy: names, or patterns such as *.log, matched as rsync matches them."}
+# Each setting a project may give: what it's held to (type), what holds when it's blank (default; or from and key: read
+# from a file of the project's), the line beside it on the Integrations page (summary), and its info button's words,
+# in three parts — what it does, when to use it, its configuration (what to give it).
+
+[settings.host]
+label = "Host"
+type = "host"
+summary = "The remote's hostname or IP address. Separate several with commas."
+
+[settings.host.info]
+does = "Tells a push which machine to copy the project to and restart the app on. Every step of a push runs over one SSH connection opened to it."
+when = "Give it when you first set up pushing. Add a second one, such as the machine's Tailscale name, when you also push from outside your home network: a push uses the first that answers."
+config = "The IP address or name you open TrueNAS's web page at, without the http://. TrueNAS's Network page shows the IP address under Interfaces."
+
+[settings.user]
+label = "SSH User"
+type = "user"
+default = "admin"
+summary = "The username to sign in with over SSH"
+
+[settings.user.info]
+does = "Sets the TrueNAS account a push works as. The copy and the restart can do only what that account is allowed to do on the NAS."
+when = "Change it when your NAS has no admin account (one installed fresh from 24.04 on has truenas_admin in its place), or when you keep a separate account for pushes that may do nothing but restart apps."
+config = "An account from TrueNAS's Credentials › Users list. It needs your SSH key, and leave to run midclt, which restarts the app."
+
+[settings.port]
+label = "SSH Port"
+type = "port"
+default = 22
+summary = "The port SSH listens on"
+
+[settings.port.info]
+does = "Tells a push which port TrueNAS's SSH service is listening on, for the one connection every step of the push is run over."
+when = "Leave it blank on a NAS set up the usual way. Give it only where SSH was moved to another number, often done to keep scanners off."
+config = "The number TrueNAS shows under System › Services, with the pencil beside SSH."
+
+[settings.app]
+label = "App Name"
+type = "app"
+summary = "The app's name as it appears in TrueNAS"
+
+[settings.app.info]
+does = "Names the app TrueNAS redeploys once the files are copied, so that what runs afterwards is the new code and not the old."
+when = "Give it when you first set up pushing, and change it if the app is ever installed afresh under another name."
+config = "The name TrueNAS's Apps page lists the app under: the one it was installed with, in small letters."
+
+[settings.web_port]
+label = "App Web Port"
+type = "port"
+default = 8642
+summary = "The port the app's web page is served on"
+
+[settings.web_port.info]
+does = "Tells callboard where the app's own web page answers, so the Hub's Connected to card can reach it and show which version is running there."
+when = "Leave it blank for an app on 8642. Give it when the app was installed on another port, or the Hub's Connected to card can't reach it."
+config = "The number after the last colon in the address the app's Web UI button on TrueNAS's Apps page opens."
+
+[settings.dest]
+label = "Destination"
+type = "path"
+summary = "The folder on the remote that holds the app's code"
+
+[settings.dest.info]
+does = "Sets the folder on the NAS that receives the files. It is mirrored, so a file deleted from the project is deleted there too, and anything else in that folder is removed."
+when = "Give it when you first set up pushing. Point it only at a folder that holds nothing but this project's code, never at one that also holds the app's data."
+config = "The host path the app runs its code from, starting with /mnt/. The app's Edit page on TrueNAS names it under Storage."
+
+[settings.paths]
+label = "Paths to Copy"
+type = "paths"
+default = ["."]
+summary = "The project folders and files to copy. Separate with commas."
+
+[settings.paths.info]
+does = "Limits a push to the files and folders named here. Everything else in the project stays on this computer and never reaches the NAS."
+when = "Leave it blank to send the whole project. Give it when the app needs only part of it, such as the package folder and a compose file, and tests or docs have no place there."
+config = "Write each one the way it appears from the top of the project, for example app, compose.yaml, scripts/start.sh."
+
+[settings.exclude]
+label = "Exclude"
+type = "patterns"
+default = [".git", ".DS_Store", "__pycache__", "*.pyc"]
+summary = "File patterns to leave out of the copy. Separate with commas."
+
+[settings.exclude.info]
+does = "Keeps whatever it matches off the NAS, wherever in the copied folders it turns up, however often it changes here."
+when = "Add to it when a push is slow or sends something that has no business on the NAS, such as caches, logs or a local database."
+config = "Names, or patterns such as *.log, matched the way rsync matches them."
 
 [copy]
 dest = "{dest}"
@@ -28,6 +107,27 @@ whole = true
 says = "restarting {app} (TrueNAS redeploys it)"
 run = ["midclt", "call", "-j", "app.redeploy", "{app}"]
 fallback = ["sudo", "-n", "/usr/bin/midclt", "call", "-j", "app.redeploy", "{app}"]
+
+# What a look at the remote asks it (the Integrations page's lights: callboard/discover.py): its version, and its apps.
+[setup]
+ssh = "In TrueNAS, open System › Services and switch SSH on. The pencil beside it shows its port."
+key = "In TrueNAS, open Credentials › Users, edit {user}, paste the key under Authorized Keys and save."
+dest = "In TrueNAS, the app's Edit page names the host path its code runs from, under Storage. It starts with /mnt/."
+web = "On TrueNAS's Apps page, the app's Web UI button opens its address: the port is the number after the last colon."
+
+[discover.system]
+says = "TrueNAS"
+run = ["midclt", "call", "system.version"]
+fallback = ["sudo", "-n", "/usr/bin/midclt", "call", "system.version"]
+
+# (the admin account TrueNAS has come with: truenas_admin from 24.04, admin from 22.12, root before that)
+[discover.signin]
+users = ["admin", "truenas_admin", "root"]
+
+[discover.app]
+setting = "app"
+run = ["midclt", "call", "app.query"]
+fallback = ["sudo", "-n", "/usr/bin/midclt", "call", "app.query"]
 
 [tested]
 on = ["TrueNAS SCALE"]

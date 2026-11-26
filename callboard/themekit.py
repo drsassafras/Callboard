@@ -28,9 +28,11 @@ so not yet through its style guide, stays out):
 ``check`` says whether a project's kit is as ``sync`` wrote it (a file edited, added or gone: run sync again), and,
 where the Dionysus checkout is found, whether its committed themes have moved on since (run sync and commit what
 changed); with no folder, every kit in the project (a folder with a kit's manifest.json). The checkout: ``--from``, else
-$CALLBOARD_THEMES_FROM, else Dionysus-Media-Server-Manager beside the callboard install. It's an integration of its own
-(the catalogue's Theme Kit), held to callboard.toml's rules (SCHEMA: ``edited``, ``behind``) at each gate; outside a
-project, a kit edited by hand fails it and one behind Dionysus is a warning. Exit 0 as it should be, else as the
+$CALLBOARD_THEMES_FROM, else Dionysus-Media-Server-Manager beside the callboard install. A kit is one of the copies
+Shared Code keeps in step (callboard/shared.py: the catalogue's Shared Code, ``callboard tool shared``), so it's held
+to that integration's rules at each gate: ``test_edited`` for a kit edited by hand, ``test_behind`` for one behind
+Dionysus (``check`` here is the same check of the kits alone, through the same code). Outside a project, or one without
+Shared Code, a kit edited by hand fails it and one behind Dionysus is a warning. Exit 0 as it should be, else as the
 rules' worst level says (1 fail, 4 warn, 3 info), 2 it couldn't be checked.
 """
 
@@ -50,13 +52,9 @@ if HOME not in sys.path:
 from callboard import copies, policy  # noqa: E402 — a copy kept as written (callboard/copies.py); the rules (callboard.toml)
 from callboard.progress import counted, result  # noqa: E402 — the result line every dev tool says, and its counts
 
-# The rules (callboard.toml's [themekit.push] and the other gates): what a kit not as sync wrote it, and one behind
-# Dionysus's committed themes, are held as.
-SCHEMA = policy.Schema("themekit", "Theme Kit", {
-    "edited": policy.Setting("level", "a kit file edited, added or gone by hand since sync wrote it", label="The theme kit was edited by hand"),
-    "behind": policy.Setting("level", "Dionysus's committed themes have moved on since the kit was synced", label="The theme kit is behind Dionysus"),
-}, "The copies of Dionysus's themes the project ships, as sync wrote them and current with Dionysus.")
-UNRULED = {"edited": "fail", "behind": "warn"}   # (a check run outside a project: no callboard.toml to say)
+# The rules: Shared Code's (callboard/shared.py's SCHEMA, callboard.toml's [shared.<gate>]): a kit not as sync wrote
+# it is a copy edited (``test_edited``), one behind Dionysus's committed themes a copy behind (``test_behind``).
+UNRULED = {"test_edited": "fail", "test_behind": "warn"}   # (a check run outside a project, or one without Shared Code: no callboard.toml to say)
 
 FORMAT = 1
 MANIFEST = copies.MANIFEST
@@ -212,25 +210,34 @@ def kits(root: str) -> list[str]:
     return out
 
 
+def lines(folder: str, src: str, name: str = "") -> list[tuple[str, str]]:
+    """What's wrong with the kit in ``folder`` (said as ``name``/…), each with the Shared Code rule that holds it: a
+    file not as sync wrote it (``test_edited``), else, with Dionysus's checkout at ``src``, one its committed themes
+    have moved on from (``test_behind``). [] when it's current."""
+    name = name or os.path.relpath(folder)
+    got = [(f"{name}/{line}", "test_edited") for line in edited(folder)]
+    if src and not got:
+        got += [(f"{name}/{rel}: Dionysus has moved on", "test_behind") for rel in behind(folder, src)]
+    return got
+
+
 def check(folders: list[str], src: str) -> int:
     """Each kit as sync wrote it, and current with Dionysus at ``src`` (where there's one): what's wrong, said, and the
-    exit code the rules give it."""
+    exit code the rules give it (Shared Code's, where the project has it)."""
     from callboard import checks  # (the rules a check's findings are held to: the integration's, from callboard.toml)
 
     rules = None
     found = policy.find_file()
-    if os.environ.get("CALLBOARD_INTEGRATION") or (found and any(i["kind"] == "themekit" for i in policy.Config(found).integrations(all_=True))):
-        rules = checks.levels("themekit")   # (else a project that hasn't the integration: as outside one)
+    if os.environ.get("CALLBOARD_INTEGRATION") or (found and any(i["kind"] == "shared" for i in policy.Config(found).integrations(all_=True))):
+        rules = checks.levels("shared")   # (else a project that hasn't the integration: as outside one)
     level = {k: rules.level(k) if rules else UNRULED[k] for k in UNRULED}
     bad, late = [], []
-    units = []   # (each kit a requirement of the shared code's: current, or what's wrong with it)
+    units = []   # (each kit a requirement of the common check code's: current, or what's wrong with it)
     for folder in folders:
         name = os.path.relpath(folder)
-        mine = [(f"{name}/{line}", "edited") for line in edited(folder)]
-        if src and not mine:
-            mine += [(f"{name}/{rel}: Dionysus has moved on", "behind") for rel in behind(folder, src)]
-        bad += [line for line, kind in mine if kind == "edited"]
-        late += [line for line, kind in mine if kind == "behind"]
+        mine = lines(folder, src, name)
+        bad += [line for line, kind in mine if kind == "test_edited"]
+        late += [line for line, kind in mine if kind == "test_behind"]
         got = [checks.Finding("Theme Kit", "", 0, 0, "warning", line, level=level[kind], rule=kind) for line, kind in mine]
         units.append(checks.Check(name, lambda got=got: checks.Outcome("Theme Kit", "", got)))
     facts = [counted(len(folders), "kit") + " checked"]
@@ -244,7 +251,7 @@ def check(folders: list[str], src: str) -> int:
         facts.append("no Dionysus checkout to compare with")
     else:
         facts.append(f"current with Dionysus {manifest(folders[0])['from']['commit'][:7]}" if folders else "")
-    # (through the shared code every check tool reports by: callboard/checks.py's run — its bar the kits, and how many
+    # (through the common code every check tool reports by: callboard/checks.py's run — its bar the kits, and how many
     # are current; its result line, its exit code)
     note = "kit edited by hand" if bad else "kit behind Dionysus"
     return checks.run(units, bar="themekit", rules=rules, met="kits current", facts=facts, notes=dict.fromkeys(policy.LEVELS, note))

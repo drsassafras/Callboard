@@ -43,7 +43,7 @@ takes>``. ``{version}`` in a URL, a command or a tag's name is the new version.
 
 A dependency meant to stay where it is: [upkeep] hold = ["<name>: <the newest version the choice covers>"].
 
-Pins are moved only where the checkout's branch says so ([upkeep] move, as a pull request into that branch holds it):
+Pins are moved only where the checkout's branch says so ([upkeep] move, as the gate that branch belongs to holds it):
 all (minor and patch releases moved, majors a prompt), minor (a major is a line, not a prompt: it comes with the
 development branch) or none (reported only).
 """
@@ -141,9 +141,9 @@ DOCKERFILE = os.path.join(ROOT, "Dockerfile")   # ([upkeep] dockerfile: _setup)
 
 
 def _move_on(cfg: policy.Config, id_: str, branch: str) -> str:
-    """What upkeep moves itself in a checkout of that branch: ``move`` as a pull request into it is held to
-    ([upkeep.merge.into."<branch>"] over [upkeep]), since the pins a branch takes are the ones merged into it."""
-    ctx = policy.Context(root=cfg.root, config=cfg.path, branch=branch, rules="merge", into=branch)
+    """What upkeep moves itself in a checkout of that branch: ``move`` as the gate that branch belongs to says it
+    ([upkeep.<gate>] over [upkeep]), since the pins a branch takes are the ones merged into it."""
+    ctx = policy.Context(root=cfg.root, config=cfg.path, branch=branch, rules=policy.stage_of_branch(cfg.own, branch))
     return cfg.rules(id_, ctx).text("move") or "none"
 
 
@@ -158,7 +158,7 @@ def moves() -> str:
 
 
 def moves_on() -> str:
-    """The branch a pin behind is moved on by itself: of callboard.toml's [branches] (development, then release), the
+    """The branch a pin behind is moved on by itself: of callboard.toml's gates' branches (dev's, then release's), the
     first whose checkout moves every pin (_move_on() "all"); "" when neither does (or there's no callboard.toml)."""
     path = policy.find_file()
     if not path:

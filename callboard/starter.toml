@@ -2,25 +2,23 @@
 # every tool, the board, the UI and GitHub alike; the UI writes it (unless [config] read_only). A rule not set here is
 # off: nothing in any tool's code decides a level or a threshold.
 #
-# A gate is a checkpoint: push (before a git push: this computer's hook), merge (a pull request), release (a version
-# tag pushed). Each integration says which gates it runs at with a table per gate — [<id>.push], [<id>.merge],
-# [<id>.release] — and its rules there: a level ("fail", "warn", "info"), or a number with what missing it is
-# ({fail = 90, warn = 95}: under 90 a failure, under 95 a warning). ``github = true`` in a gate's table: those rules
-# hold on GitHub too (a rule may say its own: {level = "warn", github = false}). [<id>] itself holds the integration's
-# settings (windows of days, toggles, texts, lists), never a rule. [<id>.merge.into."main"]: what differs for a pull
-# request into that branch. An integration with ``branches = ["release/1.x"]`` is only for code on those branches.
+# The gates are where the code is, in the order it meets them: dev, stable and release. [gate.<name>] says what belongs
+# to each — its branches and its kinds of tag ([tags]) — and which of git's events GitHub runs there (push,
+# pull_request, tag). A push and a pull request are held to the gate of their branch (a pull request's: the one it goes
+# into), a tag to the gate of its kind. An integration's rules cascade, dev first — [<id>.dev], [<id>.stable],
+# [<id>.release] — each table saying only what it changes of the gate before it ("off" drops a rule): a level ("fail",
+# "warn", "info"), or a number with what missing it is ({fail = 90, warn = 95}: under 90 a failure, under 95 a warning).
+# [<id>] itself holds the integration's settings (windows of days, toggles, texts, lists), never a rule. An integration
+# with ``branches = ["release/1.x"]`` is only for code on those branches; ``skip = ["tag"]`` leaves it out of a git event.
 #
 # This is the starter `callboard init` writes a project's file from (the integrations it finds, with these rules), and
-# the rules an integration ticked on the Integrations page starts with. A project's own file is never rewritten from it.
+# the rules an integration ticked on the Integrations page starts with. What belongs to each gate is the starting point
+# that fits the project's branches (callboard/policy.py's LAYOUTS), each gate's GitHub events these, where the gate has
+# what they need. A project's own file is never rewritten from it.
 
 [config]
 version = 2
 read_only = false
-version_file = "plexcache/__init__.py"
-
-[branches]
-release = "main"
-development = "dev"
 
 [tags]
 release = "v{version}"
@@ -31,10 +29,20 @@ alpha = "v{version}-alpha.{n}"
 [github]
 enabled = false
 
+[gate.dev]
+github = ["pull_request", "tag"]
+
+[gate.stable]
+github = ["pull_request"]
+
+[gate.release]
+github = ["tag"]
+
 [integrations.env]
 title = "Environment"
 kind = "checks"
 cmd = "callboard tool envcheck"
+skip = ["pull_request", "tag"]
 
 [integrations.unit]
 title = "Unit Tests"
@@ -46,6 +54,7 @@ title = "Previews"
 kind = "previews"
 cmd = "callboard tool previews"
 stop_with = ["unit"]
+skip = ["tag"]
 
 [integrations.dhtml]
 title = "DHTML"
@@ -98,91 +107,46 @@ title = "Wardrobe"
 kind = "style"
 cmd = "callboard tool style check"
 
-[integrations.themekit]
-title = "Theme Kit"
-kind = "themekit"
-cmd = "callboard tool themekit check"
+[integrations.mystandard]
+title = "My standard"
+kind = "mystandard"
+cmd = "callboard tool standard"
+skip = ["pull_request", "tag"]
 
-[env.push]
+[integrations.shared]
+title = "Shared Code"
+kind = "shared"
+cmd = "callboard tool shared"
+
+[env.dev]
 errors = "fail"
 warnings = "warn"
 information = "info"
 
-[unit.push]
-failures = "fail"
-warnings = "info"
-skipped = "info"
-
-[unit.merge]
-github = true
+[unit.dev]
 failures = "fail"
 warnings = "info"
 skipped = "info"
 
 [unit.release]
-github = true
-failures = "fail"
 warnings = "fail"
-skipped = "info"
 
-[future.push]
+[future.dev]
 failures = "fail"
 warnings = "info"
 skipped = "info"
 
-[future.merge]
-github = true
-failures = "fail"
-warnings = "info"
-skipped = "info"
-
-[dhtml.push]
+[dhtml.dev]
 errors = "fail"
 warnings = "fail"
 information = "info"
 
-[dhtml.merge]
-github = true
+[types.dev]
 errors = "fail"
 warnings = "fail"
 information = "info"
 
-[dhtml.release]
-github = true
-errors = "fail"
-warnings = "fail"
-information = "info"
-
-[types.push]
-errors = "fail"
-warnings = "fail"
-information = "info"
-
-[types.merge]
-github = true
-errors = "fail"
-warnings = "fail"
-information = "info"
-
-[types.release]
-github = true
-errors = "fail"
-warnings = "fail"
-information = "info"
-
-[build.push]
-errors = "fail"
-warnings = "fail"
-information = "info"
-
-[build.merge]
-github = true
-errors = "fail"
-warnings = "fail"
-information = "info"
-
-[build.release]
-github = true
+[build.dev]
 errors = "fail"
 warnings = "fail"
 information = "info"
@@ -190,8 +154,7 @@ information = "info"
 [coverage]
 fresh_days = 14
 
-[coverage.merge]
-github = true
+[coverage.dev]
 fresh = "warn"
 unedited_every_line = "warn"
 unedited_each_file = "warn"
@@ -200,20 +163,14 @@ not_measured = "warn"
 changed = {fail = 90}
 
 [coverage.release]
-github = true
-fresh = "warn"
-unedited_every_line = "warn"
-unedited_each_file = "warn"
-settled = {warn = 98}
-not_measured = "warn"
 every_line = {fail = 98}
 each_file = {fail = 90}
+changed = "off"
 
 [audit]
 grace_days = 7
 
-[audit.merge]
-github = true
+[audit.dev]
 grace_share = {warn = 10}
 unaudited = "warn"
 findings = "warn"
@@ -222,30 +179,25 @@ unknown = "info"
 changed = "warn"
 
 [audit.release]
-github = true
-grace_share = {warn = 10}
-unaudited = "warn"
-findings = "warn"
 config = "fail"
 unknown = "warn"
 release_rules = "fail"
+changed = "off"
 
-[i18n.merge]
-github = true
+[i18n.dev]
 targets = {"*" = 0}
 present = "warn"
 
 [i18n.release]
-github = true
 targets = {"*" = 100}
 unused = "fail"
+present = "off"
 
 [release]
 notes_dir = "changes"
 manual_items = ["Read the release notes through", "Check the README's screenshots still match"]
 
-[release.merge]
-github = true
+[release.dev]
 version = "info"
 translations = "info"
 own = "info"
@@ -254,15 +206,14 @@ change_notes = "info"
 manual = "info"
 
 [release.release]
-github = true
 version = "fail"
 translations = "fail"
 own = "fail"
-coverage = "fail"
-audits = "fail"
 looks = "fail"
 change_notes = "fail"
 manual = "fail"
+coverage = "fail"
+audits = "fail"
 
 [upkeep]
 stale_days = 90
@@ -271,41 +222,23 @@ debian_grace_days = 8
 review_days = 182
 move = "none"
 
-[upkeep.push]
+[upkeep.dev]
 behind = "warn"
 cves = "warn"
 
-[upkeep.merge]
-github = true
-behind = "warn"
-cves = "warn"
-
-[upkeep.release]
-github = true
-behind = "warn"
-cves = "warn"
-
-[style.push]
+[style.dev]
 waiting = "warn"
 
-[style.merge]
-github = true
-waiting = "warn"
+[mystandard.dev]
+short = "warn"
+missing = "warn"
 
-[style.release]
-github = true
-waiting = "warn"
+[shared.dev]
+test_missing = "warn"
+test_edited = "fail"
+test_behind = "warn"
+no_reason = "fail"
 
-[themekit.push]
-edited = "fail"
-behind = "warn"
-
-[themekit.merge]
-github = true
-edited = "fail"
-behind = "warn"
-
-[themekit.release]
-github = true
-edited = "fail"
-behind = "fail"
+[shared.release]
+test_missing = "fail"
+test_behind = "fail"

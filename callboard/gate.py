@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
-"""A gate: the checks run as a moment in the code's life holds them — push (the pre-push hook), merge (a pull request),
-release (a version tag) — the same way everywhere: by hand, from the hook, and on GitHub.
+"""A gate's run: the checks run as one of git's events meets them — a push (the pre-push hook), a pull request, a version
+tag — the same way everywhere: by hand, from the hook, and on GitHub.
 
-    callboard gate push            # the checks that run at the push gate, each held to its rules there
-    callboard gate merge --ci      # on GitHub: no terminal, a line per block, the exit code the gate's verdict; only
-                                   # the rules ticked for GitHub, a warning an annotation on the pull request
-    callboard gate release
-    callboard gate --github        # what the workflow asks: [github] enabled, and whether each gate has anything GitHub runs, as JSON
+    callboard gate push            # a push: the checks of the gate its branch belongs to, each held to its rules there
+    callboard gate merge --ci      # on GitHub, a pull request: no terminal, a line per block, the exit code the gate's
+                                   # verdict, a warning an annotation on the pull request
+    callboard gate release         # a version tag: held to the gate its kind of tag belongs to
+    callboard gate --github        # what the workflow asks: [github] enabled, and whether each run has anything GitHub runs, as JSON
     callboard gate --outputs       # the same for this GitHub event, as a job's outputs: enabled, gate, run (true or false)
 
-What runs and what each block is held to come from callboard.toml (callboard/plan.py, callboard/policy.py): the
-integrations that have a table for the gate ([<id>.<gate>]) and are for the code's branch, each with that table's
-rules (on GitHub: the ones ticked ``github``). A merge gate judges the code as the branch it's going to (a pull
-request into main may have rules of its own: [<id>.merge.into."main"]); a release gate reads the tag: a beta is held
-to the release's rules as warnings, an alpha to the merge gate's. Exit 0 when every block passed (warnings and notes
-included), 1 when one failed, 2 when the gate couldn't be run; a gate with nothing to run (on GitHub: nothing ticked,
-or [github] enabled = false) is skipped (exit 0, said so). The run is kept as a record like any other (the UI shows it).
+What runs and what each block is held to come from callboard.toml (callboard/plan.py, callboard/policy.py): each event is
+held to the rules of the gate its branch (a pull request's: the one it goes into) or its tag belongs to ([gate.<name>]:
+dev, stable, release; a tag of its warn_tags held to that gate's rules as warnings). GitHub runs an event only where
+that gate lists it ([gate.<name>] github), and an integration may leave an event out ([integrations.<id>] skip). Exit 0
+when every block passed (warnings and notes included), 1 when one failed, 2 when the run couldn't be made; a run with
+nothing in it (on GitHub: an event its gate doesn't list, or [github] enabled = false) is skipped (exit 0, said so). The
+run is kept as a record like any other (the UI shows it).
 """
 
 from __future__ import annotations
@@ -45,18 +45,19 @@ def runs_dir() -> str:
 
 
 def github_config(cfg: policy.Config) -> dict:
-    """What GitHub's workflow asks: whether it runs the gates at all ([github] enabled), and for each gate whether
-    anything of it runs there — an integration with a rule at that gate ticked for GitHub."""
-    on = bool(cfg.table("github").get("enabled"))
-    out: dict = {"enabled": on}
+    """What GitHub's workflow asks: whether it runs the gates at all ([github] enabled), and for each of git's runs
+    whether anything runs there on GitHub — at a gate that lists the event, an integration at it that doesn't leave
+    the event out."""
+    out: dict = {"enabled": bool(cfg.table("github").get("enabled"))}
     for g in GATES:
-        ctx = policy.Context(rules=g, github=True)
-        out[g] = any(cfg.runs(i["id"], ctx) for i in cfg.integrations())
+        event = policy.EVENT_OF[g]
+        out[g] = any(cfg.github_runs(s, event) and any(cfg.runs(i["id"], policy.Context(rules=s, gate=g, github=True)) for i in cfg.integrations())
+                     for s in cfg.stages())
     return out
 
 
 def event_gate(env: dict | None = None) -> str:
-    """The gate a GitHub event is: a pull request the merge gate, a tag's push the release gate, anything else the push gate."""
+    """The run a GitHub event is: a pull request merge, a tag's push release, anything else push."""
     e = os.environ if env is None else env
     if e.get("GITHUB_EVENT_NAME", "").startswith("pull_request"):
         return "merge"
@@ -70,23 +71,37 @@ def outputs(cfg: policy.Config, env: dict | None = None) -> dict[str, str]:
     and whether it runs (true or false)."""
     gh = github_config(cfg)
     gate = event_gate(env)
-    return {"enabled": str(gh["enabled"]).lower(), "gate": gate, "run": str(bool(gh["enabled"] and gh[gate])).lower()}
+    runs = gh[gate]
+    if runs:   # (this event's own branch or tag: the gate it belongs to, and whether GitHub runs the event there)
+        ctx = policy.context(gate=gate, cfg=cfg, env=env)
+        ctx.github = True
+        runs = any(cfg.runs(i["id"], ctx) for i in cfg.integrations())
+    return {"enabled": str(gh["enabled"]).lower(), "gate": gate, "run": str(bool(gh["enabled"] and runs)).lower()}
 
 
-def annotate(stream, where: str, results: dict[str, str], titles: dict[str, str], gate: str) -> None:
+EVENT_WORD = {"push": "push", "merge": "pull request", "release": "tag"}
+
+
+def said(cfg: policy.Config, ctx: policy.Context, gate: str) -> str:
+    """The run's name: "push at the Stable gate"."""
+    return f"{EVENT_WORD[gate]} at the {cfg.stage(ctx).capitalize()} gate"
+
+
+def annotate(stream, where: str, results: dict[str, str], titles: dict[str, str], gate: str, name: str = "") -> None:
     """On GitHub: each block that warned or failed as an annotation on the run (a warning shows on the pull request and
     never blocks; a failure is the gate's verdict), and the gate's table in the job's summary."""
+    name = name or f"{gate} gate"
     for id_, state in results.items():
         if state in ("warn", "fail"):
-            stream.write(f"::{'warning' if state == 'warn' else 'error'} title=callboard {gate} gate: {titles.get(id_, id_)}::"
-                         f"{titles.get(id_, id_)} {'warned' if state == 'warn' else 'failed'} at the {gate} gate (its output is in this job's log)\n")
+            stream.write(f"::{'warning' if state == 'warn' else 'error'} title=callboard {name}: {titles.get(id_, id_)}::"
+                         f"{titles.get(id_, id_)} {'warned' if state == 'warn' else 'failed'} at the {name} (its output is in this job's log)\n")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if not summary:
         return
     word = {"pass": "passed", "warn": "warning", "fail": "FAILED", "info": "note", "notrun": "not run"}
     try:
         with open(summary, "a", encoding="utf-8") as fh:
-            fh.write(f"### callboard: the {gate} gate\n\n| Check | Result |\n|---|---|\n")
+            fh.write(f"### callboard: the {name}\n\n| Check | Result |\n|---|---|\n")
             for id_, state in results.items():
                 fh.write(f"| {titles.get(id_, id_)} | {word.get(state, state or 'FAILED')} |\n")
     except OSError:
@@ -105,11 +120,13 @@ def run(gate: str, ci: bool = False, code: str = "local", stream=None) -> int:
             stream.write(f"{policy.LOCAL} is in git: it's this computer's own, never committed (git rm --cached {policy.LOCAL})\n")
             return 1
         gh = github_config(cfg)
-        if ci and (not gh["enabled"] or not gh[gate]):
-            stream.write(f"the {gate} gate is skipped on GitHub (callboard.toml: " + ("[github] enabled = false" if not gh["enabled"] else f"no rule at the {gate} gate is ticked for GitHub") + ")\n")
-            return 0
         ctx = policy.context(code=code, gate=gate, cfg=cfg)
-        ctx.github = ctx.github or ci   # (as GitHub runs it: only the rules ticked for GitHub)
+        ctx.github = ctx.github or ci   # (as GitHub runs it: only what GitHub is to run)
+        if ci and (not gh["enabled"] or not any(cfg.runs(i["id"], ctx) for i in cfg.integrations())):
+            stage = cfg.stage(ctx)
+            stream.write(f"the {said(cfg, ctx, gate)} is skipped on GitHub (callboard.toml: " + ("[github] enabled = false" if not gh["enabled"] else
+                         f"[gate.{stage}] github doesn't list {policy.EVENT_OF[gate]}" if not cfg.github_runs(stage, policy.EVENT_OF[gate]) else "nothing runs at it") + ")\n")
+            return 0
     except policy.ConfigError as e:
         stream.write(f"callboard.toml: {e}\n")
         return 2
@@ -127,9 +144,10 @@ def run(gate: str, ci: bool = False, code: str = "local", stream=None) -> int:
     except policy.ConfigError as e:
         stream.write(f"callboard.toml: {e}\n")
         return 2
-    whose = f"{ctx.rules} rules" + (", warnings only" if ctx.cap == "warn" else "") + (f", {ctx.phase} {ctx.tag}" if ctx.phase else "")
+    name = said(cfg, ctx, gate)
+    whose = "its rules" + (", warnings only" if ctx.cap == "warn" else "") + (f", {ctx.phase} {ctx.tag}" if ctx.phase else "")
     if not ids:
-        stream.write(f"{gate} gate ({ctx.mode} mode, {whose}): nothing runs at it" + (f" for {ctx.into or ctx.branch}" if ctx.into or ctx.branch else "") + "\n")
+        stream.write(f"{name} ({ctx.mode} mode, {whose}): nothing runs at it" + (f" for {ctx.into or ctx.branch}" if ctx.into or ctx.branch else "") + "\n")
         return 0
     the_plan["header"] = [the_plan["header"][0] + (" · against " + ctx.base if ctx.base else "")]
     the_plan["sections"] = [s for s in the_plan["sections"] if s["id"] in ids]   # (the checks alone: no dependencies, no style review)
@@ -164,9 +182,9 @@ def run(gate: str, ci: bool = False, code: str = "local", stream=None) -> int:
     warned = [i for i in ids if states.get(i) == "warn"]
     if ci:
         titles = {s["id"]: s["title"] for s in the_plan["sections"]}
-        annotate(stream, where, {i: ("fail" if i in failed else states.get(i, "")) for i in ids}, titles, gate)
+        annotate(stream, where, {i: ("fail" if i in failed else states.get(i, "")) for i in ids}, titles, gate, name)
     verdict = ("passed" + (" (warnings: " + ", ".join(warned) + ")" if warned else "")) if not failed else "FAILED: " + ", ".join(failed)
-    stream.write(f"{gate} gate ({ctx.mode} mode, {whose}): {verdict}\n")
+    stream.write(f"{name} ({ctx.mode} mode, {whose}): {verdict}\n")
     return 1 if failed else 0
 
 

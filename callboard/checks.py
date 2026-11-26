@@ -102,9 +102,9 @@ SCHEMA = policy.Schema("checks", "Checks", {
     "plan": policy.Setting("text", "a command of the project's that says what else to check, as JSON: files it makes (a page as the app draws it) and the pages the accessibility check draws", tool="webcheck"),
     # the standards (callboard/standards.toml): the PEPs the Python is held to, the recommended ones on
     **standards.settings(),
-    # any check's: run by hand too, only what changed since the push gate's base is looked at (as a gate's diff mode)
-    "changed_only": policy.Setting("toggle", "only the lines changed since the push gate's base (the branch's upstream, else the default branch) are held to the checks, by hand too: "
-                                   "for working in someone else's code, whose own lines aren't yours to answer for (a gate holds its own: push and merge the change, release the whole)", label="Changed lines only"),
+    # any check's: run by hand too, only what changed since a push's base is looked at (as a gate's diff mode)
+    "changed_only": policy.Setting("toggle", "only the lines changed since a push's base (the branch's upstream, else the default branch) are held to the checks, by hand too: "
+                                   "for working in someone else's code, whose own lines aren't yours to answer for (a gate's run holds its own: a push and a pull request the change, a tag the whole)", label="Changed lines only"),
 }, "What each finding's severity is held as: fail (red), warn (orange), info (grey) or off (not shown); and the checks a tool runs that are a project's to tick.")
 
 # The check tools' versions: the project's own pins when it keeps some (dev/tools.toml, which its dependency check
@@ -704,18 +704,87 @@ def command(key: str, version: str = "", plugins: tuple[str, ...] = ()) -> tuple
         return _release(key, tool)
 
 
+TICK = 1.0          # how often a running tool's time is counted (seconds)
+BUSY_MOST = 6       # the longest a busy computer stretches a tool's time to: this many times its timeout, on the clock
+
+
+def share() -> float:
+    """The part of a second a tool gets now: 1 on a computer with a core free for it, less as more is asked of its
+    cores than they have (the last minute's load over the cores: 0.25 with four times as much running as it has cores)."""
+    try:
+        load = os.getloadavg()[0]
+    except (AttributeError, OSError):   # (Windows: no load to read; every second counts)
+        return 1.0
+    return min(1.0, (os.cpu_count() or 1) / load) if load > 0 else 1.0
+
+
+class Patient:
+    """A tool's time, as the computer had it to give: each second on the clock counted as the part of it the tool could
+    have had (``share``), so other work on the computer (a build, the tests, another app) stretches its timeout rather
+    than ending a tool that was only kept waiting; a tool stuck on a quiet computer is ended at its timeout as ever, and
+    on a busy one by ``BUSY_MOST`` times it."""
+
+    def __init__(self, timeout: float) -> None:
+        """Its timeout, in seconds of the time it had; the clock started."""
+        self.timeout, self.used, self.start, self.last = timeout, 0.0, time.monotonic(), time.monotonic()
+
+    def up(self) -> bool:
+        """Whether its time is up: the time it had reaches its timeout, or the clock BUSY_MOST times it."""
+        now = time.monotonic()
+        self.used += (now - self.last) * share()
+        self.last = now
+        return self.used >= self.timeout or now - self.start >= self.timeout * BUSY_MOST
+
+    def said(self) -> str:
+        """Its timeout in words: the seconds it had, and the clock's where a busy computer made them longer."""
+        clock = time.monotonic() - self.start
+        return f"{self.timeout:g} seconds" + (f" ({clock:.0f} on the clock: the computer was busy)" if clock >= self.timeout * 1.5 else "")
+
+
+def patient_run(cmd: list[str], timeout: float, check: bool = False, capture_output: bool = False, **kw) -> subprocess.CompletedProcess:
+    """subprocess.run, its ``timeout`` the time the computer had for it (``Patient``) rather than the clock's: past it,
+    the tool is ended and subprocess.TimeoutExpired raised, its message the seconds it had (``Patient.said``)."""
+    if capture_output:
+        kw["stdout"] = kw["stderr"] = subprocess.PIPE
+    data = kw.pop("input", None)
+    if data is not None:
+        kw["stdin"] = subprocess.PIPE
+    watch = Patient(timeout)
+    with subprocess.Popen(cmd, **kw) as proc:
+        while True:
+            try:
+                out, err = proc.communicate(data, timeout=TICK)
+                break
+            except subprocess.TimeoutExpired:
+                if watch.up():
+                    proc.kill()
+                    proc.communicate()
+                    raise subprocess.TimeoutExpired(cmd, timeout, output=watch.said()) from None
+    got = subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+    if check:
+        got.check_returncode()
+    return got
+
+
+def no_answer(e: subprocess.TimeoutExpired) -> str:
+    """A timeout said: within its seconds, and the clock's where the computer was busy."""
+    return f"no answer within {e.output if isinstance(e.output, str) and e.output else f'{e.timeout:g} seconds'}"
+
+
 def call(cmd: list[str], **kw) -> subprocess.CompletedProcess:
-    """subprocess.run for a check tool's command. A tool just fetched can be 'Text file busy' (ETXTBSY) for a moment: a
-    subprocess another check's thread started while the download was being written holds the file open for writing until
-    it execs its own program, and Linux won't run a file that's open for writing. That's waited out, not said as a failure."""
+    """subprocess.run for a check tool's command, its timeout the time the computer had for it (``patient_run``). A
+    tool just fetched can be 'Text file busy' (ETXTBSY) for a moment: a subprocess another check's thread started while
+    the download was being written holds the file open for writing until it execs its own program, and Linux won't run a
+    file that's open for writing. That's waited out, not said as a failure."""
+    run = (lambda: patient_run(cmd, **kw)) if kw.get("timeout") else (lambda: subprocess.run(cmd, **kw))
     for wait in (0.05, 0.1, 0.2, 0.4, 0.8, 1.6):
         try:
-            return subprocess.run(cmd, **kw)
+            return run()
         except OSError as e:
             if e.errno != errno.ETXTBSY:
                 raise
             time.sleep(wait)
-    return subprocess.run(cmd, **kw)
+    return run()
 
 
 # ---------------------------------------------------------------- what they find, said one way
@@ -920,13 +989,13 @@ def held(f: Finding, rules: policy.Rules | None) -> str:
 
 def changed_for(rules: policy.Rules | None, seen: dict[str, dict[str, set[int]]]) -> dict[str, set[int]] | None:
     """The lines a run by those rules is held to, per file, None when it's the whole code: a gate's diff mode (the lines
-    changed since its base), or by hand with changed_only on (the push gate's diff). ``seen``: each base's, asked of git once."""
+    changed since its base), or by hand with changed_only on (a push's diff). ``seen``: each base's, asked of git once."""
     if rules is None or rules.schema.kind != "checks":
         return None
     if rules.ctx.diff and rules.ctx.base:
         base = rules.ctx.base
     elif not rules.ctx.gate and "changed_only" in rules.schema.settings and rules.on("changed_only"):
-        base = changed_base()   # (by hand, held to the change alone: as the push gate's diff)
+        base = changed_base()   # (by hand, held to the change alone: as a push's diff)
     else:
         return None
     if base not in seen:
@@ -962,7 +1031,7 @@ def unchecked(o: Outcome) -> Outcome:
 
 
 def changed_base() -> str:
-    """What a change is against, run by hand with changed_only on: the push gate's base (the branch's upstream, else the
+    """What a change is against, run by hand with changed_only on: a push's base (the branch's upstream, else the
     default branch), as the gate's diff mode has it."""
     return policy.gate_base(ROOT, policy.Config(policy.find_file()), "push", "")
 
@@ -1224,8 +1293,16 @@ def streamed(cmd: list[str], timeout: float, bar: str = "", **kw) -> subprocess.
     reader = threading.Thread(target=lambda: out.append(proc.stdout.read() if proc.stdout else ""), daemon=True)
     reader.start()
     killed: list[bool] = []
-    timer = threading.Timer(timeout, lambda: (killed.append(True), proc.kill()))
-    timer.start()
+    done = threading.Event()
+    watch = Patient(timeout)
+
+    def watching() -> None:   # (the time the computer had for it: ``Patient``)
+        while not done.wait(TICK):
+            if watch.up():
+                killed.append(True)
+                proc.kill()
+                return
+    threading.Thread(target=watching, daemon=True).start()
     err: list[str] = []
     try:
         for line in proc.stderr or ():
@@ -1234,9 +1311,9 @@ def streamed(cmd: list[str], timeout: float, bar: str = "", **kw) -> subprocess.
         reader.join()
         rc = proc.wait()
     finally:
-        timer.cancel()
+        done.set()
     if killed:
-        raise subprocess.TimeoutExpired(cmd, timeout)
+        raise subprocess.TimeoutExpired(cmd, timeout, output=watch.said())
     return subprocess.CompletedProcess(cmd, rc, "".join(out), "".join(err))
 
 
@@ -1246,8 +1323,8 @@ def json_out(cmd: list[str], streaming: bool = False, **kw) -> tuple[object | No
     kw.setdefault("timeout", TIMEOUT)
     try:
         got = streamed(cmd, cwd=ROOT, **kw) if streaming else call(cmd, cwd=ROOT, capture_output=True, text=True, **kw)
-    except subprocess.TimeoutExpired:
-        return None, subprocess.CompletedProcess(cmd, 124, "", f"no answer within {kw['timeout']} seconds")
+    except subprocess.TimeoutExpired as e:
+        return None, subprocess.CompletedProcess(cmd, 124, "", no_answer(e))
     try:
         return json.loads(got.stdout), got
     except ValueError:

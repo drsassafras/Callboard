@@ -4,7 +4,8 @@
 
     checkout()              the person's MyStandards repository: $CALLBOARD_MYSTANDARDS, else MyStandards beside the
                             callboard install (~/Code/MyStandards); "" where there's none. Its standard.toml is the
-                            standard, its templates/ the test templates (callboard/templates.py)
+                            standard; its templates/ are shared code (callboard/templates.py, Shared Code's: not the
+                            standard's)
     path()                  where it is: $CALLBOARD_STANDARD, else the checkout's standard.toml, else
                             ~/.config/callboard/standard.toml
     load()                  what it says ({} where there's none)
@@ -23,8 +24,8 @@ The file:
                                  remote says
     [everywhere.<…>]             what holds in every project: the same tables as callboard.local.toml's ([<id>.<gate>]
                                  rules, [<id>] settings, [integrations.<id>]); in a project that isn't theirs, only what
-                                 judges the changes: each integration's merge gate (what a pull request changes), so
-                                 nothing of the project's own code is held to it
+                                 judges the changes: each integration's stable gate (what a pull request into the
+                                 stable branch changes), so nothing of the project's own code is held to it
     [mine.<…>]                   what holds only in their own projects, every gate as it says
     [others.<…>]                 what holds only in projects that aren't theirs: like [everywhere] there, only what
                                  judges the changes
@@ -32,8 +33,13 @@ The file:
 Either way it's laid over the project's rules and its tools' settings, a bump (the settings cascade: the stricter of
 each holds). In a project that isn't theirs, only what judges the changes: their own bar on what they change. In their
 own, every gate's rules. What can't be laid over is checked for instead, in their own projects (``callboard tool
-standard``, the My standard block on the board): an integration the standard asks for that the project hasn't got is
-a warning until callboard.toml has it.
+standard``, the My standard block on the board): an integration the standard asks for that the project hasn't got.
+
+The My standard check is an integration like any other (the catalogue's My standard, id ``mystandard``): on the board
+only where a file says so — callboard.toml ticks it, or the standard asks for it ([mine.integrations.mystandard]) — and
+held to the rules a file gives it at each gate ([mystandard.<gate>]: ``short``, ``missing``). Nothing brings it, or a
+rule of it, unasked. The code copied into projects and kept in step (the shared tests and libraries of MyStandards, the
+theme kits) is another integration, Shared Code (callboard/shared.py), not the standard's.
 
 Neither a gate (the pre-push hook, GitHub, ``callboard gate``) nor anyone else reads it: what a gate holds the code to is
 what's committed, for everyone. It's the person's: to make one of its rules the project's, it's copied into callboard.toml.
@@ -54,22 +60,16 @@ if HOME not in sys.path:
 from callboard import memo, policy  # noqa: E402 — the rules (callboard.toml), and how one is stricter than another; work done once a read
 
 TREES = ("everywhere", "mine", "others")
-JUDGES_CHANGES = ("merge",)   # (the gates whose rules hold in a project that isn't theirs: what a pull request changes)
-OTHER_GATES = ("push", "release")
+OTHER_GATES = ("dev", "release")   # (the gates whose rules don't hold in a project that isn't theirs: Stable's alone does, what a pull request changes)
 
 # The check (the My standard block, in their own projects): a rule set lower than the standard asks, and an integration
-# it asks for that the project hasn't got, held as callboard.toml's [mystandard.push] says (``CHECK_RULES`` where not).
+# it asks for that the project hasn't got, held as a file's [mystandard.<gate>] says (callboard.toml's, or the standard's
+# own [mine.mystandard.<gate>], laid over as any integration's are); where none says, nothing is held.
 SCHEMA = policy.Schema("mystandard", "My standard", {
     "short": policy.Setting("level", "a rule the project sets lower than your standard asks", label="A rule falls short of my standard"),
     "missing": policy.Setting("level", "an integration your standard asks for that the project hasn't got", label="An integration my standard asks for is missing"),
-    "test_missing": policy.Setting("level", "a shared test of your standard that the project has no copy of", label="A shared test is missing"),
-    "test_edited": policy.Setting("level", "a shared test's copy edited by hand: it's no longer the test your standard keeps", label="A shared test's copy was edited"),
-    "test_behind": policy.Setting("level", "a shared test's copy that your MyStandards has moved on from", label="A shared test's copy is behind"),
-    "no_reason": policy.Setting("level", "a shared test, or one of its checks, left out with no reason recorded in callboard.toml", label="A shared test is left out with no reason"),
-}, "Your own projects' settings, checked against your standard: they carry it themselves.")
-CHECK_ID = "mystandard"
-CHECK = {"title": "My standard", "kind": "mystandard", "cmd": "callboard tool standard"}
-CHECK_RULES = {"push": {"short": "warn", "missing": "warn", "test_missing": "warn", "test_edited": "fail", "test_behind": "warn", "no_reason": "fail"}}   # (a warning: it says, it never changes how anything runs)
+}, "Your own projects' settings, checked against your standard: the integrations it asks for are here.")
+CHECK_ID = "mystandard"   # (the catalogue's entry: callboard/catalog.toml's [mystandard])
 
 
 def checkout() -> str:
@@ -175,14 +175,35 @@ def claimed(root: str, std: dict) -> tuple[bool, str]:
     return False, ("its remote is " + got[0] if got else "it has no git remote") + ", not under " + ", ".join(o.removeprefix("github.com/") for o in who)
 
 
-def _changes_only(tree: dict) -> dict:
+def _spelled(tree: dict) -> dict:
+    """A tree spelled out: each gate's table whole (what the gate before it hands on, with its own laid over), from an
+    integration's first gate on — so what one gate holds can be taken alone (``_changes_only``)."""
+    ints = got if isinstance(got := tree.get("integrations"), dict) else {}
+    out = {}
+    for k, v in tree.items():
+        if k == "integrations" or not isinstance(v, dict):
+            out[k] = copy.deepcopy(v)
+            continue
+        sch = policy._schema_of(ints.get(k))
+        at = [g for g in policy.STAGES if isinstance(v.get(g), dict)]
+        table = {n: copy.deepcopy(x) for n, x in v.items() if n not in policy.STAGES}
+        acc = None
+        for g in policy.STAGES[policy.STAGES.index(at[0]):] if at else ():
+            acc = policy.handed_on(sch, acc or {}, got if isinstance(got := v.get(g), dict) else {})
+            table[g] = acc
+        out[k] = table
+    return out
+
+
+
+def _changes_only(tree: dict, gone: tuple[str, ...] = OTHER_GATES) -> dict:
     """A tree with only what judges the changes: each integration's tables without the gates that look at the whole code."""
     out = {}
     for k, v in tree.items():
         if k == "integrations" or not isinstance(v, dict):
             out[k] = copy.deepcopy(v)
             continue
-        out[k] = {g: copy.deepcopy(t) for g, t in v.items() if g not in OTHER_GATES}
+        out[k] = {g: copy.deepcopy(t) for g, t in v.items() if g not in gone}
     return out
 
 
@@ -193,30 +214,22 @@ def overlay(root: str, std: dict) -> dict:
     def tree(name: str) -> dict:
         got = std.get(name)
         return got if isinstance(got, dict) else {}
+    # (as the standard says it, laid over the project's cascade as any layer is — in a project that isn't theirs, spelled
+    # out whole first, so the Stable gate's can be taken alone)
     if mine(root, std)[0]:
         return laid(copy.deepcopy(tree("everywhere")), tree("mine"))
-    return _changes_only(laid(copy.deepcopy(tree("everywhere")), tree("others")))
+    return _changes_only(_spelled(laid(copy.deepcopy(tree("everywhere")), tree("others"))))
 
 
-def check_rules(std: dict) -> None:
-    """How hard the My standard check is held, as the standard says it ([mine.mystandard.<gate>], [everywhere…]): its own
-    two rules, each a level, at callboard's gates. ConfigError where it says anything else."""
-    for tree in TREES:
-        said = (std.get(tree) or {}).get(CHECK_ID) if isinstance(std.get(tree), dict) else None
-        if said is None:
-            continue
-        if tree == "others":
-            raise policy.ConfigError(f"[others.{CHECK_ID}]: the My standard check is only in your own projects")
-        if not isinstance(said, dict):
-            raise policy.ConfigError(f"[{tree}.{CHECK_ID}]: a table of gates is wanted")
-        for gate, table in said.items():
-            if gate not in policy.GATES or not isinstance(table, dict):
-                raise policy.ConfigError(f"[{tree}.{CHECK_ID}.{gate}]: a gate is one of {', '.join(policy.GATES)}")
-            for name, level in table.items():
-                if name == "github":
-                    continue
-                if name not in SCHEMA.settings or level not in policy.LEVELS:
-                    raise policy.ConfigError(f"[{tree}.{CHECK_ID}.{gate}] {name} = {level!r}: {' or '.join(SCHEMA.settings)}, each one of {', '.join(policy.LEVELS)}")
+def text(std: dict) -> str:
+    """The file as ``save`` writes it."""
+    from callboard.policy import dumps
+    parts = [dumps({k: v for k, v in std.items() if k not in TREES})] if any(k not in TREES for k in std) else []
+    for tree in TREES:   # (each tree's tables as callboard.toml's are, under its name: [everywhere.coverage.stable])
+        if isinstance(std.get(tree), dict) and std[tree]:
+            parts.append(re.sub(r"^\[", "[" + tree + ".", dumps(std[tree]), flags=re.M))
+    return "\n".join(parts)
+
 
 
 def _said(value: object) -> str:
@@ -252,7 +265,7 @@ def shortfalls(data: dict, tables: dict) -> tuple[list[str], list[str]]:
             said = "doesn't set it" if was is None else f"says {_said(was)}"
             short.append(f"[{where.rsplit('.', 1)[0]}] {where.rsplit('.', 1)[-1]}: the project {said}, your standard asks {_said(now)}")
     for k, v in tables.items():
-        if k in ("integrations", "tour", CHECK_ID) or k not in have or not isinstance(v, dict):   # (the check's own rules: how it's held, nothing the project is held to)
+        if k in ("integrations", "tour") or k not in have or not isinstance(v, dict):
             continue   # (rules of an integration the project hasn't got: that it's missing is said)
         walk(k, data.get(k), {key: raised.get(k, {}).get(key) for key in v})
     return short, missing
@@ -273,18 +286,13 @@ def set_mine(root: str, value: bool | None, where: str = "") -> dict:
 
 def save(std: dict, where: str = "") -> str:
     """The file written whole (comments not kept, as callboard.toml's save)."""
-    from callboard.policy import dumps
     where = where or path()
     os.makedirs(os.path.dirname(where), exist_ok=True)
-    parts = [dumps({k: v for k, v in std.items() if k not in TREES})] if any(k not in TREES for k in std) else []
-    for tree in TREES:   # (each tree's tables as callboard.toml's are, under its name: [everywhere.coverage.merge])
-        if isinstance(std.get(tree), dict) and std[tree]:
-            parts.append(re.sub(r"^\[", "[" + tree + ".", dumps(std[tree]), flags=re.M))
-    text = "\n".join(parts)
+    said = text(std)
     with open(where + ".tmp", "w", encoding="utf-8") as fh:
-        fh.write(text)
+        fh.write(said)
     os.replace(where + ".tmp", where)
-    return text
+    return said
 
 
 BAR = "mystandard"   # (its bar on the board: each integration my standard asks for, and how many the project has)
@@ -292,7 +300,7 @@ MET = "requirements of my standard"
 
 
 def requirements(cfg, missing: list[str]) -> list[tuple[str, list[tuple[str, str]]]]:
-    """What the My standard check counts, each a requirement of the shared code's (checks.run's ``met``): each
+    """What the My standard check counts, each a requirement of the common check code's (checks.run's ``met``): each
     integration my standard asks of the project — (its title and id, [(the line that says it's missing, "missing")]).
     Its rules and settings aren't counted: they hold through the cascade, laid over the project's, the stricter of each."""
     tables = getattr(cfg, "standard", None) or {}
@@ -306,37 +314,9 @@ def requirements(cfg, missing: list[str]) -> list[tuple[str, list[tuple[str, str
     return [(n, lines.get(n, [])) for n in names]
 
 
-def shared_tests(root: str, seen: list[dict] | None = None) -> list[tuple[str, list[tuple[str, str]]]]:
-    """Each shared test of my standard (callboard/templates.py), as a requirement: (its title and name, [(a line that
-    says what's wrong, its kind: test_missing, test_edited, test_behind or no_reason)]). Every one is in each of my
-    projects, its copy as the template has it; one left out (or a check of it) only with the reason in callboard.toml.
-    ``seen``: each one's state (templates.state, or its name, title and error) added to it, for its page (``page``)."""
-    from callboard import templates
-    out = []
-    for name, t in templates.registry().items():
-        label = f"{t['title']} ({name})"
-        if t.get("error"):
-            out.append((label, [(f"{label}: {t['error']}", "test_missing")]))
-            if seen is not None:
-                seen.append({"name": name, "title": t["title"], "error": t["error"]})
-            continue
-        st = templates.state(root, name)
-        if seen is not None:
-            seen.append(st)
-        lines = [(f"{label}: {line}", "no_reason") for line in st["unexplained"]]
-        kind = {"missing": "test_missing", "edited": "test_edited", "behind": "test_behind"}.get(st["state"])
-        if kind:
-            fix = {"test_missing": "callboard tool standard sync writes it",
-                   "test_edited": "put it back as the template has it (callboard tool standard sync)",
-                   "test_behind": "callboard tool standard sync brings it up to date"}[kind]
-            lines += [(f"{label}: {line}: {fix}", kind) for line in st["lines"]]
-        out.append((label, lines))
-    return out
-
-
 def _asks(table: object) -> list[str]:
-    """What my standard holds one tool to, a line each: its settings ("fresh_days 14"), then each gate's rules ("merge:
-    failures fail, changed fail 90 · on GitHub too")."""
+    """What my standard holds one tool to, a line each: its settings ("fresh_days 14"), then each gate's rules ("stable:
+    failures fail, changed fail 90")."""
     if not isinstance(table, dict):
         return []
     def told(v: object) -> str:   # (as the file says it: true, not True)
@@ -344,16 +324,16 @@ def _asks(table: object) -> list[str]:
     lines = [", ".join(f"{k} {told(v)}" for k, v in table.items() if not isinstance(v, dict))]
     for gate, rules in table.items():
         if isinstance(rules, dict):
-            said = ", ".join(f"{k} {told(v)}" for k, v in rules.items() if k != "github")
-            lines.append(f"{gate}: {said or 'no rule of its own'}" + (" · on GitHub too" if rules.get("github") else ""))
+            said = ", ".join(f"{k} {told(v)}" for k, v in rules.items())
+            lines.append(f"{gate}: {said or 'no rule of its own'}")
     return [line for line in lines if line]
 
 
-def page(cfg, std: dict, tests: list[dict]) -> dict:
+def page(cfg, std: dict) -> dict:
     """The My standard block's page beyond its checks (checks.run's ``more``): where my standard is and whose projects it
     counts as mine, then each requirement it holds this project to — an integration it asks for (what it is, the rules
-    it lays over it, where it holds, whether the project has it) or a shared test (what it checks, its checks, the state
-    of the project's copy) — and the rest of its rules, laid over tools it doesn't ask for."""
+    it lays over it, where it holds, whether the project has it) — and the rest of its rules, laid over tools it
+    doesn't ask for."""
     from callboard import catalog
     try:
         known = catalog.catalog()
@@ -372,48 +352,16 @@ def page(cfg, std: dict, tests: list[dict]) -> dict:
         reqs.append({"type": "integration", "id": id_, "title": title, "about": str(spec.get("doc") or entry.get("about") or ""),
                      "where": "mine" if id_ in own else "everywhere", "asks": _asks(cfg.standard.get(id_)),
                      "state": ("off" if why.endswith("has it off") else "missing") if why else "here"})
-    for st in tests:
-        if st.get("error"):
-            reqs.append({"type": "test", "id": st["name"], "title": st["title"], "about": st["error"], "where": "mine", "asks": [], "state": "broken"})
-            continue
-        checks = st.get("checks") or []
-        reqs.append({"type": "test", "id": st["name"], "title": st["title"], "about": st.get("about", ""), "where": "mine",
-                     "folder": st.get("folder", ""), "opt_out": st.get("opt_out") or "",
-                     "asks": [f"{c['id']}: {c['about']}" + (f" (left out here: {c['opt_out']})" if c.get("opt_out") else "") for c in checks],
-                     "state": st.get("state", "")})
     laid = [{"id": k, "title": str((known.get(k) or {}).get("title") or k), "asks": _asks(v)}
-            for k, v in (cfg.standard or {}).items() if k not in ("integrations", "tour", CHECK_ID) and k not in asks and isinstance(v, dict)]
+            for k, v in (cfg.standard or {}).items() if k not in ("integrations", "tour") and k not in asks and isinstance(v, dict)]
     return {"kind": "mystandard", "path": cfg.standard_path, "owners": owners(std), "why": mine(cfg.root, std)[1],
             "requirements": reqs, "laid": [x for x in laid if x["asks"]]}
 
 
-def sync(root: str) -> int:
-    """``callboard tool standard sync``: every shared test of my standard written into the project as the template has
-    it (made, or brought back in step), but the ones callboard.toml leaves out with a reason. Nothing is committed."""
-    from callboard import templates
-    from callboard.progress import result
-    wrote, kept = [], []
-    for name, t in templates.registry().items():
-        if t.get("error"):
-            print(result(f"{name}: {t['error']}"))
-            return policy.BROKEN
-        st = templates.state(root, name)
-        if st["state"] == "opted_out":
-            kept.append(f"{t['title']}: left out ({st['opt_out']})")
-            continue
-        if st["state"] != "current":
-            changed = templates.sync(root, name)
-            wrote.append(f"{t['title']} ({st['folder']}): {st['state']}, written" + (f": {', '.join(changed)}" if changed else ""))
-    for line in wrote + kept:
-        print(line)
-    print(result(f"{len(wrote)} shared test{'s' if len(wrote) != 1 else ''} written: commit them to keep them" if wrote else "every shared test is here and current"))
-    return 0
-
-
 def check() -> int:
     """``callboard tool standard``: in the person's own project, whether it has every integration their standard asks
-    for (a line for each it hasn't, held as the project's [mystandard.push] says); its rules and settings need no check,
-    they hold through the cascade. Elsewhere, said and passed. Reported through the shared code every check tool uses
+    for (a line for each it hasn't, held as the [mystandard.<gate>] rules say); its rules and settings need no check,
+    they hold through the cascade. Elsewhere, said and passed. Reported through the common code every check tool uses
     (callboard/checks.py's run): its bar counts the integrations asked for and how many are there, its result line and
     its exit code the same as every check's."""
     from callboard import checks
@@ -434,36 +382,26 @@ def check() -> int:
     if not cfg.is_mine:
         return checks.run([], bar=BAR, facts=["not your project: your standard is laid over what you change here, not checked"])
     rules = checks.levels(CHECK_ID)
-    kinds = ("missing", "test_missing", "test_edited", "test_behind", "no_reason")
-    level = {k: rules.level(k) if rules else CHECK_RULES["push"][k] for k in kinds}
-    seen: list[dict] = []
-    tests = shared_tests(cfg.root, seen)
-    units = [unit(name, lines, level) for name, lines in requirements(cfg, cfg.missing)] + [unit(name, lines, level) for name, lines in tests]
-    short = [n for n, lines in tests if lines]
-    if cfg.missing or short:
-        said = ([counted(len(cfg.missing), "integration") + " missing"] if cfg.missing else []) + \
-            ([counted(len(short), "shared test") + " not as your standard keeps " + ("it" if len(short) == 1 else "them")] if short else [])
-        how = (["add them in callboard.toml (the project's settings), where everyone gets them"] if cfg.missing else []) + \
-            (["callboard tool standard sync writes the shared tests; leave one out only in callboard.toml, with the reason"] if short else [])
-        facts = [", ".join(said), "; ".join(how)]
+    if not rules:   # (no file says how hard it's held: nothing is, never a rule of callboard's own)
+        return checks.run([], bar=BAR, facts=["no file says how hard this check is held: give My standard a gate on the Project tab, or in your standard"])
+    level = {"missing": rules.level("missing")}
+    units = [unit(name, lines, level) for name, lines in requirements(cfg, cfg.missing)]
+    if cfg.missing:
+        facts = [counted(len(cfg.missing), "integration") + " missing", "add them in callboard.toml (the project's settings), where everyone gets them"]
     else:
-        n = len(units) - len(tests)
-        facts = [counted(n, "integration") + " your standard asks for " + ("is" if n == 1 else "are") + " here" +
-                 (", and " + counted(len(tests), "shared test") + " current" if tests else ""), "its rules and settings hold through the cascade"]
+        facts = [counted(len(units), "integration") + " your standard asks for " + ("is" if len(units) == 1 else "are") + " here",
+                 "its rules and settings hold through the cascade"]
     return checks.run(units, bar=BAR, rules=rules, met=MET, facts=facts, notes=dict.fromkeys(policy.LEVELS, "short of my standard"),
-                      more=page(cfg, load(cfg.standard_path), seen))
+                      more=page(cfg, load(cfg.standard_path)))
 
 
 def main(args: list[str]) -> int:
-    """``callboard tool standard [check | sync]``: whether this project's settings meet my standard (and has each of its
-    shared tests, as the template has it), or each shared test written into it."""
-    if args and args not in (["check"], ["sync"]):
-        print("usage: callboard tool standard [check | sync]")
+    """``callboard tool standard [check]``: whether this project's settings meet my standard. (The code copied from
+    MyStandards into projects is Shared Code's: ``callboard tool shared [check | sync]``.)"""
+    if args and args != ["check"]:
+        print("usage: callboard tool standard [check]")
         return 2
     try:
-        if args == ["sync"]:
-            found = policy.find_file()
-            return sync(os.path.dirname(found) if found else policy.ROOT)
         return check()
     except policy.ConfigError as e:
         from callboard.progress import result
@@ -473,5 +411,5 @@ def main(args: list[str]) -> int:
 
 if __name__ == "__main__":
     from callboard import cli  # (callboard/cli.py: what every tool's command line does the same)
-    _rc = cli.front(sys.argv[1:], __doc__, "callboard tool standard", options=(), commands=("check", "sync"))
+    _rc = cli.front(sys.argv[1:], __doc__, "callboard tool standard", options=(), commands=("check",))
     sys.exit(main(sys.argv[1:]) if _rc is None else _rc)

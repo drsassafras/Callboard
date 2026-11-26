@@ -5,9 +5,6 @@ package = "callboard"
 cache = "callboard"
 icon = "callboard/icon-32.svg"
 
-[branches]
-release = "main"
-
 [tags]
 release = "v{version}"
 freeze = "v{version}-rc.{n}"
@@ -17,10 +14,24 @@ alpha = "v{version}-alpha.{n}"
 [github]
 enabled = false
 
+[gate.dev]
+tags = ["alpha"]
+github = ["tag"]
+
+[gate.stable]
+branches = ["main"]
+github = ["pull_request"]
+
+[gate.release]
+tags = ["release", "freeze", "preview"]
+warn_tags = ["preview"]
+github = ["tag"]
+
 [integrations.env]
 title = "Environment"
 kind = "checks"
 cmd = "callboard tool envcheck"
+skip = ["pull_request", "tag"]
 
 [integrations.unit]
 title = "Unit Tests"
@@ -44,10 +55,10 @@ kind = "coverage"
 cmd = "callboard tool coverage --callboard"
 after = ["unit"]
 
-[integrations.themekit]
-title = "Theme Kit"
-kind = "themekit"
-cmd = "callboard tool themekit check"
+[integrations.shared]
+title = "Shared Code"
+kind = "shared"
+cmd = "callboard tool shared"
 
 [integrations.dhtml]
 title = "DHTML"
@@ -55,7 +66,7 @@ kind = "checks"
 cmd = "callboard tool webcheck"
 requires = ["node", "npm"]
 
-[env.push]
+[env.dev]
 errors = "fail"
 warnings = "warn"
 information = "info"
@@ -63,24 +74,14 @@ information = "info"
 [unit]
 workers = "auto"
 
-[unit.push]
-failures = "fail"
-warnings = "info"
-skipped = "info"
-missing = "warn"
-
-[unit.merge]
-github = true
+[unit.dev]
 failures = "fail"
 warnings = "info"
 skipped = "info"
 missing = "warn"
 
 [unit.release]
-github = true
-failures = "fail"
 warnings = "fail"
-skipped = "info"
 missing = "fail"
 
 [types]
@@ -92,36 +93,12 @@ pep440 = true
 pep508 = true
 pep723 = true
 
-[types.push]
+[types.dev]
 errors = "fail"
 warnings = "fail"
 information = "info"
 
-[types.merge]
-github = true
-errors = "fail"
-warnings = "fail"
-information = "info"
-
-[types.release]
-github = true
-errors = "fail"
-warnings = "fail"
-information = "info"
-
-[build.push]
-errors = "fail"
-warnings = "fail"
-information = "info"
-
-[build.merge]
-github = true
-errors = "fail"
-warnings = "fail"
-information = "info"
-
-[build.release]
-github = true
+[build.dev]
 errors = "fail"
 warnings = "fail"
 information = "info"
@@ -129,54 +106,29 @@ information = "info"
 [coverage]
 fresh_days = 14
 
-[coverage.push]
-fresh = "warn"
-settled = {warn = 98}
-not_measured = "warn"
-changed = {warn = 90}
-
-[coverage.merge]
-github = true
+[coverage.dev]
 fresh = "warn"
 settled = {warn = 98}
 not_measured = "warn"
 changed = {warn = 90}
 
 [coverage.release]
-github = true
-fresh = "warn"
-settled = {warn = 98}
-not_measured = "warn"
 every_line = {fail = 98}
 each_file = {fail = 90}
+changed = "off"
 
-[themekit.push]
-edited = "fail"
-behind = "warn"
+[shared.dev]
+test_missing = "warn"
+test_edited = "fail"
+test_behind = "warn"
+no_reason = "fail"
 
-[themekit.merge]
-github = true
-edited = "fail"
-behind = "warn"
+[shared.release]
+test_missing = "fail"
+test_behind = "fail"
 
-[themekit.release]
-github = true
-edited = "fail"
-behind = "fail"
-
-[dhtml.push]
+[dhtml.dev]
 errors = "fail"
 warnings = "fail"
 information = "info"
 
-[dhtml.merge]
-github = true
-errors = "fail"
-warnings = "fail"
-information = "info"
-
-[dhtml.release]
-github = true
-errors = "fail"
-warnings = "fail"
-information = "info"

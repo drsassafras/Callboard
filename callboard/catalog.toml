@@ -232,15 +232,23 @@ cmd = "callboard tool style check"
 about = "The looks the app wears, against the approved style guide."
 why = "A UI whose looks are reviewed and approved before they ship."
 
-[themekit]
-title = "Theme Kit"
-kind = "themekit"
+[mystandard]
+title = "My standard"
+kind = "mystandard"
 group = "care"
-cmd = "callboard tool themekit check"
+cmd = "callboard tool standard"
+about = "Checks a project of yours against your standard (standard.toml, in your home folder): each integration it asks for is here. Its other rules and settings need no check: they're laid over the project's, the stricter of each."
+why = "Your own minimum, the same in every project of yours: a project that hasn't taken on what you hold yourself to says so."
+
+[shared]
+title = "Shared Code"
+kind = "shared"
+group = "care"
+cmd = "callboard tool shared"
 requires = ["git"]
-langs = ["CSS", "JavaScript"]
-about = "The copies of Dionysus's themes the project ships (callboard tool themekit sync): never edited by hand, and current with Dionysus."
-why = "A dev app that wears the Classic and Dionysus themes: it fails when its copy is edited by hand and warns when Dionysus has moved on."
+langs = ["Python", "JavaScript", "CSS"]
+about = "The code copied into the project from one source and kept in step: the shared tests and libraries of your MyStandards (else callboard's), and Dionysus's theme kits. Each copy is here, never edited by hand, and current with its source; callboard tool shared sync writes them."
+why = "Code you keep once and copy into many projects: it says when a copy is missing, edited by hand, or behind its source."
 
 [env]
 title = "Environment"

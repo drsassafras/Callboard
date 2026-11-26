@@ -34,11 +34,10 @@ callboard init            # writes callboard.toml from the tests and checks it f
 callboard init --local    # this computer's alone: callboard.local.toml, never committed, no hook
 callboard                 # the checks, on the board
 callboard ui              # the same in your browser
-callboard gate push       # the checks as the push gate holds them (merge, release likewise)
-callboard --focus push    # a run by hand, coloured as the push gate holds it (dev, merge, release likewise)
-callboard focus           # the focus a run by hand has here, and why; `callboard focus push` pins one, `focus auto` unpins
+callboard gate push       # the checks as a git push is held here: by the gate its branch belongs to (merge: a pull request; release: a tag)
+callboard --focus stable  # a run by hand, coloured as the Stable gate holds it (dev, release likewise)
+callboard focus           # the focus a run by hand has here, and why; `callboard focus stable` pins one, `focus auto` unpins
 callboard config show     # every integration's rules as they stand for this code
-callboard config migrate  # a callboard.toml from before the gates (roles and phases), shown in today's form; --write saves it
 callboard tool typecheck  # one of callboard's own tools, in the project you're in (buildcheck, webcheck, coverage…)
 callboard setup           # what the Environment block says is missing, put here: .venv with pyproject.toml's
                           # [dependency-groups] dev, and the tools the last test run needed (i on the board);
@@ -53,28 +52,57 @@ Two files, either of which may say anything the other may:
 - **`callboard.local.toml`**, beside it, is this computer's own: laid over `callboard.toml` table by table (what it sets
   wins) for your board and UI, never committed (`init --local` lists it in `.git/info/exclude`) and never read by a gate.
 
-Each integration says the gates it runs at, and its rules there: a table per gate (`[coverage.merge]`, `[coverage.release]`).
-Push is before each `git push`, merge a pull request, release a version tag. A rule is a failure or a warning, a number
-may be both (`changed = {fail = 90, warn = 95}`), and `github = true` has it hold on GitHub too (on the table for all
-its rules, or on one rule). The UI's Integrations
+Each integration's rules are a table per gate (`[coverage.dev]`, `[coverage.release]`). A rule is a failure, a warning,
+a note or off, and a number may be both (`changed = {fail = 90, warn = 95}`: under 90 a failure, under 95 a warning).
+The UI's Integrations
 page sets all of this; its Gates page shows the whole picture, installs the hook and switches GitHub on
 (`.github/workflows/gates.yml`, written from `callboard/gates.yml`).
 
-**The development gate and the focus.** `[<id>.dev]` is a fourth table: what a run by hand holds that integration to while
-you work, looser than push if you like. It's no checkpoint: no hook and no GitHub run it, and it always reads the whole
-code. Without one, a run by hand is held to the integration's nearest gate, as before. `callboard.local.toml` may give a
-project's integration a `[<id>.dev]` of its own (the one gate it may add).
+**Dev, Stable, Release.** A gate is where the code is in its life. Each lists what belongs to it: branches, by name or
+pattern, and kinds of tag (`[tags]`' release, freeze, preview, alpha).
 
-One run says how every gate holds what it found. The blocks are coloured by the run's **focus**, and each check's title
-row ends with the other gates' letters (D P M R) in the colour of their verdict on the same run: nothing is run twice,
+```toml
+[gate.dev]
+branches = ["dev"]            # and every branch no other gate lists
+tags = ["alpha"]
+github = ["pull_request"]     # the git events GitHub runs at this gate
+
+[gate.stable]
+branches = ["main"]
+github = ["push", "pull_request"]
+
+[gate.release]
+tags = ["release", "freeze", "preview"]
+warn_tags = ["preview"]       # a beta: the Release rules, failures shown as warnings
+github = ["tag"]
+```
+
+A branch or a tag is matched against Release first, then Stable, then Dev; a gate with nothing listed isn't used. A
+push, a pull request (the branch it's going into) or a tag is held to the rules of the gate it belongs to, and GitHub
+runs it only where that gate's `github` lists the event; a push and a pull request are separate checks. The gates
+cascade, Dev first: `[coverage.dev]`, `[coverage.stable]`, `[coverage.release]`, each saying only what it changes
+(stricter, looser, or `"off"`), and an integration is at every gate from the first it has a table for. A rule is a
+level and nothing more. An integration may leave a git event out: `[integrations.unit] skip = ["push"]`. Three starting
+points cover most projects, and `callboard init` picks the one that fits the repository's branches: one branch and its
+tags; a main branch that's stable, released by tag; release lines of their own (`release/*`). The Gates page sets what
+belongs to each gate and ticks the git events; the pre-push hook checks a push against its branch's gate before it
+leaves. A project with no `[gate]` tables has the Dev gate alone.
+
+A rule is never said again the same as it's handed (a save takes it out), and an empty table (`[unit.stable]`) holds
+everything it's handed. The local file and your standard follow the project's gates: what they say at one gate holds at
+the later ones too, and still only ever stricter. `callboard.local.toml` may give a project's integration a
+`[<id>.dev]` of its own; a gate's run never reads it.
+
+**The focus.** One run says how every gate holds what it found. The blocks are coloured by the run's **focus**, and each check's title
+row ends with the gates' letters (D S R) in the colour of their verdict on the same run: nothing is run twice,
 each tool judges what it measured once more with each gate's rules. A grey letter is a verdict that isn't known (a
 command of your own that only exits, or a tool that measures differently at that gate); a grey dot, a gate the check
 isn't at. The focus is, first match: `--focus <gate>`; the one pinned (`callboard focus <gate>`, kept in
-`callboard.local.toml`'s `[gates] focus`); release in a freeze or a preview; dev while the folder has uncommitted
-changes; else the project's first checkpoint (push, else merge, else release). The header always says it and why. With
-a checkpoint as the focus the run is that gate's own (its mode, `callboard.toml` alone), and the checks that aren't that
-gate's still run, shown grey, for their lights. `g` on the board looks at the same run as the next gate holds it; in the
-UI, click a dot (the address keeps it: `?as=push`).
+`callboard.local.toml`'s `[gates] focus`); for a tag's code (`callboard release`, `beta`), the gate its kind of tag
+belongs to; else the gate the branch belongs to; Dev outside a git checkout. The header always says it and why. With
+Stable or Release as the focus the run is that gate's verdict on the code as it is (`callboard.toml` alone), and the
+checks that aren't that gate's still run, shown grey, for their lights. `g` on the board looks at the same run as the
+next gate holds it; in the UI, click a dot (the address keeps it: `?as=stable`).
 
 Each outside tool an integration runs (Ruff, pyright, Stylelint, pytest …) has a few of its own settings on that page
 too, opened by the arrow beside its name. They follow the same rule as the gates: the stricter setting holds, and no
@@ -115,7 +143,7 @@ integration's whole Tour where the box answers at `homeassistant.local` (the dom
 `user`, `port`, `app`, `web_port`, `dest`, `paths`, `exclude`).
 
 ```sh
-callboard tool tour list         # the formulas here, each tested (and on what), untested or custom
+callboard tool tour list         # the formulas here, each supported (and on what), experimental or custom
 callboard tool tour show         # this project's Tour as it resolves: every command a push would run, nothing run
 callboard tool tour check FILE   # a formula of your own, held to the format
 ```
@@ -185,12 +213,14 @@ repository can't bring one). A project without a Tour runs its checks alone and 
 | `callboard/upkeep.py`, `cves.py` | Dependencies: each version the project pins against the newest release upstream, and the known vulnerabilities in them. It finds the npm packages (each `package.json`), the Python packages pinned with `==`, the project's own check tools (`dev/tools.toml`) and the Dockerfile's base images by itself; anything else is a line in `callboard.toml` (`[upkeep] also = ["ffmpeg: ARG FFMPEG from page:https://ffmpeg.org/releases/ /ffmpeg-(\\d+(?:\\.\\d+)+)\\.tar\\.xz/"]`: where its pin is, and where its releases are). A minor or patch release is moved where the branch's `move` says so; a major is yours. The CVEs come from OSV, NVD and Trivy, are judged against what's moving, and are only ever a warning; `[upkeep] hold`, `decisions` and `images` are the project's own choices. `callboard tool upkeep --help` |
 | `callboard/style.py`, `style-sample.js`, `still.js` | Wardrobe, the style guide: every look the app wears (each CSS rule, inline style, drawing, theme colour, font and shipped image) against the guide the maintainer approved; `sample` photographs what's new Before and After in each theme, `review` is the page with the Approve buttons. What the app is, `callboard.toml`'s `[style]` says: its web folder (`web`, found by itself), the themes it can wear (`themes = ["classic/dark: Classic dark", …]`, `theme_file`, `theme_store`), the demo the pictures are taken of (`demo = "python3 tests/demo.py {port}"`), and the rest (`callboard tool style --help` lists each). |
 | `callboard/tour.py`, `formulas/` | The Tour's formulas: what a kind of remote system is to the push (a TrueNAS app, a Home Assistant box), as data. `bin/callboard` runs the steps a formula says. |
-| `callboard/unittests.py`, `testfeed.py` | Unit Tests for a project with no test runner of its own: its pytest suite, or unittest's, with the bar every run of tests has. A whole run saves its coverage where callboard.toml has a Coverage block. |
+| `callboard/unittests.py`, `testfeed.py` | Unit Tests for a project with no test runner of its own: its pytest suite, or unittest's, with the bar every run of tests has. A whole run saves its coverage where callboard.toml has a Coverage block (the Python programs its tests start counted too: `callboard/children/sitecustomize.py`). |
 | `callboard/needs.py`, `envcheck.py`, `setup.py` | What a test needs from this computer (`@needs(package="pytest")`, `tool=`, `command=`): where it isn't here the test is held to `[unit] missing`, never a quiet skip. The Environment block (`callboard tool envcheck`) checks the project's Python against the version it supports, its development packages (pyproject.toml's `[dependency-groups] dev`) in its .venv, each integration's commands, and what the last test run was missing; `callboard setup` (i on the board) makes the .venv and installs or fetches it. Each project keeps its own record of what its tests were missing, so two projects sharing a cache never read each other's. After a run on a terminal, the board asks before installing, with setup's own plan (what it would install, and where; what it can't; what y and N do), and asks nothing when setup has nothing to do. |
 | `callboard/devui.py`, `devui.html`, `devui.css`, `devpage.py` | The UI, and what the dev tools' pages share (this computer only, the browser that opened it only). |
 | `callboard/notes.py` | Change notes and manual release items: what the Gates page shows and ticks. |
 | `callboard/schemas.py` | The rules of the kinds of check a project brings itself (its tests, its release checks…), for when its tool isn't there to say them. |
-| `callboard/themekit.py` | The theme kit: Dionysus's themes (Classic and Dionysus, light and dark) as the dev apps wear them, made from its committed code. `callboard tool themekit sync <folder>` writes a project's copy (Classic and Auto its defaults), `check [<folder>]` says whether it was edited by hand or is behind Dionysus (every kit in the project when no folder is named): the catalogue's Theme Kit integration. Callboard's UI and Ghostlight's page wear it. |
+| `callboard/themekit.py` | The theme kit: Dionysus's themes (Classic and Dionysus, light and dark) as the dev apps wear them, made from its committed code. `callboard tool themekit sync <folder>` writes a project's copy (Classic and Auto its defaults), `check [<folder>]` says whether it was edited by hand or is behind Dionysus (every kit in the project when no folder is named): one of Shared Code's sources. Callboard's UI and Ghostlight's page wear it. |
+| `callboard/shared.py`, `templates.py`, `copies.py` | Shared Code: the code copied into a project from one source and kept in step, as one integration (`callboard tool shared`, its rules `test_missing`, `test_edited`, `test_behind`, `no_reason`): MyStandards' shared tests and libraries (else callboard's), and the theme kits. `callboard tool shared sync` writes every copy as its source has it. |
+| `callboard/standard.py` | My standard: your minimum config (standard.toml, in your home folder), laid over each project's rules, the stricter of each; its check (`callboard tool standard`, rules `short` and `missing`) says where a project of yours hasn't got an integration it asks for. An integration like any other: on the board only where a file puts it. |
 | `callboard/ui/` | The UI's copies from Dionysus: the theme kit (`theme/`) and the identicon. `refresh.py <Plex Cache checkout>` takes them again. |
 | `tests/test_callboard.py` | callboard's own tests: the board, the rules, the gates, the check tools' shared code, Coverage and the UI, each in a project of its own in a temp folder (`python3 -m unittest discover -s tests`, or `callboard tool unittests`: callboard.toml's Unit Tests). |
 | `callboard.toml`, `pyrightconfig.json`, `ruff.toml` | callboard checked by callboard: `callboard gate push` in this checkout. |

@@ -66,8 +66,8 @@
   },
   {
    "server": "ui",
-   "path": "/#themekit",
-   "label": "themekit",
+   "path": "/#shared",
+   "label": "shared",
    "scheme": "light"
   },
   {

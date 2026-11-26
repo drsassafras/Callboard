@@ -1,14 +1,15 @@
-"""The shared tests (test templates): tests a person keeps in every project of theirs, copied into each as they are and
-kept in step with the template (callboard/copies.py, as the theme kits are). Each is a folder with a template.toml that
-says what it is: the person's own, in their MyStandards checkout's templates/<name>/ (callboard/standard.py's checkout),
-else the one callboard ships (callboard/templates/<name>/). Every one is in each of the person's projects: a project
-leaves one out (or one of its checks) only in its callboard.toml, with the reason, for everyone to see:
+"""The shared tests and libraries (templates): code a person keeps once and copies into their projects as it is, kept
+in step with the template (callboard/copies.py, as the theme kits are): one of Shared Code's sources (callboard/shared.py).
+Each is a folder with a template.toml that says what it is: the person's own, in their MyStandards checkout's
+templates/<name>/ (callboard/standard.py's checkout), else the one callboard ships (callboard/templates/<name>/). Every
+one is in each project that has Shared Code: a project leaves one out (or one of its checks) only in its callboard.toml,
+with the reason, for everyone to see:
 
     [templates.<name>]            opt_out = "why the whole of it doesn't apply here"
     [templates.<name>.checks]     <check> = "why that check doesn't apply here"
 
 The project's own tests run the copy, so it holds on GitHub and for everyone; callboard says when a copy isn't there,
-was edited, or is behind (callboard tool standard, the My standard block), and callboard tool standard sync writes them.
+was edited, or is behind (callboard tool shared, the Shared Code block), and callboard tool shared sync writes them.
 
     registry()                each template by name: its template.toml as read, with where it's from
     build(name)               its files as a copy has them, with the manifest

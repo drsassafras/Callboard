@@ -1,11 +1,11 @@
 name: Gates
 
-# callboard's gates, run by GitHub as checks: a push the push gate, a pull request the merge gate (the code judged as
-# the branch it's going into), a version tag the release gate (a beta is held to the release's rules as warnings, an
-# alpha to the merge gate's). What runs is callboard.toml's: [github] enabled = true, and at each gate the
-# integrations with a rule ticked for GitHub ([<id>.<gate>] github = true). A warning shows on the run and the pull
-# request and never blocks; a failure fails the check. A gate with nothing ticked is skipped, so it blocks nothing.
-# To make a failure block a merge, mark the "merge gate" check as required in the repository's branch rules.
+# callboard's gates, run by GitHub as checks: a push, a pull request (the code judged as the branch it's going into) or
+# a version tag, each held to the rules of the gate its branch or tag belongs to (dev, stable, release; a beta is held
+# to the Release rules as warnings). What runs is callboard.toml's: [github] enabled = true, and the gate lists the git
+# event ([gate.<name>] github); an integration may leave an event out ([integrations.<id>] skip). A warning shows on
+# the run and the pull request and never blocks; a failure fails the check. An event its gate doesn't list is skipped,
+# so it blocks nothing. To make a failure block a merge, mark the gate's check as required in the branch rules.
 #
 # Written by callboard (the Gates page's Set up, or by hand from callboard/gates.yml): add the steps your checks need
 # (a language's setup, the project's packages) before "Run the gate".
@@ -46,7 +46,9 @@ jobs:
   gate:
     needs: config
     if: needs.config.outputs.run == 'true'
-    name: ${{ needs.config.outputs.gate }} gate
+    # (its name from the event itself, as callboard gate's event_gate reads it: GitHub leaves a name that reads needs
+    # unevaluated when the job is skipped, so a skipped gate showed "${{ needs.config.outputs.gate }} gate")
+    name: ${{ startsWith(github.event_name, 'pull_request') && 'merge' || startsWith(github.ref, 'refs/tags/') && 'release' || 'push' }} gate
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -62,7 +64,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:
           python-version: "3.15"
-      # the gate: the integrations with a rule ticked for GitHub at it, as the board runs them, a line per block and
+      # the gate: the integrations at the gate the event belongs to, as the board runs them, a line per block and
       # what each found above it; the exit code the verdict, each warning and failure an annotation on the run
       - name: Run the gate
         env:

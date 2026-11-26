@@ -245,7 +245,7 @@ class Data:
                 # the code's context, as the plan held it (callboard/plan.py: whose rules it's held to, the tag's phase, the gate, diff mode)
                 "context": {k: plan.get(k) or ("" if k != "diff" else False) for k in ("rules", "phase", "tag", "gate", "diff", "branch")},
                 # a run by hand's focus (the gate its blocks are held to) and why, and the whole board's light at each other gate
-                "focus": str(plan.get("focus") or ""), "why": str(plan.get("why") or ""),
+                "focus": str(plan.get("focus") or ""), "why": str(plan.get("why") or ""), "gates": plan.get("gates") if isinstance(plan.get("gates"), dict) else None,
                 "lights": ((base.state or {}).get("lights") or {}) if base else {},
                 "hub_key": str(plan.get("hub_key") or "h"), "letters": plan.get("letters") or {},
                 "started": base.started if base else None, "ended": (base.state or {}).get("ended") if base else None,
@@ -389,6 +389,34 @@ class Data:
             st["hello"] = hello(str(st.get("host") or ""), st.get("web_port"))
         return st
 
+    def look(self, q: dict) -> dict:
+        """A Tour's remote looked at now, for its card's lights on the Integrations page (callboard/discover.py: found,
+        signed in, its system, its app, the folder a push copies to, its web page): ``table``, the remote's settings as
+        the page has them, else as the files have ``remote`` (its name, "" for a Tour that names none). Every value is
+        held to its setting's type before a word is sent. Read-only: nothing on the remote changes."""
+        from callboard import discover, tour
+        entry = catalog.tour_entry(self._cfg(), self.root)["tour"]
+        table = tour.laid(entry["shared"], entry["local"])
+        name = str(q.get("remote") or "")
+        try:
+            if isinstance(q.get("table"), dict):   # (as the page has it, saved or not: a remote being set up is looked at before it can be saved)
+                one = {k: v for k, v in q["table"].items() if k not in tour.REMOTE_KEYS}
+            elif "remotes" in table:
+                one = tour.remotes(table).get(name)
+                if one is None:
+                    raise ValueError(f"{name or 'no name'}: not one of the Tour's remotes")
+            else:
+                one = {**entry["legacy"], **table}
+            return {"remote": name, **discover.look({k: v for k, v in one.items() if k != "enabled"}, self.root)}
+        except tour.FormulaError as e:
+            raise ValueError(str(e)) from None
+
+    def ssh_key(self, q: dict) -> dict:
+        """Make a key, pressed under a remote's refused sign-in where this computer has no SSH key: one made (never one
+        replaced), and its public half to paste into the remote."""
+        from callboard import discover
+        return {"key": discover.make_key()}
+
     def stop(self) -> None:
         """The run started here stopped, its process group with it."""
         with self.lock:
@@ -444,13 +472,12 @@ class Data:
         said: dict[str, dict] = {}
         for i in cfg.integrations(all_=True):
             said[i["id"]] = {}
-            for g in ("", *policy.TABLES):
+            for name in ("", *cfg.stages()):
                 try:
-                    diff = cfg.gate(g)["diff"] if g in policy.GATES else False
-                    there = not g or g in i["gates"] or (g == policy.DEV and cfg.at_dev(i["id"]))
-                    said[i["id"]][g] = cfg.rules(i["id"], policy.Context(rules=g, diff=diff)).said() if there else []
+                    there = not name or name in i["gates"]
+                    said[i["id"]][name] = cfg.rules(i["id"], policy.Context(rules=name)).said() if there else []
                 except policy.ConfigError as e:
-                    said[i["id"]][g] = [f"({e})"]
+                    said[i["id"]][name] = [f"({e})"]
         # the check tools (dev/tools.toml, else the install's): pinned there, fetched by callboard/checks.py — shown, not edited here
         tools = list(catalog.tool_pins(self.root).values())
         try:   # the Integrations page's list: the catalogue's entries and the file's own (callboard/catalog.py)
@@ -504,8 +531,9 @@ class Data:
                 "local_only": alone(cfg), "defaults": cfg.defaults, "has_project": os.path.isfile(os.path.join(self.root, policy.FILE)),
                 "local_name": policy.LOCAL, "baseline": floors, "hook": install.hook_state(self.root), "notes": cfg.notes, "standard": self._standard(cfg),
                 "integrations": plan.beneath(cfg.integrations(all_=True)),   # (the board's order: a block under what it waits for)
-                # (the checkpoints, then the development gate: a run by hand's own, the whole code, never GitHub's)
-                "gates": [dict(cfg.gate(g), id=g) for g in policy.GATES] + [DEV_GATE], "rule_kinds": list(policy.RULE_KINDS),
+                **stage_parts(cfg, self.root),
+                "gates": gate_list(cfg),
+                "rule_kinds": list(policy.RULE_KINDS),
                 "hub_key": policy.letters(["Hub"])[0], "said": said,
                 "kinds": list(policy.KIND_FILES), "tools": tools, "catalog": listed,
                 "languages": [{"code": c, "name": n} for c, n in languages()],   # (what a target may name)
@@ -542,8 +570,7 @@ class Data:
         """My standard written whole, read first as this project would lay it (its rules have to make sense here)."""
         cfg = self._cfg()
         under = self._under()   # (the project and mine, without the standard as it was)
-        standard.check_rules(data)   # (how hard the My standard check is held: its own two rules, at the gates)
-        over = {k: v for k, v in standard.overlay(self.root, data).items() if k != standard.CHECK_ID}
+        over = standard.overlay(self.root, data)
         policy.Config(cfg.path, policy.stricter(under, over)[0]).check()
         where = standard.path()
         return {"ok": True, "path": where, "text": standard.save(data, where)}
@@ -670,14 +697,22 @@ class Data:
                 raise ValueError("no Tour settings to save")
             shared, local = q["shared"], ({} if one else q["local"])
             if one:
-                shared = {**q["shared"], **q["local"]}
-            # (a Tour that names its remotes: the panel saves what [tour] says for all of them; each remote's own table,
-            # and which is the default, stay as the files have them)
+                shared = tour.laid(q["shared"], q["local"])   # (a remote's table into that remote's)
+            # (a Tour that names its remotes: the panel sends each remote's table, in the file it's saved to, and which
+            # is the default — a remote added, renamed or removed there. A save that says nothing of them leaves each
+            # as the files have it; one that names none ([tour] remotes = {}) makes the Tour one remote again, unnamed)
             shared, local = dict(shared), dict(local)
-            for k in tour.REMOTE_KEYS:
-                for table, was in ((shared, entry["shared"]), (local, entry["local"])):
-                    if k in was and k not in table:
-                        table[k] = was[k]
+            if not any(k in table for table in (shared, local) for k in tour.REMOTE_KEYS):
+                for k in tour.REMOTE_KEYS:
+                    for table, was in ((shared, entry["shared"]), (local, entry["local"])):
+                        if k in was:
+                            table[k] = was[k]
+            for table in (shared, local):
+                if table.get("remotes") == {}:
+                    del table["remotes"]
+            if "remotes" not in shared and "remotes" not in local:
+                shared.pop("default", None)
+                local.pop("default", None)
         try:
             tour.validate(tour.laid(shared, local))
         except tour.FormulaError as e:
@@ -694,11 +729,28 @@ class Data:
             if cfg.defaults:
                 return self._alone(put(cfg.own, shared))
             out = {"ok": True, "path": cfg.path}
+
+            def mine() -> None:
+                if not one and local != entry["local"]:
+                    out["local_path"], _ = policy.save_local(cfg, put(cfg.local or {}, local))
+                    install.exclude(self.root, True)
+            # (each file is held to the Tour as the other then has it: where settings move from the project's file to
+            # this computer's, this computer's is written first — the project's, without them, would not stand over the old one)
+            first = False
+            if not one and local != entry["local"]:
+                try:
+                    tour.validate(tour.laid(entry["shared"], local))
+                    first = True
+                except tour.FormulaError:
+                    pass
+            if first:
+                mine()
+                cfg = self._cfg()
             if shared != entry["shared"]:
                 out["text"] = policy.save(cfg, put(cfg.own, shared))
-            if not one and local != entry["local"]:
-                out["local_path"], _ = policy.save_local(cfg, put(cfg.local or {}, local))
-                install.exclude(self.root, True)
+            if not first:
+                cfg = self._cfg()
+                mine()
             return out
         except policy.ConfigError as e:
             raise ValueError(str(e)) from None
@@ -739,7 +791,7 @@ class Data:
             import copy
             std = standard.load(standard.path())
             over = policy.laid(copy.deepcopy(std.get("everywhere") or {}), std.get("mine") or {})
-            data = policy.stricter(data, {k: v for k, v in over.items() if k != standard.CHECK_ID})[0]
+            data = policy.stricter(data, over)[0]
             # (only what applies here: a tool my standard turns on that this project has nothing for — TypeScript with
             # no jsconfig.json — isn't taken on, nor that tool's own settings; what the setup in view said already stays)
             from callboard import toolsettings
@@ -759,7 +811,7 @@ class Data:
         except policy.ConfigError as e:
             raise ValueError(f"{policy.FILE}: {e}") from None
         made = []
-        if q.get("fill"):   # (and every shared test of my standard: copies its own tests run; one's left out only with a reason)
+        if q.get("fill") and isinstance(data.get("integrations"), dict) and "shared" in data["integrations"]:   # (my standard asks for Shared Code: and every shared test, copies its own tests run; one's left out only with a reason)
             from callboard import templates
             for name, t in templates.registry().items():
                 if not t.get("error") and templates.sync(self.root, name):
@@ -857,16 +909,14 @@ class Data:
         grid = []
         for i in plan.beneath(shared.integrations()):
             row: dict = {"id": i["id"], "title": i["title"], "kind": i["kind"], "branches": i["branches"], "gates": {}}
-            row["gates"][policy.DEV] = rule_rows(shared, i["id"], policy.DEV) if shared.at_dev(i["id"]) else None
-            for g in policy.GATES:
-                row["gates"][g] = rule_rows(shared, i["id"], g) if g in i["gates"] else None
-                if layer == "baseline" and g in i["gates"]:
-                    row["gates"][g] = baseline_rows(shared, i["id"])
+            for g in shared.stages():   # (each gate the project uses, the baseline's where that's the picture)
+                row["gates"][g] = None if g not in i["gates"] else baseline_rows(shared, i["id"]) if layer == "baseline" else rule_rows(shared, i["id"], g)
 
             grid.append(row)
         return {"github": gh, "workflow": os.path.isfile(os.path.join(self.root, WORKFLOW)), "workflow_path": WORKFLOW,
                 "hook": install.hook_state(self.root), "local_only": alone(cfg), "defaults": cfg.defaults, "local_name": policy.LOCAL, "read_only": cfg.read_only,
-                "gates": [dict(shared.gate(g), id=g) for g in policy.GATES], "grid": grid,
+                "gates": gate_list(shared), "grid": grid,
+                **stage_parts(shared, self.root),
                 "tags": cfg.table("tags"), "branches": {"release": cfg.release_branch(), "development": cfg.development_branch(),
                                                         "default": policy.default_branch(self.root).removeprefix("origin/")},
                 "version": version, "last_release": tag, "notes_dir": notes_dir, "notes": found,
@@ -879,6 +929,33 @@ class Data:
             raise ValueError(f"this project is set up here only ({policy.LOCAL}): no gate reads it, so there's no hook to run")
         said = install.install_hook(self.root) if q.get("on", True) else install.remove_hook(self.root)
         return {"ok": True, "said": said or "no hook of callboard's here", "hook": install.hook_state(self.root)}
+
+    def stages(self, q: dict) -> dict:
+        """What belongs to each gate, and the git events GitHub runs there ([gate.dev], [gate.stable], [gate.release]:
+        ``gate``, the three tables whole), the file saved. A gate left with no branch and no tag is out of the file; one
+        an integration still says rules at is refused, as the file's own check says it."""
+        cfg = self._cfg()
+        asked = q.get("gate")
+        if not isinstance(asked, dict):
+            raise ValueError("no gates")
+        new: dict = {}
+        for g in policy.STAGES:
+            spec = got if isinstance(got := asked.get(g), dict) else {}
+            kept = {k: [str(x).strip() for x in spec[k] if str(x).strip()] for k in ("branches", "tags", "warn_tags", "github") if isinstance(spec.get(k), list)}
+            kept = {k: list(dict.fromkeys(v)) for k, v in kept.items() if v}
+            kept["warn_tags"] = [t for t in kept.get("warn_tags", []) if t in kept.get("tags", [])]
+            has = {"push": bool(kept.get("branches")) or g == policy.DEV, "pull_request": bool(kept.get("branches")) or g == policy.DEV, "tag": bool(kept.get("tags"))}
+            kept["github"] = [e for e in kept.get("github", []) if has.get(e)]   # (an event the gate has nothing for isn't its to run)
+            kept = {k: v for k, v in kept.items() if v}
+            if kept or g == policy.DEV:
+                new[g] = kept
+        data = json.loads(json.dumps(cfg.own))
+        data["gate"] = new
+        try:
+            policy.save(cfg, data)
+        except policy.ConfigError as e:
+            raise ValueError(f"{policy.FILE}: {e}") from None
+        return {"ok": True, "said": "Saved what belongs to each gate"}
 
     def github(self, q: dict) -> dict:
         """GitHub's switch ([github] enabled) set, the file saved; switched on where the project has no workflow for the
@@ -913,32 +990,54 @@ class Data:
         return {"ok": True, "said": notes.tick(self.root, where, cfg.version(), item, bool(q.get("done", True)))}
 
 
-DEV_GATE = {"id": policy.DEV, "diff": False, "base": ""}   # (the development gate, as the page lists it after the checkpoints)
+def gate_list(cfg: policy.Config) -> list[dict]:
+    """The gates as the page lists them: the ones the project uses, in the order code meets them (dev, stable,
+    release), each looking at whatever its git event does."""
+    return [{"id": g, "diff": False, "base": ""} for g in cfg.stages()]
+
+
+
+def stage_parts(cfg: policy.Config, root: str) -> dict:
+    """What the page needs of the gates dev, stable and release: what belongs to each and the git events GitHub runs there (``stage``: all three, an unused one empty), the starting points with
+    this repository's branch names (``layouts``) and which of them the file matches (``layout``, "" for its own), the
+    git events and the kinds of tag ([tags]'s patterns)."""
+    kinds = [k for k in policy.TAG_KINDS if k == "release" or cfg.table("tags").get(k)]
+    names = install.branches(root)
+    main, dev = names.get("release") or "main", names.get("development") or "dev"
+    stage = {g: {k: list(v) for k, v in policy.stage_spec(cfg.own, g).items() if isinstance(v, list)} for g in policy.STAGES}
+    layouts = {n: {"title": policy.LAYOUT_NAMES[n], "gate": policy.layout(n, main, dev, kinds)} for n in policy.LAYOUTS}
+
+    def bare(spec: dict) -> dict:
+        return {k: sorted(v) for k, v in spec.items() if k != "github" and v}
+    now = {g: bare(s) for g, s in stage.items() if bare(s) or g == policy.DEV}
+    match = next((n for n, lay in layouts.items() if {g: bare(s) for g, s in lay["gate"].items()} == now), "")
+    return {"stage": stage, "layouts": layouts, "layout": match, "events": list(policy.EVENTS), "tag_kinds": kinds,
+            "tag_patterns": {k: str(cfg.table("tags").get(k) or "") for k in kinds}, "used": list(cfg.stages())}
+
+
 WORKFLOW = os.path.join(".github", "workflows", "gates.yml")   # (what GitHub runs the gates from: callboard/gates.yml, written there)
 
 
 def rule_rows(cfg: policy.Config, id_: str, g: str) -> list[dict]:
-    """An integration's rules at a gate, as the Gates page's rows: {"level", "text", "github"} each — a level rule one
+    """An integration's rules at a gate, as the Gates page's rows: {"level", "text"} each — a level rule one
     row, a number's one per bar ("Coverage of changed lines below 90%"), targets one; worst first."""
     try:
         r = cfg.rules(id_, policy.Context(rules=g))   # (full mode: every rule it has there, a full-only one among them)
     except policy.ConfigError as e:
-        return [{"level": "fail", "text": str(e), "github": False}]
+        return [{"level": "fail", "text": str(e)}]
     rows = []
     for name in r.held:
         s = r.schema.settings[name]
         words = s.label or name.replace("_", " ")
         unit = s.unit if s.unit == "%" else (" " + s.unit if s.unit else "")
-        on = r.github(name)
         if s.kind == "level":
-            rows.append({"level": r.level(name), "text": words, "github": r.level(name) in on})
+            rows.append({"level": r.level(name), "text": words})
         elif s.kind == "targets":
             t = r.targets(name)
-            rows.append({"level": r.targets_level(name), "text": words + " below " + ", ".join(f"{v:g}% ({k})" if k != "*" else f"{v:g}%" for k, v in t.items()),
-                         "github": r.targets_level(name) in on})
+            rows.append({"level": r.targets_level(name), "text": words + " below " + ", ".join(f"{v:g}% ({k})" if k != "*" else f"{v:g}%" for k, v in t.items())})
         else:
             for level, n in r.bars(name).items():
-                rows.append({"level": level, "text": f"{words} {'below' if s.kind == 'threshold' else 'above'} {n:g}{unit}", "github": level in on})
+                rows.append({"level": level, "text": f"{words} {'below' if s.kind == 'threshold' else 'above'} {n:g}{unit}"})
     return sorted(rows, key=lambda x: policy.LEVELS.index(x["level"]))
 
 
@@ -956,9 +1055,9 @@ def baseline_rows(cfg: policy.Config, id_: str) -> list[dict]:
         s = r.schema.settings[name]
         words = s.label or name.replace("_", " ")
         if isinstance(v, dict):
-            out += [{"level": level, "text": f"{words} {'below' if s.kind == 'threshold' else 'above'} {n:g}{s.unit if s.unit == '%' else ''}", "github": False} for level, n in v.items()]
+            out += [{"level": level, "text": f"{words} {'below' if s.kind == 'threshold' else 'above'} {n:g}{s.unit if s.unit == '%' else ''}"} for level, n in v.items()]
         else:
-            out.append({"level": v, "text": words, "github": False})
+            out.append({"level": v, "text": words})
     return out
 
 
@@ -1337,14 +1436,16 @@ def project(root: str = ROOT) -> dict:
 
 
 def page(root: str = ROOT) -> str:
-    """devui.html with the themes (their CSS and the script that picks one), the identicon, the UI's own looks and the
-    project it's for (project) put in."""
+    """devui.html with the themes (their CSS and the script that picks one), the identicon, the settings drawer
+    (callboard/settingslib/settings.js: what draws each setting's row), the UI's own looks and the project it's for
+    (project) put in."""
+    from callboard import settings
     with open(PAGE, encoding="utf-8") as fh:
         html = fh.read()
     with open(EXTRA, encoding="utf-8") as fh:
         extra = fh.read()
     return (html.replace("/*THEMES*/", _ui("theme/themes.css"), 1).replace("/*EXTRA*/", extra, 1)
-            .replace("/*THEME_JS*/", _ui("theme/theme.js"), 1).replace("/*IDENTICON*/", identicon_js(), 1)
+            .replace("/*THEME_JS*/", _ui("theme/theme.js"), 1).replace("/*IDENTICON*/", identicon_js(), 1).replace("/*SETTINGS_JS*/", settings.drawer(), 1)
             .replace("/*PROJECT*/null", json.dumps(project(root)).replace("</", "<\\/"), 1))
 
 
@@ -1383,12 +1484,12 @@ def serve(data: Data, open_browser: bool = True, port: int = 0, ready=None, firs
         return html.replace("__TOKEN__", token, 1).replace("/*BEAT*/", devpage.beat(token, 5), 1)
     routes_get = {"/api/run": lambda q: data.view(), "/api/log": data.log, "/api/detail": data.detail, "/api/status": data.status,
                   "/api/config": data.config, "/api/pins": data.pins, "/api/gates": memo.read(data.gates),   # (the Gates page: one read, as /api/config is)
-                  "/api/browsers": data.browsers}
+                  "/api/browsers": data.browsers, "/api/look": data.look}
     routes_post = {"/api/scan": data.scan, "/api/rerun": data.rerun, "/api/push": data.push, "/api/restart": data.restart, "/api/setup": data.setup,
                    "/api/config": data.save_config, "/api/integration": data.switch, "/api/pins": data.move_pin, "/api/tick": data.tick,
-                   "/api/hook": data.hook, "/api/github": data.github, "/api/project-file": data.make_project, "/api/mine": data.mark_mine,
+                   "/api/hook": data.hook, "/api/stages": data.stages, "/api/github": data.github, "/api/project-file": data.make_project, "/api/mine": data.mark_mine,
                    "/api/template": data.template, "/api/browsers": data.browsers, "/api/fetch-tools": data.fetch_tools,
-                   "/api/tool-setting": data.tool_setting, "/api/tour": data.tour}
+                   "/api/tool-setting": data.tool_setting, "/api/tour": data.tour, "/api/ssh-key": data.ssh_key, "/api/look": data.look}
     devpage.serve("callboard", served, routes_get, routes_post, files=files(), gone=(3.0, BEAT_GONE), busy=data.busy,
                   idle=(idle, "callboard ui"), port=port, open_browser=open_browser, ready=ready,
                   note="Ctrl-C to stop; it stops by itself once the page is closed and nothing is running")

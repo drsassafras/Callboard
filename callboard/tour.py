@@ -41,8 +41,11 @@ a cloned repository can't bring with it):
     [detect]    files: globs in a project that say this formula fits it (callboard tool tour list marks it)
     [settings]  each setting a project may give in [tour]: its type (what it's held to), a default, or ``from`` and
                 ``key`` (read from a JSON file of the project's: a Home Assistant integration's domain is its
-                manifest.json's). One with neither must be given. Each says what it is and where to find it
-                (``info``: the Integrations page's info button beside it; a setting with none is an error)
+                manifest.json's). One with neither must be given. Each has the line beside it on the Integrations
+                page (``summary``) and its info button's words, in three parts ([settings.<name>.info]: ``does``, what
+                it does; ``when``, when to use it; ``config``, what to give it) — the settings format's (MyStandards'
+                SETTINGS.md), held as that format holds every setting's: one with a part missing, too short to explain
+                anything, or its name said again, is an error
     [copy]      dest: the folder on the remote; paths: what of the project goes there, each to the same path under
                 dest, mirrored (a file gone here is removed there, inside that folder only); exclude; whole = true
                 lets "." be a path (the whole project mirrored into dest)
@@ -51,6 +54,15 @@ a cloned repository can't bring with it):
     [steps.verify]    asked until it answers (``wait`` seconds at most), after the restart: did it come back
                 each a ``run`` (a list of words, {setting} filled in — never a shell line), ``says`` (the bar's label),
                 ``login_shell`` (run in the remote's login shell: where a tool needs the environment a login sets)
+    [setup]     the formula's words for setting its system up, a line each, said as the next steps under a light that
+                isn't green: ``ssh`` (where SSH is switched on there and its port shown), ``key`` (where this computer's
+                key is pasted), ``dest`` (where the folder is shown), ``web`` (where the web page's port is shown)
+    [discover.system] what the Integrations page's look at a remote asks it, to say what system it is: ``run`` (its
+                first line of output is shown after ``says``, the system's name), ``fallback``
+    [discover.signin] ``users``: the accounts the system has come with, its versions over the years: each offered for
+                the SSH user where the sign-in is refused
+    [discover.app]    what lists the remote's apps, as JSON (a list of tables, each with a name): ``run``, ``fallback``,
+                and ``setting``, the setting that names the app — found there or not, and each one offered for it
 
 Every word a formula puts in a command is held to letters that need no quoting, and every setting to its type's
 pattern, so nothing a project or a formula says can be read as an ssh option, a second command, or a path outside its
@@ -93,9 +105,33 @@ SAID = re.compile(r"(?!')[^\x00-\x1f\"#\\]*")        # (a title, a label: one li
 ID = re.compile(r"[a-z0-9][a-z0-9-]*")
 FORMULA_KEYS = {"id", "title", "about", "name", "help", "status"}
 STEP_KEYS = {"run", "fallback", "says", "login_shell", "wait"}
+SETUP = {"ssh", "key", "dest", "web"}   # (a formula's words for setting its system up, said as a failed light's next steps)
+DISCOVER = {"system": {"says", "run", "fallback"}, "app": {"setting", "run", "fallback"}, "signin": {"users"}}   # (what a look at the remote asks it: callboard/discover.py)
 # The legacy names of the settings: bin/callboard's own, and its KEY=value files' (.callboard, ~/.config/callboard/config).
 SHELL = {"host": "TN_HOST", "user": "TN_USER", "port": "TN_PORT", "app": "TN_APP", "web_port": "TN_WEB_PORT", "dest": "TN_DEST",
          "paths": "TN_PATHS", "exclude": "TN_EXCLUDE"}
+
+
+# The field a setting of each type gets on the Integrations page (the settings format's kind, and its type where the
+# format has one that holds the same; else this file's own pattern for it, and what's said of a value that isn't one).
+FIELDS: dict[str, tuple[str, str, str]] = {
+    "host": ("list", "host", ""), "port": ("text", "port", ""), "name": ("text", "name", ""),
+    "user": ("text", "", "A user's name: letters, digits, . _ and -"),
+    "path": ("text", "", "A folder on the remote: it starts with /, and has no spaces"),
+    "app": ("text", "", "A TrueNAS app's name: small letters, digits and -"),
+    "paths": ("list", "", "Paths in the project: letters, digits, . _ / and -"),
+    "patterns": ("list", "", "Patterns as rsync takes them, with no spaces"),
+}
+
+
+def _lib():
+    """The settings library (callboard/settingslib), from a run as a script too."""
+    try:
+        from callboard.settingslib import settingslib
+    except ImportError:
+        sys.path.insert(0, os.path.dirname(HERE))
+        from callboard.settingslib import settingslib
+    return settingslib
 
 
 class FormulaError(ValueError):
@@ -124,7 +160,7 @@ def check(data: dict, id_: str = "") -> list[str]:
     its id must be."""
     bad: list[str] = []
     for k in data:
-        if k not in ("formula", "detect", "settings", "copy", "steps", "tested"):
+        if k not in ("formula", "detect", "settings", "copy", "steps", "tested", "discover", "setup"):
             bad.append(f"[{k}]: not a table of a formula")
     got = data.get("formula")
     f: dict = got if isinstance(got, dict) else {}
@@ -150,10 +186,14 @@ def check(data: dict, id_: str = "") -> list[str]:
             bad.append(f"[settings] {k}: needs a type ({', '.join(TYPES)})")
             continue
         for key in s:
-            if key not in ("type", "default", "from", "key", "info"):
-                bad.append(f"[settings] {k}.{key}: not a key of a setting (type, default, from, key, info)")
-        if not isinstance(s.get("info"), str) or not s["info"].strip() or not SAID.fullmatch(s["info"]):   # (its info button's words)
-            bad.append(f"[settings] {k}: needs info (what it is and where to find it: one line of text, without double quotes, # or \\)")
+            if key not in ("type", "label", "default", "from", "key", "summary", "info"):
+                bad.append(f"[settings] {k}.{key}: not a key of a setting (type, label, default, from, key, summary, info)")
+        # (its info button's words: the settings format's three parts, held as that format holds them)
+        said = [s.get("label", ""), s.get("summary", ""), *(s["info"].values() if isinstance(s.get("info"), dict) else [])]
+        if not all(isinstance(x, str) and SAID.fullmatch(x) for x in said):
+            bad.append(f"[settings] {k}: its summary and each part of its info are one line of text, without double quotes, # or \\")
+        else:
+            bad += [f"[settings] {k}: {line}" for line in _lib().info_problems({"label": label_of(k, s), "summary": s.get("summary", ""), "kind": FIELDS[s["type"]][0], "info": s.get("info")})]
         if ("from" in s) != ("key" in s) or not all(isinstance(s.get(x, ""), str) for x in ("from", "key")):
             bad.append(f"[settings] {k}: from (a JSON file of the project's) and key (the value's name in it) go together")
         if "default" in s:
@@ -232,6 +272,33 @@ def check(data: dict, id_: str = "") -> list[str]:
         bad.append("[tested]: on (the systems it was run against) and with (what they need)")
     elif f.get("status") == "tested" and not tested.get("on"):
         bad.append("[formula] status = \"tested\": [tested] on says which systems it was run against")
+    setup = data.get("setup", {})
+    if not isinstance(setup, dict) or set(setup) - SETUP or not all(isinstance(v, str) and v and SAID.fullmatch(v) for v in setup.values()):
+        bad.append(f"[setup]: {', '.join(sorted(SETUP))}, each one line of text, without double quotes, # or \\")
+    discover = data.get("discover", {})
+    for name, d in (discover.items() if isinstance(discover, dict) else [("", None)]):
+        if name not in DISCOVER or not isinstance(d, dict) or set(d) - DISCOVER.get(name, set()):
+            bad.append(f"[discover.{name}]: system (says, run, fallback), app (setting, run, fallback) or signin (users)")
+            continue
+        if name == "signin":
+            if not isinstance(d.get("users"), list) or not all(isinstance(u, str) and re.fullmatch(TYPES["user"], u) for u in d["users"]):
+                bad.append("[discover.signin] users: a list of user names (the accounts the system has had by default)")
+            continue
+        for k in ("run", "fallback"):
+            words = d.get(k, [] if k == "fallback" else None)
+            if not isinstance(words, list) or (k == "run" and not words) or not all(isinstance(w, str) and w for w in words):
+                bad.append(f"[discover.{name}] {k}: a list of words (the command and its arguments), never a shell line")
+                continue
+            for w in words:
+                try:
+                    if not WORD.fullmatch(_fill(w, sample, f"[discover.{name}] {k}")):
+                        bad.append(f"[discover.{name}] {k}: {w!r} has a letter a command's word can't (letters, digits, _ @ % + = : , . / -)")
+                except FormulaError as e:
+                    bad.append(str(e))
+        if name == "system" and (not isinstance(d.get("says"), str) or not d["says"] or not SAID.fullmatch(d["says"])):
+            bad.append("[discover.system] says: the system's name, one line of text")
+        if name == "app" and d.get("setting") not in settings:
+            bad.append("[discover.app] setting: the setting that names the app")
     return bad
 
 
@@ -557,7 +624,7 @@ def facts(shared: dict, local: dict, root: str, legacy: dict[str, str] | None = 
         listed.append({"id": id_, "title": m["title"], "about": m.get("about", ""), "status": m.get("status", "untested"),
                        "tested_on": list(f.get("tested", {}).get("on", [])), "fits": fits(f, root),
                        "settings": [{"name": k, "type": s["type"], "list": s["type"] in LISTS, "computer": k in COMPUTERS,
-                                     "default": s.get("default"), "from": s.get("from", ""), "info": s["info"]} for k, s in f["settings"].items()]})
+                                     "default": s.get("default"), "from": s.get("from", ""), "id": setting_id(id_, k)} for k, s in f["settings"].items()]})
     out = {"formulas": listed, "default": DEFAULT, "shared": shared, "local": local, "legacy": legacy,
            "set_up": set_up(table, legacy), "off": table.get("enabled") is False, "push": None, "error": "", "remotes": [], "default_remote": ""}
 
@@ -587,6 +654,76 @@ def facts(shared: dict, local: dict, root: str, legacy: dict[str, str] | None = 
         except FormulaError as e:
             out["error"] = str(e)
     return out
+
+
+def setting_id(formula_id: str, name: str) -> str:
+    """A formula's setting's id among callboard's settings (callboard/settings.py): tour_<formula>_<name>."""
+    return f"tour_{formula_id.replace('-', '_')}_{name}"
+
+
+def label_of(name: str, s: dict) -> str:
+    """A formula's setting as the page names it: its ``label`` where it gives one (what it is asked for as: SSH User),
+    else its name with spaces (the saved key stays the name either way)."""
+    return s.get("label") or name.replace("_", " ")
+
+
+def tested_says(f: dict) -> str:
+    """How far a formula has been tried, as its bubble and the tool say it: supported on which systems (tested there),
+    experimental (untested), or this computer's own (custom)."""
+    on = f.get("tested", {}).get("on", [])
+    status = f["formula"].get("status", "untested")
+    return "supported on " + ", ".join(on) if status == "tested" and on else SUPPORT.get(status, status)
+
+
+SUPPORT = {"tested": "supported", "untested": "experimental"}   # (a formula's status, as it's said to the user)
+
+
+def said_as(f: dict) -> str:
+    """A formula as the Integrations page's picker lists it: its title alone (how far it's been tried is in the
+    formula's bubble: tested_says)."""
+    if "error" in f:
+        return os.path.splitext(os.path.basename(f.get("path", "")))[0] + " \u00b7 can't be read"
+    return f["formula"]["title"]
+
+
+def as_settings(f: dict) -> dict[str, dict]:
+    """A formula's settings in the settings format, as callboard/settings.py adds them to callboard's own: each by its
+    id (setting_id), in the Tour's group, one for each remote (the tour_remotes set: [tour.remotes.<name>] <name>, and
+    [tour] <name> for every remote, or for the one a Tour that names none has), shown while its formula is the one
+    picked — every one saved in the local file, as the page keeps a whole remote there (the CLI still reads both)."""
+    fid, out = f["formula"]["id"], {}
+    for k, s in f["settings"].items():
+        kind, type_, says = FIELDS[s["type"]]
+        one: dict[str, Any] = {"label": label_of(k, s), "kind": kind, "group": "tour", "each": "tour_remotes", "info": dict(s["info"]),
+                               "saved": {"file": "computer", "key": k},   # (the page keeps a whole remote in the local file)
+                               "shown_when": {"setting": "tour_formula", "is": fid}}
+        if s.get("summary"):
+            one["summary"] = s["summary"]
+        if type_:
+            one["type"] = type_
+        else:
+            one["pattern"], one["pattern_says"] = TYPES[s["type"]], says
+        if "default" in s:
+            one["default"] = s["default"]
+        elif "from" in s:
+            one["default_from"], one["default_says"] = setting_id(fid, k) + "_from", f"Read from {s['from']}"
+        else:
+            one["required"] = True
+        out[setting_id(fid, k)] = one
+    return out
+
+
+def read_from(f: dict, root: str) -> dict:
+    """What works out each default of a formula's that's read from a file of the project's, by the name its setting asks
+    for it (as_settings' default_from): {name: fn(member)}, None where the project has no such file, or more than one."""
+    def reader(k: str, s: dict):
+        def read(member: Any = None) -> Any:
+            try:
+                return _from_file(root, k, s)
+            except FormulaError:
+                return None
+        return read
+    return {setting_id(f["formula"]["id"], k) + "_from": reader(k, s) for k, s in f["settings"].items() if "from" in s}
 
 
 def laid(under: dict, over: dict) -> dict:
@@ -702,7 +839,7 @@ def main(argv: list[str] | None = None) -> int:
                 m = f["formula"]
                 tested = f.get("tested", {})
                 on = f" on {', '.join(tested['on'])}" if m["status"] == "tested" and tested.get("on") else ""
-                print(f"{id_:<18} {m['status'] + on:<28} {m['title']}{' · fits this project' if fits(f, root) else ''}")
+                print(f"{id_:<18} {SUPPORT.get(m['status'], m['status']) + on:<28} {m['title']}{' · fits this project' if fits(f, root) else ''}")
                 if m.get("about"):
                     print(f"{'':<18} {m['about']}")
             return 0
@@ -718,7 +855,7 @@ def main(argv: list[str] | None = None) -> int:
 
             def show(t: dict) -> None:
                 s = t["settings"]
-                print((f"{t['remote']}: " if t["remote"] else "") + f"{t['title']} ({t['formula']}, {t['status']}) · {s['user']}@{s['host']} port {s['port']}")
+                print((f"{t['remote']}: " if t["remote"] else "") + f"{t['title']} ({t['formula']}, {SUPPORT.get(t['status'], t['status'])}) · {s['user']}@{s['host']} port {s['port']}")
                 for k, v in s.items():
                     print(f"  {k} = {' '.join(v) if isinstance(v, list) else v}")
                 print("A push, in order (nothing is run here):")

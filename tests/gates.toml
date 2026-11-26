@@ -1,0 +1,204 @@
+[config]
+version = 2
+read_only = false
+version_file = "plexcache/__init__.py"
+
+[tags]
+release = "v{version}"
+freeze = "v{version}-rc.{n}"
+preview = "v{version}-beta.{n}"
+alpha = "v{version}-alpha.{n}"
+
+[github]
+enabled = false
+
+[gate.dev]
+branches = ["dev"]
+tags = ["alpha"]
+github = ["pull_request", "tag"]
+
+[gate.stable]
+branches = ["main"]
+github = ["pull_request"]
+
+[gate.release]
+tags = ["release", "freeze", "preview"]
+warn_tags = ["preview"]
+github = ["tag"]
+
+[integrations.unit]
+title = "Unit Tests"
+kind = "tests"
+cmd = "python3 tests/run.py --coverage --exclude WebBuildTests --exclude StyleGuideTests"
+
+[integrations.future]
+title = "Previews"
+kind = "tests"
+cmd = "python3 dev/future.py --exclude StyleGuideTests"
+stop_with = ["unit"]
+skip = ["tag"]
+
+[integrations.dhtml]
+title = "DHTML"
+kind = "checks"
+cmd = "python3 tests/run.py tests.test_plexcache.WebBuildTests"
+
+[integrations.types]
+title = "Python Validation"
+kind = "checks"
+cmd = "callboard tool typecheck"
+
+[integrations.build]
+title = "Build Validation"
+kind = "checks"
+cmd = "callboard tool buildcheck"
+
+[integrations.coverage]
+title = "Coverage"
+kind = "coverage"
+cmd = "callboard tool coverage --callboard"
+after = ["unit"]
+
+[integrations.audit]
+title = "Security Audit"
+kind = "audit"
+cmd = "python3 dev/audit.py"
+needs = ["dev/audit.toml"]
+
+[integrations.i18n]
+title = "Translations"
+kind = "i18n"
+cmd = "python3 dev/i18n.py --callboard"
+
+[integrations.release]
+title = "Release checks"
+kind = "release"
+cmd = "python3 dev/release.py --callboard"
+after = ["unit"]
+
+[integrations.upkeep]
+title = "Dependencies"
+kind = "upkeep"
+cmd = "python3 dev/upkeep.py --callboard"
+
+[integrations.style]
+title = "Wardrobe"
+kind = "style"
+cmd = "python3 dev/style.py check"
+
+[unit.dev]
+failures = "fail"
+warnings = "info"
+skipped = "info"
+
+[unit.stable]
+warnings = "fail"
+
+[future.dev]
+failures = "fail"
+warnings = "info"
+skipped = "info"
+
+[future.stable]
+failures = "off"
+warnings = "off"
+skipped = "off"
+
+[dhtml.dev]
+errors = "fail"
+warnings = "fail"
+information = "info"
+
+[types.dev]
+errors = "fail"
+warnings = "fail"
+information = "info"
+
+[build.dev]
+errors = "fail"
+warnings = "fail"
+information = "info"
+
+[coverage]
+fresh_days = 14
+
+[coverage.dev]
+fresh = "warn"
+settled = {warn = 98}
+not_measured = "warn"
+changed = {warn = 90}
+
+[coverage.release]
+every_line = {fail = 98}
+each_file = {fail = 90}
+changed = "off"
+
+[audit]
+grace_days = 7
+
+[audit.dev]
+grace_share = {warn = 10}
+unaudited = "warn"
+findings = "warn"
+config = "warn"
+unknown = "info"
+changed = "warn"
+
+[audit.stable]
+config = "fail"
+unknown = "warn"
+changed = "fail"
+
+[audit.release]
+release_rules = "fail"
+changed = "off"
+
+[i18n.dev]
+targets = {"*" = 0}
+present = "warn"
+
+[i18n.stable]
+targets = {"*" = 100}
+unused = "fail"
+
+[i18n.release]
+present = "off"
+
+[release]
+notes_dir = "changes"
+manual_items = ["Read the release notes through", "Check the README's screenshots still match"]
+
+[release.dev]
+version = "info"
+translations = "info"
+looks = "info"
+change_notes = "info"
+manual = "info"
+
+[release.stable]
+version = "fail"
+translations = "fail"
+looks = "fail"
+change_notes = "fail"
+manual = "fail"
+
+[release.release]
+coverage = "fail"
+audits = "fail"
+
+[upkeep]
+stale_days = 90
+dormant_days = 365
+debian_grace_days = 8
+review_days = 182
+move = "all"
+
+[upkeep.dev]
+behind = "warn"
+cves = "warn"
+
+[upkeep.stable]
+move = "minor"
+
+[style.dev]
+waiting = "warn"

@@ -133,15 +133,15 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
         env["PATH"] = os.path.join(where, "bin") + os.pathsep + str(env.get("PATH") or home.env()["PATH"])   # (callboard's bin next: callboard tool …)
     only, tty = req.get("only") or "", bool(req.get("tty"))
     # the code's context (the gate and whose rules, the branch): an integration that isn't for this branch, or isn't
-    # this gate's (or, on GitHub, has no rule ticked for it there), isn't part of the run
+    # at this gate (or, on GitHub, left out of the event), isn't part of the run
     ctx = policy.context(env=env, cfg=cfg) if env.get("CALLBOARD_CONTEXT") else policy.Context()
     ints = beneath([i for i in cfg.integrations() if cfg.runs(i["id"], ctx)])
-    # A run by hand whose focus is a checkpoint (push, merge, release): the board is that gate's own run — its blocks
-    # held as ``callboard gate <name>`` holds them — with every other check a run by hand has kept on it too, run by
-    # hand's rules for the other gates' lights and shown aside (grey, "not at push"): one run, every gate's verdict.
+    # A run by hand whose focus is a gate after dev (stable, release): the board is that gate's — its blocks held as
+    # callboard.toml alone holds them there — with every other check a run by hand has kept on it too, run by hand's
+    # rules for the other gates' lights and shown aside (grey, "not at stable"): one run, every gate's verdict.
     aside: dict[str, dict] = {}
     hand_env: dict = {}
-    if ctx.focus and ctx.gate and ctx.focus == ctx.gate and not req.get("gate_only"):
+    if ctx.focus and ctx.focus != policy.DEV and not ctx.gate and ctx.rules == ctx.focus and not req.get("gate_only"):
         hand = policy.Config(cfg.path, local=True)
         hctx = policy.context(code=req.get("code") or "local", cfg=hand, env={})
         hand_env = {**env, **hctx.env(), "CALLBOARD_FOCUS": ctx.focus, "CALLBOARD_FOCUS_WHY": ctx.why}
@@ -153,6 +153,7 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
         ints = beneath([next(j for j in ints if j["id"] == i["id"]) if i["id"] in at else i for i in every]
                        + [i for i in ints if i["id"] not in {j["id"] for j in every}])
     by = {i["id"]: i for i in ints}
+    words = policy.gate_words(cfg)   # (the gates the board has a light for, each with its word)
     sections: list[dict] = []
     ids: list[str] = []
 
@@ -176,7 +177,7 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
         if ctx.focus:
             sec["not_at"] = policy.not_at(i["id"], env)   # (the gates it isn't one of: known before it runs)
         if away:
-            sec["aside"] = f"not at {ctx.focus}"
+            sec["aside"] = f"not at {words.get(ctx.focus, ctx.focus).lower()}"
         if i["after"]:
             sec["after"] = [a for a in i["after"] if a in by or a == "sync"]
         if i["stop_with"]:
@@ -274,10 +275,10 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
     head = req.get("label", "")
     if ctx.phase:
         head += f" · {ctx.phase} ({ctx.tag})"
-    if ctx.gate:
-        head += (f" · {ctx.gate.capitalize()} Gate" if ctx.focus else f" · {ctx.gate} gate") + (f" ({ctx.rules} rules)" if ctx.rules and ctx.rules != ctx.gate else "") + (", warnings only" if ctx.cap == "warn" else "")
+    if ctx.gate:   # (a git event, held to the gate its branch or tag belongs to)
+        head += f" · {cfg.stage(ctx).capitalize()} Gate · {({'push': 'Push', 'merge': 'Pull Request', 'release': 'Tag'})[ctx.gate]}" + (", warnings only" if ctx.cap == "warn" else "")
     elif ctx.focus and ids:   # (a run with no check on it has no focus to say: a push alone)
-        head += f" · {ctx.focus.capitalize()} Gate"
+        head += f" · {words.get(ctx.focus, ctx.focus.capitalize())} Gate"
     if ctx.focus and ctx.why and ids:   # (why this gate is the focus — worked out, pinned, or asked for — as a title has it: "Uncommitted Changes")
         head += " · " + titled({"--focus": "chosen"}.get(ctx.why, ctx.why.removeprefix("auto: ")))
     if ctx.diff:
@@ -309,7 +310,7 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
         commit = commit.removesuffix("+ uncommitted").strip()
     plan = {"header": [head], "commit": commit, "keys": keys, "mode": req["code"], "kind": kind, "only": only,
             "rules": ctx.rules, "cap": ctx.cap, "phase": ctx.phase, "tag": ctx.tag, "gate": ctx.gate, "diff": ctx.diff, "branch": ctx.branch,
-            "focus": ctx.focus if ids else "", "why": ctx.why if ids else "",
+            "focus": ctx.focus if ids else "", "why": ctx.why if ids else "", "gates": words,
             "started": int(time.time()), "project": root, "config": cfg.path, "ui": req.get("ui") or {},
             "letters": {i["id"]: i["letter"] for i in ints}, "hub_key": policy.letters(["Hub"])[0], "sections": sections}
     return plan, ids

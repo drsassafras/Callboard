@@ -17,6 +17,7 @@
   {"name": "callboard tool release", "run": ["{python}", "callboard/release.py"]},
   {"name": "callboard tool setup", "run": ["{python}", "callboard/setup.py"]},
   {"name": "callboard tool standard", "run": ["{python}", "callboard/standard.py"]},
+  {"name": "callboard tool shared", "run": ["{python}", "callboard/shared.py"]},
   {"name": "callboard tool style", "run": ["{python}", "callboard/style.py"]},
   {"name": "callboard tool themekit", "run": ["{python}", "callboard/themekit.py"]},
   {"name": "callboard tool tour", "run": ["{python}", "callboard/tour.py"]},

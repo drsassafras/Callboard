@@ -150,6 +150,13 @@ select.pick{font:inherit;font-size:14px;font-weight:600;min-height:44px;border:1
 .catsec input[type=text]{width:220px}
 .catsec input.short{width:60px}
 .catsec input.wide{width:340px}   /* (the Tour's panel: a folder's path fits) */
+/* a setting's row as the settings drawer makes it (callboard/settingslib/settings.js): its field and its revert button
+   beside its words, and what's wrong with what's typed under them */
+.setf{display:flex;align-items:center;gap:6px;flex:none}
+.seterr{flex-basis:100%;margin:2px 0 0 28px;color:var(--bad);font-size:12px}
+.seterr[hidden]{display:none}
+[data-set-opens]{cursor:default}   /* a pill that opens its row's bubble (settings.js), as .ipill does */
+[data-set-opens]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .linkbtn{background:none;border:0;padding:6px 0;color:var(--accent);font:600 14px var(--sans);cursor:pointer}
 .tools{display:flex;flex-direction:column;margin-top:4px}
 .toolrow{display:flex;gap:12px;align-items:flex-start;padding:11px 0;border-top:1px solid var(--guide-line);cursor:pointer}
@@ -182,7 +189,6 @@ select.pick{font:inherit;font-size:14px;font-weight:600;min-height:44px;border:1
 .fold{grid-column:1/-1;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:0 16px;margin-top:10px}
 .fold>summary{list-style:none;cursor:pointer;display:flex;align-items:baseline;gap:10px;padding:12px 0;min-width:0}
 .fold>summary::-webkit-details-marker{display:none}
-.fold>summary h3{font-size:15px;margin:0;white-space:nowrap}
 .fold>summary .why{font-size:13.5px;font-weight:400;color:var(--muted);white-space:nowrap}
 .fold>summary .now{font-size:13px;font-weight:400;margin-left:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fold>summary::before{content:"›";flex:none;width:12px;text-align:center;color:var(--muted);font-size:20px;line-height:1;transition:transform .15s}
@@ -195,11 +201,19 @@ select.pick{font:inherit;font-size:14px;font-weight:600;min-height:44px;border:1
 .gsub{font-size:12.5px;color:var(--muted);margin-top:2px}
 .ghead .gsub{flex:1;margin-top:0}
 .gclosed{display:flex;gap:8px 10px;align-items:center;flex-wrap:wrap;padding:12px 16px}
+/* a cascade (callboard/policy.py): a gate lists what it changes — a grey Stricter or Looser pill on the row, the level tags and gate names one width so the words line up */
+.casw{display:inline-flex;gap:6px;align-items:center;white-space:nowrap}
+.tag.cas{background:var(--info-bg);color:var(--info);font-size:11px;font-weight:700;letter-spacing:.03em}
+.ipill{cursor:default}
+.ipill:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.inh{padding:12px 16px;font-size:13.5px;color:var(--muted);font-style:italic;border-bottom:1px solid var(--line2)}
 .gclosed .chev{order:-1}
 .gclosed:focus-visible,.ghead .gname:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .rule{display:grid;grid-template-columns:1fr auto auto auto minmax(28px,auto);gap:12px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--line2)}
 .rule .lbl{display:flex;gap:8px 10px;align-items:center;flex-wrap:wrap;font-size:14.5px}
 .lv{font:700 11.5px/1 var(--sans);border-radius:5px;padding:4px 7px;text-transform:uppercase;letter-spacing:.04em;white-space:nowrap;border:0}
+.gate.casc .lbl>.lv{min-width:84px;text-align:center;box-sizing:border-box}
+.gate.casc .ghead .gname,.gate.casc .gclosed .gname{min-width:64px}
 select.lv{min-height:0;height:24px;padding:0 4px;cursor:pointer}
 .lv-fail{background:var(--bad-bg);color:var(--bad)}
 .lv-warn{background:var(--warn-bg);color:var(--warn)}
@@ -253,7 +267,6 @@ button.addr{cursor:pointer}
 .matrix{width:100%;border-collapse:collapse;font-size:14px}
 .matrix th{text-align:left;padding:12px 16px;border-bottom:1px solid var(--line);font-size:13px;vertical-align:bottom}
 .matrix td{padding:12px 16px;border-bottom:1px solid var(--line2);vertical-align:top}
-.matrix tr:last-child td{border-bottom:0}
 .matrix .r{font-size:13.5px;margin:2px 0 7px;display:flex;align-items:center;flex-wrap:wrap;gap:4px 6px}
 .matrix .no{color:var(--muted);opacity:.6}
 .matrix .linkbtn{font-size:12.5px;padding:2px 0;white-space:nowrap}
@@ -380,7 +393,7 @@ button.addr{cursor:pointer}
 /* A tool's own settings: the arrow beside its name opens them under its row; Advanced names the tool's file */
 .tset{display:inline-flex;align-items:center;justify-content:center;flex:none;width:16px;height:20px;padding:0;margin:0 -2px 0 -4px;background:none;border:0;cursor:pointer;position:relative}
 .tset::before{content:"";position:absolute;inset:-8px}
-.tset .chev{font-size:20px;margin:0}.tset[aria-expanded=true] .chev{transform:rotate(90deg)}
+.tset .chev{font-size:20px;margin:0}
 .tset:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
 .tsub{padding:0 16px 8px 36px;border-bottom:1px solid var(--line2)}
 .tools>.tsub{padding-left:28px;border-bottom:0}
@@ -412,7 +425,42 @@ button.addr{cursor:pointer}
 .revert:disabled{opacity:.4;cursor:default}
 .revert:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .tlab .what{display:flex;align-items:flex-start;gap:6px}.tlab .revert{flex:none;margin:-1px 0 0}
+.row.ib>.revert{align-self:center;margin-left:-6px}
 .catsec .what .lyr{margin-left:8px}.catdetail.one .fields .what{white-space:nowrap}   /* (the Tour's panel: "Local" beside a setting's name; after the plainer rules for .what and .lyr above) */
+/* The Tour's remotes (callboard.toml's [tour.remotes.<name>]): a card a remote in the Tour's panel — its light, name, formula,
+   where a push to it goes, and whether it's on — opened for its own settings; Add a remote last, dashed. */
+.remotes{display:grid;gap:10px;margin:8px 0 4px}
+.remote{background:var(--panel);border:1px solid var(--line);border-radius:10px;min-width:0}
+.remote.off .rhead>*:not(.ron){opacity:.6}
+.rhead{display:flex;gap:12px;align-items:center;padding:12px 16px;cursor:pointer;flex-wrap:wrap}
+.rhead:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:10px}
+.rhead .chev{flex:none;font-size:20px;margin:0}
+.rhead .light{margin-top:0}
+.rhead .rname{font-weight:700;font-size:15px}
+.rlook{min-width:0;overflow:hidden;margin:4px 0 14px;padding:10px 14px;border:1px solid var(--line2);border-radius:10px;background:var(--panel)}   /* (a remote looked at: its lights) */
+.rlook .lookhead{display:flex;align-items:center;gap:10px;margin-bottom:4px}
+.rlook .lookhead h3{margin:0;flex:1}
+.rlook .lightrow{padding:7px 0}
+.rnext{min-width:0;overflow:hidden;margin:2px 0 10px 24px;padding:12px 14px;border-left:3px solid var(--accent);background:var(--guide-bg);border-radius:0 8px 8px 0}   /* (a light's next steps) */
+.rnext>.what{margin-bottom:8px}
+.rnext>.det{margin-bottom:6px}
+.rnext .nextcopy{display:flex;gap:8px;align-items:center;margin:0 0 10px 18px}
+.rnext .nextcopy code{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
+.rnext .nextacts{display:flex;gap:8px;margin:10px 0 0 18px}
+.lyr.rlocal{min-width:0}   /* (a remote is this computer's: said once, by its name) */
+h3 .lyr.rlocal{margin-left:10px;vertical-align:1px}
+.rhead input.rname{width:160px;min-height:32px;font-weight:600;border:1px solid var(--line);border-radius:8px;padding:0 8px;background:var(--panel);color:var(--ink)}
+.rhead .rwhere{flex:1;min-width:0;color:var(--muted)}
+.rhead .ron{display:flex;gap:6px;align-items:center;font-size:13px;color:var(--muted);cursor:pointer}
+.rhead .ron input{width:16px;height:16px;accent-color:var(--accent)}
+.rbody{border-top:1px solid var(--line2);padding:2px 16px 14px}
+.rbody h3{font-size:13px;margin:14px 0 2px}
+.fold>summary h3{font-size:15px;margin:0;white-space:nowrap}
+.rbody>.racts{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}   /* (a remote's actions: not the rules' .racts above) */
+.rbody>.racts .grow{flex:1}
+.remote.add{border-style:dashed;background:transparent}
+.remote.add .rhead{color:var(--muted);font-weight:600}
+.remote.add .plus{width:20px;height:20px;border:1.5px dashed var(--muted);border-radius:5px;display:flex;align-items:center;justify-content:center;font-weight:700}
 .tchips{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:4px}
 .tchip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:999px;padding:3px 10px;font:500 12.5px var(--mono);background:var(--panel);color:var(--ink)}
 .tchip.held{background:var(--guide-bg)}
@@ -455,8 +503,8 @@ button.addr{cursor:pointer}
 .toollist .tmi .gsub{margin:0}
 .picker .mi .gsub{margin-top:0}
 .bmore[aria-expanded="true"] .chev{transform:rotate(90deg)}
+.tset[aria-expanded=true] .chev,.remote.open .rhead .chev{transform:rotate(90deg)}   /* (after the plainer .chev rules above, as a longer selector goes after a shorter one) */
 .rule.hastset .gsub{padding-left:20px}
-.cfg .tbl.targets td{padding:4px 12px 4px 0}
 /* (kept last: each ends in a bare i or span, as shorter selectors above do, and a longer selector goes after a shorter one) */
 .glight.g-pass>i{background:var(--ok)}.glight.g-warn>i{background:var(--warn)}.glight.g-fail>i{background:var(--bad)}
 .glight.g-info>i,.glight.g-notrun>i,.glight.g-unk>i{background:#A3ABA6}   /* (a grey conclusion: a note, not run, or not known — its hover says which) */
@@ -468,3 +516,10 @@ button.addr{cursor:pointer}
 .tbl td.fwhere{font-family:var(--mono);font-size:13px;max-width:34ch}   /* (a finding's Where: from the project's root, free to wrap after a slash) */
 .tbl td.fwhere .dir,.tbl td.fwhere .at{color:var(--muted)}.tbl td.fwhere .at{white-space:nowrap}
 .tbl td.fwhat{min-width:18em}   /* (a finding's message: room to read on a line, not a word to a line) */
+.card.cat>.starts{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:4px 24px 14px;font-size:13.5px}   /* (the Gates page's starting points: not the layer picker's .starts above) */
+.belong td{vertical-align:middle}
+.gitm td{vertical-align:middle}.gitm th:not(:first-child),.gitm td:not(:first-child){text-align:center}.gitm .no{font-size:18px}
+.matrix tr:last-child td{border-bottom:0}
+.cfg .tbl.targets td{padding:4px 12px 4px 0}
+.gcb{width:19px;height:19px;accent-color:var(--accent);margin:0}
+.card.cat>.hint{padding:10px 24px 16px;margin:0}

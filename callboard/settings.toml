@@ -1,0 +1,35 @@
+# Callboard's settings, in the settings format (MyStandards' SETTINGS.md), read by callboard/settings.py: every setting
+# the pages offer is said here, or added to these as data (a Tour formula's: callboard/formulas/). The ones moved here
+# so far: the Tour's. A setting's info is three parts — what it does, when to use it, its configuration.
+[format]
+version = 1
+app = "callboard"
+
+[groups.tour]
+title = "Where it goes"
+page = "integrations"
+
+# A Tour's remotes ([tour.remotes.<name>]): each setting of the Tour is one for each of them. What [tour] itself says is
+# every remote's that has none of its own — and all there is, for a Tour that names no remotes.
+[sets.tour_remotes]
+title = "Remotes"
+member = "remote"
+saved = { key = "tour.remotes" }
+shared_saved = { key = "tour" }
+members_from = "tour_remotes"
+shared = true
+
+[settings.tour_formula]
+label = "Remote Type"
+summary = "The kind of system this remote is"
+kind = "choice"
+choices_from = "tour_formulas"
+group = "tour"
+each = "tour_remotes"
+saved = { file = "computer", key = "formula" }
+default = "truenas-app"
+
+[settings.tour_formula.info]
+does = "Chooses the recipe a push follows from start to finish: which files leave this computer, which folder on the other machine receives them, and the command run there afterwards to bring the new code up."
+when = "Pick it once, when the project is first set up to push, to match the machine it runs on. Changing it swaps which of the settings under it are asked for."
+config = "TrueNAS App for a project that runs as an app on a NAS, Home Assistant Integration for a custom integration. A formula file of your own in ~/.config/callboard/formulas adds another to the list."

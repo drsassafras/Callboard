@@ -139,7 +139,7 @@ def _template(root: str, tool: str) -> dict | None:
         name = templates.for_tool(tool)
         return templates.state(root, name) if name else None
     except templates.TemplateError:
-        return None   # (said by the My standard check: a template.toml it can't read)
+        return None   # (said by the Shared Code check: a template.toml it can't read)
 
 
 def entries(cfg: policy.Config, root: str) -> list[dict]:
@@ -203,11 +203,18 @@ def tour_entry(cfg: policy.Config, root: str) -> dict:
         got = tour.facts(shared, local, root, policy._tour_legacy(root))
     except (tour.FormulaError, OSError) as e:
         got = {"formulas": [], "default": tour.DEFAULT, "shared": shared, "local": local, "legacy": {}, "set_up": False, "off": False, "push": None, "error": str(e)}
+    # (its settings as the page draws them: callboard/settings.py — the shared settings library's; one file here: every setting is that file's)
+    from callboard import settings
+    one = cfg.local_only or cfg.defaults
+    try:
+        got["page"] = settings.tour_page(shared, local, got["legacy"], root, policy.FILE, policy.FILE if one else policy.LOCAL)
+    except (settings.settingslib.SettingsError, tour.FormulaError, OSError) as e:
+        got["page"], got["error"] = None, got.get("error") or str(e)
     return {"key": TOUR, "id": TOUR, "catalog": "", "group": "care", "title": "Tour", "kind": "", "cmd": "callboard push",
             "about": "The copy to a remote system and its restart: Push and Restart on the Hub, p on the board.",
             "why": "A project that runs somewhere else: a TrueNAS app, a Home Assistant box.", "langs": [],
             "in_file": bool(shared or local or got["legacy"]), "enabled": got["set_up"], "ready": got["set_up"] and not got["error"],
-            "letter": "p", "after": [], "local": False, "standard": False, "mycheck": False, "found": any(f.get("fits") for f in got["formulas"]),
+            "letter": "p", "after": [], "local": False, "standard": False, "found": any(f.get("fits") for f in got["formulas"]),
             "evidence": [], "to_fetch_ids": [], "missing": [n for n in ("ssh", "rsync") if got["set_up"] and shutil.which(n) is None], "needs": "", "tools": [], "to_fetch": [],
             "slow": False, "network": False, "can": True, "why_not": "", "tour": got}
 
@@ -289,18 +296,14 @@ def _entry(e: dict, cid: str, i: dict | None, here: dict[str, list[dict]], pins:
         has = t["id"] in used and (reads is not None or not t["option"] or t["option"] in parts or t["id"] in parts)
         t["runs"] = bool(i and i["enabled"]) and has and (on.get(t["option"], True) if t["option"] else True)
     mine_std = bool(i and i.get("standard"))   # (my standard's: changed on its tab, never "this computer's own")
-    from callboard import standard
-    mycheck = bool(i) and i["id"] == standard.CHECK_ID and i.get("cmd") == standard.CHECK["cmd"] and bool(i.get("local"))   # (the My standard check: callboard's, added in my own projects — no file's)
-    local = bool(i and i.get("local")) and not mine_std and not mycheck
-    why_not = ("callboard adds it in your own projects: how hard it's held is set on the My standard tab" if mycheck
-               else "it's this computer's own (callboard.local.toml): change it there" if local and not shared
-               else "")
+    local = bool(i and i.get("local")) and not mine_std
+    why_not = "it's this computer's own (callboard.local.toml): change it there" if local and not shared else ""
     return {"key": i["id"] if i else "catalog:" + cid, "id": i["id"] if i else cid, "catalog": cid,
             "group": e.get("group") or "own", "title": (i or {}).get("title") or e.get("title") or cid, "kind": kind, "cmd": cmd,
             "about": str((i or {}).get("doc") or e.get("about") or ""), "why": str(e.get("why") or ""), "langs": list(e.get("langs") or []),
             "in_file": i is not None, "enabled": bool(i and i["enabled"]), "ready": bool(i and i["ready"]),
             "letter": (i or {}).get("letter", ""), "after": list((i or {}).get("after") or e.get("after") or []),
-            "local": local, "standard": mine_std, "mycheck": mycheck, "found": bool(found), "evidence": found, "to_fetch_ids": [t["id"] for t in waiting], "missing": [n for n in requires if shutil.which(n) is None],
+            "local": local, "standard": mine_std, "found": bool(found), "evidence": found, "to_fetch_ids": [t["id"] for t in waiting], "missing": [n for n in requires if shutil.which(n) is None],
             "needs": needs, "tools": tools, "to_fetch": to_fetch, "slow": bool(e.get("slow")), "network": bool(e.get("network")),
             "can": not why_not, "why_not": why_not}
 
@@ -308,7 +311,8 @@ def _entry(e: dict, cid: str, i: dict | None, here: dict[str, list[dict]], pins:
 def switch(cfg: policy.Config, data: dict, key: str, on: bool) -> dict:
     """callboard.toml's tables (``data``, the file's own) with one integration ticked on or off: ``key`` is a file's
     integration by its id, or a catalogue entry ("catalog:<id>"), added where the file hasn't got it (its spec, and its
-    rules from starter.toml unless the file has a table of that id already). Off keeps it, enabled = false."""
+    rules from starter.toml at the gates the project uses, unless the file has a table of that id already). Off keeps it,
+    enabled = false."""
     out = copy.deepcopy(data)
     ints = out.setdefault("integrations", {})
     if key.startswith("catalog:"):
@@ -329,7 +333,8 @@ def switch(cfg: policy.Config, data: dict, key: str, on: bool) -> dict:
             if id_ not in out:
                 with open(policy.STARTER, "rb") as fh:
                     rules = tomllib.load(fh).get(e.get("rules") or cid) or {}
-                out[id_] = policy.starting_rules(copy.deepcopy(rules), str(e.get("cmd") or ""))
+                used = policy.stages(out)   # (a gate the project doesn't use holds nothing: its table isn't written)
+                out[id_] = {k: v for k, v in policy.starting_rules(copy.deepcopy(rules), str(e.get("cmd") or "")).items() if k not in policy.STAGES or k in used}
             return out
         key = id_
     spec = ints.get(key)
