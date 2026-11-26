@@ -5777,6 +5777,35 @@ class UnitTestsToolTests(unittest.TestCase):
         self.assertEqual((t.progress.total if t.progress else 0, c.ended, t.failed, t.skipped), (3, 3, 1, 1))
         self.assertEqual(t.failures, [{"test": "a::breaks", "text": "thread 'a::breaks' panicked at src/a.rs:9:5:\nwant 1"}])
 
+    def test_the_first_failed_test_lights_the_gates_it_already_fails(self):
+        """A failed test is a failure at every gate that holds failures as one, however the rest of the run goes: at the
+        first, those gates' letters are red at once (policy.lit's early, judged as the run's end is), never still to come
+        while the tests run on; the rest wait for the result. No rules (outside a project): nothing to light."""
+        from callboard import policy, unittests
+        held = mock.Mock(id="unit")
+        held.settings.return_value = {}
+        t = unittests.Tally()
+        t.held = held
+        with mock.patch.object(unittests, "issue"), mock.patch.object(unittests, "tell"), \
+                mock.patch.object(unittests, "verdict", return_value=(policy.FAIL, "")) as verdict, mock.patch.object(policy, "lit") as lit:
+            t.end("a.passes")
+            lit.assert_not_called()
+            t.end("a.breaks", failed=True, text="boom")
+            t.end("a.breaks_too", failed=True, text="boom")
+            self.assertEqual(lit.call_count, 1)   # (the first failure only: more can't make it worse)
+            (id_, judge, rc, rules), kw = lit.call_args
+            self.assertEqual((id_, rc, rules, kw), ("unit", policy.FAIL, held, {"early": True}))
+            other = mock.Mock()
+            other.settings.return_value = {}
+            self.assertEqual(judge(other), policy.FAIL)
+            verdict.assert_called_with(other, 1, 0, 0, 0)   # (judged on the failure found: one failed test)
+            other.settings.return_value = {"workers": 2}
+            with self.assertRaisesRegex(ValueError, "would run another way"):
+                judge(other)
+            t = unittests.Tally()   # (no rules: no lights)
+            t.end("a.breaks", failed=True, text="boom")
+            self.assertEqual(lit.call_count, 1)
+
     def test_a_runner_that_stops_outside_its_tests_is_a_failure_and_one_not_here_is_said(self):
         """A runner that fails with no failed test of its own to say why (a build that broke) is one failed test, its
         output the failure; one that passes counting nothing (rake test, make test) one passed test; a runner that isn't
@@ -14398,6 +14427,12 @@ class RulesEdgeTests(unittest.TestCase):
                     got = policy.lit("unit", lambda r: 0, 1, r, out)
                 self.assertEqual((got["stable"], got["dev"]), ("fail", "pass"))
                 self.assertIn('"lights"', out.getvalue())
+                # (early: still running, only the gates that already fail it are sent — the rest still to come)
+                with mock.patch.object(progress, "feeding", lambda: True):
+                    early = io.StringIO()
+                    got = policy.lit("unit", lambda r: 1 if r.ctx.rules == "release" else 0, 0, r, early, early=True)
+                self.assertEqual(got, {"release": "fail"})
+                self.assertEqual(json.loads(early.getvalue().lstrip(progress.FEED)), {"lights": {"release": "fail"}})
                 self.assertEqual(policy.lit("unit", lambda r: 0, 1, r, out), {})   # (no board to tell)
 
 

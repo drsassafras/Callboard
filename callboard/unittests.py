@@ -145,6 +145,17 @@ def verdict(r: policy.Rules | None, failed: int, warned: int, skipped: int, miss
     return policy.exit_code(levels), note
 
 
+def judged(held: policy.Rules, failed: int, warned: int = 0, skipped: int = 0, missing: int = 0, broken: bool = False):
+    """How another gate's rules hold a run that found that much (``verdict``, by them): the judge policy.lit gives each
+    gate. A gate whose settings differ can't say: its tests would run another way."""
+    def by(r: policy.Rules) -> int:
+        if r.settings() != held.settings():
+            raise ValueError("another gate's settings: its tests would run another way")
+        rc = verdict(r, failed, warned, skipped, missing)[0]
+        return policy.BROKEN if broken and rc != policy.FAIL else rc
+    return by
+
+
 def wanted(held: policy.Rules | None, lang: str) -> bool:
     """Whether that language's runner runs: as callboard.toml sets it ([unit] python, go, node, jvm…), else where the
     project has its tests in that language set up (policy.toggle_default: install.test_languages)."""
@@ -174,6 +185,7 @@ class Tally:
         self.missing: dict[str, list[str]] = {}   # (what a test needed and didn't have, "pytest (package)": the tests)
         self.skips: list[dict] = []   # (each test skipped, not as missing what it needs: {"test", "why"} — why, as it said)
         self.failures: list[dict] = []
+        self.held: policy.Rules | None = None   # (the rules it runs by: main sets them; at its first failure, the gates it already fails at are lit)
         self.ran: list[str] = []
         self.broken: list[str] = []
 
@@ -229,6 +241,8 @@ class Tally:
             tell(f"{name}\n{text}")
         if failed:
             issue("error", f"FAIL: {name}", fix=fix)
+        if failed and self.failed == 1 and self.held is not None:   # (its first: every gate that holds a failure as one fails it already)
+            policy.lit(self.held.id, judged(self.held, 1), verdict(self.held, 1, 0, 0)[0], self.held, early=True)
         if counted and self.progress:   # (every test skipped, missing what it needs or not, in the bar's skipped count: never as passed)
             self.progress.draw(name, self.failed, self.warned, self.skipped + sum(len(v) for v in self.missing.values()))
 
@@ -1313,6 +1327,7 @@ def main(argv: list[str] | None = None) -> int:
     on = [lang for lang in install.UNIT_RUNNERS if wanted(held, lang)]
     t = Tally(expect(on) if not args else {})   # (a part of the suite, -k …: no guess from the whole's)
     t.warn_level = SKIP_ISSUE.get(held.level("warnings") if held else "warn", "")
+    t.held = held
     if not on and held is not None and held.guest:   # (guest mode: nothing of the project's asks for tests — a warning, never a failure)
         warned = "no tests to run: none set up here. This project has no callboard.toml, so that's a warning, not a failure"
         print("warning: " + warned)
@@ -1453,12 +1468,7 @@ def conclude(t: Tally, held: policy.Rules | None, started: float, feed: bool, wh
     if note:
         status(note)
     if held is not None:   # (how every gate holds this same run: the letters on its block, the dots on its page)
-        def by(r: policy.Rules) -> int:
-            if r.settings() != held.settings():
-                raise ValueError("another gate's settings: its tests would run another way")
-            rc = verdict(r, failed, warned, skipped, missing)[0]
-            return policy.BROKEN if t.broken and rc != policy.FAIL else rc
-        policy.lit(held.id, by, code, held)
+        policy.lit(held.id, judged(held, failed, warned, skipped, missing, bool(t.broken)), code, held)
     detail({"kind": "tests", "passed": done - failed - skipped - missing, "failed": failed, "warnings": warned, "skipped": skipped, "total": progress.total,
             "not_run": max(0, progress.total - done), "missing": missing, "took": round(took, 1), "workers": t.workers, "stopped": False, "ran_on": t.ran,
             "failures": [{"kind": "FAIL", "test": f["test"], "text": f["text"]} for f in t.failures], "skips": t.skips, "times": []})

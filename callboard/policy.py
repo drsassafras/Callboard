@@ -1829,16 +1829,21 @@ def lights(id_: str, judge, own: tuple[str, int] | None = None, why: dict[str, s
     return out
 
 
-def lit(id_: str, judge, rc: int, rules: Rules | None = None, stream=None) -> dict[str, str]:
+def lit(id_: str, judge, rc: int, rules: Rules | None = None, stream=None, early: bool = False) -> dict[str, str]:
     """A check's lights worked out (``lights``) and sent to the board (callboard/progress.py's lights: the record keeps
     them, the board and the UI show them). ``rc``: the check's own exit code, and ``rules`` the ones it ran by — its
-    light at the gate this run is. Nothing where there's no board to tell. What every check calls, once it has its result."""
+    light at the gate this run is. Nothing where there's no board to tell. What every check calls, once it has its result.
+    ``early``: while it still runs, judged on what it has found so far — only the gates that already fail it are sent
+    (a failure can't get better by the end, so a later gate that holds it as one is red at once, never still to come);
+    the rest wait for its result."""
     from callboard import progress
     if not progress.feeding() or not id_:
         return {}
     gate = (rules.ctx.rules or DEV) if rules is not None else ""   # (the gate its code belongs to, whatever the git event)
     why: dict[str, str] = {}
     got = lights(id_, judge, (gate, rc) if gate else None, why)
+    if early:
+        got = {g: v for g, v in got.items() if v == "fail"}
     if got:
         progress.lights(got, stream, {g: w for g, w in why.items() if got.get(g) == "?"})
     return got

@@ -325,7 +325,8 @@ class Section:
     def lamps(self) -> dict[str, str]:
         """Its lights, with the focus gate's the state it ended in (a check that doesn't say its lights has that one) —
         or, still running with a failure (``failing``), red there already: its block is red by it, and a failure can't
-        get better by the end. The other gates' stay to come (blue) until it says them: their rules may hold it otherwise."""
+        get better by the end. The other gates' stay to come (blue) until it says them: their rules may hold it otherwise. (A
+        check says, at its first failure, the gates that already fail it: those are red then too — policy.lit's early.)"""
         if self.own and not self.aside and (self.done or self.failing):
             return {**self.lights, self.own: self.state if self.done else "fail"}
         return self.lights
