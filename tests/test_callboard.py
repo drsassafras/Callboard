@@ -1948,7 +1948,7 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual((cfg.gates_of("unit"), cfg.gates_of("future")), (["dev", "stable", "release"], ["dev", "stable", "release"]))
         at = lambda gate, **more: policy.Context(rules=gate, **more)
         self.assertEqual([cfg.runs("future", at(g)) for g in ("", "dev", "stable", "release")], [True, True, True, True])   # (by hand: everything that's on)
-        self.assertEqual([cfg.runs("future", policy.Context(rules=g, gate=e)) for g, e in (("dev", "push"), ("stable", "merge"), ("release", "release"))], [True, True, False])   # (skip = ["tag"])
+        self.assertEqual([cfg.runs("future", policy.Context(rules=g, gate=e)) for g, e in (("dev", "push"), ("stable", "merge"), ("release", "release"))], [True, True, False])   # (its every rule at Release opts out of git: a tag doesn't run it)
         php = self.starter(integrations={"old": {"kind": "tests", "cmd": "echo 7.4", "branches": ["release/1.*", "legacy"]},
                                          "new": {"kind": "tests", "cmd": "echo 8.3", "branches": ["main"]}, "any": {"kind": "tests", "cmd": "echo any"}},
                            old={"dev": {}, "stable": {}}, new={"dev": {}, "stable": {}}, any={"dev": {}})
@@ -2155,7 +2155,7 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual([gated(r, g)[1] for r, g in (("dev", "push"), ("stable", "merge"))], [["unit", "coverage", "future", "types", "i18n"]] * 2)
         self.assertEqual((gated("dev", "push", CALLBOARD_GITHUB="1")[1], gated("stable", "merge", CALLBOARD_GITHUB="1")[1]), ([], ["unit", "coverage", "future", "types", "i18n"]))
         got, ids = plan.build(req | {"env": _policy_env("release", gate="release", CALLBOARD_CONFIG=path, CALLBOARD_CAP="warn", CALLBOARD_PHASE="preview", CALLBOARD_TAG="v1.0.0-beta.1", CALLBOARD_GITHUB="1"), "sync": None, "checks_only": True}, cfg)
-        self.assertEqual((ids, got["header"], got["cap"]), (["unit", "coverage", "types", "i18n"], ["Local Copy · preview (v1.0.0-beta.1) · Release Gate · Tag, warnings only"], "warn"))   # (Previews skip a tag)
+        self.assertEqual((ids, got["header"], got["cap"]), (["unit", "coverage", "future", "types", "i18n"], ["Local Copy · preview (v1.0.0-beta.1) · Release Gate · Tag, warnings only"], "warn"))   # (Previews' rules hold at a tag too)
 
     def test_the_file_is_written_as_it_is_read(self):
         """dumps (the UI's save) writes a file tomllib reads back the same: tables for the top level, each gate, each
@@ -3753,7 +3753,7 @@ class StagedGateTests(unittest.TestCase):
         return {"config": {"version": 2}, "github": {"enabled": True}, "tags": dict(self.TAGS),
                 "gate": {"dev": {"branches": ["dev"], "tags": ["alpha"], "github": ["pull_request"]}, "stable": {"branches": ["main", "release/*"], "github": ["push", "pull_request"]},
                          "release": {"tags": ["release", "freeze", "preview"], "warn_tags": ["preview"], "github": ["tag"]}},
-                "integrations": {"unit": dict(CascadeTests.UNIT, skip=["push"]), "coverage": dict(CascadeTests.COV)},
+                "integrations": {"unit": dict(CascadeTests.UNIT), "coverage": dict(CascadeTests.COV)},
                 "unit": {"dev": {"failures": "fail", "warnings": "info"}, "stable": {"warnings": "warn"}, "release": {"warnings": "fail"}},
                 "coverage": {"stable": {"every_line": {"fail": 90}}}}
 
@@ -3799,22 +3799,47 @@ class StagedGateTests(unittest.TestCase):
         from callboard import policy
         for change, said in ((lambda d: d["unit"].update(merge={}), r"\[unit\] merge"), (lambda d: d["unit"]["stable"].update(github=True), "github"),
                              (lambda d: d["gate"]["dev"]["tags"].append("release"), "release"), (lambda d: d["gate"].pop("release"), r"\[unit\.release\]"),
-                             (lambda d: d["integrations"]["unit"].update(skip=["merge"]), "skip")):
+                             (lambda d: d["unit"]["dev"].update(failures={"level": "fail", "git": "no"}), r"\[unit\.dev\] failures\.git = 'no': true or false"),
+                             (lambda d: d["unit"]["dev"].update(failures={"level": "fail", "github": False, "git": False}), r"\[unit\.dev\] failures: a level, or \{level"),
+                             (lambda d: d["integrations"]["unit"].update(skip=["tag"]), r"\[integrations\.unit\] skip: not a word")):   # (the git events are the check's own setting now)
             d = self.data()
             change(d)
             with self.assertRaisesRegex(policy.ConfigError, said):
                 policy.Config("", d, local=False).check()
 
+    def test_a_rule_may_opt_out_of_git(self):
+        from callboard import install, policy
+        data = self.data()
+        data["unit"]["dev"]["warnings"] = {"level": "info", "git": False}   # (held by hand, never at a git event)
+        data["coverage"]["release"] = {"every_line": {"fail": 95, "git": False}}
+        folder, _git = self.repo(data)
+        cfg = policy.Config(os.path.join(folder, policy.FILE), local=False)
+        cfg.check()
+        hand, push = policy.Context(rules="dev"), policy.Context(rules="dev", gate="push")
+        self.assertEqual((cfg.rules("unit", hand).level("warnings"), cfg.rules("unit", push).level("warnings")), ("info", "off"))
+        self.assertEqual(cfg.rules("unit", push).level("failures"), "fail")   # (the rest still held: the check still runs)
+        self.assertTrue(cfg.runs("unit", push))
+        tag = policy.Context(rules="release", gate="release")
+        self.assertEqual((cfg.rules("coverage", policy.Context(rules="release")).bars("every_line"), cfg.rules("coverage", tag).bars("every_line")), ({"fail": 95}, {}))
+        self.assertEqual(policy.tidy(data)["coverage"]["release"], {"every_line": {"fail": 95, "git": False}})   # (not the rule it's handed: kept)
+        starter = install.starter()   # (Environment, Build Validation and My standard start opted out: GitHub's own build says whether it builds there)
+        out = {id_ for id_, t in starter.items() if isinstance(t, dict) and isinstance(t.get("dev"), dict) and t["dev"] and all(isinstance(v, dict) and v.get("git") is False for v in t["dev"].values())}
+        self.assertEqual(out, {"env", "build", "mystandard"})
+        self.assertFalse(any("skip" in spec for spec in starter["integrations"].values()))
+
     def test_a_git_event_is_held_to_its_gate_and_github_runs_what_the_gate_ticks(self):
         from callboard import gate, policy
-        folder, _git = self.repo(self.data())
+        data = self.data()
+        data["integrations"]["build"] = {"title": "Build Validation", "kind": "checks", "cmd": "true"}
+        data["build"] = {"dev": {"errors": {"level": "fail", "git": False}}}   # (Build Validation's every rule opts out of git: no event runs it)
+        folder, _git = self.repo(data)
         cfg = policy.Config(os.path.join(folder, policy.FILE), local=False)
         self.assertEqual(gate.github_config(cfg), {"enabled": True, "push": True, "merge": True, "release": True})
         ran = lambda env: (lambda ctx: (ctx.rules, ctx.cap, sorted(i["id"] for i in cfg.integrations() if cfg.runs(i["id"], ctx)), gate.outputs(cfg, env)["run"]))(
             (lambda c: (setattr(c, "github", True), c)[1])(policy.context(gate=gate.event_gate(env), cfg=cfg, env=env)))
         push = lambda b: {"GITHUB_EVENT_NAME": "push", "GITHUB_REF_TYPE": "branch", "GITHUB_REF_NAME": b}
         tag = lambda t: {"GITHUB_EVENT_NAME": "push", "GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": t}
-        self.assertEqual(ran(push("main")), ("stable", "", ["coverage"], "true"))   # (Stable ticks a push; Unit Tests leaves pushes out)
+        self.assertEqual(ran(push("main")), ("stable", "", ["coverage", "unit"], "true"))   # (Stable ticks a push; Build Validation opts out of git)
         self.assertEqual(ran(push("feature/x")), ("dev", "", [], "false"))   # (Dev doesn't tick a push)
         self.assertEqual(ran({"GITHUB_EVENT_NAME": "pull_request", "GITHUB_BASE_REF": "main", "GITHUB_HEAD_REF": "feature/x"}), ("stable", "", ["coverage", "unit"], "true"))
         self.assertEqual(ran({"GITHUB_EVENT_NAME": "pull_request", "GITHUB_BASE_REF": "dev", "GITHUB_HEAD_REF": "feature/x"}), ("dev", "", ["unit"], "true"))   # (Coverage starts at Stable)
@@ -3823,7 +3848,8 @@ class StagedGateTests(unittest.TestCase):
         self.assertEqual(ran(tag("v1.0.0-alpha.1")), ("dev", "", [], "false"))   # (an alpha is Dev's, which ticks no tag)
         # off the hook's own run (not GitHub): a push is held to its branch's gate whatever GitHub ticks, an opt-out still out
         ctx = policy.context(gate="push", branch="feature/x", cfg=cfg, env={})
-        self.assertEqual((ctx.rules, [i["id"] for i in cfg.integrations() if cfg.runs(i["id"], ctx)]), ("dev", []))
+        self.assertEqual((ctx.rules, [i["id"] for i in cfg.integrations() if cfg.runs(i["id"], ctx)]), ("dev", ["unit"]))
+        self.assertTrue(cfg.runs("build", policy.context(branch="feature/x", cfg=cfg, env={})))   # (by hand: an opt-out of git still runs)
         out = io.StringIO()
         with mock.patch.dict(os.environ, {"CALLBOARD_REPO": folder, "CALLBOARD_CONFIG": "", "CALLBOARD_LOCAL": "", "GITHUB_ACTIONS": "true", "CALLBOARD_CONTEXT": "", "GITHUB_REF_TYPE": "branch",
                                           "GITHUB_REF_NAME": "feature/x", "GITHUB_HEAD_REF": "", "GITHUB_BASE_REF": ""}), mock.patch.object(policy, "find_file", return_value=cfg.path):
@@ -3883,9 +3909,10 @@ class StagedGateTests(unittest.TestCase):
             self.assertIn(said, staged)
         for gone in ("by hand", "push-gate", "On GitHub", "here only"):   # (git is said as git: no run by hand, no push gate switch, no tick per rule)
             self.assertNotIn(gone, staged)
-        card = html[html.index("function gitCard("):html.index("function gatesSec(")]
-        for said in ('"Opt out of a git event"', '"Skips"', 'sput("skip"'):
-            self.assertIn(said, card)
+        for gone in ("function gitCard(", '"Opt out of a git event"', 'sput("skip"'):   # (opting out of git is a rule's own: no Git card)
+            self.assertNotIn(gone, html)
+        for said in ('"Opt out of git"', 'h("span", {class: "tag cas"}, "Git opted out")', "if (nogit) b.git = false;", "table[name] = nogit ? {level: r.level, git: false} : r.level;"):
+            self.assertIn(said, html)   # (the open row's box, the row's pill, and git = false as the file says it)
         rules = html[html.index("function ruleList("):html.index("function gateCard(")]
         self.assertIn('.concat(opts.casc && !r.floor && handed(r.name).length ? ["off"] : [])', rules)   # (Off: a level of the rule's own row)
         self.assertIn(".gitm th:not(:first-child),.gitm td:not(:first-child){text-align:center}", _read(os.path.join(DEVLIB, "devui.css"), encoding="utf-8"))
@@ -4680,6 +4707,15 @@ class GateTests(unittest.TestCase):
         folder, git, env = self.project(unit="echo 2 tests passed", types="echo 1 warning; exit 4", build="echo 1 error; exit 1", coverage="echo covered")
         run = lambda *args, **more: subprocess.run([sys.executable, os.path.join(DEVLIB, "gate.py"), *args], cwd=folder, env=dict(env, **more),
                                                    capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        got = run("push")   # (Build Validation's every rule starts opted out of git: a push doesn't run it)
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        self.assertIn("push at the Dev gate (diff mode, its rules): passed (warnings: types)", got.stdout)
+        self.assertNotIn("Build Validation", got.stdout)
+        path = os.path.join(folder, "callboard.toml")
+        with open(path, "rb") as fh:
+            data = tomllib.load(fh)
+        data["build"]["dev"] = {k: v["level"] for k, v in data["build"]["dev"].items()}   # (back in git: held at every git event)
+        _write(folder, "callboard.toml", policy.dumps(data))
         got = run("push")
         self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
         self.assertIn("Dev · Dev Gate · Push · Diff", got.stdout)
@@ -4689,9 +4725,6 @@ class GateTests(unittest.TestCase):
         got = run("push", "--ci")   # ([github] enabled = false: skipped, blocking nothing)
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
         self.assertIn("the push at the Dev gate is skipped on GitHub (callboard.toml: [github] enabled = false)", got.stdout)
-        path = os.path.join(folder, "callboard.toml")
-        with open(path, "rb") as fh:
-            data = tomllib.load(fh)
         data["github"]["enabled"] = True
         _write(folder, "callboard.toml", policy.dumps(data))
         got = run("push", "--ci")
@@ -4721,7 +4754,7 @@ class GateTests(unittest.TestCase):
         got = run("deploy")
         self.assertEqual(got.returncode, 2)
         records = sorted(os.listdir(os.path.join(folder, "state", "callboard", "runs")))
-        self.assertEqual(len(records), 4)   # (each run a record, like callboard's own; one skipped on GitHub leaves none)
+        self.assertEqual(len(records), 5)   # (each run a record, like callboard's own; one skipped on GitHub leaves none)
         with open(os.path.join(folder, "state", "callboard", "runs", records[-1], "plan.json"), encoding="utf-8") as fh:
             plan = json.load(fh)
         self.assertEqual((plan["gate"], plan["rules"], plan["cap"], plan["diff"], plan["phase"], plan["tag"], [s["id"] for s in plan["sections"]]),
@@ -15668,7 +15701,7 @@ class GateEdgeTests(unittest.TestCase):
         def ticked(data):
             data["github"]["enabled"] = True
             data["gate"]["dev"]["github"].append("push")   # (GitHub runs a push to dev)
-            data["integrations"]["unit"]["skip"] = ["push"]   # (Unit Tests leave a push out)
+            data["unit"]["dev"] = {k: {"level": v, "git": False} for k, v in data["unit"]["dev"].items()}   # (every Unit Tests rule opts out of git: a push doesn't run it)
         folder = self.project(ticked, unit="echo 1 test passed", types="echo 1 warning; exit 4")
         self.assertEqual(self.gate(folder, "push", board=lambda plan, results: 3), (2, "the board ended with exit code 3\n"))
         self.assertEqual(self.gate(folder, "push", board=lambda plan, results: 0), (2, ""))   # (the board left no results: nothing known)

@@ -54,17 +54,19 @@ project's file starts):
                           pull request's are, a tag's isn't), base
     [integrations.<id>]   enabled, title, kind, cmd, after (the sections it waits for), needs (files it needs), letter,
                           requires (the commands it runs: one not installed here is said, the block not run),
-                          branches (names or globs: only for code on those branches; unset, every branch),
-                          skip (the git events it's left out of: push, pull_request, tag)
+                          branches (names or globs: only for code on those branches; unset, every branch)
     [tour]                the copy to a remote system and its restart, for a project that has one: formula (callboard/tour.py:
                           a TrueNAS app where none is named) and that formula's settings — host, user, port, app,
                           web_port, dest, paths, exclude
-    [<id>]                that integration's settings: its windows of days, toggles, texts and lists (never a rule)
+    [<id>]                that integration's settings: its windows of days, toggles, texts and lists (never a rule),
     [<id>.<gate>]         its rules at that gate, and its settings there: what it changes of the gate before it's
 
 A rule is a level ("fail", "warn" or "info": ``errors = "fail"``), a number with what missing it is (a threshold or a
 count: ``{fail = 90, warn = 95}`` — under 90 a failure, under 95 a warning), or targets (a table: language or group to a
-percentage, "*" for the rest, ``level`` what missing one is). A setting is a window of days, a toggle, a text or a list.
+percentage, "*" for the rest, ``level`` what missing one is). Any of them may opt out of git, ``git = false`` in its
+table (``{level = "fail", git = false}``, ``{fail = 90, git = false}``): held by hand and on the board, never at a git
+event — and a check whose every rule at a gate opts out isn't run at that gate's git events. A setting is a window of
+days, a toggle, a text or a list.
 """
 
 from __future__ import annotations
@@ -94,6 +96,8 @@ FILE = "callboard.toml"
 # own rules made stricter — never one turned off or loosened, so the project's standards always hold here. A gate never
 # reads it (the pre-push hook, GitHub, callboard gate …): what a gate holds the code to is what's committed, for everyone.
 LOCAL = "callboard.local.toml"
+# An integration's place on the board ([integrations.<id>]): every word it may say there. What it's told is its own table's.
+SPEC_KEYS = ("enabled", "title", "kind", "cmd", "after", "stop_with", "needs", "letter", "requires", "branches", "doc")
 OWN_TABLES = ("config", "tags", "github", "gates", "gate", "tour", "templates")   # (callboard.toml's tables that aren't an integration's rules)
 STARTER = os.path.join(home.LIB, "starter.toml")
 
@@ -643,6 +647,8 @@ def _stricter_setting(sch: Schema, key: str, shared: Any, local: Any, where: str
         except ConfigError:
             return local if shared is None else shared   # (said wrong: the check says where)
         got, looser = _stricter_rule(s, shared, local, a, b)
+        if a is not None and a.get("git") is False and got is not shared:   # (the project's opt-out of git stands under a stricter rule)
+            got = {**got, "git": False} if isinstance(got, dict) else {"level": got, "git": False}
         if looser:
             notes.append(f"{where} {key}: looser than the project's ({FILE}), which stands: {LOCAL} can only make a rule stricter")
         return got
@@ -1053,10 +1059,11 @@ class Config:
         """The gate a context's rules are (dev, stable, release)."""
         return ctx.rules or DEV
 
-    def skips(self, id_: str) -> list[str]:
-        """The git events that integration leaves itself out of ([integrations.<id>] skip: push, pull_request, tag)."""
-        got = self.table("integrations", id_).get("skip") or []
-        return [e for e in got if e in EVENTS] if isinstance(got, list) else []
+    def opted_out(self, id_: str, stage: str) -> bool:
+        """Whether that integration is out of git at that gate: rules of its there opt out of git (``git = false``) and,
+        at a git event, nothing is left that it's held to — not its other rules, nor a floor the baseline lays under."""
+        got = self.rules(id_, Context(rules=stage, gate="push"))
+        return bool(got.out_of_git) and not got.held
 
     def github_runs(self, stage: str, event: str) -> bool:
         """Whether GitHub runs that git event (push, pull_request, tag) at that gate ([gate.<name>] github)."""
@@ -1091,14 +1098,14 @@ class Config:
 
     def runs(self, id_: str, ctx: Context) -> bool:
         """Whether that integration is part of a run in that context: for the code's branch; at a git event, at the
-        gate its branch or tag belongs to, not left out of the event, and — where GitHub is running it — an event that
-        gate has GitHub run; by hand, at the gate in focus (the dev gate: every integration, at its first gate)."""
+        gate its branch or tag belongs to, not out of git there (``opted_out``), and — where GitHub is running it — an
+        event that gate has GitHub run; by hand, at the gate in focus (the dev gate: every integration, at its first gate)."""
         if not self.on_branch(id_, ctx.into or ctx.branch):
             return False
         stage = self.stage(ctx)
         if ctx.gate:
             event = EVENT_OF[ctx.gate]
-            return stage in self.gates_of(id_) and event not in self.skips(id_) and (not ctx.github or self.github_runs(stage, event))
+            return stage in self.gates_of(id_) and not self.opted_out(id_, stage) and (not ctx.github or self.github_runs(stage, event))
         return stage == DEV or stage in self.gates_of(id_)
 
 
@@ -1111,6 +1118,7 @@ class Config:
         sch = options_for(full, spec["cmd"])
         settings: dict[str, Any] = {}
         held: dict[str, dict] = {}
+        out_of_git: set[str] = set()
 
         def known(k: str, where: str) -> Setting:
             if k not in sch.settings and k in full.settings:
@@ -1134,24 +1142,48 @@ class Config:
                 s = known(k, where)
                 if s.kind in RULE_KINDS:
                     rule = _rule(s, v, f"{where} {k}")
-                    if rule:
+                    if rule and rule.get("git") is False and ctx.gate:   # (opted out of git: a git event doesn't hold it, nor its floor)
+                        out_of_git.add(k)
+                    elif rule:
                         held[k] = rule
                 else:
                     settings[k] = v
             for k, v in self.baseline(id_).items():   # (the baseline under them: what the project's own tools hold already is never held to less)
+                if k in out_of_git:
+                    continue
                 floor = _rule(sch.settings[k], v, f"the baseline's {k}")
                 if floor:
                     held[k] = _floored(sch.settings[k], floor, held.get(k))
-        return Rules(id_, sch, settings, ctx, ctx.cap, held, gate, guest=self.defaults)
+        got = Rules(id_, sch, settings, ctx, ctx.cap, held, gate, guest=self.defaults)
+        got.out_of_git = sorted(out_of_git)
+        return got
 
 
 def _rule(s: Setting, v: Any, where: str) -> dict | None:
     """A rule as the file says it, read: {"level"} for a level, {"bars": {level: number}} for a threshold or a count,
-    {"targets": {name: %}, "level"} for targets. None when it's off."""
+    {"targets": {name: %}, "level"} for targets — each with ``"git": False`` where it opts out of git (``git = false``
+    in its table: ``{level = "fail", git = false}``, ``{fail = 90, git = false}``), so no git event holds it. None when
+    it's off."""
     if v is None or v is False or v == "off":
         return None
+    git = True
+    if isinstance(v, dict) and "git" in v:
+        if not isinstance(v["git"], bool):
+            raise ConfigError(f"{where}.git = {v['git']!r}: true or false (false: no git event holds it)")
+        git, v = v["git"], {k: x for k, x in v.items() if k != "git"}
+    rule = _read_rule(s, v, where, git)
+    return {**rule, "git": False} if rule and not git else rule
+
+
+def _read_rule(s: Setting, v: Any, where: str, git: bool = True) -> dict | None:
+    """``_rule``'s, its git said (``git``: True unless it opts out)."""
     if s.kind == "level":
-        return {"level": level_of(v, where)}
+        if isinstance(v, dict) and git is False:   # (a level said as a table only to opt it out of git)
+            if set(v) != {"level"}:
+                raise ConfigError(f"{where}: a level, or {{level = \"fail\", git = false}}")
+            v = v["level"]
+        level = level_of(v, where)
+        return None if level == "off" else {"level": level}
     if s.kind in ("threshold", "count"):
         if isinstance(v, (int, float)) and not isinstance(v, bool):
             v = {"fail": v}
@@ -1457,6 +1489,7 @@ class Rules:
         self._r: dict[str, dict] = dict(held or {})
         self.skipped_rules: list[str] = [n for n, s in sch.settings.items() if s.full_only and ctx.diff and (n in self._r or n in self._v)]
         self.held: list[str] = [n for n in self._r if n not in self.skipped_rules]
+        self.out_of_git: list[str] = []   # (the rules a git event doesn't hold here: each opts out of git, ``git = false``)
 
     def _capped(self, level: str) -> str:
         if self.cap and LEVELS.index(level) < LEVELS.index(self.cap):
@@ -1928,9 +1961,9 @@ def _check(self: Config) -> list[str]:
             if k in STAGES and isinstance(v, dict) and k not in used:
                 raise ConfigError(f"[{id_}.{k}]: the project doesn't use the {k} gate (no branch or tag belongs to it: [gate.{k}])")
     for id_, spec in (self.own.get("integrations") or {}).items():
-        got = spec.get("skip", []) if isinstance(spec, dict) else []
-        if not isinstance(got, list) or any(x not in EVENTS for x in got):
-            raise ConfigError(f"[integrations.{id_}] skip: a list of the git events it's left out of ({', '.join(EVENTS)})")
+        extra = sorted(set(spec) - set(SPEC_KEYS)) if isinstance(spec, dict) else []
+        if extra:
+            raise ConfigError(f"[integrations.{id_}] {extra[0]}: not a word of an integration's place on the board ({', '.join(SPEC_KEYS)})")
     self.pinned()   # ([gates] focus: a gate's name, or auto)
     for run, spec in self.table("gates").items():
         if run == "focus":

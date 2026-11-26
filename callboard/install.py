@@ -413,9 +413,6 @@ def config_for(root: str, guest: bool = False) -> tuple[dict, list[dict]]:
             spec["requires"] = i["requires"]
         if i.get("after"):
             spec["after"] = i["after"]
-        skip = (base.get("integrations") or {}).get(i["rules"], {}).get("skip")
-        if skip and not guest:   # (the git events the starter leaves it out of)
-            spec["skip"] = list(skip)
         if i.get("package"):
             data["config"]["package"] = i["package"]
         data["integrations"][i["id"]] = spec

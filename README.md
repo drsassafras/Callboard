@@ -82,7 +82,7 @@ push, a pull request (the branch it's going into) or a tag is held to the rules 
 runs it only where that gate's `github` lists the event; a push and a pull request are separate checks. The gates
 cascade, Dev first: `[coverage.dev]`, `[coverage.stable]`, `[coverage.release]`, each saying only what it changes
 (stricter, looser, or `"off"`), and an integration is at every gate from the first it has a table for. A rule is a
-level and nothing more. An integration may leave a git event out: `[integrations.unit] skip = ["push"]`. Three starting
+level and nothing more. A rule may opt out of git: `errors = {level = "fail", git = false}` holds when you run the checks by hand or on the board, but no push, pull request or tag holds it, and a check whose every rule at a gate opts out isn't run at that gate's git events (Build Validation's rules start opted out: GitHub's own build says whether it builds there). Three starting
 points cover most projects, and `callboard init` picks the one that fits the repository's branches: one branch and its
 tags; a main branch that's stable, released by tag; release lines of their own (`release/*`). The Gates page sets what
 belongs to each gate and ticks the git events; the pre-push hook checks a push against its branch's gate before it

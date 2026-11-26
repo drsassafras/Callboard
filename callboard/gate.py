@@ -12,10 +12,11 @@ tag — the same way everywhere: by hand, from the hook, and on GitHub.
 What runs and what each block is held to come from callboard.toml (callboard/plan.py, callboard/policy.py): each event is
 held to the rules of the gate its branch (a pull request's: the one it goes into) or its tag belongs to ([gate.<name>]:
 dev, stable, release; a tag of its warn_tags held to that gate's rules as warnings). GitHub runs an event only where
-that gate lists it ([gate.<name>] github), and an integration may leave an event out ([integrations.<id>] skip). Exit 0
-when every block passed (warnings and notes included), 1 when one failed, 2 when the run couldn't be made; a run with
-nothing in it (on GitHub: an event its gate doesn't list, or [github] enabled = false) is skipped (exit 0, said so). The
-run is kept as a record like any other (the UI shows it).
+that gate lists it ([gate.<name>] github), and a rule may opt out of git (``{level = "fail", git = false}``: no git
+event holds it, and a check whose every rule there opts out isn't run). Exit 0 when every block passed (warnings and
+notes included), 1 when one failed, 2 when the run couldn't be made; a run with nothing in it (on GitHub: an event its
+gate doesn't list, or [github] enabled = false) is skipped (exit 0, said so). The run is kept as a record like any
+other (the UI shows it).
 """
 
 from __future__ import annotations

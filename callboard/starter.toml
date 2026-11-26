@@ -9,7 +9,9 @@
 # [<id>.release] — each table saying only what it changes of the gate before it ("off" drops a rule): a level ("fail",
 # "warn", "info"), or a number with what missing it is ({fail = 90, warn = 95}: under 90 a failure, under 95 a warning).
 # [<id>] itself holds the integration's settings (windows of days, toggles, texts, lists), never a rule. An integration
-# with ``branches = ["release/1.x"]`` is only for code on those branches; ``skip = ["tag"]`` leaves it out of a git event.
+# with ``branches = ["release/1.x"]`` is only for code on those branches; a rule said
+# ``{level = "fail", git = false}`` opts out of git: no push, pull request or tag holds it (a check whose every rule at
+# a gate opts out isn't run at that gate's git events).
 #
 # This is the starter `callboard init` writes a project's file from (the integrations it finds, with these rules), and
 # the rules an integration ticked on the Integrations page starts with. What belongs to each gate is the starting point
@@ -42,7 +44,6 @@ github = ["tag"]
 title = "Environment"
 kind = "checks"
 cmd = "callboard tool envcheck"
-skip = ["pull_request", "tag"]
 
 [integrations.unit]
 title = "Unit Tests"
@@ -54,7 +55,6 @@ title = "Previews"
 kind = "previews"
 cmd = "callboard tool previews"
 stop_with = ["unit"]
-skip = ["tag"]
 
 [integrations.dhtml]
 title = "DHTML"
@@ -111,7 +111,6 @@ cmd = "callboard tool style check"
 title = "My standard"
 kind = "mystandard"
 cmd = "callboard tool standard"
-skip = ["pull_request", "tag"]
 
 [integrations.shared]
 title = "Shared Code"
@@ -119,9 +118,9 @@ kind = "shared"
 cmd = "callboard tool shared"
 
 [env.dev]
-errors = "fail"
-warnings = "warn"
-information = "info"
+errors = {level = "fail", git = false}
+warnings = {level = "warn", git = false}
+information = {level = "info", git = false}
 
 [unit.dev]
 failures = "fail"
@@ -146,10 +145,10 @@ errors = "fail"
 warnings = "fail"
 information = "info"
 
-[build.dev]
-errors = "fail"
-warnings = "fail"
-information = "info"
+[build.dev]   # (opted out of git: GitHub's own build says whether it builds there)
+errors = {level = "fail", git = false}
+warnings = {level = "fail", git = false}
+information = {level = "info", git = false}
 
 [coverage]
 fresh_days = 14
@@ -230,8 +229,8 @@ cves = "warn"
 waiting = "warn"
 
 [mystandard.dev]
-short = "warn"
-missing = "warn"
+short = {level = "warn", git = false}
+missing = {level = "warn", git = false}
 
 [shared.dev]
 test_missing = "warn"

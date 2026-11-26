@@ -31,7 +31,6 @@ github = ["tag"]
 title = "Environment"
 kind = "checks"
 cmd = "callboard tool envcheck"
-skip = ["pull_request", "tag"]
 
 [integrations.unit]
 title = "Unit Tests"
@@ -67,9 +66,9 @@ cmd = "callboard tool webcheck"
 requires = ["node", "npm"]
 
 [env.dev]
-errors = "fail"
-warnings = "warn"
-information = "info"
+errors = {level = "fail", git = false}
+warnings = {level = "warn", git = false}
+information = {level = "info", git = false}
 
 [unit]
 workers = "auto"
@@ -99,9 +98,9 @@ warnings = "fail"
 information = "info"
 
 [build.dev]
-errors = "fail"
-warnings = "fail"
-information = "info"
+errors = {level = "fail", git = false}
+warnings = {level = "fail", git = false}
+information = {level = "info", git = false}
 
 [coverage]
 fresh_days = 14

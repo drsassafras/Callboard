@@ -36,7 +36,6 @@ title = "Previews"
 kind = "tests"
 cmd = "python3 dev/future.py --exclude StyleGuideTests"
 stop_with = ["unit"]
-skip = ["tag"]
 
 [integrations.dhtml]
 title = "DHTML"
@@ -103,6 +102,9 @@ skipped = "info"
 failures = "off"
 warnings = "off"
 skipped = "off"
+
+[future.release]
+failures = {level = "fail", git = false}
 
 [dhtml.dev]
 errors = "fail"

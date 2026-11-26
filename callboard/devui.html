@@ -2063,14 +2063,14 @@ function catPanel(e) {
   const local = ownLocal && !overlay && !std;
   if (std) panel.append(scopePick(id, tree, EDITED));   // (my standard: where it applies)
   // (first what it's held to, its gates; then, folded, what it runs and how: its tools, its settings, its place on the board)
-  if (!local) panel.append(gatesSec(e, i, draft, floored, overlay || std || CONFIG.local_only, overlay || std || CONFIG.local_only || floored ? null : {spec, sput}));   // (a local config: GitHub never reads it, no git events to set)
+  if (!local) panel.append(gatesSec(e, i, draft, floored, overlay || std || CONFIG.local_only));
   if (e.tools.length) panel.append(toolsSec(e, local || floored ? null : draft, put, true, local ? null : draft));
   // its settings ([<id>]: the same at every gate; its tools' toggles are above, not again here), then its gates
   const sch = CONFIG.schemas[e.kind] || {settings: {}, title: e.kind};
   const own = new Set([...e.tools.map(t => t.option).filter(Boolean), "browsers"]);   // (the tools' toggles and the target browsers: the Tools section's)
   const settings = Object.fromEntries(Object.entries(sch.settings).filter(([n, st]) => !own.has(n) && !isRule(st) && !st.of && (!st.tool || runsTool(i.cmd, st.tool))));
   if (Object.keys(settings).length && !floored) panel.append(fold(id, "settings", "Settings", "how this check behaves, the same at every gate",
-    Object.entries(settings).map(([n, st]) => (st.label || n.replace(/_/g, " ")) + " " + (draft[n] === undefined ? "not set" : draft[n] + (st.unit ? " " + st.unit : ""))).join(" · "),
+    Object.entries(settings).map(([n, st]) => (st.label || n.replace(/_/g, " ")) + " " + (draft[n] === undefined ? "not set" : typeof draft[n] === "boolean" ? (draft[n] ? "on" : "off") : draft[n] + (st.unit ? " " + st.unit : ""))).join(" · "),
     h("div", {class: "catsec"}, local ? h("p", {class: "hint"}, "This computer's own (callboard.local.toml). ", toLocal()) : fields(draft, Object.assign({}, sch, {settings}), i))));
   // its place on the board ([integrations.<id>]): title, letter, command, what it waits for
   const others = CONFIG.integrations.filter(x => x.id !== id);
@@ -2134,7 +2134,8 @@ function addIntegration() {
 // callboard/policy.py reads them; Save writes the file.
 // The gates dev, stable and release (callboard/policy.py: [gate.<name>]): where the code is — each lists the branches
 // and the kinds of tag that belong to it, and a push, a pull request or a tag is held to its gate's rules. Which git
-// events GitHub runs is each gate's (the Gates page), and an integration may leave one out (its Git card).
+// events GitHub runs is each gate's (the Gates page), and a rule may opt out of git (its row's "Opt out of git":
+// git = false, held by hand and on the board but at no git event).
 const GATE_NAMES = {dev: "Dev", stable: "Stable", release: "Release"};
 const KIND_WORDS = {release: "release", freeze: "rc", preview: "beta", alpha: "alpha"};
 const EVENT_NAMES = {push: "Push", pull_request: "Pull request", tag: "Tag"};
@@ -2208,7 +2209,7 @@ function casMark(r, base) {
   return "";
 }
 function sameRows(a, b) {   // one rule's rows, said the same
-  const key = (r) => r.level + ":" + (r.n === undefined ? "" : r.n) + ":" + (r.t ? JSON.stringify(Object.entries(r.t).filter(([k]) => k !== "level").sort()) : "");
+  const key = (r) => r.level + ":" + (r.n === undefined ? "" : r.n) + ":" + (r.t ? JSON.stringify(Object.entries(r.t).filter(([k]) => k !== "level").sort()) : "") + (r.nogit ? ":nogit" : "");
   return a.length === b.length && a.map(key).sort().join("|") === b.map(key).sort().join("|");
 }
 // A pill on a rule's row (Stricter, Looser, the file that holds it) opens the row's own bubble, the one its
@@ -2223,11 +2224,13 @@ function ruleRows(table, sch) {
   for (const [name, s] of Object.entries(sch.settings)) {
     const v = (table || {})[name];
     if (!isRule(s) || v === undefined || v === null) continue;
-    const o = (typeof v === "object") ? v : null;
+    const o = (typeof v === "object") ? v : null, nogit = !!o && o.git === false;   // (git = false: no git event holds it)
+    const at = rows.length;
     if (v === "off" || v === false) rows.push({name, s, level: "off"});
-    else if (s.kind === "level") rows.push({name, s, level: v});
-    else if (s.kind === "targets") { const t = o || {"*": v}; rows.push({name, s, level: t.level || "fail", t}); }
+    else if (s.kind === "level") rows.push({name, s, level: o ? o.level : v});
+    else if (s.kind === "targets") { const t = Object.fromEntries(Object.entries(o || {"*": v}).filter(([k]) => k !== "git")); rows.push({name, s, level: t.level || "fail", t}); }
     else { const b = o || {fail: v}; for (const level of LEVELS) if (typeof b[level] === "number") rows.push({name, s, level, n: b[level]}); }
+    if (nogit) for (const r of rows.slice(at)) r.nogit = true;
   }
   return rows;
 }
@@ -2265,15 +2268,18 @@ function putRules(table, sch, rows) {
   for (const [name, s] of Object.entries(sch.settings)) {
     const mine = rows.filter(r => r.name === name), r = mine[0];
     if (!r) continue;
+    const nogit = mine.some(x => x.nogit);   // (one rule's opt-out of git, whichever of its bars says it: git = false)
     if (r.level === "off") table[name] = "off";
-    else if (s.kind === "level") table[name] = r.level;
+    else if (s.kind === "level") table[name] = nogit ? {level: r.level, git: false} : r.level;
     else if (s.kind === "targets") {
       const t = Object.fromEntries(Object.entries(r.t).filter(([k]) => k !== "level"));
       if (r.level !== "fail") t.level = r.level;
+      if (nogit) t.git = false;
       table[name] = t;
     } else {
       const b = {};
       for (const x of mine) b[x.level] = x.n;
+      if (nogit) b.git = false;
       table[name] = b;
     }
   }
@@ -2300,7 +2306,7 @@ function ruleList(e, i, g, table, sch, key, base, opts) {
   opts = opts || {};
   const ro = RO(), rows = viewRows(table, sch, opts.floor), gate = GATE_NAMES[g.id];
   // (a floor's row is the table's once it differs)
-  const save = (now) => { putRules(table, sch, now.filter(r => !atFloor(r))); if (opts.attach) opts.attach(); };
+  const save = (now) => { putRules(table, sch, now.filter(r => !atFloor(r) || r.nogit)); if (opts.attach) opts.attach(); };   // (at its floor, but out of git: said, so git = false is)
   const rid = (r) => key + "|" + r.name + (r.n !== undefined ? ":" + r.level : "");
   const ed = DRAFT._edit && DRAFT._edit.at === key ? DRAFT._edit : null;
   const shown = ed && ed.row ? rows.concat([ed.row]) : rows;   // (a new rule's row, until it's saved)
@@ -2311,7 +2317,7 @@ function ruleList(e, i, g, table, sch, key, base, opts) {
     if (!keep()) return;
     const was = r.level === "off" && opts.casc && base ? base.find(b => b.name === r.name && b.level !== "off") : null;   // (turned off here: its number as it was handed, to start from)
     const t = r.t || (was && was.t);
-    DRAFT._edit = {at: key, id: rid(r), w: {level: r.level, n: r.n !== undefined ? r.n : was ? was.n : undefined, t: t ? Object.fromEntries(Object.entries(t).filter(([k]) => k !== "level")) : r.s.kind === "targets" ? {"*": 100} : undefined}};
+    DRAFT._edit = {at: key, id: rid(r), w: {nogit: !!r.nogit, level: r.level, n: r.n !== undefined ? r.n : was ? was.n : undefined, t: t ? Object.fromEntries(Object.entries(t).filter(([k]) => k !== "level")) : r.s.kind === "targets" ? {"*": 100} : undefined}};
     render(); focus();
   };
   const shut = () => { delete DRAFT._edit; render(); };
@@ -2344,10 +2350,11 @@ function ruleList(e, i, g, table, sch, key, base, opts) {
     // (a rule this gate says its own way: which way it went, as a pill — what it was handed is in the row's bubble)
     const moved = mark ? h("span", {class: "casw"}, pill("tag cas", mark === "stricter" ? "\u25b2 Stricter" : "\u25bc Looser", rkey), under) : under;
     const was = mark ? (r.level === "off" ? "Turned off here, and at the gates after it. " : "") + fromName + " hands it on as a " + handedSays(r.name) + ". \u00d7 takes it back to that." : "";
+    if (r.nogit && r.level !== "off") line.push(h("span", {class: "tag cas"}, "Git opted out"));   // (git = false: no push, pull request or tag holds it)
     out.push(withInfo(h("div", {class: "rule"}, h("div", {}, h("div", {class: "lbl"}, ...line)),
       moved, h("span", {}), vs ? (opts.mode === "effect" ? h("span", {class: "lyr " + vs.from, title: "From " + LAYER_NAMES[vs.from]}, LAYER_NAMES[vs.from]) : basePill(vs))
         : eff && r.level !== "off" ? lyrPill(now, r, eff, rkey) : h("span", {}), h("span", {class: "racts"}, pen || h("span", {}), x || h("span", {}))),   // (two slots, so every row's ✎ and × line up)
-      "r:" + key + ":" + ruleKey(r), words, ["Content", sentence(s.doc)], LEVEL_SAYS[r.level], ["Stricter", mark === "stricter" && "Than " + fromName + ". " + was], ["Looser", mark === "looser" && "Than " + fromName + ". " + was],
+      "r:" + key + ":" + ruleKey(r), words, ["Content", sentence(s.doc), r.nogit ? " Opted out of git: no push, pull request or tag holds it, though it still holds when the checks run by hand or on the board." : ""], LEVEL_SAYS[r.level], ["Stricter", mark === "stricter" && "Than " + fromName + ". " + was], ["Looser", mark === "looser" && "Than " + fromName + ". " + was],
       ["Held by", won && LAYER_NAMES[won.from] + ", at " + ruleValue(won) + ": stricter than this file's " + ruleValue(r) + ", so that is what holds on this computer."],
       ["Saved as", h("span", {class: "mono"}, "[" + key + "] " + r.name)]));
   }
@@ -2382,7 +2389,7 @@ function ruleList(e, i, g, table, sch, key, base, opts) {
       if (taken(w.level)) return "There's already a " + LEVEL_NAMES[w.level].toLowerCase() + " row for " + words + ": change that one";
       if (handed(r.name).length) {   // (a cascade: a gate never says again what it's handed)
         const one = s.kind === "level" || s.kind === "targets";
-        const mine = rows.filter(x => x !== r && x.name === r.name && x.level !== "off" && !x.ghost).concat(carried()).concat([{level: w.level, n: one ? undefined : w.n, t: s.kind === "targets" ? w.t : undefined}]);
+        const mine = rows.filter(x => x !== r && x.name === r.name && x.level !== "off" && !x.ghost).concat(carried()).map(x => Object.assign({}, x, {nogit: w.nogit})).concat([{level: w.level, n: one ? undefined : w.n, t: s.kind === "targets" ? w.t : undefined, nogit: w.nogit}]);
         if (sameRows(mine, handed(r.name)))
           return "That's what " + fromName + " hands it already: change its level" + (one && s.kind === "level" ? "" : " or its number") + ", or cancel";
       }
@@ -2409,6 +2416,7 @@ function ruleList(e, i, g, table, sch, key, base, opts) {
       const more = carried();   // (worked out before the row takes its level: a rule turned on again brings the other bar it was handed)
       r.level = w.level; r.ghost = false;
       if (s.kind === "targets") { r.t = Object.assign({}, w.t); } else if (s.kind !== "level") r.n = w.n;
+      for (const x of rows.concat([r], more)) if (x.name === r.name) x.nogit = !!w.nogit;   // (opting out of git is the whole rule's, every bar of it)
       delete DRAFT._edit; save(isNew ? rows.concat([r], more) : rows.concat(more)); if (paint !== false) render();
       return true;
     };
@@ -2420,11 +2428,14 @@ function ruleList(e, i, g, table, sch, key, base, opts) {
       if (row.contains(ev.relatedTarget) || (POINTER.down && row.contains(POINTER.at)) || !document.hasFocus()) return;
       if (done(false) && DRAFT._edit === undefined) POINTER.down ? (POINTER.after = render) : setTimeout(render, 0);
     };
-    return h("div", {class: "rule editing", onfocusout: left, onkeydown: (ev) => { if (ev.key === "Escape") { ev.preventDefault(); shut(); } else if (ev.key === "Enter" && ev.target.tagName !== "BUTTON") { ev.preventDefault(); done(); } }},
+    return withInfo(h("div", {class: "rule editing", onfocusout: left, onkeydown: (ev) => { if (ev.key === "Escape") { ev.preventDefault(); shut(); } else if (ev.key === "Enter" && ev.target.tagName !== "BUTTON") { ev.preventDefault(); done(); } }},
       h("div", {class: "ehead"}, words),   // (the rule's name over one line of what's changed: its level, its number, Save)
       h("div", {class: "eline"}, h("span", {class: "lbl"}, ...line),
         h("span", {class: "efoot"}, r.floor ? h("span", {class: "pv"}, r.floor.from + ":", r.floor.n !== undefined ? h("b", {}, r.floor.n + unit) : lv(r.floor.level)) : null,
-          h("button", {class: "btn sm", onclick: shut}, "Cancel"))), more);
+          w.level === "off" || opts.layered ? null : h("label", {class: "cbx"}, h("input", {type: "checkbox", checked: w.nogit ? true : null, onchange: (ev) => { w.nogit = ev.target.checked; }}), "Opt out of git"),   // (no push, pull request or tag holds it: git = false)
+          h("button", {class: "btn sm", onclick: shut}, "Cancel"))), more),
+      "e:" + key + ":" + r.name, words, ["Content", sentence(s.doc), opts.layered ? "" : " Opt out of git, ticked: no push, pull request or tag holds it, though it still holds when the checks run by hand or on the board; a check whose every rule at a gate opts out isn't run at that gate's git events."],
+      ["Saved as", h("span", {class: "mono"}, "[" + e.id + "." + g.id + "] " + r.name), opts.layered ? "" : ", with git = false in its value when it opts out of git"]);
   }
   if (ro) return out.length ? out : [h("div", {class: "addr muted"}, "No rule set here.")];
   // what's left to add: each rule once — a level rule not set, a number's bar not set (a failure's first, then a
@@ -2456,7 +2467,7 @@ function ruleList(e, i, g, table, sch, key, base, opts) {
     DRAFT._pick = "";
     const under = rows.find(r => r.ghost && r.name === o.name && (r.n === undefined || r.level === o.level));
     if (under) { openEdit(under); if (DRAFT._edit) { DRAFT._edit.w.level = o.level; render(); focus(); } return; }
-    DRAFT._edit = {at: key, row, w: {level: row.level, n: row.n, t: row.t ? Object.assign({}, row.t) : undefined}}; render(); focus();
+    DRAFT._edit = {at: key, row, w: {nogit: rows.some(x => x.name === o.name && x.nogit), level: row.level, n: row.n, t: row.t ? Object.assign({}, row.t) : undefined}}; render(); focus();
   };
   if (opts.casc && fromName && !shown.some(r => !r.ghost)) out.push(h("div", {class: "inh"}, "Everything from " + fromName + ": nothing redefined here."));
   out.push(offers.length
@@ -2498,23 +2509,7 @@ function gateCard(e, i, draft, g, sch, floored) {
       : h("button", {class: "rx", title: "Take " + e.title + " off the " + name + " gate" + (stg ? ": it starts at the next one it says rules at" : ""), "aria-label": "Remove the " + name + " gate", onclick: () => { delete draft[g.id]; EDITED(); render(); }}, "×")),
     ...ruleList(e, i, g, table, sch, key, handedRows, opts));
 }
-// An integration's Git card (the gates dev, stable and release): it runs at every git event GitHub runs for its gates,
-// and lists only the ones it leaves itself out of ([integrations.<id>] skip) — nothing else of git is said per rule.
-function gitCard(e, spec, sput) {
-  const ro = RO(), skip = (spec.skip || []).filter(ev => EVENT_NAMES[ev]), left = Object.keys(EVENT_NAMES).filter(ev => !skip.includes(ev)), picking = DRAFT._gskip === e.id;
-  const says = {push: "commits pushed to a branch", pull_request: "a pull request into a branch", tag: "a version tag pushed"};
-  return h("div", {class: "gate open", "data-place": "gate:" + e.id + ".git"}, h("div", {class: "ghead"}, h("span", {class: "gname"}, "Git"),
-      h("span", {class: "gsub"}, "Runs at every git event the project has on GitHub, except where it opts out here.")),
-    ...skip.map(ev => h("div", {class: "rule"}, h("div", {}, h("div", {class: "lbl"}, h("span", {class: "lv lv-off"}, "Skips"), EVENT_NAMES[ev])), h("span", {}), h("span", {}), h("span", {}),
-      h("span", {class: "racts"}, h("span", {}), ro ? h("span", {}) : h("button", {class: "rx", title: "Run at it again", "aria-label": "Stop skipping: " + EVENT_NAMES[ev], onclick: () => { sput("skip", skip.filter(x => x !== ev)); render(); }}, "×")))),
-    ro ? (skip.length ? null : h("div", {class: "addr muted"}, "It opts out of none."))
-      : left.length ? h("button", {class: "addr", "aria-expanded": String(picking), onclick: () => { DRAFT._gskip = picking ? "" : e.id; render(); }},
-          h("span", {class: "plus", "aria-hidden": "true"}, "+"), "Opt out of a git event", h("span", {class: "muted"}, "· " + listed(left.map(ev => EVENT_NAMES[ev])) + " available"))
-      : h("div", {class: "addr muted"}, "It opts out of every git event."),
-    picking && left.length && !ro ? h("div", {class: "picker"}, ...left.map(ev => h("button", {class: "mi", onclick: () => { sput("skip", skip.concat([ev])); DRAFT._gskip = ""; render(); }},
-      h("span", {class: "gname"}, EVENT_NAMES[ev]), h("span", {class: "gsub"}, says[ev])))) : null);
-}
-function gatesSec(e, i, draft, floored, layered, git) {
+function gatesSec(e, i, draft, floored, layered) {
   const sch = CONFIG.schemas[e.kind] || {settings: {}}, ro = RO(), view = viewing();
   const of = floored ? (CONFIG.data[e.id] || {}) : draft;   // (mine over a project's integration: the project's gates, no other)
   // (the dev gate is this computer's too: Local may add one to a project's integration, the one gate it may)
@@ -2531,7 +2526,6 @@ function gatesSec(e, i, draft, floored, layered, git) {
   const picking = DRAFT._gadd === e.id;
   const sec = h("div", {class: "catsec gatesec"},
     ...has.map(g => gateCard(e, i, draft, g, sch, floored && !devOwn(g))),
-    stg && git && has.length ? gitCard(e, git.spec, git.sput) : null,
     free.length && !ro ? h("button", {class: "addr gadd", "aria-expanded": String(picking), onclick: () => { DRAFT._gadd = picking ? "" : e.id; render(); }},
       h("span", {class: "plus", "aria-hidden": "true"}, "+"), stg && has.length ? "Start at an earlier gate" : "Add a gate", h("span", {class: "muted"}, "· " + list(free.map(g => GATE_NAMES[g.id])) + (free.length > 1 ? " are" : " is") + " still available")) : null,
     picking && free.length ? h("div", {class: "picker"}, ...free.map(g => h("button", {class: "mi", onclick: () => {
