@@ -10,7 +10,8 @@ those records to a page (callboard/devui.html) that polls them, so a run under w
 is judged here: a block's state, its line and its bar are the board's, and a block's page shows the detail file its
 tool wrote beside the record (callboard/progress.py's detail: CALLBOARD_DETAIL). The buttons run callboard itself (bin/callboard,
 next to this file: Run again is ``--checks-only``, a block's Run again ``--only <block>``, Push ``push <code>
---sync-only``, Restart ``restart``), one at a time, and the page shows the record that run writes. Its Connected to says
+--sync-only``, Restart ``restart``), one at a time — Push and Restart one at a time beside the checks, never waiting on them —
+and the page shows the record that run writes. Its Connected to says
 where callboard pushes and how the NAS stands beside the code picked (``callboard status <code> --json``), and which Dionysus answers
 there: its fingerprint and identicon, as its own pages show them (its open /peer/v1/hello, at TN_WEB_PORT; the identicon
 drawn by app.js's own stIdenticon, put in the page). Opened with nothing under way, it starts a fresh scan of the checks
@@ -157,6 +158,32 @@ class Run:
                 "blocks": {s["id"]: s.get("state") for s in self.sections()}}
 
 
+# The slots runs started from the page take, one run at a time in each: the checks (Run again, a block's Run again,
+# Install what's missing) and the remote's (Push, Restart: a copy and a restart, which never wait on the checks), each
+# with its own log.
+SLOTS = ("checks", "remote")
+LOGS = {"checks": "ui-job.log", "remote": "ui-remote.log"}
+
+
+class Job:
+    """One slot's run of callboard started here: its process (while it runs, and after: its exit), what it is, its log."""
+
+    def __init__(self, slot: str):
+        """A slot with nothing started in it yet."""
+        self.slot = slot
+        self.proc: subprocess.Popen | None = None
+        self.what = ""
+        self.log = ""
+
+    def running(self) -> bool:
+        """Whether its run is still going."""
+        return self.proc is not None and self.proc.poll() is None
+
+    def rc(self) -> int | None:
+        """How its run ended: its exit, or None while it runs (or before one has started)."""
+        return None if self.proc is None or self.proc.poll() is None else self.proc.returncode
+
+
 class Data:
     """The records, read anew at each request (the board writes them as it goes), and the runs started from the page."""
 
@@ -167,9 +194,9 @@ class Data:
         self.root = root   # (the project: its callboard.toml, for the Config tabs and the Gates page)
         self.record = record   # (the board's own run, when it opened the page: where "wanted" is written)
         self.script = script
-        self.job: subprocess.Popen | None = None   # (the one run of callboard started here, while it runs)
-        self.job_what = ""
-        self.job_log = ""
+        # (the runs of callboard started here, one at a time in each slot: the checks — Run again, a block's, Install —
+        # and the remote's — Push, Restart — so a push needn't wait for a run of the checks, nor the checks for a push)
+        self.jobs = {slot: Job(slot) for slot in SLOTS}
         self.lock = threading.Lock()
         self.wanted = ""   # (a block the board asked the page to show, not yet taken)
 
@@ -227,8 +254,7 @@ class Data:
         blocks += self.not_run(blocks)
         live = next((r for r in runs if r.live), None)
         with self.lock:
-            job = {"what": self.job_what, "running": self.job is not None and self.job.poll() is None,
-                   "rc": None if self.job is None or self.job.poll() is None else self.job.returncode}
+            jobs = {slot: {"what": j.what, "running": j.running(), "rc": j.rc()} for slot, j in self.jobs.items()}
             wanted, self.wanted = self.wanted, ""
         if self.record:   # (the board's word on which block to show: taken once)
             path = os.path.join(self.record, "wanted")
@@ -250,7 +276,7 @@ class Data:
                 "hub_key": str(plan.get("hub_key") or "h"), "letters": plan.get("letters") or {},
                 "started": base.started if base else None, "ended": (base.state or {}).get("ended") if base else None,
                 "live": {"run": live.name, "kind": live.kind, "header": (live.state or {}).get("header") or live.plan.get("header")} if live else None,
-                "blocks": blocks, "modules": mods, "job": job, "wanted": wanted, "history": [r.summary() for r in runs[:20]],
+                "blocks": blocks, "modules": mods, "jobs": jobs, "wanted": wanted, "history": [r.summary() for r in runs[:20]],
                 "project": base.plan.get("project", ROOT) if base else ROOT}
 
     def not_run(self, blocks: list[dict]) -> list[dict]:
@@ -308,27 +334,28 @@ class Data:
         return {"id": s["id"], "run": run.name, "detail": data}
 
     # ------------------------------------------------------------- callboard, run from here
-    def busy(self) -> bool:
-        """Whether a run started here is still going."""
+    def busy(self, slot: str = "") -> bool:
+        """Whether a run started here is still going (in ``slot`` alone, when one is named)."""
         with self.lock:
-            return self.job is not None and self.job.poll() is None
+            return any(j.running() for s, j in self.jobs.items() if not slot or s == slot)
 
-    def start(self, args: list[str], what: str) -> dict:
-        """callboard with these arguments (its mode first), one at a time, in the project; its own words (the banners, the
-        board's lines without a terminal) to a log of yours alone. The record it writes is what the page then shows."""
+    def start(self, args: list[str], what: str, slot: str = "checks") -> dict:
+        """callboard with these arguments (its mode first), one at a time in its slot, in the project; its own words (the
+        banners, the board's lines without a terminal) to a log of yours alone. The record it writes is what the page then shows."""
         with self.lock:
-            if self.job is not None and self.job.poll() is None:
-                raise ValueError(f"{self.job_what} is still running")
+            job = self.jobs[slot]
+            if job.running():
+                raise ValueError(f"{job.what} is still running")
             os.makedirs(self.runs_dir, exist_ok=True)
-            self.job_log = os.path.join(self.runs_dir, "ui-job.log")
-            out = devpage.private(self.job_log)
+            job.log = os.path.join(self.runs_dir, LOGS[slot])
+            out = devpage.private(job.log)
             env = {k: v for k, v in os.environ.items() if k not in ("CALLBOARD_PROGRESS", "PLEXCACHE_PROGRESS", "CALLBOARD_STEP")}
             try:
-                self.job = subprocess.Popen([self.script, *args], cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=out,
+                job.proc = subprocess.Popen([self.script, *args], cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=out,
                                             stderr=subprocess.STDOUT, start_new_session=True)
             finally:
                 out.close()
-            self.job_what = what
+            job.what = what
         return {"ok": True, "what": what}
 
     def _mode(self, q: dict) -> list[str]:
@@ -357,11 +384,11 @@ class Data:
 
     def push(self, q: dict) -> dict:
         """Push: the code picked, copied to the NAS and the app restarted (callboard push <code> --sync-only)."""
-        return self.start(["push", *self._mode(q), "--sync-only"], "the push")
+        return self.start(["push", *self._mode(q), "--sync-only"], "the push", "remote")
 
     def restart(self, q: dict) -> dict:
         """Restart: the app restarted, nothing copied (callboard restart)."""
-        return self.start(["restart"], "the restart")
+        return self.start(["restart"], "the restart", "remote")
 
     def setup(self, q: dict) -> dict:
         """Install what's missing: what the Environment block found, put here (callboard setup), from its page."""
@@ -418,13 +445,14 @@ class Data:
         return {"key": discover.make_key()}
 
     def stop(self) -> None:
-        """The run started here stopped, its process group with it."""
+        """The runs started here stopped, each one's process group with it."""
         with self.lock:
-            if self.job is not None and self.job.poll() is None:
-                try:
-                    os.killpg(self.job.pid, 15)
-                except OSError:
-                    pass
+            for job in self.jobs.values():
+                if job.proc is not None and job.running():
+                    try:
+                        os.killpg(job.proc.pid, 15)
+                    except OSError:
+                        pass
 
     # ------------------------------------------------------------- callboard.toml: the Integrations page, the Config tabs, the Gates page
     def _cfg(self) -> policy.Config:
@@ -1493,8 +1521,9 @@ def serve(data: Data, open_browser: bool = True, port: int = 0, ready=None, firs
     devpage.serve("callboard", served, routes_get, routes_post, files=files(), gone=(3.0, BEAT_GONE), busy=data.busy,
                   idle=(idle, "callboard ui"), port=port, open_browser=open_browser, ready=ready,
                   note="Ctrl-C to stop; it stops by itself once the page is closed and nothing is running")
-    if data.busy():
-        print(f"  {data.job_what} is still running: left to finish (its record is kept)")
+    for job in data.jobs.values():
+        if job.running():
+            print(f"  {job.what} is still running: left to finish (its record is kept)")
     return 0
 
 

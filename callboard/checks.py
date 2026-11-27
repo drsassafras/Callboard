@@ -1003,6 +1003,25 @@ def changed_for(rules: policy.Rules | None, seen: dict[str, dict[str, set[int]]]
     return seen[base]
 
 
+def untaken(here: policy.Rules, there: policy.Rules) -> set[str]:
+    """The tools this run ran that that gate's settings tick off (its judgment leaves what they found out): every other
+    setting the same, and no tool ticked on there that's off here. ValueError where they'd run another way — another
+    setting, or a tool this run didn't run (nothing it found is known)."""
+    a, b = here.settings(), there.settings()
+    out: set[str] = set()
+    for k in sorted(set(a) | set(b)):
+        if a.get(k) == b.get(k):
+            continue
+        s = here.schema.settings.get(k)
+        if s is None or s.kind != "toggle":
+            raise ValueError("another gate's settings: its tools would run another way")
+        if ticked(there, k) and not ticked(here, k):
+            raise ValueError(f"another gate's settings: {k} is on there, and this run didn't run it")
+        if not ticked(there, k):
+            out.add(k)
+    return out
+
+
 def as_held(done: list[Outcome], rules: policy.Rules, seen: dict[str, dict[str, set[int]]]) -> int:
     """The exit code of what the checks found (``done``: each one's ``raw`` findings) as those rules hold it: each finding
     at its level there (its rule's where it names one, else ``held``), none held off, and in a mode that looks at the
@@ -1038,7 +1057,7 @@ def changed_base() -> str:
 
 def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None = None, rules: policy.Rules | None = None,
         notes: dict[str, str] | None = None, met: str = "", facts: list[str] | None = None,
-        judge: Callable[[policy.Rules], int] | None = None) -> int:
+        judge: Callable[[policy.Rules], int] | None = None, others: list[Outcome] | None = None, same_everywhere: bool = False) -> int:
     """Every check at once; what each found, in their order, then the result line. The exit code: callboard/policy.py's, from
     the level each finding is held at (``held``: a level the tool set on it, else its severity's rule in the integration's
     config, ``rules`` or levels()) — 0 nothing, 1 a fail, 2 a check couldn't run, 3 only notes, 4 warnings; a finding held
@@ -1050,8 +1069,16 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
     facts, in place of each check's own (each requirement's own line is its finding). ``judge``: for a tool whose
     findings' levels come of its own reading of the rules (Coverage's bars), its verdict by other rules as an exit code —
     what each gate's light is judged with (callboard/policy.py's lights); without one, the lights are judged here, from
-    each finding's severity or the rule it names."""
+    each finding's severity or the rule it names. ``others``: what was run only for the other gates' lights (a rule this
+    gate holds off that another holds): never shown, never part of this run's result — this gate's is as if it hadn't
+    run. ``same_everywhere``: a finding without a rule has a level the tool gave it, the same at every gate (Ghostlight's
+    own), so the other gates can be judged from it.
+    A gate whose settings differ only in tools ticked off there (a tool run here it doesn't run) is judged from what the
+    others found, that tool's left out: one run says every gate that runs no more than it did."""
     stream = stream or sys.stdout
+    others = list(others or [])
+    for o in others:   # (as found: what every gate's light is judged from)
+        o.raw = [replace(f) for f in o.findings or []]
     rules = levels(rules=rules)
     only = [k for k in os.environ.get("CALLBOARD_ONLY_TOOL", "").split(",") if k]   # (one tool's checks alone: a new pin's trial run, callboard/pins.py)
     if only:
@@ -1129,6 +1156,31 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
         return bool(o.findings) and all([issue(ISSUE_OF.get(f.level, "notice"), said_of(f), stream=stream,
                                                log=say(f) + ("\n" + annotate(f) if ON_GITHUB else "")) for f in o.findings])
 
+    def judgeable(done: list[Outcome]) -> bool:
+        """Whether every gate's light can be judged from what these checks found (the same test as at the end)."""
+        return rules is not None and not trying and not only and (judge is not None or rules.schema.kind == "checks" or same_everywhere or
+                                                                    all(f.rule or not f.level for o in [*done, *others] for f in o.raw))
+
+    def by_gate(done: list[Outcome]) -> Callable[[policy.Rules], int]:
+        """How another gate's rules hold what these checks found: the run's own judgment made again with them (with
+        what ran for the other gates alone, ``others``), each tool that gate doesn't run left out."""
+        def by(r: policy.Rules) -> int:
+            assert rules is not None
+            left_out = untaken(rules, r)
+            if left_out and judge is not None:
+                raise ValueError("another gate's settings: its tools would run another way")
+            use = [o for o in [*done, *others] if tool_key(o.tool) not in left_out]
+            return judge(r) if judge is not None else as_held(use, r, seen)
+        return by
+
+    def lit_early() -> None:
+        """As each check ends (``lock`` held), every gate what the checks have found so far already settles lit now —
+        a finding there a failure, a warning or a note, which the checks still running can only make worse
+        (policy.lit's early). Not with a ``judge`` of the tool's own: its verdict is on the whole, not a part."""
+        so_far = [o for o in outcomes if o is not None]
+        if judge is None and rules is not None and judgeable(so_far) and any(o.findings for o in so_far):
+            policy.lit(rules.id, by_gate(so_far), as_held(so_far, rules, seen), rules, stream, early=True)
+
     def one(i: int, c: Check):
         def mark(path: str | None, share: float | None) -> None:
             with lock:
@@ -1148,7 +1200,9 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
         if got.findings is None and rules is not None and getattr(rules, "guest", False):
             got = unchecked(got)   # (guest mode: nothing of the project's asks for the tool — a notice, never a failure)
         if got.findings is not None:   # (each finding held at its level; one held off isn't a finding)
-            own = [f for f in got.findings if f.code != "settings"]   # (what the tool itself found: not callboard's word on a saved setting)
+            # (what the tool itself found: not callboard's word on a saved setting, nor one it held off itself — kept for
+            # another gate's light, never this gate's)
+            own = [f for f in got.findings if f.code != "settings" and f.level != "off"]
             got.counts = {"errors": sum(1 for f in own if f.severity == "error"), "findings": len(own)}
             got.raw = [replace(f) for f in got.findings]   # (as found, before the rules: every gate's light is judged from these)
             for f in got.findings:
@@ -1164,6 +1218,7 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
             # what it found (or that it couldn't run), said now, not once the slowest is done: on the board, above it
             # as it comes, as the tests' failures are — its warnings and notes as its errors
             told[i] = report(got)
+            lit_early()
             bad = sum(1 for o in outcomes if o and (o.bad() or o.findings is None))
             name = f"{c.name} {got.version}".strip()
             if progress:   # (a file is checked once every check that reads it is done with it)
@@ -1228,12 +1283,8 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
     # with each gate's rules. Only where that judgment is this code's whole (a checks integration's severities, or the
     # tool's own ``judge``), and the gate would have run the same tools (its settings the same); else that gate's isn't known
     gates: dict[str, str] = {}
-    if rules is not None and not trying and not only and (judge is not None or rules.schema.kind == "checks" or all(f.rule or not f.level for o in done for f in o.raw)):
-        def by(r: policy.Rules) -> int:
-            if r.settings() != rules.settings():
-                raise ValueError("another gate's settings: its tools would run another way")
-            return judge(r) if judge is not None else as_held(done, r, seen)
-        gates = policy.lit(rules.id, by, rc, rules, stream)
+    if rules is not None and judgeable(done):
+        gates = policy.lit(rules.id, by_gate(done), rc, rules, stream)
     # (its page in the callboard UI: each tool, what it found, and the files the checks read)
     detail({"kind": "checks", "result": line, "files": sorted(readers), "level": worst, "rc": rc, "note": note, **({"gates": gates} if gates else {}),   # (every gate's light, where there are any to say)
             "context": _context(rules),

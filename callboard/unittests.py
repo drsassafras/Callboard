@@ -185,7 +185,8 @@ class Tally:
         self.missing: dict[str, list[str]] = {}   # (what a test needed and didn't have, "pytest (package)": the tests)
         self.skips: list[dict] = []   # (each test skipped, not as missing what it needs: {"test", "why"} — why, as it said)
         self.failures: list[dict] = []
-        self.held: policy.Rules | None = None   # (the rules it runs by: main sets them; at its first failure, the gates it already fails at are lit)
+        self.held: policy.Rules | None = None   # (the rules it runs by: main sets them; as the run finds things, the gates they settle are lit)
+        self.lit: tuple = ()   # (what the run had found when the gates were last lit: lit again only when that changes)
         self.ran: list[str] = []
         self.broken: list[str] = []
 
@@ -223,6 +224,19 @@ class Tally:
             self.progress.warned = self.warned
         if self.warn_level:
             issue(self.warn_level, text or counted(n, "warning") + " printed by the tests, with nothing said of what")
+        self.early()
+
+    def early(self) -> None:
+        """Every gate that what the run has found so far already settles lit now, not at the end (policy.lit's early):
+        a failed test, a warning, a skipped test or one missing what it needs is that gate's failure, warning or note
+        however the rest goes. Lit again only when there's a new kind of thing found: the counts don't change a level."""
+        missing = sum(len(v) for v in self.missing.values())
+        found = (bool(self.failed), bool(self.warned), bool(self.skipped), bool(missing))
+        if self.held is None or found == self.lit or not any(found):
+            return
+        self.lit = found
+        f, w, s, m = (int(x) for x in found)
+        policy.lit(self.held.id, judged(self.held, f, w, s, m), verdict(self.held, f, w, s, m)[0], self.held, early=True)
 
     def end(self, name: str, failed: bool = False, skipped: bool = False, text: str = "", counted: bool = True, missing: str = "",
             why: str = "", fix: str = "") -> None:
@@ -241,8 +255,7 @@ class Tally:
             tell(f"{name}\n{text}")
         if failed:
             issue("error", f"FAIL: {name}", fix=fix)
-        if failed and self.failed == 1 and self.held is not None:   # (its first: every gate that holds a failure as one fails it already)
-            policy.lit(self.held.id, judged(self.held, 1), verdict(self.held, 1, 0, 0)[0], self.held, early=True)
+        self.early()
         if counted and self.progress:   # (every test skipped, missing what it needs or not, in the bar's skipped count: never as passed)
             self.progress.draw(name, self.failed, self.warned, self.skipped + sum(len(v) for v in self.missing.values()))
 

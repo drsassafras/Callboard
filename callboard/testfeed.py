@@ -32,12 +32,25 @@ def shard() -> tuple[int, int]:
         return 0, 1
 
 
-def share(keys: list[str]) -> set[str]:
+def share(keys: list[str], alone: set[str] | frozenset[str] = frozenset()) -> set[str]:
     """Of the suite's groups (each test's class, in the order they're first found), the ones this worker runs: the k-th
-    of every N. Every group whole on one worker, so a class's setUpClass and its tests stay together."""
+    of every N. Every group whole on one worker, so a class's setUpClass and its tests stay together. A group in
+    ``alone`` (a class that says ``own_worker``, and why: the page checks, minutes of one run) has a worker of its own,
+    the first ones, and the rest share the others: it starts as the run does and runs beside everything else, never
+    after the share of the suite it would have been dealt (always one worker left for the rest)."""
     k, n = shard()
     order = list(dict.fromkeys(keys))
-    return {g for i, g in enumerate(order) if i % n == k}
+    own = [g for g in order if g in alone][:n - 1]
+    if k < len(own):
+        return {own[k]}
+    rest = [g for g in order if g not in own]
+    return {g for i, g in enumerate(rest) if i % (n - len(own)) == k - len(own)}
+
+
+def _alone(cls: object) -> bool:
+    """Whether a test class asks for a worker of its own: its ``own_worker`` says why."""
+    why = getattr(cls, "own_worker", None)
+    return isinstance(why, str) and bool(why.strip())
 
 
 def say(**event) -> None:
@@ -69,7 +82,7 @@ def pytest_collection_modifyitems(session, config, items) -> None:
     if shard()[1] == 1:
         return
     group = [it.nodeid.split("::")[0] + ("::" + it.nodeid.split("::")[1] if it.nodeid.count("::") > 1 else "") for it in items]
-    mine = share(group)
+    mine = share(group, {g for it, g in zip(items, group, strict=True) if _alone(getattr(it, "cls", None))})
     keep = [it for it, g in zip(items, group, strict=True) if g in mine]
     gone = [it for it, g in zip(items, group, strict=True) if g not in mine]
     items[:] = keep
@@ -172,7 +185,7 @@ def run_unittest(start: str) -> int:
     if shard()[1] > 1:   # (a worker of several: its share of the classes, in the suite's order)
         tests = list(_flat(suite))
         group = [f"{type(t).__module__}.{type(t).__qualname__}" for t in tests]
-        mine = share(group)
+        mine = share(group, {g for t, g in zip(tests, group, strict=True) if _alone(type(t))})
         suite = unittest.TestSuite([t for t, g in zip(tests, group, strict=True) if g in mine])
     say(runner=f"unittest {sys.version.split()[0]}")
     say(total=suite.countTestCases())

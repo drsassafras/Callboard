@@ -98,9 +98,11 @@ ROWS = 3   # each section's lines, kept from the start
 # passes there, yellow warns, red would stop it, pale only a note; a grey letter where it isn't known (not yet, or a
 # check that doesn't say), a grey dot where the check isn't that gate's
 GATE_ORDER = ("dev", "stable", "release")
-NOTE = "\033[22;38;2;214;214;214m"
+NOTE = "\033[1;38;2;214;214;214m"   # (bold, as every lit letter is)
 LIGHT = {"pass": PASSED, "warn": WARNED, "fail": FAILED, "info": NOTE, "notrun": NOTE}
-WORSE = ("fail", "warn", "", "?", "notrun", "info", "pass", "-")   # (the whole board's light at a gate: the worst of its blocks')
+WORSE = ("fail", "warn", "", "?", "notrun", "info", "pass", "-")
+SETTLED = ("fail", "warn", "info")   # (a light a check that still runs has said already: the end can only be as bad, or worse — callboard/policy.py's EARLY)
+RANK = {"pass": 0, "info": 1, "warn": 2, "fail": 3}   # (a gate's light as it can only go, in one run: never back to better)   # (the whole board's light at a gate: the worst of its blocks')
 
 
 BUSY = "\033[1;38;2;125;175;235m"   # (a light while its check runs: the blue of a block at work)
@@ -117,10 +119,12 @@ def gate_box(gates: tuple[str, ...], lights: dict[str, str], bg: str, at: str = 
     it) a letter like the rest: its block's status says how it stands there. ("", 0) with no gates to show."""
     if not gates:
         return "", 0
-    # (a dash where the check isn't that gate's; blue while it runs and that gate's verdict is still to come; grey for a
-    # grey conclusion: a note, not run, or not known)
-    unsaid = BUSY if busy else ZERO
-    cells = [f"{ZERO}–" if lights.get(g) == "-" else f"{LIGHT.get(lights.get(g, ''), unsaid)}{(words or GATE_WORD).get(g, g)[0].upper()}" for g in gates]
+    # (a dash where the check isn't that gate's; while it runs, what it has found there already settled in its colour at
+    # once — a failure, a warning, a note can't be taken back by the end — and blue for the rest, a pass so far never
+    # green before its end (the page's dots likewise); grey for a grey conclusion: not run, or not known)
+    def colour(light: str) -> str:
+        return LIGHT[light] if light in SETTLED else BUSY if busy else LIGHT.get(light, ZERO)
+    cells = [f"{ZERO}–" if lights.get(g) == "-" else f"{colour(lights.get(g, ''))}{(words or GATE_WORD).get(g, g)[0].upper()}" for g in gates]
     wide = 2 * len(gates) + 1
     return f"{bg} {' '.join(cells)} ", wide
 SKIP = re.compile(r"^(\S+) skipped: (.+)$", re.S)   # (a test skipped, as a runner says it: its name, then why)
@@ -452,7 +456,12 @@ class Section:
             self.status_note = rec["status"]
             return
         if rec is not None and isinstance(rec.get("lights"), dict):   # (how every gate holds what it found: the letters on its title row)
-            self.lights.update({str(k): str(v) for k, v in rec["lights"].items()})
+            # (a gate's light never goes back to better in one run: what was found can't be taken back — a check that
+            # said it early, or one run in parts, each saying its own lights, is held there at the worst any part said)
+            for k, v in rec["lights"].items():
+                was = self.lights.get(str(k), "")
+                if not (was in RANK and str(v) in RANK and RANK[str(v)] < RANK[was]):
+                    self.lights[str(k)] = str(v)
             self.lights_why = {str(k): str(v) for k, v in (rec.get("why") or {}).items()} if isinstance(rec.get("why"), dict) else {}
             return
         if rec is not None and isinstance(rec.get("issue"), dict):   # (something it found: said now, as it comes, and in the board's Issues at the end)

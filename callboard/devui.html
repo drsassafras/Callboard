@@ -41,7 +41,7 @@ let CONFIG = null, DRAFT = {}, GATES = null;
 const LEVELS = ["fail", "warn", "info", "off"];
 // Connected to: the code picked to push (the last run's until one is picked here), how the NAS stands beside each code
 // as callboard status last said (by code; null while it's asked), and whether a run from here was under way at the last poll
-let CODE = "", STATUS = {}, WAS_BUSY = false;
+let CODE = "", STATUS = {}, WAS_BUSY = "";
 // Whether the page's server stopped answering: said at the top of every page (lostBanner) until it answers again. Only
 // the poll decides it, and only once LOST_AFTER polls in a row got no answer at all (MISSES): one request that failed
 // (a tab woken from the background, the network changing, a slow moment while a run works hard) isn't a server gone,
@@ -155,7 +155,7 @@ function lights(b) {   // a card's lights, pinned to its top right: a dot for ev
   if (!VIEW.focus || !b.lights) return null;
   const at = seen() || VIEW.focus, why = b.lights_why || {};
   return h("div", {class: "glights", role: "group", "aria-label": "The gates"}, ...Object.keys(LIGHT_GATES).map(g => {
-    const busy = ["running", "waiting"].includes(b.state) && !["-", "fail"].includes(l0(b, g));   // (its check still at work, or to come: this gate's verdict is on its way — unless it has failed there already)
+    const busy = ["running", "waiting"].includes(b.state) && !["-", "fail", "warn", "info"].includes(l0(b, g));   // (its check still at work, or to come: this gate's verdict is on its way — unless what it has found there already settles it: a failure, a warning or a note can only get worse)
     const l = busy ? "run" : lightOf(b, g), says = LIGHT_GATES[g] + " gate: " + (busy ? (b.state === "running" ? "running" : "waiting") : LIGHT_SAYS[l] || ("not known" + (why[g] ? " (" + why[g] + ")" : l === "" ? " (this check doesn't say how other gates hold it)" : "")));
     return h("button", {class: "glight g-" + (busy ? (b.state === "running" ? "run" : "wait") : LIGHT_SAYS[l] ? (l === "-" ? "off" : l) : "unk") + (g === at ? " at" : ""), "aria-pressed": String(g === at),
       title: says + (g === at ? ". The gate this page is showing" : ". Click to see the board as this gate holds it"), "aria-label": says,
@@ -232,9 +232,11 @@ function barCounts(bar) {   // a bar's line, the one way: how many of its total 
   const n = bar.passed !== null && bar.passed !== undefined ? bar.passed : bar.done - (bar.skipped || 0);
   return n + " / " + bar.total + (bar.unit ? " " + bar.unit : "") + (bar.skipped ? " · " + bar.skipped + " skipped" : "");
 }
-function busy() { return VIEW && VIEW.job && VIEW.job.running; }
-function runBtn(label, fn, pri) {
-  return h("button", {class: "btn" + (pri ? " pri" : ""), disabled: busy() ? true : null, onclick: async (e) => {
+// The runs started from here, one at a time in each slot (callboard/devui.py's SLOTS): the checks', and the remote's
+// (Push, Restart), which never wait on the checks. busy(): any of them under way; busy(slot): that slot's.
+function busy(slot) { const jobs = (VIEW && VIEW.jobs) || {}; return Object.keys(jobs).some(s => (!slot || s === slot) && jobs[s] && jobs[s].running); }
+function runBtn(label, fn, pri, slot) {   // (slot: the checks', unless it's the remote's)
+  return h("button", {class: "btn" + (pri ? " pri" : ""), disabled: busy(slot || "checks") ? true : null, onclick: async (e) => {
     e.target.disabled = true;
     try { const got = await fn(); toast("Started: " + got.what); poll(); } catch (err) { toast(err.message, true); e.target.disabled = false; }
   }}, label);
@@ -412,8 +414,8 @@ function connected() {
   const picker = h("div", {class: "seg small", role: "tablist", "aria-label": "Code to push"}, ...Object.entries(CODES).map(([v, label]) =>
     h("button", {role: "tab", "aria-selected": String(c === v), onclick: () => { CODE = v; askStatus(false); render(); }}, label)));
   const acts = h("div", {class: "acts"}, picker,
-    runBtn("Push", () => api("/api/push", {mode: c}), true),
-    runBtn("Restart", () => api("/api/restart", {})), tally());
+    runBtn("Push", () => api("/api/push", {mode: c}), true, "remote"),
+    runBtn("Restart", () => api("/api/restart", {}), false, "remote"), tally());
   if (!st) return h("section", {class: "card conn", module: "tour", "aria-label": "Connected to"}, head, h("p", {class: "hint"}, st === null ? "Asking the remote…" : ""), acts);
   if (st.error && !st.host) return h("section", {class: "card conn", module: "tour", "aria-label": "Connected to"}, head, h("div", {class: "banner bn-" + (st.slow ? "warn" : "fail")}, h("span", {class: "light l-" + (st.slow ? "warn" : "fail")}), st.error), acts);
   const he = st.hello || {}, id = he.identity || {};
@@ -467,10 +469,12 @@ function tally() {
     VIEW.started ? h("span", {class: "pill runbox mono", title: "How long the run took"}, took(VIEW.started, VIEW.ended)) : null);   // (its time: a box of its own)
 }
 function liveLine() {
-  if (busy()) return h("div", {class: "banner bn-testing"}, h("span", {class: "light l-testing"}), "Running " + VIEW.job.what + "…");
+  const jobs = Object.values(VIEW.jobs || {}).filter(Boolean), going = jobs.filter(j => j.running).map(j => j.what);
+  if (going.length) return h("div", {class: "banner bn-testing"}, h("span", {class: "light l-testing"}), "Running " + going.join(" and ") + "…");
   if (VIEW.live) return h("div", {class: "banner bn-testing"}, h("span", {class: "light l-testing"}), "A run is under way: " + ((VIEW.live.header || [])[0] || VIEW.live.kind));
-  if (VIEW.job && VIEW.job.rc !== null && VIEW.job.rc !== undefined && VIEW.job.rc !== 0)
-    return h("div", {class: "banner bn-warn"}, h("span", {class: "light l-warn"}), "The last run from here ended with exit " + VIEW.job.rc + " (its blocks say why)");
+  const failed = jobs.find(j => j.rc !== null && j.rc !== undefined && j.rc !== 0);
+  if (failed)
+    return h("div", {class: "banner bn-warn"}, h("span", {class: "light l-warn"}), (failed === (VIEW.jobs || {}).remote ? failed.what.replace(/^t/, "T") : "The last run") + " from here ended with exit " + failed.rc + " (its blocks say why)");
   return null;
 }
 function titleOf() {   // the run's title: the board's header; of a run with a focus, its first part alone (the gate and the code: the hub's drop-downs)
@@ -2300,7 +2304,12 @@ function unitOf(s) { return s.unit === "%" ? "%" : s.unit ? " " + s.unit : ""; }
 function barsClash(w, o, kind) {   // whether bar w (being saved) and o, the same rule's at the other level, say a failure the warning would never come before
   if (w.n === undefined || o.n === undefined || w.level === o.level || ![w.level, o.level].every(x => x === "fail" || x === "warn")) return false;
   const fail = w.level === "fail" ? w : o, warn = w.level === "fail" ? o : w;
-  return kind === "threshold" ? fail.n > warn.n : fail.n < warn.n;
+  return kind === "threshold" ? fail.n >= warn.n : fail.n <= warn.n;   // (at the same number: the same check twice)
+}
+function freeBar(s, level, o) {   // a number for a bar at ``level`` that ``o``, the rule's other bar (fail or warn), leaves room for: undefined when none would ever show
+  const up = (s.kind === "threshold") === (level === "warn");   // (a threshold's warning sits over its failure; a count's under it)
+  const top = s.kind === "threshold" && s.unit === "%" ? 100 : Infinity, n = Math.max(0, Math.min(top, o.n + (up ? 5 : -5)));
+  return barsClash({level, n}, o, s.kind) ? undefined : n;
 }
 function ruleList(e, i, g, table, sch, key, base, opts) {
   opts = opts || {};
@@ -2360,16 +2369,19 @@ function ruleList(e, i, g, table, sch, key, base, opts) {
   }
   function editRow(r, isNew) {   // the row open to change: what's typed is kept in DRAFT._edit.w until Save
     const s = r.s, w = ed.w, words = s.label || r.name.replace(/_/g, " "), unit = unitOf(s);
-    // (a number's bars are replaced together: the first of them set at this gate brings the other it was handed with it)
+    // (a number's bars are replaced together: the first of them set at this gate brings the other it was handed with it
+    // — not the one it was opened as (``was``): moved to another level, that bar goes there)
     const carried = () => (isNew || r.level === "off") && s.kind !== "level" && s.kind !== "targets" && !rows.some(x => x !== r && x.name === r.name && !x.ghost)
-      ? handed(r.name).filter(b => b.level !== w.level).map(b => ({name: b.name, s: b.s, level: b.level, n: b.n})) : [];
-    const mates = rows.filter(x => x !== r && x.name === r.name && x.level !== "off").concat(carried());
-    const taken = (x) => s.kind !== "level" && s.kind !== "targets" && mates.some(m => m.level === x);
+      ? handed(r.name).filter(b => b.level !== w.level && b.level !== r.was).map(b => ({name: b.name, s: b.s, level: b.level, n: b.n})) : [];
+    // (the rule's other bars: this gate's own, and those it's handed that come along — a handed bar at the level picked
+    // is the one being changed, so it's never one of them, and its level is never taken: it can be said again, changed)
+    const own = rows.filter(x => x !== r && x.name === r.name && x.level !== "off"), mates = () => own.concat(carried());
+    const taken = (x) => s.kind !== "level" && s.kind !== "targets" && own.some(m => m.level === x);
     // (never under its floor; a cascade: Off is one more state of a rule the gate is handed: it's checked neither at this gate nor at the ones after it)
     const levels = ["fail", "warn", "info"].filter(x => !r.floor || LEVELS.indexOf(x) <= LEVELS.indexOf(r.floor.level)).concat(opts.casc && !r.floor && handed(r.name).length ? ["off"] : []);
     const pick = h("select", {class: "lv lv-" + w.level, "aria-label": "what it counts as", onchange: (ev) => { const was = w.level; w.level = ev.target.value; ev.target.className = "lv lv-" + w.level; if ((was === "off") !== (w.level === "off")) { render(); focus(); } }},
       ...levels.map(x => h("option", {value: x, selected: w.level === x ? true : null, disabled: taken(x) && w.level !== x ? true : null},
-        LEVEL_NAMES[x] + (taken(x) && w.level !== x ? " (set on another row)" : s.kind === "level" && handed(r.name).some(b => b.level === x) ? " (as " + fromName + " hands it)" : ""))));
+        LEVEL_NAMES[x] + (taken(x) && w.level !== x ? " (set on another row)" : handed(r.name).some(b => b.level === x) ? " (as " + fromName + " hands it)" : ""))));
     const num = (value, set, label) => h("input", {type: "number", step: "any", class: "num", value, "aria-label": label,
       oninput: (ev) => { const n = Number(ev.target.value); set(ev.target.value === "" || Number.isNaN(n) ? undefined : n); }});
     let line, more = null;
@@ -2391,14 +2403,15 @@ function ruleList(e, i, g, table, sch, key, base, opts) {
         const one = s.kind === "level" || s.kind === "targets";
         const mine = rows.filter(x => x !== r && x.name === r.name && x.level !== "off" && !x.ghost).concat(carried()).map(x => Object.assign({}, x, {nogit: w.nogit})).concat([{level: w.level, n: one ? undefined : w.n, t: s.kind === "targets" ? w.t : undefined, nogit: w.nogit}]);
         if (sameRows(mine, handed(r.name)))
-          return "That's what " + fromName + " hands it already: change its level" + (one && s.kind === "level" ? "" : " or its number") + ", or cancel";
+          return "That's what " + fromName + " hands it already: change " + ["its level", s.kind === "level" ? "" : s.kind === "targets" ? "its share" : "its number", opts.layered ? "" : "its git opt-out"].filter(Boolean).join(", ").replace(/, ([^,]*)$/, " or $1") + ", or cancel";
       }
       if (s.kind === "targets") { if (Object.entries(w.t).some(([k, v]) => k !== "level" && (typeof v !== "number" || v < 0 || v > 100))) return "Each share is a number from 0 to 100"; return ""; }
       if (s.kind === "level") return "";
       if (w.n === undefined) return "A number is needed";
       const now = {s, level: w.level, n: w.n};
       if (r.floor && r.floor.level === w.level && !stricterRow(now, r.floor)) return "It can't be looser than the " + (r.floor.from === "Baseline" ? "baseline's" : "project's") + " " + r.floor.n + unit;
-      const clash = mates.find(m => barsClash(now, m, s.kind));
+      const clash = mates().find(m => barsClash(now, m, s.kind));
+      if (clash && clash.n === now.n) return "The " + LEVEL_NAMES[clash.level].toLowerCase() + " row has " + words + " at " + now.n + unit + " already: the same check twice, so the warning would never show. Set the warning " + (s.kind === "threshold" ? "higher" : "lower") + " or the failure " + (s.kind === "threshold" ? "lower" : "higher");
       if (clash) {
         const f = w.level === "fail" ? w : clash, wn = w.level === "fail" ? clash : w, dir = s.kind === "threshold" ? "below" : "above";
         return "A failure " + dir + " " + f.n + unit + " comes before the warning " + dir + " " + wn.n + unit + ", so the warning would never show: set the failure " + (s.kind === "threshold" ? "lower" : "higher") + " or the warning " + (s.kind === "threshold" ? "higher" : "lower");
@@ -2452,8 +2465,15 @@ function ruleList(e, i, g, table, sch, key, base, opts) {
     if (s.full_only && g.diff) { if (!mine.length) whole.push(s.label || name); continue; }
     if (mine.some(r => r.level === "off")) continue;
     const one = s.kind === "level" || s.kind === "targets";
-    const free = ["fail", "warn"].find(level => one ? !mine.length : !mine.some(r => r.level === level));
-    if (free) offers.push({name, s, level: free});
+    // (a rule this gate is handed and doesn't say yet: offered at the level it's handed, to change from there)
+    const got = mine.length ? [] : handed(name).filter(b => b.level === "fail" || b.level === "warn");
+    const free = got.length ? got[0].level : ["fail", "warn"].find(level => one ? !mine.length : !mine.some(r => r.level === level));
+    if (!free) continue;
+    // (a number's second bar: offered only where it can differ from the first, starting where it would show)
+    const mate = one ? null : mine.find(r => r.n !== undefined && r.level !== free && (r.level === "fail" || r.level === "warn"));
+    const start = mate ? freeBar(s, free, mate) : undefined;
+    if (mate && start === undefined) continue;
+    offers.push({name, s, level: free, mate, start});
   }
   offers.sort((a, b) => (a.s.label || a.name).localeCompare(b.s.label || b.name));   // (by name: a rule's kin sit together; Off is a level in a rule's own row)
   const open = (DRAFT._pick || "") === key;
@@ -2461,13 +2481,17 @@ function ruleList(e, i, g, table, sch, key, base, opts) {
     const like = rows.find(r => r.name === o.name && r.n !== undefined) || (base || []).find(r => r.name === o.name && r.n !== undefined);
     const row = {name: o.name, s: o.s, level: o.level}, got = handed(o.name);
     if (o.s.kind === "targets") row.t = got.length && got[0].t ? Object.fromEntries(Object.entries(got[0].t).filter(([k]) => k !== "level")) : {"*": 100};
-    else if (o.s.kind !== "level") row.n = (got.find(b => b.level === o.level) || like || {n: o.s.kind === "threshold" ? (o.level === "fail" ? 90 : 95) : 0}).n;
-    else if (got.length) row.level = ["fail", "warn", "info"].find(x => x !== got[0].level);   // (to start with: not the level it's handed)
+    else if (o.s.kind !== "level") {
+      row.n = (got.find(b => b.level === o.level) || like || {n: o.s.kind === "threshold" ? (o.level === "fail" ? 90 : 95) : 0}).n;
+      if (o.mate && barsClash(row, o.mate, o.s.kind)) row.n = o.start;   // (never opened at the other bar's number: the same check twice)
+      if (got.some(b => b.level === o.level)) row.was = o.level;   // (opened as the bar it's handed at that level)
+    }
+    else if (got.length) row.level = got[0].level;   // (to start with: as it's handed, to change — its level, its git; saved the same, it's refused)
     if (!keep()) return;
     DRAFT._pick = "";
     const under = rows.find(r => r.ghost && r.name === o.name && (r.n === undefined || r.level === o.level));
     if (under) { openEdit(under); if (DRAFT._edit) { DRAFT._edit.w.level = o.level; render(); focus(); } return; }
-    DRAFT._edit = {at: key, row, w: {nogit: rows.some(x => x.name === o.name && x.nogit), level: row.level, n: row.n, t: row.t ? Object.assign({}, row.t) : undefined}}; render(); focus();
+    DRAFT._edit = {at: key, row, w: {nogit: rows.some(x => x.name === o.name && x.nogit) || got.some(b => b.nogit), level: row.level, n: row.n, t: row.t ? Object.assign({}, row.t) : undefined}}; render(); focus();
   };
   if (opts.casc && fromName && !shown.some(r => !r.ghost)) out.push(h("div", {class: "inh"}, "Everything from " + fromName + ": nothing redefined here."));
   out.push(offers.length
@@ -2773,8 +2797,9 @@ async function poll() {
     if (VIEW.run !== SHOWN) { SHOWN = VIEW.run; LOGS = {}; DETAILS = {}; }   // (another record: its own output, asked afresh)
     for (const kept of [LOGS, DETAILS])   // (asked while the server was away, "Failed to fetch": it answers now, so ask again)
       for (const id of Object.keys(kept)) if (kept[id] && kept[id].gone) delete kept[id];
-    if (WAS_BUSY && !busy()) STATUS = {};   // (a push or restart from here just ended: the NAS asked again)
-    WAS_BUSY = !!busy();
+    const going = Object.keys(VIEW.jobs || {}).filter(s => busy(s));
+    if (WAS_BUSY.split(",").some(s => s && !going.includes(s))) STATUS = {};   // (a run from here just ended — a push or restart above all: the NAS asked again)
+    WAS_BUSY = going.join(",");
     if (VIEW.wanted) go(VIEW.wanted === "hub" ? "hub" : VIEW.wanted);
     else if (!editing()) render();   // (not while a field is in use: drawn again, an open drop-down would close, a typed number lose its place)
   } catch (e) {   // (the server's gone: the page stays as it was, and says so once it's sure)

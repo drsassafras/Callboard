@@ -1213,6 +1213,25 @@ def _read_rule(s: Setting, v: Any, where: str, git: bool = True) -> dict | None:
     return {"targets": out, "level": level}
 
 
+def bars_clash(s: Setting, bars: Any) -> str:
+    """What's wrong with a number rule's failure and warning bars said together ({fail = 90, warn = 95}): "" when the
+    warning shows before the failure does — a threshold's warning over its failure, a count's under it. At the same
+    number they're the same check twice; the wrong way round, the failure always comes first. Either way the warning
+    never shows (devui.html's barsClash, the page's)."""
+    if s.kind not in ("threshold", "count") or not isinstance(bars, dict):
+        return ""
+    fail, warn = bars.get("fail"), bars.get("warn")
+    if not all(isinstance(n, (int, float)) and not isinstance(n, bool) for n in (fail, warn)):
+        return ""
+    unit = s.unit if s.unit == "%" else (" " + s.unit if s.unit else "")
+    if fail == warn:
+        return f"the failure and the warning are both at {fail:g}{unit}: the same check twice, so the warning would never show"
+    word = "below" if s.kind == "threshold" else "above"
+    if (fail > warn) if s.kind == "threshold" else (fail < warn):
+        return f"a failure {word} {fail:g}{unit} comes before the warning {word} {warn:g}{unit}, so the warning would never show"
+    return ""
+
+
 def letters(titles: list[str], wanted: list[str] | None = None) -> list[str]:
     """Each menu title's key, in menu order: the letter asked for it when it's free, else the first letter of its first
     word, then of its next words, then any letter in it, that no title before took. "" when every letter is taken."""
@@ -1785,6 +1804,15 @@ def views(id_: str, env: dict | None = None) -> dict[str, Rules | None]:
 
 
 
+def other_gates(rules: Rules) -> list[Rules]:
+    """The rules every other gate holds that integration to, on this code (``views``, the one it runs as left out, and
+    any it isn't at): what a check that runs something for another gate's light alone asks of. [] where they can't be read."""
+    try:
+        return [r for g, r in views(rules.id).items() if r is not None and g != (rules.ctx.rules or DEV)]
+    except (ConfigError, OSError):
+        return []
+
+
 def not_at(id_: str, env: dict | None = None) -> list[str]:
     """The gates that integration isn't one of, on this code (``views``): what the board knows of a check's lights
     before it has run, and of one that never says the rest. [] outside a project."""
@@ -1829,13 +1857,16 @@ def lights(id_: str, judge, own: tuple[str, int] | None = None, why: dict[str, s
     return out
 
 
+EARLY = ("fail", "warn", "info")   # (a gate's light that what's been found so far already settles: the end can only be as bad, or worse)
+
+
 def lit(id_: str, judge, rc: int, rules: Rules | None = None, stream=None, early: bool = False) -> dict[str, str]:
     """A check's lights worked out (``lights``) and sent to the board (callboard/progress.py's lights: the record keeps
     them, the board and the UI show them). ``rc``: the check's own exit code, and ``rules`` the ones it ran by — its
     light at the gate this run is. Nothing where there's no board to tell. What every check calls, once it has its result.
-    ``early``: while it still runs, judged on what it has found so far — only the gates that already fail it are sent
-    (a failure can't get better by the end, so a later gate that holds it as one is red at once, never still to come);
-    the rest wait for its result."""
+    ``early``: while it still runs, judged on what it has found so far — only the gates where that's already an outcome
+    are sent: a failure, a warning or a note found can't be taken back by the end (it can only get worse), so the gate
+    says it at once, never still to come; a gate that only passes so far waits for its result."""
     from callboard import progress
     if not progress.feeding() or not id_:
         return {}
@@ -1843,7 +1874,7 @@ def lit(id_: str, judge, rc: int, rules: Rules | None = None, stream=None, early
     why: dict[str, str] = {}
     got = lights(id_, judge, (gate, rc) if gate else None, why)
     if early:
-        got = {g: v for g, v in got.items() if v == "fail"}
+        got = {g: v for g, v in got.items() if v in EARLY}
     if got:
         progress.lights(got, stream, {g: w for g, w in why.items() if got.get(g) == "?"})
     return got
@@ -1942,6 +1973,14 @@ def _check(self: Config) -> list[str]:
         for gate in ["", *self.gates_of(i["id"])]:
             for diff in (False, True):
                 self.rules(i["id"], Context(rules=gate, diff=diff)).said()   # (every bar a number: said() reads them)
+    ints = got if isinstance(got := self.own.get("integrations"), dict) else {}
+    for id_, table in rule_tables(self.own):   # (a number rule's bars, as each table says them: never the same check twice)
+        sch = _schema_of(ints.get(id_))
+        for where, t in [(f"[{id_}]", table), *((f"[{id_}.{g}]", v) for g, v in table.items() if g in STAGES and isinstance(v, dict))]:
+            for k, v in t.items():
+                s = sch.settings.get(k) if sch else None
+                if s is not None and (why := bars_clash(s, v)):
+                    raise ConfigError(f"{where} {k}: {why}")
     gates = self.own.get("gate", {})
     if not isinstance(gates, dict):
         raise ConfigError(f"[gate]: a table for each gate ({', '.join(f'[gate.{g}]' for g in STAGES)})")

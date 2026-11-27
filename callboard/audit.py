@@ -33,6 +33,7 @@ from callboard.schemas import AUDIT as SCHEMA  # noqa: E402, F401 — this kind'
 
 TOOL = "ghostlight"
 # Ghostlight's word for the rule a finding is of (its ``tag``), and callboard.toml's rule that holds it.
+RELEASE_OUTCOME = "Release rules"   # (Ghostlight's outcome of the release rules, --release's alone)
 RULES = {"unaudited": "unaudited", "finding": "findings", "config": "config", "release": "release_rules", "unknown": "unknown", "changed": "changed"}
 
 
@@ -70,15 +71,13 @@ def report(release: bool, base: str, cwd: str | None = None) -> dict:
 def outcomes(data: dict, rules: policy.Rules | None) -> list[Outcome]:
     """Ghostlight's outcomes as the check tools' own: each finding at the level callboard.toml holds its rule (``rule``
     named, so every gate's light is that gate's level for it), one of no rule here at Ghostlight's own level; a rule
-    held off isn't said."""
+    held off isn't said (kept, held "off", so another gate that holds it is judged by it: checks.run shows none)."""
     out = []
     for o in data["outcomes"]:
         found = []
         for f in o.get("findings") or []:
             rule = RULES.get(str(f.get("tag") or ""), "")
             level = rules.level(rule) if rules is not None and rule else str(f.get("level") or "")
-            if level == "off":
-                continue
             found.append(Finding("Audit", str(f.get("file") or "app code"), int(f.get("line") or 0), 0, str(f.get("severity") or "warning"),
                                  str(f.get("message") or ""), str(f.get("tag") or ""), level=level, rule=rule))
         out.append(Outcome(str(o.get("name") or "Audit"), "", found, facts=[str(x) for x in o.get("facts") or []]))
@@ -94,8 +93,11 @@ def check() -> int:
         return policy.BROKEN if needed else 3
     release = rules is not None and rules.level("release_rules") != "off" and not rules.skipped("release_rules")
     base = rules.ctx.base if rules is not None and rules.ctx.diff and rules.level("changed") != "off" else ""
+    # (another gate that holds the release rules: Ghostlight checks them in the same run — its other outcomes are the
+    # same with --release or without — for that gate's light alone, never shown here nor part of this gate's result)
+    for_others = rules is not None and not release and any(r.level("release_rules") != "off" and not r.skipped("release_rules") for r in policy.other_gates(rules))
     try:
-        data = report(release, base)
+        data = report(release or for_others, base)
     except AuditError as e:
         print(result(str(e)))
         return policy.BROKEN
@@ -106,7 +108,10 @@ def check() -> int:
     if rules is not None and rules.skipped("release_rules"):
         print("  (the release rules are skipped in diff mode: they hold for the whole codebase)")
     done = outcomes(data, rules)
-    rc = checks.run([Check(o.tool, (lambda o=o: o)) for o in done], bar="audit", rules=rules, notes={"warn": "code to audit"})
+    others = [o for o in done if for_others and o.tool == RELEASE_OUTCOME]
+    done = [o for o in done if o not in others]
+    rc = checks.run([Check(o.tool, (lambda o=o: o)) for o in done], bar="audit", rules=rules, notes={"warn": "code to audit"},
+                    others=others, same_everywhere=True)
     return policy.BROKEN if data.get("unread") and rc == 0 else rc
 
 

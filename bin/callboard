@@ -712,7 +712,7 @@ elif [ "$CHECKS_ONLY" != 1 ] && [ "$TOUR_HOSTS" != "$TN_HOST" ]; then
     picked=""
     for h in $TOUR_HOSTS; do
         TOUR_TRIED="${TOUR_TRIED:+$TOUR_TRIED, }$h"
-        if ssh -o "ControlMaster=$([ "$ACTION" = "status" ] && echo no || echo auto)" -o "ControlPath=$SSH_CTL" -o ControlPersist=120 \
+        if ssh -o BatchMode=yes -o "ControlMaster=$([ "$ACTION" = "status" ] && echo no || echo auto)" -o "ControlPath=$SSH_CTL" -o ControlPersist=120 \
                -o ConnectTimeout=5 -p "$TN_PORT" -- "$TN_USER@$h" true </dev/null >/dev/null 2>&1; then
             picked="$h"; break
         fi
@@ -722,13 +722,14 @@ elif [ "$CHECKS_ONLY" != 1 ] && [ "$TOUR_HOSTS" != "$TN_HOST" ]; then
     TOUR_LABEL="${TOUR_REMOTE:-$TN_HOST}"
 fi
 REMOTE="$TN_USER@$TN_HOST"
-# (ConnectTimeout: a NAS that doesn't answer is said so in seconds, not after the system's own minutes-long wait. callboard
+# (BatchMode: a key the remote doesn't take is a refused sign-in, said on the board, never a password prompt that holds the
+# run. ConnectTimeout: a NAS that doesn't answer is said so in seconds, not after the system's own minutes-long wait. callboard
 # status — the UI asks it while a run is under way — keeps to the run's connection when there is one and never starts one
 # of its own: a connection left open would hold its JSON's pipe, and closing the shared one would cut the run's.)
 SSH_MASTER=auto
 [ "$ACTION" != "status" ] || SSH_MASTER=no
 [ "${CALLBOARD_STEP:-}" != "stand" ] || SSH_MASTER=no   # (another remote's standing, a block of a check's board: asked once, no connection kept)
-SSH_ARGS=(-o "ControlMaster=$SSH_MASTER" -o "ControlPath=$SSH_CTL" -o ControlPersist=120 -o ConnectTimeout=10 -p "$TN_PORT")
+SSH_ARGS=(-o BatchMode=yes -o "ControlMaster=$SSH_MASTER" -o "ControlPath=$SSH_CTL" -o ControlPersist=120 -o ConnectTimeout=10 -p "$TN_PORT")
 SSH_OPTS="${SSH_ARGS[*]}"   # (the same, as one string: rsync's -e)
 # shellcheck disable=SC2029 # (the commands are put together here on purpose: each is run as written on the NAS)
 ssh_run() { ssh "${SSH_ARGS[@]}" -- "$REMOTE" "$@"; }

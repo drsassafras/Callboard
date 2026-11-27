@@ -1786,7 +1786,7 @@ class UITests(unittest.TestCase):
 global.window = global;
 const h = (tag, attrs, ...kids) => ({tag, attrs: attrs || {}, kids: kids.flat().filter(k => k !== null && k !== undefined)});
 const text = (n) => typeof n === "string" ? n : n.kids.map(text).join("");
-let LOST = false, MISSES = 0, renders = 0, VIEW = null, SHOWN = null, LOGS = {}, DETAILS = {}, WAS_BUSY = false;
+let LOST = false, MISSES = 0, renders = 0, VIEW = null, SHOWN = null, LOGS = {}, DETAILS = {}, WAS_BUSY = "";
 const LOST_AFTER = 3, render = () => { renders++; }, TOKEN = "t", busy = () => false, editing = () => false, go = () => {};
 global.setTimeout = (fn) => fn();
 """ + script + html[html.index("window.pageLost = "):].split("\n", 1)[0] + r"""
@@ -1889,6 +1889,13 @@ class PolicyTests(unittest.TestCase):
                 self.starter(**data).check()
         with self.assertRaisesRegex(policy.ConfigError, r"\[unit\] failures: a rule is a gate's — say it under \[unit.dev\], \[unit.stable\], \[unit.release\]"):
             self.starter(unit={"failures": "fail"}).check()
+        # a number rule's warning and failure never the same check twice, nor a warning the failure always comes before
+        for bars, said in (({"fail": 90, "warn": 90}, "the failure and the warning are both at 90%: the same check twice"), ({"fail": 95, "warn": 90}, "a failure below 95% comes before the warning below 90%")):
+            with self.assertRaisesRegex(policy.ConfigError, r"\[coverage.release\] each_file: " + said):
+                self.starter(coverage={"release": {"each_file": bars}}).check()
+        self.assertEqual(self.starter(coverage={"release": {"each_file": {"fail": 90, "warn": 95, "git": False}}}).check(), [])
+        s = policy.schema("coverage").settings["each_file"]
+        self.assertEqual((policy.bars_clash(s, {"fail": 90}), policy.bars_clash(s, {"warn": 90, "info": 90})), ("", ""))
         import subprocess
         repo = ROOT   # (callboard's own file; run as a guest, with none, a project whose file is the starter's)
         if not os.path.isfile(os.path.join(ROOT, "callboard.toml")):
@@ -2339,7 +2346,7 @@ class FailedTestIssueTests(unittest.TestCase):
         from callboard import unittests
         t = unittests.Tally.__new__(unittests.Tally)
         t.failed = t.skipped = t.warned = 0
-        t.skips, t.missing, t.failures, t.progress = [], {}, [], None
+        t.skips, t.missing, t.failures, t.progress, t.held = [], {}, [], None, None
         with mock.patch.object(unittests, "issue") as issue, mock.patch.object(unittests, "tell"):
             t.end("pkg.TestA", True, False, "boom", fix="go test pkg -run '^TestA$'")
             t.end("pkg.TestB", False, False)
@@ -2823,6 +2830,11 @@ sys.exit(checks.run([Check(which, lambda: Outcome(which, "1.0", found))]))
         self.assertEqual((box, wide), (f" {PASSED}D {WARNED}S {FAILED}R ", 7))
         self.assertEqual(board.gate_box(("dev", "stable"), {"stable": "-"}, "")[0], f" {ZERO}D {ZERO}– ")
         self.assertEqual(board.gate_box(("dev", "stable"), {"stable": "-"}, "", busy=True)[0], f" {board.BUSY}D {ZERO}– ")   # (while it runs: blue, its verdict still to come)
+        # (while it runs, a pass so far isn't its result — blue still — but a failure, a warning or a note found is
+        # said at once: the end can only be as bad, or worse)
+        self.assertEqual(board.gate_box(board.GATE_ORDER, {"dev": "pass", "stable": "warn", "release": "fail"}, "", busy=True)[0],
+                         f" {board.BUSY}D {WARNED}S {FAILED}R ")
+        self.assertEqual(board.gate_box(("dev",), {"dev": "info"}, "", busy=True)[0], f" {board.NOTE}D ")
         self.assertEqual(board.gate_box((), {"dev": "pass"}, ""), ("", 0))
         logs = tempfile.mkdtemp(dir=TMP)
         s = board.Section({"id": "types", "title": "Code Validation", "cmd": "true", "lights": True}, logs)
@@ -2874,14 +2886,24 @@ sys.exit(checks.run([Check(which, lambda: Outcome(which, "1.0", found))]))
         self.assertIn(f"{FAILED}D", head)
         for g in "SR":   # (the other gates': still to come)
             self.assertIn(f"{board.BUSY}{g}", head)
+        t.line('\x1e{"lights": {"stable": "fail"}}')   # (its first failure, said early: a gate that fails it already is red now)
+        head = t.lines(100)[0]
+        self.assertIn(f"{FAILED}S", head)
+        self.assertIn(f"{board.BUSY}R", head)
+        self.assertEqual(b.lights()["stable"], "fail")
+        t.line('\x1e{"lights": {"dev": "pass", "stable": "pass", "release": "pass"}}')   # (a part of it that passed, said while the rest runs)
+        head = t.lines(100)[0]
+        self.assertIn(f"{FAILED}S", head)   # (failed stays failed)
+        self.assertIn(f"{board.BUSY}R", head)   # (and a pass so far isn't its result: blue until it ends)
         t.line('\x1e{"lights": {"dev": "fail", "stable": "warn", "release": "-"}}')
         t.state, t.ended = "fail", time.time()
-        self.assertEqual(t.lamps, {"dev": "fail", "stable": "warn", "release": "-"})
+        self.assertEqual(t.lamps, {"dev": "fail", "stable": "fail", "release": "-"})
 
     @needs(command="node")
     def test_the_pages_gate_dots_say_a_running_checks_failure(self):
         """devui.html's lights, the dots on a check's card: while it runs, a gate it has failed at already (the board's
-        lamps: its focus, from its first failure) is red, not running; the rest say running until it says them."""
+        lamps: its focus, from its first failure) is red, not running, and one it has warned or noted at says so; a pass so
+        far says running until it ends."""
         html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
         script = html[html.index("const LIGHT_GATES = "):html.index("// A check's card on a run with a focus")]
         js = r"""
@@ -2891,13 +2913,16 @@ let VIEW = {focus: "dev"};
 """ + script + r"""
 const dots = lights({state: "running", lights: {dev: "fail", release: "-"}}).kids.map(d => d.attrs.class);
 const before = lights({state: "running", lights: {release: "-"}}).kids.map(d => d.attrs.class);
-console.log(JSON.stringify({dots, before}));
+const settled = lights({state: "running", lights: {dev: "pass", stable: "warn", release: "info"}}).kids.map(d => d.attrs.class);
+console.log(JSON.stringify({dots, before, settled}));
 """
         got = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=60)
         self.assertEqual(got.returncode, 0, got.stderr)
         r = json.loads(got.stdout)
         self.assertEqual(r["dots"], ["glight g-fail at", "glight g-run", "glight g-off"])
         self.assertEqual(r["before"], ["glight g-run at", "glight g-run", "glight g-off"])
+        # (a warning or a note found is said at once too: it can only get worse; a pass so far is still running)
+        self.assertEqual(r["settled"], ["glight g-run at", "glight g-warn", "glight g-info"])
 
 
 class ModeTests(unittest.TestCase):
@@ -3287,7 +3312,7 @@ class TemplateTests(unittest.TestCase):
                 got = unittest.TestResult()
                 unittest.defaultTestLoader.loadTestsFromTestCase(cls).run(got)
                 self.assertEqual((got.failures, got.errors), ([], []))
-                self.assertEqual(got.testsRun, len(mod.CHECKS))
+                self.assertEqual(got.testsRun, 2)   # (the plan's own test, and its one page's)
         self.assertEqual(len(runs), 2)
 
     def test_the_persons_own_template_and_a_copy_behind_it(self):
@@ -3433,10 +3458,11 @@ class TemplateTests(unittest.TestCase):
             self.skipTest(f"the page checks couldn't run here: {said}")
         self.assertEqual([[f["code"] for f in x["findings"]] for x in said], [["keeps_typing"], []])
 
-    def test_the_page_checks_are_a_test_each(self):
-        """Each check of the page checks is a test of its own in the project's suite (test_<check>, from the template's
-        own list, the same as pagechecks.js's): one left out with its reason in callboard.toml is skipped with it; one
-        left out any other way, or with no pages named, fails, so nothing is left out without a word."""
+    def test_the_page_checks_are_a_test_a_page(self):
+        """Each page the project's pagechecks.json names is a test of its own in the project's suite (test_page_<n>_<page>),
+        every check of the template's own list (the same as pagechecks.js's) run on it; a check left out with its reason
+        in callboard.toml is a test skipped with it; one left out any other way, or no pages named, fails, so nothing is
+        left out without a word."""
         from callboard import templates
         t = templates.spec("pagechecks")
         js = subprocess.run(["node", "-e", f"console.log(JSON.stringify(Object.keys(require({json.dumps(os.path.join(t['source'], 'pagechecks.js'))}).PROBE_SAYS)))"],
@@ -3456,19 +3482,18 @@ class TemplateTests(unittest.TestCase):
             return out
 
         import re
-        said = run()   # (no pages named: every check fails, never passes or skips by itself)
-        self.assertEqual(sorted(said), sorted(t["checks"]))
-        self.assertEqual(set(said.values()), {"FAIL"})
+        self.assertEqual(run(), {"00_plan": "FAIL"})   # (no pages named: the plan's own test fails, never passes or skips by itself)
         with open(os.path.join(root, "tests", "pagechecks.json"), "w", encoding="utf-8") as fh:
-            json.dump({"pages": [{"url": "x"}], "probes": ["info_buttons"]}, fh)
+            json.dump({"pages": [{"url": "x", "label": "/x"}, {"url": "y", "label": "/y"}], "probes": ["info_buttons"]}, fh)
         with open(os.path.join(root, "callboard.toml"), "w", encoding="utf-8") as fh:
             fh.write('[config]\nversion = 2\n\n[templates.pagechecks.checks]\nsteady_clicks = "nothing opens or closes"\n')
-        said = run()
-        self.assertEqual(said["steady_clicks"], "skipped 'opted out in callboard.toml: nothing opens or closes'")
-        self.assertEqual(said["stays_open"], "FAIL")   # (left out by its probes, with no reason)
+        self.assertEqual(run(), {"00_plan": "FAIL", "page_1_x": "FAIL", "page_2_y": "FAIL",   # (the rest left out by its probes, with no reason)
+                                 "left_out_steady_clicks": "skipped 'opted out in callboard.toml: nothing opens or closes'"})
         with open(os.path.join(root, "callboard.toml"), "w", encoding="utf-8") as fh:
             fh.write('[config]\nversion = 2\n\n[templates.pagechecks]\nopt_out = "a command-line tool"\n')
-        self.assertEqual(set(run().values()), {"skipped 'opted out in callboard.toml: a command-line tool'"})
+        said = run()
+        self.assertEqual(sorted(said), ["00_plan", "page_1_x", "page_2_y"])
+        self.assertEqual(set(said.values()), {"skipped 'opted out in callboard.toml: a command-line tool'"})
 
 
 class SharedCodeTests(unittest.TestCase):
@@ -4580,6 +4605,70 @@ console.log(JSON.stringify(out));
                 self.assertIsNone(measure.tried("pyright", "types", root, {"pyright_mode": "strict"}))   # (it couldn't run: nothing to say of the setting)
             self.assertEqual(measure.read(root, "typecheck"), {})   # (a trial keeps no measure of its own)
 
+    def test_what_a_check_finds_lights_the_gates_it_settles_before_the_others_end(self):
+        """checks.run: as each tool ends, what it found that already settles a gate (a failure, a warning, a note there)
+        is lit at once (policy.lit's early), judged as the end is — not once the slowest tool is done; then the whole."""
+        from callboard import checks, policy
+        from callboard.checks import Check, Finding, Outcome
+        root = self.repo(**{"style.css": "p {}\n"})
+        cfg = policy.Config(_toml(tempfile.mkdtemp(dir=TMP), dhtml="callboard tool webcheck"), local=False)
+        calls: list = []
+        seen_early: list = []
+
+        def lit(id_, judge, rc, rules, stream=None, early=False):
+            calls.append((id_, rc, early))
+            return {}
+
+        def slow():   # (the other tool, still running when the first has ended: the first's finding lit already)
+            seen_early.extend(c for c in calls if c[2])
+            return Outcome("ESLint", "", [])
+        first = Outcome("Stylelint", "", [Finding("Stylelint", os.path.join(root, "style.css"), 1, 1, "error", "bad", "x")])
+        done = threading.Event()
+
+        def quick():
+            done.set()
+            return first
+
+        def later():
+            done.wait(10)
+            time.sleep(0.1)
+            return slow()
+        with mock.patch.dict(os.environ, {"PLEXCACHE_PROGRESS": "", "CALLBOARD_PROGRESS": ""}), mock.patch.object(checks, "ROOT", root), \
+                mock.patch.object(policy, "lit", side_effect=lit):
+            rc = checks.run([Check("Stylelint", quick), Check("ESLint", later)], stream=io.StringIO(), rules=cfg.rules("dhtml", policy.Context()))
+        self.assertEqual(rc, policy.FAIL)
+        self.assertEqual(seen_early, [("dhtml", policy.FAIL, True)])   # (lit while ESLint still ran)
+        self.assertEqual(calls[-1], ("dhtml", policy.FAIL, False))   # (and the whole, at the end)
+
+    def test_a_gate_that_runs_fewer_tools_is_judged_from_this_run_without_them(self):
+        """checks.untaken: another gate whose settings differ only in a tool ticked off there (Dev runs the page checks,
+        Stable doesn't) is judged from this one run, that tool's findings left out; a tool ticked on there that this run
+        didn't run, or any other setting that differs, can't be: that gate's light isn't known."""
+        from callboard import checks, policy
+        toggle, other = policy.Setting("toggle", "the page checks"), policy.Setting("threshold", "a bar")
+
+        def rules(**values):
+            r = mock.Mock()
+            r.settings.return_value = values
+            r.schema.settings = {"pages": toggle, "axe": toggle, "bar": other}
+            r.on.side_effect = lambda k: bool(values.get(k))
+            return r
+        here = rules(pages=True)
+        self.assertEqual(checks.untaken(here, rules(pages=True)), set())
+        self.assertEqual(checks.untaken(here, rules()), {"pages"})   # (not ticked there: left out of its judgment)
+        with self.assertRaisesRegex(ValueError, "axe is on there"):
+            checks.untaken(here, rules(pages=True, axe=True))
+        with self.assertRaisesRegex(ValueError, "would run another way"):
+            checks.untaken(here, rules(pages=True, bar=3))
+        self.assertEqual(checks.tool_key("Page checks"), "pages")
+        # (judged without it: the page checks' failure is Dev's, not Stable's)
+        found = [checks.Outcome("Page checks", "", [checks.Finding("Page checks", "a.html", 1, 1, "error", "broken", "x", level="fail")]),
+                 checks.Outcome("ESLint", "", [])]
+        for o in found:
+            o.raw = list(o.findings or [])
+        kept = [o for o in found if checks.tool_key(o.tool) not in checks.untaken(here, rules())]
+        self.assertEqual([o.tool for o in kept], ["ESLint"])
+
     def test_a_tool_that_cant_run_is_a_notice_in_guest_mode_and_a_failure_otherwise(self):
         # guest mode (neither callboard.toml nor callboard.local.toml): a check tool that can't run here isn't the
         # project's failure — nothing of the project's asked for it. It's a notice that this part of the status isn't
@@ -5624,6 +5713,16 @@ class UnitTestsToolTests(unittest.TestCase):
         self.assertEqual(unittests.workers(None, ["--workers", "lots"])[0], 1)   # (not a number: the safe default)
         with mock.patch.object(testfeed, "_SHARD", "1/2"):
             self.assertEqual(testfeed.share(["A", "A", "B", "C", "D"]), {"B", "D"})   # (each class whole, every other one)
+        # (a class that asks for a worker of its own, the page checks' minutes, has one, from the start; the rest share the
+        # others, and one is always left for them)
+        for k, mine in enumerate([{"C"}, {"A", "D"}, {"B"}]):
+            with mock.patch.object(testfeed, "_SHARD", f"{k}/3"):
+                self.assertEqual(testfeed.share(["A", "B", "C", "D"], {"C"}), mine)
+        with mock.patch.object(testfeed, "_SHARD", "1/2"):
+            self.assertEqual(testfeed.share(["A", "B", "C"], {"A", "C"}), {"B", "C"})
+        with mock.patch.object(testfeed, "_SHARD", "0/1"):
+            self.assertEqual(testfeed.share(["A", "B"], {"A"}), {"A", "B"})
+        self.assertEqual([testfeed._alone(type("T", (), {"own_worker": w})) for w in ("why", " ", None)], [True, False, False])
         classes = "".join(f"class T{c}(unittest.TestCase):\n    def test_a(self):\n        self.assertEqual(m.used(), 1)\n\n    def test_b(self):\n        pass\n\n" for c in "ABC")
         folder = self.project("import unittest\n\nfrom pkg import m\n\n" + classes)
         os.makedirs(os.path.join(folder, "pkg"))
@@ -5778,9 +5877,10 @@ class UnitTestsToolTests(unittest.TestCase):
         self.assertEqual(t.failures, [{"test": "a::breaks", "text": "thread 'a::breaks' panicked at src/a.rs:9:5:\nwant 1"}])
 
     def test_the_first_failed_test_lights_the_gates_it_already_fails(self):
-        """A failed test is a failure at every gate that holds failures as one, however the rest of the run goes: at the
-        first, those gates' letters are red at once (policy.lit's early, judged as the run's end is), never still to come
-        while the tests run on; the rest wait for the result. No rules (outside a project): nothing to light."""
+        """A failed test is a failure at every gate that holds failures as one, however the rest of the run goes (a
+        warning a warning, a skip a note): at the first, those gates' letters are lit at once (policy.lit's early, judged
+        as the run's end is), never still to come while the tests run on; the rest wait for the result. Lit again only
+        when a new kind of thing is found. No rules (outside a project): nothing to light."""
         from callboard import policy, unittests
         held = mock.Mock(id="unit")
         held.settings.return_value = {}
@@ -5792,19 +5892,24 @@ class UnitTestsToolTests(unittest.TestCase):
             lit.assert_not_called()
             t.end("a.breaks", failed=True, text="boom")
             t.end("a.breaks_too", failed=True, text="boom")
-            self.assertEqual(lit.call_count, 1)   # (the first failure only: more can't make it worse)
+            self.assertEqual(lit.call_count, 1)   # (the first failure only: more of the same can't make it worse)
+            t.warn(1, "DeprecationWarning: old")   # (a new kind of thing found: lit again, judged with it)
+            self.assertEqual(lit.call_count, 2)
+            verdict.assert_called_with(held, 1, 1, 0, 0)
+            t.warn(1, "DeprecationWarning: again")
+            self.assertEqual(lit.call_count, 2)
             (id_, judge, rc, rules), kw = lit.call_args
             self.assertEqual((id_, rc, rules, kw), ("unit", policy.FAIL, held, {"early": True}))
             other = mock.Mock()
             other.settings.return_value = {}
             self.assertEqual(judge(other), policy.FAIL)
-            verdict.assert_called_with(other, 1, 0, 0, 0)   # (judged on the failure found: one failed test)
+            verdict.assert_called_with(other, 1, 1, 0, 0)   # (judged on what's been found: a failed test, a warning)
             other.settings.return_value = {"workers": 2}
             with self.assertRaisesRegex(ValueError, "would run another way"):
                 judge(other)
             t = unittests.Tally()   # (no rules: no lights)
             t.end("a.breaks", failed=True, text="boom")
-            self.assertEqual(lit.call_count, 1)
+            self.assertEqual(lit.call_count, 2)
 
     def test_a_runner_that_stops_outside_its_tests_is_a_failure_and_one_not_here_is_said(self):
         """A runner that fails with no failed test of its own to say why (a build that broke) is one failed test, its
@@ -7101,8 +7206,17 @@ class CatalogTests(unittest.TestCase):
         for rule in (".racts{", ".rule .val{", ".rule.editing{", ".eline{", ".efoot{", ".cfg .rule select.lv-fail{", ".cfg .rule select.lv-warn{"):
             self.assertIn(rule, css)
         clash = html[html.index("function barsClash("):html.index("function ruleList(")]
-        # a threshold's failure bar at or under its warning's, a count's at or over: both read in one order
-        self.assertIn('return kind === "threshold" ? fail.n > warn.n : fail.n < warn.n;', clash)
+        # a threshold's failure bar at or over its warning's, a count's at or under: the warning would never show (at the
+        # same number, the same check twice) — and a second bar is offered only where it can differ, opened where it shows
+        self.assertIn('return kind === "threshold" ? fail.n >= warn.n : fail.n <= warn.n;', clash)
+        self.assertIn("function freeBar(s, level, o)", clash)
+        for said in ('already: the same check twice, so the warning would never show', "const start = mate ? freeBar(s, free, mate) : undefined;", "if (mate && start === undefined) continue;",
+                     "if (o.mate && barsClash(row, o.mate, o.s.kind)) row.n = o.start;",
+                     # a rule a gate is handed opens as it's handed (its level, its number, its git opt-out), every level
+                     # open to pick: the handed bar it opened as moves with it; saved just as handed, it's refused
+                     "const free = got.length ? got[0].level :", "else if (got.length) row.level = got[0].level;", "if (got.some(b => b.level === o.level)) row.was = o.level;",
+                     "b.level !== w.level && b.level !== r.was", "own.some(m => m.level === x)", "|| got.some(b => b.nogit)", "its git opt-out"):
+            self.assertIn(said, body)
 
     def test_tools_and_layers_show_what_is_here_and_offer_the_rest(self):
         """An integration's tools are shown as the gate rules are (devui.html's toolList): a row for each on, × to turn
@@ -8030,6 +8144,28 @@ class AuditToolTests(unittest.TestCase):
         folder, env, _ = self.project('[audit.dev]\nfindings = "fail"\n', clean)
         self.assertEqual(self.run_tool(folder, dict(env, CALLBOARD_RULES="dev"))[0], 0)
 
+    def test_another_gates_release_rules_are_judged_from_the_same_run_and_never_change_this_ones(self):
+        """The gate run here holds the release rules off, a later gate holds them: Ghostlight is asked for them in the one
+        run, and that gate's light is judged by them — but nothing of them is said here, and this gate's result is just
+        what it is without them (its output the same, word for word). Every gate's light judged from the one report:
+        Ghostlight's own levels the same at every gate."""
+        rules = '[gate.release]\ntags = ["release"]\n\n[audit.dev]\nfindings = "warn"\nunaudited = "info"\n\n[audit.release]\nfindings = "warn"\nunaudited = "info"\nrelease_rules = "fail"\n'
+        released = json.loads(json.dumps(self.REPORT))
+        released["outcomes"].append({"name": "Release rules", "facts": ["no full audit accepted"], "findings": [
+            {"file": "app code", "line": 0, "severity": "error", "message": "no full audit accepted in 180 days", "tag": "release", "level": "fail"}]})
+        folder, env, asked = self.project(rules, released)
+        rc, out = self.run_tool(folder, dict(env, CALLBOARD_RULES="dev"))
+        self.assertEqual(_read(asked, encoding="utf-8").split("\n")[0], "check --json --release")   # (asked once, for the release gate too)
+        alone, env2, asked2 = self.project("\n\n".join(rules.split("\n\n")[:2]) + "\n")   # (the same, no gate holding the release rules: not asked for)
+        rc2, out2 = self.run_tool(alone, dict(env2, CALLBOARD_RULES="dev"))
+        self.assertEqual(_read(asked2, encoding="utf-8").split("\n")[0], "check --json")
+        self.assertEqual((rc, out), (rc2, out2))   # (this gate's result and output: as if they hadn't been asked for)
+        self.assertNotIn("full audit", out)
+        _, fed = self.run_tool(folder, dict(env, CALLBOARD_RULES="dev", CALLBOARD_PROGRESS="feed"))
+        lights = [json.loads(line.strip("\x1e"))["lights"] for line in fed.split("\n") if line.startswith("\x1e{\"lights\"")]
+        self.assertTrue(lights, fed)
+        self.assertEqual(lights[-1], {"dev": "warn", "release": "fail"})   # (the release gate fails on the release rules; this one warns)
+
     def test_without_ghostlight_a_run_says_so_and_never_passes_a_rule_held_as_a_failure(self):
         """Ghostlight isn't on this computer: told and nothing more (grey) where no audit rule is a failure; where one
         is, the block couldn't run (2) — never a pass for want of the tool. What it prints that's no report is said too."""
@@ -8084,6 +8220,22 @@ class ReleaseToolTests(unittest.TestCase):
     def run_tool(self, folder: str, env: dict[str, str], *args: str) -> tuple[int, str]:
         got = subprocess.run([sys.executable, os.path.join(DEVLIB, "release.py"), *args], cwd=folder, env=env, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
         return got.returncode, got.stdout + got.stderr
+
+    def test_a_requirement_held_only_at_another_gate_is_looked_at_for_its_light_alone(self):
+        """Run as the dev gate, which holds no release requirement, with a release gate that holds them: the quick ones
+        (no command run) are looked at for that gate's light — a version that isn't new fails it — and nothing of them
+        is said here, this gate's result and output just as they are without that gate."""
+        off = '[release.dev]\nversion = "off"\nown = "off"\nlooks = "off"\nchange_notes = "off"\nmanual = "off"\n\n'
+        folder, env = self.project(version="0.2.5", extra='[gate.release]\ntags = ["release"]\n\n' + off)
+        alone, env2 = self.project(version="0.2.5", extra=off)
+        dev = dict(env, CALLBOARD_RULES="dev")
+        rc, out = self.run_tool(folder, dev)
+        self.assertEqual((rc, out.replace(folder, "")), (lambda got: (got[0], got[1].replace(alone, "")))(self.run_tool(alone, dict(env2, CALLBOARD_RULES="dev"))))
+        self.assertNotIn("isn't a new X.Y.0", out)
+        _, fed = self.run_tool(folder, dict(dev, CALLBOARD_PROGRESS="feed"))
+        lights = [json.loads(line.strip("\x1e"))["lights"] for line in fed.split("\n") if line.startswith("\x1e{\"lights\"")]
+        self.assertTrue(lights, fed)
+        self.assertEqual(lights[-1]["release"], "fail")
 
     def test_the_version_and_notes_are_read_where_callboard_toml_says(self):
         """A new X.Y.0 above what's released, in the file [config] version_file names, with a change note written: ready.
@@ -9250,6 +9402,28 @@ class TourTests(unittest.TestCase):
         self.assertNotEqual(rc, 0, out)
         self.assertIn("can't connect", out.lower())
         self.assertIn("one of dead.example, dead2.example (each was tried)", out)
+
+    @needs(command="rsync")   # (callboard copies with it)
+    @needs(command="bash")
+    def test_a_push_never_asks_for_a_password_where_the_remote_refuses_the_key(self):
+        """A remote that doesn't take this computer's key is a refused sign-in said on the board (can't connect, add your
+        key), never ssh's password prompt holding the run: every ssh that signs in is told BatchMode=yes, the address
+        probe of a remote with several as well as the run's own connection."""
+        for host in (["ha.example"], ["dead.example", "ha.example"]):
+            with self.subTest(host=host):
+                project, folder, env = self.ha_project(host=cast(Any, host))
+                with open(os.path.join(folder, "bin", "ssh"), "w", encoding="utf-8") as fh:   # (refuses every key: a password it would ask for)
+                    fh.write(f'#!/bin/bash\nprintf "%s\\n" "$*" >> {folder}/ssh-args\n'
+                             'for a in "$@"; do [ "$a" = "-O" ] && exit 0; done\n'
+                             'echo "Permission denied (publickey,password)." >&2; exit 255\n')
+                rc, out = self.push(project, env)
+                self.assertNotEqual(rc, 0, out)
+                self.assertIn("can't connect", out.lower())
+                self.assertIn("your key is added to root", out)
+                calls = [ln for ln in _read(os.path.join(folder, "ssh-args"), encoding="utf-8").splitlines() if " -O " not in f" {ln} "]
+                self.assertTrue(calls, out)
+                for ln in calls:
+                    self.assertIn("-o BatchMode=yes", ln)
 
     def test_a_tour_names_its_remotes_each_with_what_it_shares_and_its_own(self):
         """A [tour] with remotes ([tour.remotes.<name>]): what [tour] says is every remote's whose formula has that
@@ -11556,7 +11730,7 @@ class ShippedPageChecksTests(unittest.TestCase):
 
     def shipped(self, toml: str = "", plan: Any = None) -> tuple[Any, str]:
         """The shipped template loaded as a project's copy would be, its project a new folder with that callboard.toml
-        and pagechecks.json: (the module, the folder)."""
+        and pagechecks.json, its tests made from them: (the module, the folder)."""
         import importlib.util
         root = os.path.realpath(tempfile.mkdtemp(dir=TMP))
         _write(root, "callboard.toml", toml)
@@ -11567,26 +11741,38 @@ class ShippedPageChecksTests(unittest.TestCase):
         some(spec.loader).exec_module(mod)
         held = cast(Any, mod)
         held.ROOT, held.SETTINGS = root, os.path.join(root, "tests", "pagechecks.json")
+        held.make_tests()
         return mod, root
 
-    def outcome(self, mod: Any, check: str = "stays_open") -> tuple[str, str]:
-        """One check's test run: ("ok" | "skipped" | "failed", why)."""
+    def outcome(self, mod: Any, test: str = "test_00_plan") -> tuple[str, str]:
+        """One test's run: ("ok" | "skipped" | "failed", why)."""
         mod.PageChecks.setUpClass()
         got = unittest.TestResult()
-        mod.PageChecks(f"test_{check}").run(got)
+        mod.PageChecks(test).run(got)
         if got.skipped:
             return "skipped", got.skipped[0][1]
         if got.failures or got.errors:
             return "failed", (got.failures or got.errors)[0][1]
         return "ok", ""
 
+    @staticmethod
+    def node(lines: list[str], err: str = "", ran: list | None = None):
+        """subprocess.Popen as pagechecks.js --stream would be: these lines on its stdout, err on its stderr (each
+        command it's given kept in ran)."""
+        def popen(cmd, **_kw):
+            if ran is not None:
+                ran.append(cmd)
+            return types.SimpleNamespace(stdout=iter(lines), stderr=iter([err] if err else []), wait=lambda: 0, kill=lambda: None)
+        return popen
+
     def test_what_a_project_leaves_out_needs_its_reason(self):
         mod, _ = self.shipped('[templates.pagechecks]\nopt_out = "no pages: a command line tool"\n')
         self.assertEqual(self.outcome(mod), ("skipped", "opted out in callboard.toml: no pages: a command line tool"))
         mod, _ = self.shipped('[templates.pagechecks.checks]\nstays_open = "the menu closes on purpose"\n')
-        self.assertEqual(self.outcome(mod), ("skipped", "opted out in callboard.toml: the menu closes on purpose"))
+        self.assertEqual(self.outcome(mod, "test_left_out_stays_open"), ("skipped", "opted out in callboard.toml: the menu closes on purpose"))
         mod, _ = self.shipped('[templates.pagechecks.checks]\nstays_open = ""\n')
         self.assertIn("left out with no reason: say why", self.outcome(mod)[1])
+        self.assertFalse(hasattr(mod.PageChecks, "test_left_out_stays_open"))   # (no reason: not a skip, a failure)
         mod, _ = self.shipped('[templates.pagechecks.leave_out]\n".clock" = ""\n')
         self.assertIn("[templates.pagechecks.leave_out] .clock: passed over with no reason", self.outcome(mod)[1])
         mod, _ = self.shipped('[templates]\npagechecks = "all of it"\n')   # (not a table: nothing it says is taken)
@@ -11603,46 +11789,63 @@ class ShippedPageChecksTests(unittest.TestCase):
         self.assertIn("tests/pagechecks.json: not a JSON object", self.outcome(mod)[1])
         mod, _ = self.shipped(plan={"pages": [{"url": "x"}], "skip": ["stays_open"]})
         self.assertIn("leaves stays_open out (skip) with no reason", self.outcome(mod)[1])
+        self.assertIn("leaves stays_open out (skip) with no reason", self.outcome(mod, "test_page_1_x")[1])   # (and every page's)
         mod, _ = self.shipped(plan={"pages": [{"url": "x"}], "probes": ["focus_holds"]})
-        self.assertIn("leaves stays_open out (probes) with no reason", self.outcome(mod)[1])
+        self.assertIn("leaves steady_clicks out (probes) with no reason", self.outcome(mod)[1])   # (the first it leaves out)
         mod, _ = self.shipped(plan={"pages": []})
         self.assertIn("names no pages: name them, or opt out", self.outcome(mod)[1])
 
+    def test_a_test_for_each_page_the_plan_names(self):
+        """Each page is a test of its own, made from pagechecks.json's list (a page added there is a test, nothing else
+        done), numbered in the plan's order: a runner that sorts them by name runs them as the pages are checked."""
+        pages = [{"server": "ui", "path": f"/#{n}", "label": n} for n in ("hub", "runs", "Two words", "", "x")] * 2
+        mod, _ = self.shipped(plan={"pages": pages})
+        names = sorted(n for n in vars(mod.PageChecks) if n.startswith("test_"))
+        self.assertEqual(names, ["test_00_plan", "test_page_01_hub", "test_page_02_runs", "test_page_03_two_words", "test_page_04_page",
+                                 "test_page_05_x", "test_page_06_hub", "test_page_07_runs", "test_page_08_two_words", "test_page_09_page", "test_page_10_x"])
+        self.assertEqual(unittest.defaultTestLoader.getTestCaseNames(mod.PageChecks), names)
+        _write(mod.ROOT, "tests/pagechecks.json", json.dumps({"pages": pages[:1]}))
+        mod.make_tests()   # (made anew: none of the old ones left)
+        self.assertEqual(unittest.defaultTestLoader.getTestCaseNames(mod.PageChecks), ["test_00_plan", "test_page_1_hub"])
+
     def test_the_one_run_is_made_with_what_the_project_says_and_read(self):
-        """pagechecks.js is run once on the project's plan, told what callboard.toml leaves out; an error it found for
-        this check fails the test, a warning doesn't; what the run couldn't do is a skip (no Playwright) or a failure."""
+        """pagechecks.js --stream is run once on the project's plan, told what callboard.toml leaves out; each page's
+        test reads its own page's line, as soon as it comes: an error found there fails it, a warning doesn't; what the
+        run couldn't do is a skip (no Playwright) or a failure, for each page it didn't get to."""
         toml = ('[templates.pagechecks.checks]\nfocus_holds = "the search box takes the focus on purpose"\n\n'
                 '[templates.pagechecks.leave_out]\n".clock" = "it ticks"\n')
-        mod, root = self.shipped(toml, {"pages": [{"url": "x"}]})
+        mod, root = self.shipped(toml, {"pages": [{"url": "x", "label": "/x"}, {"url": "y", "label": "/y"}, {"url": "z", "label": "/z"}]})
         os.makedirs(os.path.join(root, "node_modules", "playwright"))
         _write(root, "package.json", '{"devDependencies": {"playwright": "1.0.0"}}')
-        found = {"findings": [{"code": "stays_open", "severity": "error", "message": "the menu closed on a redraw"},
-                              {"code": "stays_open", "severity": "warning", "message": "slow to redraw"},
-                              {"code": "search_holds", "severity": "warning", "message": "slow to redraw"}]}
+        lines = [json.dumps({"page": 1, "label": "/y", "findings": [{"code": "search_holds", "severity": "warning", "message": "slow to redraw"}]}) + "\n",
+                 json.dumps({"page": 0, "label": "/x", "findings": [{"code": "stays_open", "severity": "error", "message": "the menu closed on a redraw, on /x"},
+                                                                   {"code": "stays_open", "severity": "warning", "message": "slow to redraw"}]}) + "\n",
+                 json.dumps({"pages": 3, "findings": []})]
         ran: list[list[str]] = []
-
-        def node(cmd, **kw):
-            ran.append(cmd)
-            return types.SimpleNamespace(stdout=json.dumps(found), stderr="")
-        with mock.patch.object(mod.subprocess, "run", node), mock.patch.object(mod, "needs", lambda **_kw: lambda: None), \
+        with mock.patch.object(mod.subprocess, "Popen", self.node(lines, ran=ran)), mock.patch.object(mod, "needs", lambda **_kw: lambda: None), \
                 mock.patch.object(mod.checks, "own_packages", return_value=root):
-            self.assertEqual(self.outcome(mod)[0], "failed")
-            self.assertIn("the menu closed on a redraw", self.outcome(mod)[1])
             mod.PageChecks.setUpClass()
             got = unittest.TestResult()
-            for name in ("search_holds", "stays_open"):   # (two tests of one class: the pages drawn once for both)
-                mod.PageChecks(f"test_{name}").run(got)
-        self.assertEqual((len(got.failures), got.testsRun), (1, 2))
-        self.assertEqual(len(ran), 3)
-        self.assertEqual(ran[0][3:], ["--json", "--skip=focus_holds", "--leave-out=.clock"])
+            unittest.defaultTestLoader.loadTestsFromTestCase(mod.PageChecks).run(got)
+        self.assertEqual(got.testsRun, 5)
+        self.assertEqual([(t.id().rsplit(".", 1)[1], why) for t, why in got.skipped],
+                         [("test_left_out_focus_holds", "opted out in callboard.toml: the search box takes the focus on purpose")])
+        self.assertEqual(sorted(t.id().rsplit(".", 1)[1] for t, _ in got.failures), ["test_page_1_x", "test_page_3_z"])
+        self.assertIn("the menu closed on a redraw, on /x", dict((t.id().rsplit(".", 1)[1], w) for t, w in got.failures)["test_page_1_x"])
+        self.assertIn("the page checks ended with this page not checked", dict((t.id().rsplit(".", 1)[1], w) for t, w in got.failures)["test_page_3_z"])
+        self.assertEqual(len(ran), 1)   # (one run for every page's test)
+        self.assertEqual(ran[0][3:], ["--stream", "--skip=focus_holds", "--leave-out=.clock"])
         for said, kind, why in (("not JSON at all", "failed", "the page checks didn't run: not JSON at all"),
                                 (json.dumps({"error": "Cannot find module 'playwright'"}), "skipped", "the page checks need Playwright: Cannot find module 'playwright'"),
                                 (json.dumps({"error": "the page at x didn't answer"}), "failed", "the page checks didn't run: the page at x didn't answer")):
-            with mock.patch.object(mod.subprocess, "run", lambda *_a, _said=said, **_kw: types.SimpleNamespace(stdout=_said, stderr="")), \
+            with mock.patch.object(mod.subprocess, "Popen", self.node([said])), \
                     mock.patch.object(mod, "needs", lambda **_kw: lambda: None), mock.patch.object(mod.checks, "own_packages", return_value=root):
-                got_kind, got_why = self.outcome(mod)
+                got_kind, got_why = self.outcome(mod, "test_page_2_y")
             self.assertEqual(got_kind, kind, got_why)
             self.assertIn(why, got_why)
+        with mock.patch.object(mod.subprocess, "Popen", self.node([], err="node: bad option")), \
+                mock.patch.object(mod, "needs", lambda **_kw: lambda: None), mock.patch.object(mod.checks, "own_packages", return_value=root):
+            self.assertIn("the page checks didn't run: node: bad option", self.outcome(mod, "test_page_2_y")[1])
 
     def test_the_run_finds_playwright_or_says_it_cannot(self):
         """No Playwright of the project's own: callboard's, at its pin — and where that can't be had, said. Run with no
@@ -11657,8 +11860,8 @@ class ShippedPageChecksTests(unittest.TestCase):
             self.assertEqual(mod._launch(), {"skip": "the page checks need Node"})
         _write(root, "tests/pagechecks.json", "{not json")   # (pagechecks.js says what's wrong with it: still run)
         with mock.patch.object(mod, "needs", lambda **_kw: lambda: None), \
-                mock.patch.object(mod.subprocess, "run", lambda *_a, **_kw: types.SimpleNamespace(stdout='{"error": "pagechecks.json isn\'t JSON"}', stderr="")):
-            self.assertEqual(mod._launch(), {"fail": "the page checks didn't run: pagechecks.json isn't JSON"})
+                mock.patch.object(mod.subprocess, "Popen", self.node(['{"error": "pagechecks.json isn\'t JSON"}'])):
+            self.assertEqual(mod._launch()["pages"](0), {"fail": "the page checks didn't run: pagechecks.json isn't JSON"})
 
 
 class TranslationsEdgeTests(unittest.TestCase):
@@ -13157,6 +13360,8 @@ class UIEdgeTests(unittest.TestCase):
         self.assertEqual([(b["id"], b["state"], (b["before"] or {}).get("state")) for b in view["blocks"]], [("unit", "fail", "pass"), ("build", "pass", None), ("release", "pass", None)])
 
     def test_one_run_at_a_time_is_started_from_the_page(self):
+        """One run at a time in each slot: the checks' (Run again, a block's, Install) and the remote's (Push, Restart),
+        so a push never waits on a run of the checks, nor the checks on a push."""
         devui = self.devui
         script = _write(self.project, "fake-callboard", "#!/bin/sh\necho \"$@\"\nexec sleep 30\n")
         os.chmod(script, 0o755)
@@ -13164,30 +13369,41 @@ class UIEdgeTests(unittest.TestCase):
         self.assertFalse(data.busy())
         data.stop()   # (nothing running: nothing to stop)
         self.assertEqual(data.rerun({"id": "unit", "mode": "dev"}), {"ok": True, "what": "unit again"})
-        self.addCleanup(lambda: data.job and data.job.kill())
-        self.assertTrue(data.busy())
-        for ask in (data.push, data.restart, data.setup):
+        checks, remote = data.jobs["checks"], data.jobs["remote"]
+        self.addCleanup(lambda: [j.proc.kill() for j in (checks, remote) if j.proc and j.running()])
+        self.assertEqual((data.busy(), data.busy("checks"), data.busy("remote")), (True, True, False))
+        for ask in (data.scan, data.setup):
             with self.assertRaisesRegex(ValueError, "unit again is still running"):
                 ask({})
         with self.assertRaisesRegex(ValueError, "no such block"):
             data.rerun({"id": "../x"})
         with self.assertRaisesRegex(ValueError, "no such gate"):
             data.scan({"focus": "nowhere"})
-        job = cast(Any, data.job)
-        for _ in range(100):   # (once it has said what it was started with)
-            if _read(data.job_log, encoding="utf-8"):
+        # (a push while the checks run: started at once, in the remote's slot; a restart then waits for it)
+        self.assertEqual(data.push({"mode": "dev"}), {"ok": True, "what": "the push"})
+        self.assertTrue(data.busy("remote"))
+        with self.assertRaisesRegex(ValueError, "the push is still running"):
+            data.restart({})
+        view = data.view()["jobs"]
+        self.assertEqual({k: (v["what"], v["running"], v["rc"]) for k, v in view.items()},
+                         {"checks": ("unit again", True, None), "remote": ("the push", True, None)})
+        procs = [cast(Any, checks.proc), cast(Any, remote.proc)]
+        for _ in range(100):   # (once each has said what it was started with)
+            if _read(checks.log, encoding="utf-8") and _read(remote.log, encoding="utf-8"):
                 break
             time.sleep(0.05)
-        data.stop()
-        self.assertEqual(job.wait(20), -15)
-        self.assertEqual(_read(data.job_log, encoding="utf-8"), "dev --only unit\n")
+        self.assertNotEqual(checks.log, remote.log)
+        data.stop()   # (both stopped)
+        self.assertEqual([p.wait(20) for p in procs], [-15, -15])
+        self.assertEqual((_read(checks.log, encoding="utf-8"), _read(remote.log, encoding="utf-8")), ("dev --only unit\n", "push dev --sync-only\n"))
+        self.assertEqual(data.view()["jobs"]["remote"]["rc"], -15)
         with mock.patch.object(devui.os, "killpg", mock.Mock(side_effect=OSError("gone"))):
-            data.job = mock.Mock(poll=lambda: None, pid=1)
+            checks.proc = mock.Mock(poll=lambda: None, pid=1)
             data.stop()   # (gone already: nothing said)
         said: list[list[str]] = []
-        with mock.patch.object(data, "start", lambda args, what: said.append(args) or {"ok": True, "what": what}):
+        with mock.patch.object(data, "start", lambda args, what, slot="checks": said.append([*args, slot]) or {"ok": True, "what": what}):
             self.assertEqual([data.push({"mode": "main"})["what"], data.restart({})["what"], data.setup({})["what"]], ["the push", "the restart", "installing what's missing"])
-        self.assertEqual(said, [["push", "main", "--sync-only"], ["restart"], ["setup"]])
+        self.assertEqual(said, [["push", "main", "--sync-only", "remote"], ["restart", "remote"], ["setup", "checks"]])
 
     def test_how_the_remote_stands_is_asked_now(self):
         devui, data = self.devui, self.data
@@ -13331,7 +13547,8 @@ class UIEdgeTests(unittest.TestCase):
         self.data.scan = mock.Mock(side_effect=ValueError("no script here"))
         asked = iter([False])
         self.data.busy = lambda: next(asked, True)   # (nothing under way as it starts; a run started from the page still going as it closes)
-        self.data.job_what = "the checks"
+        self.data.jobs["checks"].what = "the checks"
+        self.data.jobs["checks"].proc = cast(Any, mock.Mock(poll=lambda: None))   # (still going as it closes)
         with mock.patch.object(devui, "BEAT_GONE", 0.6), mock.patch.object(devui.devpage, "serve", self.quick(devui.devpage.serve)):
             rc, out = _told(devui.serve, self.data, open_browser=False, ready=page, first="unit")
         self.assertEqual((rc, seen.get("error"), seen.get("page")), (0, None, 200), out)
@@ -14430,9 +14647,9 @@ class RulesEdgeTests(unittest.TestCase):
                 # (early: still running, only the gates that already fail it are sent — the rest still to come)
                 with mock.patch.object(progress, "feeding", lambda: True):
                     early = io.StringIO()
-                    got = policy.lit("unit", lambda r: 1 if r.ctx.rules == "release" else 0, 0, r, early, early=True)
-                self.assertEqual(got, {"release": "fail"})
-                self.assertEqual(json.loads(early.getvalue().lstrip(progress.FEED)), {"lights": {"release": "fail"}})
+                    got = policy.lit("unit", lambda r: 1 if r.ctx.rules == "release" else policy.WARN if r is seen["dev"] else 0, 0, r, early, early=True)
+                self.assertEqual(got, {"dev": "warn", "release": "fail"})   # (a warning settled too: it can only get worse)
+                self.assertEqual(json.loads(early.getvalue().lstrip(progress.FEED)), {"lights": {"dev": "warn", "release": "fail"}})
                 self.assertEqual(policy.lit("unit", lambda r: 0, 1, r, out), {})   # (no board to tell)
 
 

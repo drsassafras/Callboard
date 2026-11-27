@@ -369,8 +369,28 @@ def main(argv: list[str] | None = None) -> int:
     else:
         facts = [f"to go: {togo}" if togo else "ready to release"]   # (how many are ready: the bar's count, not said again)
     # each requirement its own check, so the bar counts them: met, or missed at its level (the shared checks code)
+    # (the other gates' lights: a requirement this gate holds off that another holds, looked at too where it's quick — one
+    # that runs no command — and never shown here nor part of this gate's result; one that's slow isn't, so that gate's isn't known)
+    others: list[Result] = []
+    gates = policy.other_gates(rules) if rules else []
+    for name, key, check in listed:
+        if level(key) == "off" and key in QUICK and any(g.level(key) != "off" for g in gates):
+            try:
+                others.append(check())
+            except Exception as e:  # noqa: BLE001 — (as above: one that breaks isn't met)
+                others.append(Result(name, key, False, f"couldn't be checked: {e}"))
+    looked = {r.key for r in [*results, *others]}
+
+    def judge(g: policy.Rules) -> int:   # (how another gate holds these requirements: each not met at its level there)
+        unknown = sorted({key for _, key, _ in listed if g.level(key) != "off" and key not in looked})
+        if unknown:
+            raise ValueError(f"not checked on this run: {', '.join(unknown)}")
+        return policy.exit_code([g.level(r.key) for r in [*results, *others] if not r.ok and g.level(r.key) != "off"])
     return checks.run([Check(r.name, unit(r, level(r.key))) for r in results], bar="release", rules=rules, more=page, met="requirements met", facts=facts,
-                      notes={"info": "in progress", "fail": "not ready", "warn": "to go"})
+                      notes={"info": "in progress", "fail": "not ready", "warn": "to go"}, judge=judge)
+
+
+QUICK = ("version", "change_notes", "manual")   # (the requirements that run no command: looked at for another gate's light alone)
 
 
 def unit(r: Result, level: str) -> Callable[[], Outcome]:
