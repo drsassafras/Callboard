@@ -349,7 +349,7 @@ class Data:
             os.makedirs(self.runs_dir, exist_ok=True)
             job.log = os.path.join(self.runs_dir, LOGS[slot])
             out = devpage.private(job.log)
-            env = {k: v for k, v in os.environ.items() if k not in ("CALLBOARD_PROGRESS", "PLEXCACHE_PROGRESS", "CALLBOARD_STEP")}
+            env = {k: v for k, v in os.environ.items() if k not in ("CALLBOARD_PROGRESS", "CALLBOARD_STEP")}
             try:
                 job.proc = subprocess.Popen([self.script, *args], cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=out,
                                             stderr=subprocess.STDOUT, start_new_session=True)
@@ -402,7 +402,7 @@ class Data:
             mode = self._mode({})[0]
         try:
             got = subprocess.run([self.script, "status", mode, "--json"], cwd=ROOT, capture_output=True, text=True, timeout=60,
-                                 stdin=subprocess.DEVNULL, env={k: v for k, v in os.environ.items() if k not in ("CALLBOARD_PROGRESS", "PLEXCACHE_PROGRESS", "CALLBOARD_STEP")})
+                                 stdin=subprocess.DEVNULL, env={k: v for k, v in os.environ.items() if k not in ("CALLBOARD_PROGRESS", "CALLBOARD_STEP")})
             st = json.loads(got.stdout or "null")
         except subprocess.TimeoutExpired:   # (a NAS slow to answer: not known yet, rather than a failure)
             return {"error": "The remote took more than a minute to answer, so how it stands isn't known yet: refresh to ask again",
@@ -433,7 +433,7 @@ class Data:
                 if one is None:
                     raise ValueError(f"{name or 'no name'}: not one of the Tour's remotes")
             else:
-                one = {**entry["legacy"], **table}
+                one = table
             return {"remote": name, **discover.look({k: v for k, v in one.items() if k != "enabled"}, self.root)}
         except tour.FormulaError as e:
             raise ValueError(str(e)) from None
@@ -717,7 +717,7 @@ class Data:
             if not entry["formulas"]:
                 raise ValueError(entry["error"] or "no Tour formula here")
             if shared or not local:
-                shared = catalog.switch_tour({**entry["legacy"], **shared} if not shared and not q["on"] else shared, bool(q["on"]), entry["formulas"], entry["default"])
+                shared = catalog.switch_tour(shared, bool(q["on"]), entry["formulas"], entry["default"])
             else:
                 local = catalog.switch_tour(local, bool(q["on"]), entry["formulas"], entry["default"])
         else:

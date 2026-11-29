@@ -164,6 +164,11 @@ class Setting:
     of: str = ""              # a setting of an outside tool's own (callboard/toolsettings.py): shown under that tool
     found: str = ""           # a toggle on where the file doesn't set it if the project's own settings say it keeps that
                               # (callboard/standards.py's uses: a standard its linters hold it to, a linter it keeps)
+    choices: tuple = ()       # a text's named values, a switch beside "Not set" on the page: (value, label, in effect,
+                              # why) each — "auto", "Auto", "20 at once", "two per CPU core, 10 cores on this computer"
+    typed: str = ""           # a text's own whole number, its place on that switch ("A number"); "" none
+    says: str = ""            # that number in effect, its {} the number ("{} at once")
+    unset: str = ""           # what holds where no file sets it, in effect ("1 at a time"; why: the doc's "not set: …")
 
 
 @dataclass(frozen=True)
@@ -740,16 +745,10 @@ def _tour():
     return tour
 
 
-def _tour_legacy(root: str) -> dict[str, str]:
-    """The Tour's settings from the KEY=value files from before [tour] (this computer's, then the project's .callboard
-    over it: as bin/callboard reads them), by their names now."""
-    return _tour().legacy_files(root)
-
-
 def tour_set_up(cfg: Config) -> bool:
-    """Whether the project has a Tour: its [tour] (either file) names a formula, or gives — there or in the KEY=value
-    .callboard from before it — the app and the folder a TrueNAS Tour copies into."""
-    return _tour().set_up(cfg.table("tour"), _tour_legacy(cfg.root))
+    """Whether the project has a Tour: its [tour] (either file) names a formula, or gives the app and the folder a
+    TrueNAS Tour copies into."""
+    return _tour().set_up(cfg.table("tour"))
 
 
 def tour_check(table: dict) -> None:
@@ -2115,8 +2114,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if cmd == "tour":   # (bin/callboard: the Tour as its formula resolves it, as its own settings, KEY=value lines)
             tour = _tour()
-            before = tour.legacy_env()   # (what the KEY=value files gave: bin/callboard read them)
-            if not tour.set_up(cfg.table("tour"), before):
+            if not tour.set_up(cfg.table("tour")):
                 return 0   # (no Tour: nothing said, and the checks run alone)
             try:
                 # (--to: which of its remotes, callboard push --to nas2; --names: the remotes --to names, a line each,
@@ -2127,7 +2125,7 @@ def main(argv: list[str] | None = None) -> int:
                     return 0
                 if len(names) != 1:
                     raise ConfigError(f"--to {opts['to']}: one remote at a time here")
-                print("\n".join(tour.shell_lines(tour.resolve(cfg.table("tour"), cfg.root, before, names[0]))))
+                print("\n".join(tour.shell_lines(tour.resolve(cfg.table("tour"), cfg.root, names[0]))))
             except ValueError as e:
                 raise ConfigError(str(e)) from None
             return 0

@@ -524,3 +524,5 @@ h3 .lyr.rlocal{margin-left:10px;vertical-align:1px}
 .cfg .tbl.targets td{padding:4px 12px 4px 0}
 .gcb{width:19px;height:19px;accent-color:var(--accent);margin:0}
 .card.cat>.hint{padding:10px 24px 16px;margin:0}
+/* a setting's in-effect line (devui.html's inEffect): on its own line under the row, under the setting's name */
+.row.ib>.tfact{flex-basis:100%;margin:0 0 4px 28px}

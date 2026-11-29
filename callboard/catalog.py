@@ -200,20 +200,20 @@ def tour_entry(cfg: policy.Config, root: str) -> dict:
     shared = said if isinstance(said, dict) else {}
     local = said_here if isinstance(said_here, dict) else {}
     try:
-        got = tour.facts(shared, local, root, policy._tour_legacy(root))
+        got = tour.facts(shared, local, root)
     except (tour.FormulaError, OSError) as e:
-        got = {"formulas": [], "default": tour.DEFAULT, "shared": shared, "local": local, "legacy": {}, "set_up": False, "off": False, "push": None, "error": str(e)}
+        got = {"formulas": [], "default": tour.DEFAULT, "shared": shared, "local": local, "set_up": False, "off": False, "push": None, "error": str(e)}
     # (its settings as the page draws them: callboard/settings.py — the shared settings library's; one file here: every setting is that file's)
     from callboard import settings
     one = cfg.local_only or cfg.defaults
     try:
-        got["page"] = settings.tour_page(shared, local, got["legacy"], root, policy.FILE, policy.FILE if one else policy.LOCAL)
+        got["page"] = settings.tour_page(shared, local, root, policy.FILE, policy.FILE if one else policy.LOCAL)
     except (settings.settingslib.SettingsError, tour.FormulaError, OSError) as e:
         got["page"], got["error"] = None, got.get("error") or str(e)
     return {"key": TOUR, "id": TOUR, "catalog": "", "group": "care", "title": "Tour", "kind": "", "cmd": "callboard push",
             "about": "The copy to a remote system and its restart: Push and Restart on the Hub, p on the board.",
             "why": "A project that runs somewhere else: a TrueNAS app, a Home Assistant box.", "langs": [],
-            "in_file": bool(shared or local or got["legacy"]), "enabled": got["set_up"], "ready": got["set_up"] and not got["error"],
+            "in_file": bool(shared or local), "enabled": got["set_up"], "ready": got["set_up"] and not got["error"],
             "letter": "p", "after": [], "local": False, "standard": False, "found": any(f.get("fits") for f in got["formulas"]),
             "evidence": [], "to_fetch_ids": [], "missing": [n for n in ("ssh", "rsync") if got["set_up"] and shutil.which(n) is None], "needs": "", "tools": [], "to_fetch": [],
             "slow": False, "network": False, "can": True, "why_not": "", "tour": got}

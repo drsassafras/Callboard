@@ -106,7 +106,18 @@ def _launch() -> dict:
     over = [f"--leave-out={k}" for k, v in _leave_out().items() if isinstance(v, str) and v.strip()]
     proc = subprocess.Popen(["node", os.path.join(HERE, "pagechecks.js"), SETTINGS, "--stream", *([f"--skip={left}"] if left else []), *over],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=ROOT)
-    return {"pages": _Stream(proc).page, "stop": proc.kill}
+    return {"pages": _Stream(proc).page, "stop": lambda: _stop(proc)}
+
+
+def _stop(proc: subprocess.Popen) -> None:
+    """The run stopped part way: told to (so it stops the servers it started), else, after 10 s, killed."""
+    if proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
 
 
 def _ended(said: str, err: str) -> dict:
@@ -161,7 +172,7 @@ class _Stream:
             if i in self.done:
                 return self.done[i]
             if self.end is None:
-                self.proc.kill()
+                _stop(self.proc)
                 return {"fail": f"the page checks didn't finish within {TIMEOUT // 60} minutes"}
             if self.end.get("skip") or self.end.get("fail"):
                 return self.end
@@ -255,7 +266,7 @@ def make_tests() -> None:
     run checks them in), the plan's own test, and a skipped test for each check left out."""
     for k in [k for k in vars(PageChecks) if k.startswith("test_")]:
         delattr(PageChecks, k)
-    setattr(PageChecks, "test_00_plan", _plan_test)
+    PageChecks.test_00_plan = _plan_test  # type: ignore[attr-defined]
     try:
         pages = _plan().get("pages")
     except (OSError, ValueError, AttributeError):

@@ -10,6 +10,7 @@ them and says the result: nothing here draws or decides anything.
 import json
 import os
 import sys
+import time
 import unittest
 
 # (taken as the runner starts, before a test module is imported, and out of the environment: a suite that clears
@@ -17,38 +18,104 @@ import unittest
 # doesn't report into this one)
 _FD = os.environ.pop("CALLBOARD_TESTS_FD", "")
 _OUT = None
-# (a worker's share of the suite, "k/N", callboard/unittests.py's: the test classes — or, for pytest's tests outside a
-# class, the modules — whose place in the suite's order is k counting by N; taken as the FD is, so a runner a test starts
-# runs its whole suite)
-_SHARD = os.environ.pop("CALLBOARD_TESTS_SHARD", "")
+# (a run of several workers: the folder their queue is kept in, callboard/unittests.py's, this worker's number, and the
+# file of how long each group took last time; taken as the FD is, so a runner a test starts runs its whole suite)
+_QUEUE = os.environ.pop("CALLBOARD_TESTS_QUEUE", "")
+_WORKER = os.environ.pop("CALLBOARD_TESTS_WORKER", "")
+_TOOK = os.environ.pop("CALLBOARD_TESTS_TOOK", "")
 
 
-def shard() -> tuple[int, int]:
-    """This worker's share: (k, N); (0, 1) when it runs the whole suite."""
+def order(keys: list[str], alone: set[str] | frozenset[str] = frozenset(), took: dict | None = None,
+          sizes: dict[str, int] | None = None) -> list[str]:
+    """The suite's groups (in the order they're first found) in the order the workers take them: a group in ``alone``
+    first (a class that says ``own_worker``, and why: the page checks, minutes of one run), then the longest the last
+    run took first (``took``: seconds a group; one not timed yet, half a second a test it has: ``sizes``), the rest as
+    the suite has them. The longest first, so none is left to run on its own at the end while the other workers wait."""
+    groups = list(dict.fromkeys(keys))
+    took, sizes = took or {}, sizes or {}
+
+    def secs(g: str) -> float:
+        try:
+            return float(took[g]) if g in took else 0.5 * sizes.get(g, 0)
+        except (TypeError, ValueError):
+            return 0.0
+    return [g for g in groups if g in alone] + sorted((g for g in groups if g not in alone), key=lambda g: -secs(g))
+
+
+def _fixtures(cls: type) -> bool:
+    """Whether a test class is set up once for all its tests (setUpClass or tearDownClass of its own)."""
+    return any(getattr(cls, n, None) is not None and getattr(getattr(cls, n), "__func__", None) is not getattr(unittest.TestCase, n).__func__
+               for n in ("setUpClass", "tearDownClass"))
+
+
+def groups(tests: list) -> dict[str, list]:
+    """unittest's tests in the groups a worker takes whole: a class set up once for its tests (setUpClass) is one, its
+    tests together and in order; any other test is a group of its own, so one long class is shared out among the
+    workers too, and the run isn't left waiting on it at the end (Dionysus's tests/run.py, where this was first)."""
+    by: dict[str, list] = {}
+    for t in tests:
+        cls = type(t)
+        name = f"{cls.__module__}.{cls.__qualname__}"
+        by.setdefault(name if _fixtures(cls) or _alone(cls) or not hasattr(t, "_testMethodName") else f"{name}.{t._testMethodName}", []).append(t)
+    return by
+
+
+class Queue:
+    """The run's one queue of groups, shared by its workers: each takes the next group no worker has yet (a file made
+    for it in the queue's folder, one worker's alone: O_EXCL), so a worker that's done takes more, and none waits on a
+    share dealt it at the start. Each group whole on one worker: a class's setUpClass and its tests stay together.
+    What each group took is written for the next run's order (took-<worker>.json)."""
+
+    def __init__(self, folder: str, groups: list[str], worker: str = "0") -> None:
+        self.folder, self.groups, self.worker = folder, groups, worker
+        self.at = 0
+        self.took: dict[str, float] = {}
+
+    def take(self) -> str | None:
+        """The next group no worker has taken, now this one's; None once every one is taken."""
+        import hashlib
+        while self.at < len(self.groups):
+            g = self.groups[self.at]
+            self.at += 1
+            try:
+                os.close(os.open(os.path.join(self.folder, hashlib.sha1(g.encode(), usedforsecurity=False).hexdigest()), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            except FileExistsError:
+                continue
+            except OSError:   # (the folder gone: the run's over)
+                return None
+            say(group=g)   # (the runner's to say, should this worker end part way through it)
+            return g
+        return None
+
+    def spent(self, group: str, secs: float) -> None:
+        """Time a group took, kept; written out at once, so a worker stopped part way still says what it ran."""
+        self.took[group] = self.took.get(group, 0.0) + secs
+        try:
+            with open(os.path.join(self.folder, f"took-{self.worker}.json"), "w", encoding="utf-8") as fh:
+                json.dump(self.took, fh)
+        except OSError:
+            pass
+
+
+def queue(keys: list[str], alone: set[str] | frozenset[str] = frozenset(), sizes: dict[str, int] | None = None) -> Queue | None:
+    """This run's queue (a worker of several), its groups in order(); None when this worker runs the whole suite."""
+    if not _QUEUE:
+        return None
     try:
-        k, n = (int(x) for x in _SHARD.split("/"))
-        return (k, n) if 0 <= k < n else (0, 1)
-    except ValueError:
-        return 0, 1
+        with open(_TOOK, encoding="utf-8") as fh:
+            took = json.load(fh)
+    except (OSError, ValueError):
+        took = {}
+    return Queue(_QUEUE, order(keys, alone, took if isinstance(took, dict) else {}, sizes), _WORKER or "0")
 
 
-def share(keys: list[str], alone: set[str] | frozenset[str] = frozenset()) -> set[str]:
-    """Of the suite's groups (each test's class, in the order they're first found), the ones this worker runs: the k-th
-    of every N. Every group whole on one worker, so a class's setUpClass and its tests stay together. A group in
-    ``alone`` (a class that says ``own_worker``, and why: the page checks, minutes of one run) has a worker of its own,
-    the first ones, and the rest share the others: it starts as the run does and runs beside everything else, never
-    after the share of the suite it would have been dealt (always one worker left for the rest)."""
-    k, n = shard()
-    order = list(dict.fromkeys(keys))
-    own = [g for g in order if g in alone][:n - 1]
-    if k < len(own):
-        return {own[k]}
-    rest = [g for g in order if g not in own]
-    return {g for i, g in enumerate(rest) if i % (n - len(own)) == k - len(own)}
+def _counts() -> bool:
+    """Whether this worker says the suite's total: the only one or the first of several (each finds the whole suite)."""
+    return _WORKER in ("", "0")
 
 
 def _alone(cls: object) -> bool:
-    """Whether a test class asks for a worker of its own: its ``own_worker`` says why."""
+    """Whether a test class asks to be taken first: its ``own_worker`` says why."""
     why = getattr(cls, "own_worker", None)
     return isinstance(why, str) and bool(why.strip())
 
@@ -74,20 +141,55 @@ def pytest_collection_finish(session) -> None:
         say(runner=f"pytest {version('pytest')}")
     except PackageNotFoundError:
         say(runner="pytest")
-    say(total=len(session.items))
+    say(total=len(session.items) if _counts() else 0)   # (a worker of several: the first says the whole suite's)
 
 
-def pytest_collection_modifyitems(session, config, items) -> None:
-    """pytest's hook: on a worker of several, only its share of the tests kept (the rest deselected, as -k does)."""
-    if shard()[1] == 1:
-        return
-    group = [it.nodeid.split("::")[0] + ("::" + it.nodeid.split("::")[1] if it.nodeid.count("::") > 1 else "") for it in items]
-    mine = share(group, {g for it, g in zip(items, group, strict=True) if _alone(getattr(it, "cls", None))})
-    keep = [it for it, g in zip(items, group, strict=True) if g in mine]
-    gone = [it for it, g in zip(items, group, strict=True) if g not in mine]
-    items[:] = keep
-    if gone:
-        config.hook.pytest_deselected(items=gone)
+def _group(item) -> str:
+    """A pytest test's group: its class (file::Class), else its file."""
+    return item.nodeid.split("::")[0] + ("::" + item.nodeid.split("::")[1] if item.nodeid.count("::") > 1 else "")
+
+
+def pytest_runtestloop(session):
+    """pytest's hook: on a worker of several, the tests of each group it takes from the run's queue (Queue), as it
+    takes them; else pytest's own loop (None)."""
+    if not _QUEUE or session.config.option.collectonly:
+        return None
+    if session.testsfailed and not session.config.option.continue_on_collection_errors:
+        raise session.Interrupted(f"{session.testsfailed} error{'s' if session.testsfailed != 1 else ''} during collection")
+    by: dict[str, list] = {}
+    for it in session.items:
+        by.setdefault(_group(it), []).append(it)
+    q = queue(list(by), {g for g, its in by.items() if _alone(getattr(its[0], "cls", None))})
+    if q is None:
+        return None
+
+    def taken():
+        while (g := q.take()) is not None:
+            yield from by[g]
+    prev = None
+    for item in taken():   # (one ahead: a test's next one said, so pytest keeps the fixtures they share)
+        if prev is not None:
+            _protocol(session, q, prev, item)
+        prev = item
+    if prev is not None:
+        _protocol(session, q, prev, None)
+    return True
+
+
+def _protocol(session, q: Queue, item, nextitem) -> None:
+    """One test run as pytest's own loop runs it, its time kept for its group."""
+    t0 = time.monotonic()
+    item.config.hook.pytest_runtest_protocol(item=item, nextitem=nextitem)
+    q.spent(_group(item), time.monotonic() - t0)
+    if session.shouldfail:
+        raise session.Failed(session.shouldfail)
+    if session.shouldstop:
+        raise session.Interrupted(session.shouldstop)
+
+
+def pytest_runtest_logstart(nodeid, location) -> None:
+    """pytest's hook: a test begun, said, so the bar names the one under way."""
+    say(start=nodeid.split("::", 1)[-1])
 
 
 def pytest_runtest_logreport(report) -> None:
@@ -126,7 +228,13 @@ def _missing(why: str) -> str:
 
 
 class FeedResult(unittest.TestResult):
-    """unittest's result that says each test as it ends, as pytest's hooks do."""
+    """unittest's result that says each test as it starts and ends, as pytest's hooks do."""
+
+    def startTest(self, test):  # noqa: N802 — unittest's name
+        """A test begun: said, so the bar names the one under way."""
+        super().startTest(test)
+        say(start=f"{type(test).__name__}.{getattr(test, '_testMethodName', '')}")
+
     def _ended(self, test, failed: bool = False, skipped: bool = False, text: str = "", why: str = "") -> None:
         say(done=f"{type(test).__name__}.{getattr(test, '_testMethodName', '')}", id=test.id(), failed=failed, skipped=skipped, text=text,
             missing=_missing(why), **({"why": why} if why else {}))
@@ -171,6 +279,65 @@ def _flat(suite):
             yield t
 
 
+class _Taken(unittest.TestSuite):
+    """A worker's tests, each group's as it takes it from the run's queue: run as one suite, so unittest's own
+    setUpClass and setUpModule, and their tearDowns, go as they do in any run."""
+
+    _cleanup = False   # (nothing held in a list to let go of: the tests come from the queue)
+
+    def __init__(self, by: dict[str, list], q: Queue) -> None:
+        super().__init__()
+        self.by, self.q = by, q
+
+    def __iter__(self):
+        while (g := self.q.take()) is not None:
+            t0 = time.monotonic()
+            yield from self.by[g]
+            self.q.spent(g, time.monotonic() - t0)
+
+    def countTestCases(self) -> int:  # noqa: N802 — unittest's name
+        """Every test of the suite (none taken from the queue to count them)."""
+        return sum(len(ts) for ts in self.by.values())
+
+    # (a worker's classes come from the queue in no order of their modules, so it can go from one module to another and
+    # back: each module set up once, the first time one of its tests comes, and every one torn down at the end, the last
+    # set up first, as a run of one module after another would — not torn down each time the worker moves on, which
+    # took a module's temporary folder away from its classes still to come)
+    def _handleModuleFixture(self, test, result) -> None:  # noqa: N802 — unittest's name
+        name = type(test).__module__
+        up = self.__dict__.setdefault("_up", {})   # module -> its setUpModule failed
+        if name not in up:
+            result._moduleSetUpFailed = False
+            result._previousTestClass = None   # (unittest's own then sets it up, with nothing to tear down first)
+            self.__dict__["_setting"] = True
+            try:
+                super()._handleModuleFixture(test, result)  # type: ignore[misc]  # (unittest's own)
+            finally:
+                self.__dict__["_setting"] = False
+            up[name] = bool(result._moduleSetUpFailed)
+        result._moduleSetUpFailed = up[name]
+
+    def _handleModuleTearDown(self, result) -> None:  # noqa: N802 — unittest's name
+        if self.__dict__.get("_setting"):   # (unittest's own, as it sets a module up: nothing torn down then)
+            return
+        up = self.__dict__.get("_up", {})
+        for name in reversed(list(up)):
+            if up[name] or name not in sys.modules:
+                continue
+            down = getattr(sys.modules[name], "tearDownModule", None)
+            if down is None:
+                continue
+            try:
+                down()
+            except Exception as e:  # noqa: BLE001 — said as unittest says it
+                self._createClassOrModuleLevelException(result, e, "tearDownModule", name)  # type: ignore[attr-defined]  # (unittest's own way of saying it)
+        try:
+            unittest.case.doModuleCleanups()
+        except Exception as e:  # noqa: BLE001 — said as unittest says it
+            self._createClassOrModuleLevelException(result, e, "tearDownModule", next(reversed(list(up)), ""))  # type: ignore[attr-defined]
+        up.clear()
+
+
 def run_unittest(start: str) -> int:
     """unittest's discovery from ``start`` (tests/), run with the result that says each test as it ends."""
     import warnings
@@ -182,13 +349,13 @@ def run_unittest(start: str) -> int:
         shown(*args, **kwargs)
     warnings.showwarning = showwarning
     suite = unittest.defaultTestLoader.discover(start)   # (as python -m unittest discover -s <start> finds them)
-    if shard()[1] > 1:   # (a worker of several: its share of the classes, in the suite's order)
-        tests = list(_flat(suite))
-        group = [f"{type(t).__module__}.{type(t).__qualname__}" for t in tests]
-        mine = share(group, {g for t, g in zip(tests, group, strict=True) if _alone(type(t))})
-        suite = unittest.TestSuite([t for t, g in zip(tests, group, strict=True) if g in mine])
+    if _QUEUE:   # (a worker of several: the groups it takes from the run's queue, as it takes them)
+        by = groups(list(_flat(suite)))
+        q = queue(list(by), {g for g, ts in by.items() if _alone(type(ts[0]))}, {g: len(ts) for g, ts in by.items()})
+        if q is not None:
+            suite = _Taken(by, q)
     say(runner=f"unittest {sys.version.split()[0]}")
-    say(total=suite.countTestCases())
+    say(total=suite.countTestCases() if _counts() else 0)   # (a worker of several: the first says the whole suite's)
     got = FeedResult()   # (nothing printed: unittests.py says each failure, from what this result says of it)
     suite.run(got)
     return 0 if got.wasSuccessful() else 1

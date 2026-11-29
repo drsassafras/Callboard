@@ -123,7 +123,7 @@ def tried(tool: str, id_: str, root: str, values: dict) -> dict | None:
     runner = toolsettings.RUNNER[tool]
     with tempfile.TemporaryDirectory(prefix="callboard-measure-") as scratch:
         detail = os.path.join(scratch, "detail.json")
-        env = dict(os.environ, **home.env(), CALLBOARD_ONLY_TOOL=tool, CALLBOARD_DETAIL=detail, CALLBOARD_PROGRESS="", PLEXCACHE_PROGRESS="", CALLBOARD_INTEGRATION=id_)
+        env = dict(os.environ, **home.env(), CALLBOARD_ONLY_TOOL=tool, CALLBOARD_DETAIL=detail, CALLBOARD_PROGRESS="", CALLBOARD_INTEGRATION=id_)
         env[toolsettings.TRIAL] = json.dumps(values)
         try:
             subprocess.run([sys.executable, os.path.join(home.LIB, runner + ".py")], cwd=root, env=env, capture_output=True, text=True, timeout=WAIT)

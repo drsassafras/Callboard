@@ -7,6 +7,8 @@ A kind's schema is its tool's SCHEMA (callboard/policy.py's ``schema``): the too
 here. These are as Plex Cache's tools have them, where they came from; a project's own tool's SCHEMA always wins.
 """
 
+import os
+
 from callboard import toolsettings
 from callboard.policy import Schema, Setting
 
@@ -19,8 +21,10 @@ TESTS = Schema("tests", "Tests", {
     # the runners, one per language the tests are in (callboard/unittests.py): each on where the project has tests in
     # it, unless the file says; a project's own tests/run.py has none of them
     "python": Setting("toggle", "the Python tests: pytest where the project uses it, else unittest's discovery", tool="unittests", lang="python"),
-    "workers": Setting("text", "how many processes run the tests at once: a number, or auto (one per CPU core); not set: one, safe for tests that share "
-                       "files or ports (the Python tests split by class, each class whole on one; go test -p)", tool="unittests"),
+    "workers": Setting("text", "how many processes run the tests at once: a number, or auto (two per CPU core); not set: one, safe for tests that share "
+                       "files or ports (the Python tests split by class, each class whole on one; go test -p)", tool="unittests",
+                       choices=(("auto", "Auto", f"{2 * (os.cpu_count() or 1)} at once", f"two per CPU core, {os.cpu_count() or 1} cores on this computer"),),
+                       typed="A number", says="{} at once", unset="1 at a time"),   # (callboard/unittests.py's workers reads it)
     "go": Setting("toggle", "the Go tests: go test ./..., each test counted", tool="unittests", lang="go"),
     # (each runner's own settings, as callboard/toolsettings.py has them: shown under the runner, read layer by layer)
     **{o["name"]: Setting("list" if o["kind"] == "list" else "text", o["label"] + ": " + o["sub"], tool="unittests", grade="union", of=t)

@@ -84,11 +84,30 @@ def record(runs: str, project: str) -> None:
         json.dump({"done": True, "started": now - 60, "ended": now - 40, "sections": sections}, fh)
 
 
+def orphaned(parent: int, base: str, every: float = 2.0) -> None:
+    """Gone with what started it: the page checks' run killed outright (nothing told this server to stop), its folder
+    taken away all the same and its port let go, rather than left running till the computer restarts. Stopped as Ctrl-C
+    stops it (the page's own folder removed too); if that hasn't ended it in a while, ended outright."""
+    import signal
+    import time
+    while os.getppid() == parent:
+        time.sleep(every)
+    os.kill(os.getpid(), signal.SIGINT)
+    time.sleep(10 * every)
+    shutil.rmtree(base, True)
+    os._exit(0)
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 1 or not argv[0].isdigit():
         print("usage: python3 tests/pagechecks_server.py PORT", file=sys.stderr)
         return 2
     project = sample()
+    if os.getppid() > 1:   # (started by something: the page checks' run, a terminal)
+        import signal
+        import threading
+        signal.signal(signal.SIGINT, signal.default_int_handler)   # (as Ctrl-C stops it, even started where it's ignored: a shell's "&")
+        threading.Thread(target=orphaned, args=(os.getppid(), os.path.dirname(project)), daemon=True).start()
     os.chdir(project)
     from callboard import devpage, devui
     devpage.Session.ok = lambda self, handler, port: True   # (every browser: the checks' own, a fresh one for each check)

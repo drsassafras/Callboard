@@ -739,9 +739,9 @@ def measure_unedited(commit: str) -> dict | None:
         env = {k: v for k, v in os.environ.items() if not k.startswith("CALLBOARD_") or k == "CALLBOARD_HOME"}
         env.update(CALLBOARD_PROJECT=src, CALLBOARD_CACHE=cache, CALLBOARD_COVERAGE_PACKAGE=PKG_NAME)
         # (on the board, its tests' bar is Coverage's own while they run: fed, and passed on — nothing else of theirs said)
-        from callboard.progress import MODE_VARS, feeding, relay
+        from callboard.progress import MODE_VAR, feeding, relay
         if feeding():
-            env.update(dict.fromkeys(MODE_VARS, "feed"))
+            env[MODE_VAR] = "feed"
         with subprocess.Popen([sys.executable, os.path.join(HOME, "callboard", "unittests.py"), "--coverage"], cwd=src, env=env,
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace") as proc:
             timer = threading.Timer(3600, proc.kill)   # (as long as a run of the tests may take: an hour)

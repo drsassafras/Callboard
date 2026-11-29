@@ -11,7 +11,7 @@ go, node, jvm… = true or false: the Integrations page's checkboxes).
     callboard tool unittests              # the suite, as callboard init sets it up for a Python project
     callboard tool unittests -k export    # what follows is the runner's own (pytest's -k, -x…; unittest's start folder)
     callboard tool unittests --coverage   # and what of the package the Python tests ran, saved for callboard/coverage.py
-    callboard tool unittests --workers 4  # four processes at once (auto: one per CPU core); else callboard.toml's
+    callboard tool unittests --workers 4  # four processes at once (auto: two per CPU core); else callboard.toml's
                                           # [unit] workers, else one — safe wherever tests share files or ports
 
 The whole Python suite saves its coverage (callboard/coverage.py's ``measured``) whenever callboard.toml has a Coverage
@@ -36,6 +36,7 @@ import os
 import platform
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -77,7 +78,8 @@ def runner(root: str, cover: bool = False, part: str = "") -> list[str]:
 
 def workers(held: policy.Rules | None, args: list[str]) -> tuple[int, list[str]]:
     """How many processes run the tests, and the runner's arguments without callboard's --workers: the flag (a number,
-    or auto: one per CPU core), else callboard.toml's [unit] workers, else one (no file: the safe default)."""
+    or auto: two per CPU core, as most tests wait more than they compute), else callboard.toml's [unit] workers, else
+    one (no file: the safe default)."""
     asked, rest = "", []
     it = iter(args)
     for a in it:
@@ -90,7 +92,7 @@ def workers(held: policy.Rules | None, args: list[str]) -> tuple[int, list[str]]
     if not asked and held is not None and "workers" in held.schema.settings:
         asked = held.text("workers")
     asked = asked.strip().lower()
-    n = (os.cpu_count() or 1) if asked == "auto" else int(asked) if asked.isdigit() else 1
+    n = 2 * (os.cpu_count() or 1) if asked == "auto" else int(asked) if asked.isdigit() else 1
     return max(1, n), rest
 
 
@@ -262,8 +264,8 @@ class Tally:
 
 def run_python(t: Tally, args: list[str], cover: bool = False, n: int = 1, python: str = "", flags: tuple[str, ...] = (), on: str = "") -> None:
     """The Python suite (pytest's, or unittest's), callboard/testfeed.py inside it saying each test as it ends (``cover``:
-    what it reached saved, runner()). ``n``: that many processes at once, each a share of the classes (testfeed's
-    shard), their events read as they come into the one bar and their coverage merged. ``python``: another interpreter
+    what it reached saved, runner()). ``n``: that many processes at once, taking the classes from one queue (testfeed's
+    Queue), their events read as they come into the one bar and their coverage merged. ``python``: another interpreter
     than the one running this (callboard/previews.py's: the next Python), ``flags`` its own options (-W error…) and
     ``on`` what to say it ran on ("Python 3.16.0a2")."""
     exe = python or sys.executable
@@ -271,7 +273,7 @@ def run_python(t: Tally, args: list[str], cover: bool = False, n: int = 1, pytho
     # rest is said at the end only when the run couldn't go at all)
     # (and the tests see nothing of the board's: no bar, no page, no context — a tool a test runs reads its own rules as it
     # would by hand, so the suite comes out the same wherever it's run; the install's whereabouts stay)
-    env = {k: v for k, v in os.environ.items() if not (k.startswith("CALLBOARD_") and k != "CALLBOARD_HOME") and k != "PLEXCACHE_PROGRESS"}
+    env = {k: v for k, v in os.environ.items() if not (k.startswith("CALLBOARD_") and k != "CALLBOARD_HOME")}
     if cover:   # (the tests run with none of callboard's settings: the package the tracer counts, told on its own)
         from callboard import coverage
         env["CALLBOARD_COVERAGE_PACKAGE"] = coverage.PKG_NAME
@@ -282,10 +284,16 @@ def run_python(t: Tally, args: list[str], cover: bool = False, n: int = 1, pytho
     lock = threading.Lock()
     procs: list[tuple[subprocess.Popen, int, IO[str]]] = []
     t.workers = n
+    # (several workers: one queue of the suite's classes, each worker taking the next as it's done with its last,
+    # the longest the last run took first: testfeed's Queue)
+    queued = tempfile.mkdtemp(prefix="callboard-queue-") if n > 1 else ""
     with contextlib.ExitStack() as files:   # (each worker's output, kept until the run's said what it needs of them)
+        if queued:
+            files.callback(lambda: (keep_times(queued), shutil.rmtree(queued, ignore_errors=True)))
         for k in range(n):
             read_fd, write_fd = os.pipe()
-            e = dict(env, CALLBOARD_TESTS_FD=str(write_fd), **({"CALLBOARD_TESTS_SHARD": f"{k}/{n}"} if n > 1 else {}))
+            e = dict(env, CALLBOARD_TESTS_FD=str(write_fd), **({"CALLBOARD_TESTS_QUEUE": queued, "CALLBOARD_TESTS_WORKER": str(k),
+                                                                 "CALLBOARD_TESTS_TOOK": times_path()} if queued else {}))
             out = files.enter_context(tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace"))
             try:
                 proc = subprocess.Popen([exe, *flags, *runner(ROOT, cover, os.path.join(parts, f"{k}.json") if cover else ""), *args], cwd=ROOT,
@@ -298,8 +306,17 @@ def run_python(t: Tally, args: list[str], cover: bool = False, n: int = 1, pytho
             os.close(write_fd)
             procs.append((proc, read_fd, out))
 
-        def take(ev: dict) -> None:
-            if "runner" in ev:
+        running: dict[int, tuple[str, float]] = {}   # (each worker's test under way, and since when: the bar names the newest)
+        held: dict[int, str] = {}   # (each worker's group taken from the queue and not yet done)
+
+        def take(ev: dict, k: int = 0) -> None:
+            if "start" in ev:
+                running[k] = (str(ev["start"]), time.time())
+                if t.progress is not None:
+                    t.progress.show(str(ev["start"]), ticking=True)
+            elif "group" in ev:
+                held[k] = str(ev["group"])
+            elif "runner" in ev:
                 seen["runner"] = str(ev["runner"])
             elif "total" in ev:
                 seen["started"] = True
@@ -317,8 +334,12 @@ def run_python(t: Tally, args: list[str], cover: bool = False, n: int = 1, pytho
                 else:
                     t.end(str(ev["done"]) if not (ev.get("failed") and text) else name, bool(ev.get("failed")), bool(ev.get("skipped")), text,
                           missing=str(ev.get("missing") or ""), why=str(ev.get("why") or ""))
+                    running.pop(k, None)
+                    if running and t.progress is not None:   # (another still under way: named again, its seconds from when it started)
+                        label, since = max(running.values(), key=lambda r: r[1])
+                        t.progress.show(label, ticking=True, since=since)
 
-        def read(fd: int) -> None:
+        def read(fd: int, k: int) -> None:
             with os.fdopen(fd, encoding="utf-8", errors="replace") as events:
                 for line in events:
                     try:
@@ -326,22 +347,25 @@ def run_python(t: Tally, args: list[str], cover: bool = False, n: int = 1, pytho
                     except ValueError:
                         continue
                     with lock:   # (one bar, one tally: each worker's events one at a time)
-                        take(ev)
-        readers = [threading.Thread(target=read, args=(fd,), daemon=True) for _, fd, _ in procs]
+                        take(ev, k)
+        readers = [threading.Thread(target=read, args=(fd, k), daemon=True) for k, (_, fd, _) in enumerate(procs)]
         for r in readers:
             r.start()
         for r in readers:
             r.join()
         rcs, output = [], ""
-        for proc, _, out in procs:
+        for k, (proc, _, out) in enumerate(procs):
             rcs.append(proc.wait())
+            if proc.returncode not in (0, 1) and k in held and seen["started"]:
+                # (a worker that ended part way through a group — a test that crashed its Python, or ended it: the
+                # others took the rest of the queue, and this one's group is said as what it left unfinished)
+                t.end(held[k], True, False, f"ERROR: {held[k]}\nThe worker running it ended (exit code {proc.returncode}) before its tests were done: "
+                      f"{running[k][0] if k in running else 'between two of them'} was the one under way.", counted=False)
             out.seek(0)
             said_ = out.read()
             if proc.returncode not in (0, 1):
                 output += said_
     if cover:   # (every worker's part, merged: what the whole suite reached)
-        import shutil
-
         from callboard import coverage
         got = []
         for name in sorted(os.listdir(parts)):
@@ -483,7 +507,7 @@ def run_node(t: Tally) -> None:
 
 def _env() -> dict[str, str]:
     """What a runner of the project's runs in: callboard's own settings taken out, as the Python tests have it."""
-    return {k: v for k, v in os.environ.items() if not (k.startswith("CALLBOARD_") and k != "CALLBOARD_HOME") and k != "PLEXCACHE_PROGRESS"}
+    return {k: v for k, v in os.environ.items() if not (k.startswith("CALLBOARD_") and k != "CALLBOARD_HOME")}
 
 
 def _has(rel: str) -> bool:
@@ -1295,6 +1319,50 @@ OTHERS = {"jvm": run_jvm, "dotnet": run_dotnet, "ruby": run_ruby, "php": run_php
           "c": run_c, "perl": run_perl, "lua": run_lua, "shell": run_shell}
 
 
+def alive(pid: int) -> bool:
+    """Whether a process of that number is running (one of another person's too: there, only not ours to signal)."""
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except (OSError, ValueError, OverflowError):
+        return False
+    return True
+
+
+def claim(base: str) -> None:
+    """A temp folder marked as this run's (its number in a file "pid" there): sweep leaves it while the run lives."""
+    with open(os.path.join(base, "pid"), "w", encoding="utf-8") as fh:
+        fh.write(str(os.getpid()))
+
+
+def sweep(prefix: str, day: float = 86400.0) -> list[str]:
+    """The temp folders a run that's gone left behind (killed outright, so its own cleanup never ran), removed: each of
+    the temp folder's <prefix>* folders whose run (claim's "pid") isn't running, or that has no "pid" and is a day old
+    (one from before runs said theirs). Only our own folders, and never this run's. The ones removed."""
+    import glob
+    gone: list[str] = []
+    for base in glob.glob(os.path.join(glob.escape(tempfile.gettempdir()), glob.escape(prefix) + "*")):
+        try:
+            st = os.lstat(base)
+        except OSError:
+            continue
+        try:
+            with open(os.path.join(base, "pid"), encoding="utf-8") as fh:
+                pid = int(fh.read().strip() or 0)
+        except FileNotFoundError:
+            pid = 0
+        except (OSError, ValueError):
+            continue
+        if not os.path.isdir(base) or os.path.islink(base) or (hasattr(os, "getuid") and st.st_uid != os.getuid()):
+            continue
+        if pid == os.getpid() or (pid and alive(pid)) or (not pid and time.time() - st.st_mtime < day):
+            continue
+        shutil.rmtree(base, ignore_errors=True)
+        gone.append(base)
+    return gone
+
+
 @contextlib.contextmanager
 def linked_tmp():
     """The tests' temp folder, reached through a symlink on every system, as a Mac's own is (/var is /private/var): a path
@@ -1303,7 +1371,9 @@ def linked_tmp():
     it). Each runner's temp folders (TMPDIR, TMP, TEMP; tempfile's here) are in it, and it's removed when the run ends.
     Where symlinks can't be made (Windows without the right to), the folder as it is."""
     import shutil
+    sweep("callboard-tests-")   # (what runs killed outright left behind)
     base = tempfile.mkdtemp(prefix="callboard-tests-")
+    claim(base)
     real, link = os.path.join(base, "real"), os.path.join(base, "link")
     os.mkdir(real)
     try:
@@ -1375,6 +1445,45 @@ def main(argv: list[str] | None = None) -> int:
     if not args:   # (a whole run: each runner's count, what the next run expects)
         keep_counts(t.grown)
     return conclude(t, held, started, feed, whole=not args)
+
+
+def times_path() -> str:
+    """Where how long each class of the suite took is kept, for the next run's order (testfeed's): the project's cache."""
+    return os.path.join(home.cache(ROOT), "test-times.json")
+
+
+def keep_times(queued: str) -> None:
+    """What each class took this run (each worker's took-<k>.json in the queue's folder), kept with the rest: a class
+    this run didn't reach keeps what it had."""
+    path = times_path()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            kept = json.load(fh)
+    except (OSError, ValueError):
+        kept = {}
+    kept = kept if isinstance(kept, dict) else {}
+    try:
+        names = [x for x in os.listdir(queued) if x.startswith("took-") and x.endswith(".json")]
+    except OSError:
+        names = []
+    for name in names:
+        try:
+            with open(os.path.join(queued, name), encoding="utf-8") as fh:
+                got = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if isinstance(got, dict):
+            kept.update({str(g): round(float(x), 2) for g, x in got.items() if isinstance(x, (int, float))})
+    if not names:
+        return
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        new = f"{path}.{os.getpid()}.new"   # (a run of the next Python beside this one keeps its own the same way)
+        with open(new, "w", encoding="utf-8") as fh:
+            json.dump(kept, fh)
+        os.replace(new, path)
+    except OSError:
+        pass
 
 
 def counts_path() -> str:

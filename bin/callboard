@@ -95,12 +95,11 @@
 # When the last tests callboard ran there passed, it just says so (green banner);
 # otherwise it runs the tests again (yellow banner first).
 #
-# Settings come from three files:
-#   ~/.config/callboard/config   shared, KEY=value lines:      TN_HOST, TN_USER, TN_PORT
-#   <project>/.callboard         this computer's, KEY=value:  TN_APP, TN_WEB_PORT (the app's web port, 8642 if not set), TN_DEST,
-#                              TN_PATHS, TN_EXCLUDE (and may override any shared setting); never committed
-#   <project>/callboard.toml     the project's, committed: the integrations (each block's command), the branches,
-#                              the tags, and each integration's rules at each gate (callboard/policy.py; callboard/starter.toml is what init writes)
+# Settings come from two files:
+#   <project>/callboard.toml        the project's, committed: the integrations (each block's command), the branches, the tags,
+#                                 each integration's rules at each gate (callboard/policy.py; callboard/starter.toml is what
+#                                 init writes), and the Tour's [tour] (callboard/tour.py)
+#   <project>/callboard.local.toml  this computer's, never committed: laid over it (where the Tour's remote is, who signs in)
 #
 # Written for the bash 3.2 that ships with macOS.
 
@@ -121,9 +120,7 @@ CALLBOARD_HOME="$(cd "$(self_dir)/.." && pwd -P)"
 LIB="$CALLBOARD_HOME/callboard"
 [ -f "$LIB/policy.py" ] || { printf 'callboard: %s isn'"'"'t there: bin/callboard belongs in a callboard checkout, beside its callboard/ folder\n' "$LIB/policy.py" >&2; exit 1; }
 export CALLBOARD_HOME
-GLOBAL_CONF="${CALLBOARD_CONFIG:-$HOME/.config/callboard/config}"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/callboard"   # last test result per app, and the runs' records (the UI reads them)
-PROJECT_FILE=".callboard"   # (the project's settings)
 
 # ----------------------------------------------------------------- output
 if [ -t 1 ]; then
@@ -184,7 +181,7 @@ TO=""           # (--to: which of the Tour's remotes, [tour.remotes.<name>]; non
 ONLY=""
 UI_ARGS=()      # (callboard ui: what follows goes to callboard/devui.py)
 if [ "${1:-}" = "ui" ]; then MODE="ui"; shift; UI_ARGS=("$@"); set --; fi
-# (the gates, the hook and the rules: Python's, next to this script; they read callboard.toml, not .callboard)
+# (the gates, the hook and the rules: Python's, next to this script; they read callboard.toml)
 case "${1:-}" in
     help) usage 0 ;;
     gate) shift; exec python3 "$LIB/gate.py" "$@" ;;
@@ -264,11 +261,10 @@ if [ -n "$TO" ]; then
 fi
 
 # ----------------------------------------------------------------- config
-# (each empty until a file sets it: what one isn't given is its formula's default, callboard/tour.py)
+# (the Tour's settings, each empty until callboard/tour.py says it: what one isn't given is its formula's default)
 TN_HOST=""; TN_USER=""; TN_PORT=""
 TN_APP=""; TN_WEB_PORT=""; TN_DEST=""; TN_PATHS=""; TN_EXCLUDE=""
-# The Tour's formula, as callboard/tour.py resolves it (never from a file of the project's: only that sets these): what
-# the remote is called, and the command of each step after the copy — a check before anything restarts, the restart
+# The Tour's formula, as callboard/tour.py resolves it: what the remote is called, and the command of each step after the copy — a check before anything restarts, the restart
 # (and what to try when it fails), and what's asked until the remote is back.
 TOUR_FORMULA=""; TOUR_TITLE=""; TOUR_HELP=""; TOUR_SAYS=""
 TOUR_HOSTS=""   # (every address the remote may answer at, the first its own: TN_HOST is the one that answered)
@@ -277,9 +273,9 @@ TOUR_CHECK=""; TOUR_CHECK_SAYS=""; TOUR_CHECK_LOGIN=""
 TOUR_ACTIVATE=""; TOUR_FALLBACK=""; TOUR_ACTIVATE_LOGIN=""
 TOUR_VERIFY=""; TOUR_VERIFY_SAYS=""; TOUR_VERIFY_LOGIN=""; TOUR_WAIT="0"
 
-# Read KEY=value lines. The file is parsed, never executed.
-load_conf() {   # load_conf <file> [formula] — formula: the Tour's resolved formula, which alone may set the TOUR_ keys
-    local file="$1" formula="${2:-}" line key val n=0
+# Read the Tour as callboard/tour.py resolves it: KEY=value lines. The file is parsed, never executed.
+load_conf() {   # load_conf <file>
+    local file="$1" line key val n=0
     [ -f "$file" ] || return 0
     while IFS= read -r line || [ -n "$line" ]; do
         n=$((n + 1))
@@ -296,34 +292,25 @@ load_conf() {   # load_conf <file> [formula] — formula: the Tour's resolved fo
             \'*\') val="${val#\'}"; val="${val%\'}" ;;
         esac
         case "$key" in
-            TN_HOST|TN_USER|TN_PORT|TN_APP|TN_WEB_PORT|TN_DEST|TN_PATHS|TN_EXCLUDE) printf -v "$key" '%s' "$val" ;;
-            TOUR_HOSTS|TOUR_REMOTE|TOUR_OTHERS|TOUR_FORMULA|TOUR_TITLE|TOUR_HELP|TOUR_SAYS|TOUR_CHECK|TOUR_CHECK_SAYS|TOUR_CHECK_LOGIN|TOUR_ACTIVATE|TOUR_FALLBACK|TOUR_ACTIVATE_LOGIN|TOUR_VERIFY|TOUR_VERIFY_SAYS|TOUR_VERIFY_LOGIN|TOUR_WAIT)
-                if [ -n "$formula" ]; then printf -v "$key" '%s' "$val"; else warn "$file line $n: $key is the Tour's formula's to say, not a setting"; fi ;;
+            TN_HOST|TN_USER|TN_PORT|TN_APP|TN_WEB_PORT|TN_DEST|TN_PATHS|TN_EXCLUDE|TOUR_HOSTS|TOUR_REMOTE|TOUR_OTHERS|TOUR_FORMULA|TOUR_TITLE|TOUR_HELP|TOUR_SAYS|TOUR_CHECK|TOUR_CHECK_SAYS|TOUR_CHECK_LOGIN|TOUR_ACTIVATE|TOUR_FALLBACK|TOUR_ACTIVATE_LOGIN|TOUR_VERIFY|TOUR_VERIFY_SAYS|TOUR_VERIFY_LOGIN|TOUR_WAIT)
+                printf -v "$key" '%s' "$val" ;;
             *) warn "$file line $n: unknown setting $key" ;;
         esac
     done < "$file"
 }
 
-# The project's .callboard: in this folder or one above it, but no higher than the repository's top (or your home folder,
-# outside a repository), so one someone else left in a folder above (/tmp, say) is never taken; and only one that's
-# your own file, that nobody else may change (what it sets callboard acts on, as you). Said as the folder really is (pwd -P),
-# however it was reached: the same path from a shell or from a program (on a Mac, /var is /private/var), and git's.
+# The project: the folder with its callboard.toml (or this computer's callboard.local.toml), this one or one above it,
+# but no higher than the repository's top (or your home folder, outside a repository), so one someone else left in a
+# folder above (/tmp, say) is never taken. Said as the folder really is (pwd -P), however it was reached: the same path
+# from a shell or from a program (on a Mac, /var is /private/var), and git's.
 find_project_root() {
-    local dir="$PWD" top here perms
+    local dir="$PWD" top here
     top="$(git rev-parse --show-toplevel 2>/dev/null)" || top="$HOME"
     top="$(cd "$top" 2>/dev/null && pwd -P)" || top=""
     here="$(pwd -P)"
     [ -n "$top" ] || top="$here"
     case "$here/" in "$top"/*) ;; *) top="$here" ;; esac   # (not under it: this folder alone)
     while [ -n "$dir" ]; do
-        if [ -f "$dir/$PROJECT_FILE" ]; then
-            perms="$(ls -ld "$dir/$PROJECT_FILE")"
-            { [ -O "$dir/$PROJECT_FILE" ] && [ "${perms:5:1}" != w ] && [ "${perms:8:1}" != w ]; } \
-                || die "$dir/$PROJECT_FILE isn't used: it has to be your own file, that nobody else may change (chmod go-w)"
-            (cd "$dir" && pwd -P)
-            return 0
-        fi
-        # (a project with no .callboard: its callboard.toml, or this computer's callboard.local.toml, says where it is)
         if [ -f "$dir/callboard.toml" ] || [ -f "$dir/callboard.local.toml" ]; then
             (cd "$dir" && pwd -P)
             return 0
@@ -345,9 +332,6 @@ if [ "$MODE" = "ui" ]; then   # (the UI, callboard/devui.py: the runs' records, 
 fi
 
 ROOT="$(find_project_root)" || exit 1
-[ -n "${CALLBOARD_STEP:-}" ] || [ "$ROOT" = "$(pwd -P)" ] || info "Settings from $ROOT/$PROJECT_FILE"
-load_conf "$GLOBAL_CONF"
-load_conf "$ROOT/$PROJECT_FILE"
 
 POLICY="$LIB/policy.py"   # (callboard.toml, read: the context each check is told, the integrations on the board)
 PLAN="$LIB/plan.py"       # (the board's plan from it)
@@ -381,9 +365,7 @@ fi
 # that fails doesn't stop the next (but with --tests-first, where nothing goes anywhere once the checks have failed);
 # the exit code is the worst of them.
 tour_lines() {   # tour_lines <policy.py tour's own arguments>... — the Tour as callboard/policy.py says it, on stdout
-    CALLBOARD_PROJECT="$ROOT" CALLBOARD_TOUR_HOST="$TN_HOST" CALLBOARD_TOUR_USER="$TN_USER" CALLBOARD_TOUR_PORT="$TN_PORT" CALLBOARD_TOUR_APP="$TN_APP" \
-        CALLBOARD_TOUR_WEB_PORT="$TN_WEB_PORT" CALLBOARD_TOUR_DEST="$TN_DEST" CALLBOARD_TOUR_PATHS="$TN_PATHS" CALLBOARD_TOUR_EXCLUDE="$TN_EXCLUDE" \
-        python3 "$POLICY" tour --repo "$ROOT" "$@"
+    CALLBOARD_PROJECT="$ROOT" python3 "$POLICY" tour --repo "$ROOT" "$@"
 }
 TOUR_CONF="$(mktemp "${TMPDIR:-/tmp}/callboard-tour.XXXXXX")" || die "couldn't make a temp file"
 if [ -z "${CALLBOARD_STEP:-}" ] && { [ "$TO" = "all" ] || [[ "$TO" == *,* ]]; }; then
@@ -422,23 +404,23 @@ fi
 if ! tour_lines ${TO:+--to "$TO"} > "$TOUR_CONF" 2>"$TOUR_CONF.err"; then
     said="$(cat "$TOUR_CONF.err")"; rm -f "$TOUR_CONF" "$TOUR_CONF.err"; die "$said"
 fi
-load_conf "$TOUR_CONF" formula
+load_conf "$TOUR_CONF"
 rm -f "$TOUR_CONF" "$TOUR_CONF.err"
 # (what the board calls this run's remote: its name, where the Tour names its remotes; else the host, as it always did)
 TOUR_LABEL="${TOUR_REMOTE:-$TN_HOST}"
 if [ -z "$TOUR_FORMULA" ]; then
     [ -z "$TO" ] || [ "$CHECKS_ONLY" = 1 ] || die "Tour isn't set up for this project, so --to $TO names no remote: give it a [tour] table in callboard.toml or callboard.local.toml (callboard tool tour list)"
     case "$ACTION" in
-        push|restart|status) die "Tour isn't set up for this project, so there's nothing to $ACTION: give it a [tour] table (formula: callboard tool tour list; a TrueNAS app's needs app, dest, and host if it isn't in $GLOBAL_CONF) in callboard.toml or callboard.local.toml" ;;
+        push|restart|status) die "Tour isn't set up for this project, so there's nothing to $ACTION: give it a [tour] table (formula: callboard tool tour list; a TrueNAS app's needs app, dest and host) in callboard.toml or callboard.local.toml" ;;
     esac
     CHECKS_ONLY=1
     TN_HOST="none"; TN_USER="none"; TN_PORT="22"; TN_WEB_PORT="0"; TN_PATHS="."; TN_EXCLUDE=""
     TN_APP="none"; TN_DEST="/none"   # (never used: no step of a checks-only run asks a remote)
 fi
 TOUR_LABEL="${TOUR_REMOTE:-$TN_HOST}"
-[ -n "$TN_HOST" ] || die "the Tour's host isn't set: [tour] host in callboard.toml or callboard.local.toml (or TN_HOST in $GLOBAL_CONF)"
+[ -n "$TN_HOST" ] || die "the Tour's host isn't set: [tour] host in callboard.toml or callboard.local.toml"
 [ -n "$TN_APP" ]  || die "the Tour's formula says no name for what it restarts"
-[ -n "$TN_DEST" ] || die "the Tour's folder isn't set: [tour] dest in callboard.toml or callboard.local.toml (or TN_DEST in $ROOT/.callboard)"
+[ -n "$TN_DEST" ] || die "the Tour's folder isn't set: [tour] dest in callboard.toml or callboard.local.toml"
 # (TN_HOST and TN_USER: plain names, never one ssh would read as an option, -oProxyCommand=… say)
 [ -n "$TOUR_HOSTS" ] || TOUR_HOSTS="$TN_HOST"
 for h in $TOUR_HOSTS "$TN_HOST"; do
@@ -914,7 +896,7 @@ resolve_path() {   # resolve_path <TN_PATHS entry> — sets from, to, parent
 
 # ----------------------------------------------------------------- the copy (its section on the board)
 files_n() { if [ "$1" = 1 ]; then printf '1 file'; else printf '%s files' "$1"; fi; }   # files_n <n> — "1 file", "2 files"
-# feed <done> <total> <label> [ticking] — the copy's bar, as callboard/progress.py sends one to the board (PLEXCACHE_PROGRESS=feed)
+# feed <done> <total> <label> [ticking] — the copy's bar, as callboard/progress.py sends one to the board (CALLBOARD_PROGRESS=feed)
 feed() {
     local label ticking=false
     label="$(printf '%s' "$3" | tr -d '\000-\037')"
@@ -1099,7 +1081,7 @@ pending_changes() {
 
 # ----------------------------------------------------------------- the board
 # Everything at once, on callboard/board.py's board (next to this script): a section for the copy (unless the files are already
-# in sync) and one for each check .callboard sets, the dependencies last. Then the boxes that say where that leaves the NAS.
+# in sync) and one for each check callboard.toml sets, the dependencies last. Then the boxes that say where that leaves the NAS.
 SELF="$(self_dir)/$(basename "$0")"
 BOARD="$LIB/board.py"
 CHECK_IDS=()   # the checks on the board, in order (callboard/plan.py's: the sections whose result the run's outcome is)

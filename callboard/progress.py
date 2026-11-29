@@ -44,17 +44,12 @@ SWEEP, SPEED = 6, 4
 
 
 # How a tool's bar goes: CALLBOARD_PROGRESS (feed: to callboard's board; bar: drawn though the stream isn't a terminal).
-# PLEXCACHE_PROGRESS is its name from when callboard was part of Plex Cache: still read, and still set by the board, so a
-# project's own tools written then go on working.
-MODE_VARS = ("CALLBOARD_PROGRESS", "PLEXCACHE_PROGRESS")
+MODE_VAR = "CALLBOARD_PROGRESS"
 
 
 def mode() -> str:
     """The progress mode the environment names, or ""."""
-    for name in MODE_VARS:
-        if os.environ.get(name):
-            return os.environ[name]
-    return ""
+    return os.environ.get(MODE_VAR, "")
 
 
 def feeding() -> bool:

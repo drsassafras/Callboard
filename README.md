@@ -178,8 +178,7 @@ callboard tool tour show --to nas2
 
 A check's board has this run's remote in its Sync block (p pushes it) and a grey block for each of the others, saying
 how it stands and how to push it; one that's out of sync or out of reach fails nothing. `enabled = false` in a remote's
-table keeps its settings, off. A `[tour]` that names no remotes is one remote, as before, and the `TN_HOST` files from
-before `[tour]` are only ever that one's.
+table keeps its settings, off. A `[tour]` that names no remotes is one remote, as before.
 
 The UI's Integrations page lists the Tour too, last under Release and delivery: tick it to set one up (the formula that
 fits the project is named), and its panel has the formula, its settings and, as saved, every command a push would run.
@@ -190,7 +189,6 @@ A formula is data in a closed format: a step's command is a list of plain words,
 is held to its type, so nothing in one can be read as a second command or reach outside its folder. The ones callboard
 ships are in `callboard/formulas/`; your own go in `~/.config/callboard/formulas/` (shown as custom: a cloned
 repository can't bring one). A project without a Tour runs its checks alone and asks no remote anything.
-(`~/.config/callboard/config` and a project's `.callboard`, KEY=value files from before, are still read.)
 
 ## What's here
 

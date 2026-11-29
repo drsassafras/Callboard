@@ -167,7 +167,7 @@ def check_version(text: str | None = None) -> Result:
 def _as_release() -> dict[str, str]:
     """The environment a command of the project's is run in here: this run's, held as a release holds it, and its
     words a reader's (not the board's feed)."""
-    env = {k: v for k, v in os.environ.items() if k not in ("PLEXCACHE_PROGRESS", "CALLBOARD_PROGRESS", "CALLBOARD_DETAIL")}
+    env = {k: v for k, v in os.environ.items() if k not in ("CALLBOARD_PROGRESS", "CALLBOARD_DETAIL")}
     ctx = policy.context()
     env.update(ctx.__class__(**{**ctx.__dict__, "rules": "release", "cap": "", "diff": False}).env())
     return env

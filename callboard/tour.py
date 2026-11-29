@@ -30,7 +30,7 @@ A project that pushes to more than one remote names each ([tour.remotes.<name>]:
     host = "192.168.4.10"
 
 callboard push --to box goes to that one, --to nas,box to each in turn, --to all to every remote that's on (enabled =
-false keeps a remote's settings, off). The KEY=value files from before [tour] are a single unnamed remote's alone.
+false keeps a remote's settings, off).
 
 A formula (callboard/formulas/<id>.toml, shipped; ~/.config/callboard/formulas/<id>.toml, this computer's own, which
 a cloned repository can't bring with it):
@@ -107,9 +107,6 @@ FORMULA_KEYS = {"id", "title", "about", "name", "help", "status"}
 STEP_KEYS = {"run", "fallback", "says", "login_shell", "wait"}
 SETUP = {"ssh", "key", "dest", "web"}   # (a formula's words for setting its system up, said as a failed light's next steps)
 DISCOVER = {"system": {"says", "run", "fallback"}, "app": {"setting", "run", "fallback"}, "signin": {"users"}}   # (what a look at the remote asks it: callboard/discover.py)
-# The legacy names of the settings: bin/callboard's own, and its KEY=value files' (.callboard, ~/.config/callboard/config).
-SHELL = {"host": "TN_HOST", "user": "TN_USER", "port": "TN_PORT", "app": "TN_APP", "web_port": "TN_WEB_PORT", "dest": "TN_DEST",
-         "paths": "TN_PATHS", "exclude": "TN_EXCLUDE"}
 
 
 # The field a setting of each type gets on the Integrations page (the settings format's kind, and its type where the
@@ -349,9 +346,8 @@ def formula(id_: str) -> dict:
 
 
 def _held(key: str, type_: str, v: Any) -> Any:
-    """A setting's value held to its type: as text (a list's: each as text). What's wrong is said by the setting's name
-    as bin/callboard's files always had it (TN_DEST), where it has one."""
-    n = SHELL.get(key, key)
+    """A setting's value held to its type: as text (a list's: each as text). What's wrong is said by the setting's name."""
+    n = f"the Tour's {key}"
     if type_ == "host" and (isinstance(v, list) or (isinstance(v, str) and re.search(r"[\s,]", v))):
         # (several addresses where the remote may answer — its LAN name, its tailnet one…: each tried in turn, the first
         # that answers is the push's. Said as one line of them, spaces between; the first is the remote's own)
@@ -462,16 +458,15 @@ def targets(table: dict, to: str = "") -> list[str]:
     return list(dict.fromkeys(names))
 
 
-def set_up(table: dict, legacy: dict[str, str] | None = None) -> bool:
-    """Whether a project has a Tour: its [tour] names a formula, or gives (there or in the KEY=value files from before
-    it, ``legacy``) the app and the folder a TrueNAS Tour always needed. With remotes named ([tour.remotes]): any of
-    them that's on."""
+def set_up(table: dict) -> bool:
+    """Whether a project has a Tour: its [tour] names a formula, or gives the app and the folder a TrueNAS Tour always
+    needed. With remotes named ([tour.remotes]): any of them that's on."""
     if "remotes" in table:
         try:
             return any(_on(t) for t in remotes(table).values())
         except FormulaError:
             return False   # (said where the file is checked: validate)
-    return _one_set_up(table, legacy)
+    return _one_set_up(table)
 
 
 def _on(table: dict) -> bool:
@@ -479,14 +474,13 @@ def _on(table: dict) -> bool:
     return table.get("enabled") is not False
 
 
-def _one_set_up(table: dict, legacy: dict[str, str] | None = None) -> bool:
+def _one_set_up(table: dict) -> bool:
     """set_up, of one remote's table."""
     if table.get("enabled") is False:   # (unticked on the Integrations page: its settings kept, nothing pushed or asked)
         return False
     if table.get("formula"):
         return True
-    legacy = legacy or {}
-    return bool((table.get("app") or legacy.get("app")) and (table.get("dest") or legacy.get("dest")))
+    return bool(table.get("app") and table.get("dest"))
 
 
 def validate(table: dict) -> None:
@@ -530,52 +524,37 @@ def _validate(table: dict, where: str) -> None:
             _held(k, f["settings"][k]["type"], v)
 
 
-def resolve(table: dict, root: str, legacy: dict[str, str] | None = None, remote: str = "") -> dict:
+def resolve(table: dict, root: str, remote: str = "") -> dict:
     """A project's Tour, worked out: {"formula", "title", "status", "name", "help", "settings", "hosts", "dest", "paths", "exclude",
     "whole", "steps": {step: {"run": [...], "fallback": [...], "says", "login_shell", "wait"}}, "remote", "others"}. A
-    setting is the project's [tour], else the KEY=value files' from before it (``legacy``), else read from the project
-    (``from``), else the formula's default; one with none of them is said (FormulaError). The files from before are
-    only a TrueNAS Tour's, and only a Tour of one remote's: with remotes named ([tour.remotes]) it's ``remote``'s that's
-    worked out (none said: the default's), "remote" its name and "others" the rest that are on."""
+    setting is the project's [tour], else read from the project (``from``), else the formula's default; one with none
+    of them is said (FormulaError). With remotes named ([tour.remotes]) it's ``remote``'s that's worked out (none said: the default's), "remote" its name and "others" the rest that are on."""
     validate(table)
     if "remotes" not in table:
         if remote:
             targets(table, remote)   # (said: there's no remote of that name)
-        return {**_resolve(table, root, legacy, "[tour]"), "remote": "", "others": []}
+        return {**_resolve(table, root, "[tour]"), "remote": "", "others": []}
     each = remotes(table)
     name = remote or default_remote(table)
     if name not in each:
         raise FormulaError(f"--to {name}: no such remote (this project's: {', '.join(each) or 'none'})")
-    return {**_resolve(each[name], root, None, f"[tour.remotes.{name}]"), "remote": name,
+    return {**_resolve(each[name], root, f"[tour.remotes.{name}]"), "remote": name,
             "others": [n for n, t in each.items() if n != name and _on(t)]}
 
 
-def legacy_for(formula_id: str, legacy: dict[str, str] | None) -> dict[str, str]:
-    """What the KEY=value files from before formulas give a Tour of this formula: all of it for a TrueNAS Tour, whose
-    files they are; nothing for any other (the NAS's host and user there are never another formula's: a Home Assistant
-    box isn't reached as the NAS's admin because a shared file names one). The push and the Integrations page both ask
-    this, so the page never shows a setting the push won't use."""
-    return dict(legacy or {}) if formula_id == DEFAULT else {}
-
-
-def _resolve(table: dict, root: str, legacy: dict[str, str] | None, said: str) -> dict:
+def _resolve(table: dict, root: str, said: str) -> dict:
     """resolve, of one remote's table (``said``: its table's name, where a setting it needs is missing)."""
     f = formula(table.get("formula", DEFAULT))
-    legacy = legacy_for(f["formula"]["id"], legacy)
     values: dict[str, Any] = {}
     for k, s in f["settings"].items():
         v = table.get(k)
-        if v is None and legacy.get(k):
-            v = legacy[k]
         if v is None and "from" in s:
             v = _from_file(root, k, s)
         if v is None:
             v = s.get("default")
         if v is None:
             where = f" (read from {s['from']} where the project has one)" if "from" in s else ""
-            if k in COMPUTERS and said == "[tour]":   # (this computer's, shared by every project: bin/callboard's GLOBAL_CONF)
-                where += f", or {SHELL.get(k, k)} in {computer_file()} (every project's)"
-            raise FormulaError(f"{SHELL.get(k, 'the Tour\'s ' + k)} isn't set: {said} {k} in callboard.toml or callboard.local.toml{where}")
+            raise FormulaError(f"the Tour's {k} isn't set: {said} {k} in callboard.toml or callboard.local.toml{where}")
         values[k] = _held(k, s["type"], v)
     hosts = values["host"].split()
     values["host"] = hosts[0]   # (the remote's own address, as its steps and help say it; the others tried after it)
@@ -607,14 +586,11 @@ def _resolve(table: dict, root: str, legacy: dict[str, str] | None, said: str) -
             "whole": bool(copy.get("whole")), "steps": steps}
 
 
-def facts(shared: dict, local: dict, root: str, legacy: dict[str, str] | None = None) -> dict:
+def facts(shared: dict, local: dict, root: str) -> dict:
     """The Tour as the Integrations page shows it: the formulas here (each one's settings: type, default, whether it's
-    this computer's), what the project's file and this computer's say, what the KEY=value files from before gave, and
-    the Tour as it resolves (``push``: what's copied where and each step's command; else ``error``, said as it is).
+    this computer's), what the project's file and this computer's say, and the Tour as it resolves (``push``: what's copied where and each step's command; else ``error``, said as it is).
     Nothing is run or asked of the remote."""
     table = laid(shared, local)
-    # (only a TrueNAS Tour of one remote reads them: the push's own rule, so the panel's fields hold what a push uses)
-    legacy = {} if "remotes" in table else legacy_for(str(table.get("formula") or DEFAULT), legacy)
     listed = []
     for id_, f in formulas().items():
         if "error" in f:
@@ -625,8 +601,8 @@ def facts(shared: dict, local: dict, root: str, legacy: dict[str, str] | None = 
                        "tested_on": list(f.get("tested", {}).get("on", [])), "fits": fits(f, root),
                        "settings": [{"name": k, "type": s["type"], "list": s["type"] in LISTS, "computer": k in COMPUTERS,
                                      "default": s.get("default"), "from": s.get("from", ""), "id": setting_id(id_, k)} for k, s in f["settings"].items()]})
-    out = {"formulas": listed, "default": DEFAULT, "shared": shared, "local": local, "legacy": legacy,
-           "set_up": set_up(table, legacy), "off": table.get("enabled") is False, "push": None, "error": "", "remotes": [], "default_remote": ""}
+    out = {"formulas": listed, "default": DEFAULT, "shared": shared, "local": local,
+           "set_up": set_up(table), "off": table.get("enabled") is False, "push": None, "error": "", "remotes": [], "default_remote": ""}
 
     def push(t: dict) -> dict:
         return {"formula": t["formula"], "title": t["title"], "name": t["name"], "dest": t["dest"], "paths": t["paths"], "exclude": t["exclude"],
@@ -640,7 +616,7 @@ def facts(shared: dict, local: dict, root: str, legacy: dict[str, str] | None = 
             for name, one in remotes(table).items():
                 r = {"name": name, "default": name == out["default_remote"], "on": _on(one), "off": one.get("enabled") is False, "push": None, "error": ""}
                 try:
-                    r["push"] = push({**_resolve({k: v for k, v in one.items() if k != "enabled"}, root, None, f"[tour.remotes.{name}]"), "remote": name})
+                    r["push"] = push({**_resolve({k: v for k, v in one.items() if k != "enabled"}, root, f"[tour.remotes.{name}]"), "remote": name})
                 except FormulaError as e:
                     r["error"] = str(e)
                 out["remotes"].append(r)
@@ -648,9 +624,9 @@ def facts(shared: dict, local: dict, root: str, legacy: dict[str, str] | None = 
                     out["push"], out["error"] = r["push"], r["error"]
         except FormulaError as e:
             out["error"] = str(e)
-    elif shared or local or legacy:
+    elif shared or local:
         try:
-            out["push"] = push(resolve({k: v for k, v in table.items() if k != "enabled"}, root, legacy))
+            out["push"] = push(resolve({k: v for k, v in table.items() if k != "enabled"}, root))
         except FormulaError as e:
             out["error"] = str(e)
     return out
@@ -755,41 +731,6 @@ def shell_lines(t: dict) -> list[str]:
     return [f"{k}={v}" for k, v in out.items()]
 
 
-def computer_file() -> str:
-    """This computer's KEY=value file, every project's (bin/callboard's GLOBAL_CONF): CALLBOARD_CONFIG where it names
-    one, else ~/.config/callboard/config. A callboard.toml named there is a project's (a check's run), never this one."""
-    named = os.environ.get("CALLBOARD_CONFIG", "")
-    return named if named and not named.endswith(".toml") else os.path.join(os.path.expanduser("~"), ".config", "callboard", "config")
-
-
-def read_keys(path: str) -> dict[str, str]:
-    """The Tour's settings a KEY=value file gives (TN_HOST…), by their names now; {} where there's no file. Read as
-    bin/callboard's load_conf reads it: # to the end of a line is a comment, one pair of quotes taken off a value."""
-    try:
-        with open(path, encoding="utf-8") as fh:
-            lines = [ln.split("#", 1)[0].strip() for ln in fh]
-    except (OSError, UnicodeDecodeError):
-        return {}
-    said = {}
-    for ln in lines:
-        if "=" in ln:
-            k, v = ln.split("=", 1)
-            v = v.strip()
-            said[k.strip()] = v[1:-1] if len(v) > 1 and v[0] == v[-1] and v[0] in "\"'" else v
-    return {k: said[v] for k, v in SHELL.items() if said.get(v)}
-
-
-def legacy_files(root: str) -> dict[str, str]:
-    """What the KEY=value files give a project's Tour, as bin/callboard loads them: this computer's (computer_file:
-    where the NAS is and who signs in, every project's), then the project's .callboard over it."""
-    return {**read_keys(computer_file()), **read_keys(os.path.join(root, ".callboard"))}
-
-
-def legacy_env() -> dict[str, str]:
-    """What bin/callboard read from the KEY=value files before [tour] (CALLBOARD_TOUR_HOST…): the settings they gave."""
-    return {k: os.environ[f"CALLBOARD_TOUR_{k.upper()}"] for k in SHELL if os.environ.get(f"CALLBOARD_TOUR_{k.upper()}")}
-
-
 def fits(f: dict, root: str) -> bool:
     """Whether a formula's [detect] finds its files in the project."""
     return any(glob.glob(os.path.join(root, g)) for g in f.get("detect", {}).get("files", []))
@@ -871,11 +812,11 @@ def main(argv: list[str] | None = None) -> int:
                     if step["fallback"]:
                         print(f"          else {remote(step, step['fallback'])}")
 
-            if not set_up(table, legacy_env()):
+            if not set_up(table):
                 print("Tour isn't set up for this project: give it a [tour] table (formula = …; callboard tool tour list) in callboard.toml or callboard.local.toml")
                 return 5
             for name in targets(table, to):
-                show(resolve(table, root, legacy_env(), name))
+                show(resolve(table, root, name))
             return 0
         print(__doc__)
         return 2

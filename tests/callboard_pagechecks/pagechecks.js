@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Page checks: how each page of the project behaves for the person using it, drawn in Chromium by Playwright.
-// callboard-template: pagechecks 5
+// callboard-template: pagechecks 6
 // This file is a copy of a template (MyStandards' templates/pagechecks/, else callboard's callboard/templates/pagechecks/),
 // kept in step with it: callboard says when the two differ. Say what's this project's in its settings file (the
 // project's tests/pagechecks.json), never here.
@@ -390,6 +390,10 @@ async function run(plan, opts = {}) {
   // select or search, each on a copy of the page of its own, so side by side)
   const ALONE = new Set(["survives_reload", "keeps_typing", "settings"]);
   const up = new Set();   // (every server running, stopped at the end whatever happens)
+  // (and stopped when the run is: a test runner that stops it part way, Ctrl-C — the servers never left running, their
+  // folders filling the disk)
+  const ended = (sig) => { for (const s of up) s.stop(); process.exit(sig === "SIGINT" ? 130 : 143); };
+  for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.once(sig, ended);
   const start = async () => {
     const servers = {};
     for (const [n, spec] of Object.entries(plan.servers || {})) {

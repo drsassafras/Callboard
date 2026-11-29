@@ -67,7 +67,7 @@ from callboard import home  # noqa: E402 — where the install is, and the proje
 
 ROOT = home.on_path()   # (the project: the folder with the callboard.toml, the code a check reads)
 
-from callboard.progress import DIM, FAILED, LEVELS, MODE_VARS, OFF, PASSED, RED, WARNED, ZERO, Progress, capsule, counted, fields, record, wider  # noqa: E402 — the bar the dev tools share
+from callboard.progress import DIM, FAILED, LEVELS, MODE_VAR, OFF, PASSED, RED, WARNED, ZERO, Progress, capsule, counted, fields, record, wider  # noqa: E402 — the bar the dev tools share
 
 # blue: under way (running, or waiting its turn); then what came of it — green passed, orange a warning (stopped with
 # Enter, the dependencies behind), red failed, grey for the record (not run, skipped, already in sync): callboard's colours
@@ -395,7 +395,7 @@ class Section:
         one) in a session of its own, so it stays open after the board, and Enter or Ctrl-C on the board don't reach it."""
         if self.helper is not None and self.helper.poll() is None:
             return
-        env = {k: v for k, v in os.environ.items() if k not in MODE_VARS}
+        env = {k: v for k, v in os.environ.items() if k != MODE_VAR}
         self.why = self.log[: -len(".log")] + ".key.log"   # (what it says if it can't start: its header says it)
         with open(self.why, "w", encoding="utf-8") as why:
             self.helper = subprocess.Popen(["bash", "-c", self.key["cmd"]], cwd=self.key.get("cwd") or self.cwd, env=env,
@@ -423,7 +423,7 @@ class Section:
         detail = os.path.join(os.path.dirname(os.path.dirname(self.log)), "detail", f"{self.id}.json")
         # (CALLBOARD_HOME, and the install on Python's path and its callboard first on PATH: a project's own tools use this install's code)
         # (laid over in this order, the block's own last: its PATH, say — a project's .venv first — over the install's)
-        env = {**os.environ, **dict.fromkeys(MODE_VARS, "feed"), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1", "CALLBOARD_DETAIL": detail,
+        env = {**os.environ, MODE_VAR: "feed", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1", "CALLBOARD_DETAIL": detail,
                **home.env(), **self.env, **(more or {})}
         self.proc = subprocess.Popen(["bash", "-c", cmd], cwd=cwd or self.cwd, env=env, stdin=subprocess.DEVNULL,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
@@ -935,7 +935,7 @@ class Board:
             with open(os.path.join(self.record, "wanted"), "w", encoding="utf-8") as fh:
                 fh.write(page)
             return
-        env = {k: v for k, v in os.environ.items() if k not in MODE_VARS}
+        env = {k: v for k, v in os.environ.items() if k != MODE_VAR}
         cmd = f"{self.ui['cmd']} --record {quoted(self.record)} --from-board" + (f" --open {quoted(page)}" if page else "")
         with open(os.path.join(self.record, "ui.key.log"), "w", encoding="utf-8") as why:
             self.ui_proc = subprocess.Popen(["bash", "-c", cmd], cwd=self.ui.get("cwd") or None, env=env, stdin=sys.stdin.fileno(),

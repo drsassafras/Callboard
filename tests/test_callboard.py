@@ -35,12 +35,15 @@ for _k in [k for k in os.environ if (k.startswith("CALLBOARD_") and k != "CALLBO
     del os.environ[_k]
 CALLBOARD = ROOT   # (the install under test: bin/callboard, and its Python in callboard/)
 DEVLIB = os.path.join(CALLBOARD, "callboard")
+from callboard import unittests as _unittests  # noqa: E402 — (its sweep: what runs killed outright left behind)
 from callboard.needs import needs  # noqa: E402 — what a test needs from this computer: skipped as missing it, never quietly
 
 # The tests' temp folder, reached through a symlink on every system, as a Mac's own is (/var is /private/var): a path
 # said as given where one as it really is was meant (or the other way round) fails here, on Linux and GitHub too, and
 # not only on a Mac. Every temp folder the tests make (tempfile's, and a program's TMPDIR) is in it.
+_unittests.sweep("callboard-test-")
 _TMP_BASE = tempfile.mkdtemp(prefix="callboard-test-")
+_unittests.claim(_TMP_BASE)
 os.mkdir(os.path.join(_TMP_BASE, "real"))
 os.symlink(os.path.join(_TMP_BASE, "real"), os.path.join(_TMP_BASE, "link"))
 TMP = os.path.join(_TMP_BASE, "link")
@@ -48,7 +51,6 @@ tempfile.tempdir = TMP
 os.environ["TMPDIR"] = TMP
 os.environ["CALLBOARD_STANDARD"] = os.path.join(TMP, "no-standard.toml")   # (never the person's own standard: a test sets its own)
 os.environ["CALLBOARD_MYSTANDARDS"] = ""   # (nor their MyStandards checkout's templates)
-os.environ["CALLBOARD_CONFIG"] = os.path.join(TMP, "no-computer-config")   # (nor this computer's KEY=value file: TN_HOST…)
 
 
 def bare_env() -> dict[str, str]:
@@ -104,6 +106,15 @@ def _toml(project: str, **cmds: str) -> str:
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(policy.dumps(data))
     return path
+
+def _tour_local(project: str, **tour) -> str:
+    """This computer's callboard.local.toml for a test project: its [tour] alone, each setting given. The path."""
+    import json
+    path = os.path.join(project, "callboard.local.toml")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("[tour]\n" + "".join(f"{k} = {json.dumps(v)}\n" for k, v in tour.items()))
+    return path
+
 
 def _policy_env(rules: str = "", diff: bool = False, gate: str = "", base: str = "", **more: str) -> dict[str, str]:
     """The context callboard gives each check (callboard/policy.py), for a test that runs a tool as the board would: that
@@ -165,7 +176,7 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(listed[0], "100755", "git records bin/callboard as not executable: run `chmod +x bin/callboard` and commit")
 
     def test_a_bar_goes_to_the_board_and_is_drawn_there_with_the_same_code(self):
-        """PLEXCACHE_PROGRESS=feed: callboard/progress.py's bar sends each change as a line the board reads (FEED, then JSON)
+        """CALLBOARD_PROGRESS=feed: callboard/progress.py's bar sends each change as a line the board reads (FEED, then JSON)
         instead of drawing it; the board puts that into a bar of its own and draws it with the same code — the line a
         terminal would have had, the seconds of a step under way counted there."""
         import io
@@ -185,7 +196,7 @@ class BoardTests(unittest.TestCase):
         self.assertEqual((some(recs[2])["label"], some(recs[2])["ticking"], some(recs[3])["ticking"]), ("looking up ffmpeg", True, False))
         self.assertIsNone(record("    2 tests passed"))
         self.assertIsNone(record(FEED + "not a record"))
-        with mock.patch.dict(os.environ, {"PLEXCACHE_PROGRESS": "feed"}):
+        with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}):
             self.assertTrue(feeding())
             self.assertTrue(Progress(1, stream=io.StringIO()).feed)
         # the board's side: the same line a terminal would have drawn
@@ -636,15 +647,11 @@ class BoardTests(unittest.TestCase):
             fh.write("not the app's\n")
         os.symlink(os.path.join(folder, "secret"), os.path.join(project, "app", "out"))   # (out of the copy)
         os.symlink("/etc", os.path.join(project, "app", "etc"))
-        with open(os.path.join(folder, "config"), "w", encoding="utf-8") as fh:
-            fh.write("TN_HOST=nas.example\nTN_USER=me\n")
-        with open(os.path.join(project, ".callboard"), "w", encoding="utf-8") as fh:
-            fh.write(f"TN_APP=myapp\nTN_DEST={nas}\nTN_PATHS=app\n")
+        _tour_local(project, host="nas.example", user="me", app="myapp", dest=nas, paths=["app"])
         _toml(project, unit="echo 1 test passed")
         state = os.path.join(folder, "state")
-        env = dict(os.environ, PATH=fake + os.pathsep + os.environ.get("PATH", ""), CALLBOARD_CONFIG=os.path.join(folder, "config"),
-                   XDG_STATE_HOME=state, TMPDIR=folder)
-        env.pop("PLEXCACHE_PROGRESS", None)
+        env = dict(os.environ, PATH=fake + os.pathsep + os.environ.get("PATH", ""), XDG_STATE_HOME=state, TMPDIR=folder)
+        env.pop("CALLBOARD_PROGRESS", None)
         got = subprocess.run([os.path.join(CALLBOARD, "bin", "callboard"), "push", "local"], cwd=project, env=env, capture_output=True,
                              text=True, timeout=120, stdin=subprocess.DEVNULL)
         out = got.stdout + got.stderr
@@ -661,11 +668,10 @@ class BoardTests(unittest.TestCase):
     @needs(command="bash")
     @needs(command="git")
     def test_callboard_holds_its_settings_to_what_they_say(self):
-        """callboard's settings can't be walked round: TN_DEST is never the NAS's root however it's written (rsync --delete
-        works on it), a TN_PATHS entry stays in the project and TN_DEST and carries no quote into the NAS's shell, TN_HOST
-        and TN_USER are plain names (one starting with - would be an option to ssh), and ssh has -- before the NAS. The
-        .callboard is the project's own: never one in a folder above the repository, nor one others may change. The dev
-        tools' packages (dev/ only) are installed with no install scripts run, and not at all with --skip-tests
+        """callboard's settings can't be walked round: the Tour's dest is never the NAS's root however it's written (rsync
+        --delete works on it), a paths entry stays in the project and dest and carries no quote into the NAS's shell, host
+        and user are plain names (one starting with - would be an option to ssh), and ssh has -- before the NAS. A
+        project's settings are never a file in a folder above the repository. The dev tools' packages (dev/ only) are installed with no install scripts run, and not at all with --skip-tests
         (F-2026-017 to 020)."""
         import subprocess
         folder = tempfile.mkdtemp(dir=TMP)
@@ -684,39 +690,33 @@ class BoardTests(unittest.TestCase):
         for rel, text in (("app/code.py", "one\n"), ("dev/package-lock.json", "{}\n"), ("sub/package-lock.json", "{}\n")):
             with open(os.path.join(project, rel), "w", encoding="utf-8") as fh:
                 fh.write(text)
-        config = os.path.join(folder, "config")
-        env = dict(os.environ, PATH=fake + os.pathsep + os.environ.get("PATH", ""), CALLBOARD_CONFIG=config,
-                   XDG_STATE_HOME=os.path.join(folder, "state"), TMPDIR=folder)
-        env.pop("PLEXCACHE_PROGRESS", None)
-        good = f"TN_APP=myapp\nTN_DEST={nas}\nTN_PATHS=app\n"
+        env = dict(os.environ, PATH=fake + os.pathsep + os.environ.get("PATH", ""), XDG_STATE_HOME=os.path.join(folder, "state"), TMPDIR=folder)
+        env.pop("CALLBOARD_PROGRESS", None)
+        good = {"app": "myapp", "dest": nas, "paths": ["app"]}
         _toml(project, unit="echo 1 test passed")
 
-        def run(settings, *args, cwd=project, shared="TN_HOST=nas.example\nTN_USER=me\n"):
-            with open(config, "w", encoding="utf-8") as fh:
-                fh.write(shared)
+        def run(settings, *args, cwd=project, shared=None):
             if settings is not None:
-                with open(os.path.join(project, ".callboard"), "w", encoding="utf-8") as fh:
-                    fh.write(settings)
-                os.chmod(os.path.join(project, ".callboard"), 0o644)
+                _tour_local(project, **(shared or {"host": "nas.example", "user": "me"}), **settings)
             got = subprocess.run([os.path.join(CALLBOARD, "bin", "callboard"), "local", *args], cwd=cwd, env=env, capture_output=True,
                                  text=True, timeout=120, stdin=subprocess.DEVNULL)
             return got.returncode, got.stdout + got.stderr
         for dest in ("//", "/.", "/mnt/..", f"{nas}/../..", "/./"):
-            rc, out = run(f"TN_APP=myapp\nTN_DEST={dest}\nTN_PATHS=app\n", "-n", "--skip-tests")
+            rc, out = run({**good, "dest": dest}, "-n", "--skip-tests")
             self.assertEqual(rc, 1, out)
-            self.assertRegex(out, r"TN_DEST can't (be /|have \. or \.\. in it)")
+            self.assertRegex(out, r"the Tour's dest can't (be /|have \. or \.\. in it)")
         os.makedirs(os.path.join(project, "x';touch pwned;'"))
         for paths in ("app/../../x", "x';touch pwned;'", "/etc", "../x"):
-            rc, out = run(f"TN_APP=myapp\nTN_DEST={nas}\nTN_PATHS={paths}\n", "-n", "--skip-tests")
+            rc, out = run({**good, "paths": [paths]}, "-n", "--skip-tests")
             self.assertEqual(rc, 1, out)
-            self.assertIn("TN_PATHS entries must be", out)
+            self.assertIn("the Tour's paths entries must be", out)
         self.assertFalse(os.path.exists(os.path.join(project, "pwned")))
-        for shared, what in (("TN_HOST=nas.example\nTN_USER=-oProxyCommand=touch pwned\n", "TN_USER"),
-                             ("TN_HOST=-oProxyCommand=touch pwned\nTN_USER=me\n", "TN_HOST"),
-                             ("TN_HOST=nas.example\nTN_USER=me@x\n", "TN_USER")):
+        for shared, what in (({"host": "nas.example", "user": "-oProxyCommand=touch pwned"}, "user"),
+                             ({"host": "-oProxyCommand=touch pwned", "user": "me"}, "host"),
+                             ({"host": "nas.example", "user": "me@x"}, "user")):
             rc, out = run(good, "-n", "--skip-tests", shared=shared)
             self.assertEqual(rc, 1, out)
-            self.assertIn(f"{what} '", out)
+            self.assertIn(f"the Tour's {what} '", out)
         self.assertFalse(os.path.exists(os.path.join(folder, "ssh-args")))   # (none of those got as far as ssh)
         # a good run: ssh with -- before the NAS; no packages with --skip-tests, and dev's alone, scripts off, without it
         rc, out = run(good, "-n", "--skip-tests")
@@ -730,17 +730,11 @@ class BoardTests(unittest.TestCase):
         # (the folder as it really is: on a Mac, /var is /private/var)
         self.assertEqual(_read(os.path.join(folder, "npm-args"), encoding="utf-8"),
                          f"ci --prefix {os.path.realpath(project)}/dev --ignore-scripts --no-audit --no-fund\n")
-        # the .callboard: the project's own, from a folder of the project below it (and said which), never one others may change
+        # the project's settings, from a folder of the project below it
         rc, out = run(None, "-n", "--skip-tests", cwd=os.path.join(project, "app"))
         self.assertEqual(rc, 0, out)
-        self.assertRegex(out, r"Settings from \S*/project/\.callboard")
-        os.chmod(os.path.join(project, ".callboard"), 0o664)
-        rc, out = run(None, "-n", "--skip-tests")
-        self.assertEqual(rc, 1, out)
-        self.assertIn(".callboard isn't used", out)
-        # and never one in a folder above the repository (/tmp, say)
-        with open(os.path.join(folder, ".callboard"), "w", encoding="utf-8") as fh:
-            fh.write(good + "TN_TEST=touch pwned\n")
+        # and never a file in a folder above the repository (/tmp, say)
+        _tour_local(folder, host="nas.example", user="me", **good)
         other = os.path.join(folder, "other")
         os.makedirs(other)
         subprocess.run(["git", "init", "-q", other], check=True)
@@ -758,7 +752,7 @@ class BoardTests(unittest.TestCase):
         self.assertIn("this isn't a git repository", out)
 
     def test_callboard_runs_its_steps_at_once(self):
-        """callboard push local: the copy and restart and every check .callboard sets run at the same time, each a section of
+        """callboard push local: the copy and restart and every check callboard.toml sets run at the same time, each a section of
         the board (each passing only while the other two run); nothing is said again after it, the result kept, so
         the next run with nothing changed says the tests already passed. With --tests-first, a check that fails means
         nothing is copied. callboard local only checks: the NAS is compared, never changed, and how far out it is said.
@@ -779,8 +773,6 @@ class BoardTests(unittest.TestCase):
             os.chmod(os.path.join(fake, name), 0o755)
         with open(os.path.join(project, "app", "code.py"), "w", encoding="utf-8") as fh:
             fh.write("one\n")
-        with open(os.path.join(folder, "config"), "w", encoding="utf-8") as fh:
-            fh.write("TN_HOST=nas.example\nTN_USER=me\n")
 
         def together(me: str, said: str) -> str:   # a check that passes only while the others run too
             others = " && ".join(f"[ -f {folder}/{o} ]" for o in ("test", "validate", "types", "build") if o != me)
@@ -791,8 +783,7 @@ class BoardTests(unittest.TestCase):
             checks = ("echo the failure; echo 1/1 test failed; exit 1", "echo checked", "echo 0 errors", "echo 0 findings") if failing else \
                 (together("test", "12 tests passed"), together("validate", "checked"), together("types", "0 errors"),
                  together("build", "0 ShellCheck findings"))
-            with open(os.path.join(project, ".callboard"), "w", encoding="utf-8") as fh:
-                fh.write(f"TN_APP=myapp\nTN_DEST={nas}\nTN_PATHS=app\n")
+            _tour_local(project, host="nas.example", user="me", app="myapp", dest=nas, paths=["app"])
             status = lambda note: f"printf '\\036{{\"status\": \"{note}\"}}\\n'"   # (the note beside the block's title, as a tool sends it)
             _toml(project, unit=checks[0], dhtml=checks[1], types=checks[2], build=checks[3],
                   # (once the tests are done: their marker gone; a test to add is a warning (exit 4), not a failure)
@@ -800,9 +791,8 @@ class BoardTests(unittest.TestCase):
                   upkeep="echo current; echo DEPENDENCIES  -  ALL UP TO DATE; echo; echo upkeep: $CALLBOARD_UPKEEP",
                   audit=f"echo 3 lines no audit has seen; {status('code to audit')}; exit 4",   # (code to audit: a warning, straight away)
                   style=f"echo '  new: css .a'; echo 2 looks need your approval: /the/page.html; {status('looks waiting')}; exit 4")
-        env = dict(os.environ, PATH=fake + os.pathsep + os.environ.get("PATH", ""), CALLBOARD_CONFIG=os.path.join(folder, "config"),
-                   XDG_STATE_HOME=os.path.join(folder, "state"), TMPDIR=folder)
-        env.pop("PLEXCACHE_PROGRESS", None)
+        env = dict(os.environ, PATH=fake + os.pathsep + os.environ.get("PATH", ""), XDG_STATE_HOME=os.path.join(folder, "state"), TMPDIR=folder)
+        env.pop("CALLBOARD_PROGRESS", None)
 
         def callboard(*args, **more):   # callboard local …, or callboard push local … ("push" first), or callboard restart
             words = list(args) if args[:1] == ("restart",) else ["push", "local", *args[1:]] if args[:1] == ("push",) else ["local", *args]
@@ -968,7 +958,7 @@ class BoardTests(unittest.TestCase):
 
     def test_a_project_without_a_tour_runs_its_checks_alone(self):
         """The Tour (the copy to a TrueNAS app, and its restart) is a project's choice: its [tour] table, in callboard.toml
-        or this computer's callboard.local.toml (or the .callboard file from before). A project without one runs its
+        or this computer's callboard.local.toml. A project without one runs its
         checks alone, no NAS asked and none needed on this computer; push, restart and status say there's no Tour. A
         project with the local file alone runs the same, and has no gate."""
         import subprocess
@@ -1001,7 +991,7 @@ class BoardTests(unittest.TestCase):
             fh.write('\n[tour]\nhost = "nas.example"\napp = "myapp"\ndest = "/"\npaths = ["app"]\n')
         rc, out = run()
         self.assertEqual(rc, 1, out)
-        self.assertIn("TN_DEST must be an absolute path without spaces: '/'", out)
+        self.assertIn("the Tour's dest must be an absolute path without spaces: '/'", out)
         with open(toml, "a", encoding="utf-8") as fh:
             fh.write('speed = "fast"\n')
         rc, out = run()
@@ -1406,18 +1396,14 @@ class UITests(unittest.TestCase):
             os.chmod(os.path.join(fake, name), 0o755)
         with open(os.path.join(project, "app", "code.py"), "w", encoding="utf-8") as fh:
             fh.write("one\n")
-        with open(os.path.join(folder, "config"), "w", encoding="utf-8") as fh:
-            fh.write("TN_HOST=nas.example\nTN_USER=me\n")
-        with open(os.path.join(project, ".callboard"), "w", encoding="utf-8") as fh:
-            fh.write(f"TN_APP=myapp\nTN_DEST={nas}\nTN_PATHS=app\n")
+        _tour_local(project, host="nas.example", user="me", app="myapp", dest=nas, paths=["app"])
         status = lambda note: f"printf '\\036{{\"status\": \"{note}\"}}\\n'"
         _toml(project, unit="echo 3 tests passed", types="echo 0 errors", build="echo 2 ShellCheck findings; exit 1",
               coverage=f"echo 1 fresh function no test reaches; {status('tests to add')}; exit 4",
               upkeep="echo current; echo DEPENDENCIES  -  ALL UP TO DATE", audit=f"echo 3 lines no audit has seen; {status('code to audit')}; exit 4",
               i18n=f"echo 32% translated; {status('in progress')}; exit 3", release=f"echo 3 of 8 ready; {status('in progress')}; exit 3")
-        env = dict(os.environ, PATH=fake + os.pathsep + os.environ.get("PATH", ""), CALLBOARD_CONFIG=os.path.join(folder, "config"),
-                   XDG_STATE_HOME=os.path.join(folder, "state"), TMPDIR=folder)
-        for k in ("PLEXCACHE_PROGRESS", "CALLBOARD_STEP", "CALLBOARD_RUNS"):
+        env = dict(os.environ, PATH=fake + os.pathsep + os.environ.get("PATH", ""), XDG_STATE_HOME=os.path.join(folder, "state"), TMPDIR=folder)
+        for k in ("CALLBOARD_PROGRESS", "CALLBOARD_STEP", "CALLBOARD_RUNS"):
             env.pop(k, None)
 
         def run(*args, **more):
@@ -1510,9 +1496,10 @@ class UITests(unittest.TestCase):
         rc, out = run("local", "--only", "types", CALLBOARD_KEEP_RUNS="2")
         self.assertEqual(rc, 0, out)
         self.assertEqual(len(self.records(folder)), 2)
-        rc, out = run("local", "--only", "types", CALLBOARD_CONFIG=os.path.join(folder, "none"))   # (no config at all: as before)
+        _tour_local(os.path.join(folder, "project"), user="me", app="myapp", dest=os.path.join(folder, "nas"), paths=["app"])   # (no host)
+        rc, out = run("local", "--only", "types")
         self.assertEqual(rc, 1)
-        self.assertIn("TN_HOST isn't set", out)
+        self.assertIn("the Tour's host isn't set", out)
         self.assertIn("callboard ui", _read(os.path.join(CALLBOARD, "bin", "callboard"), encoding="utf-8").split("\n\n")[0] or "x")
         rc, out = run("--help")
         self.assertIn("callboard ui", out)
@@ -1581,7 +1568,7 @@ class UITests(unittest.TestCase):
         cmd = popen.call_args[0][0][2]
         self.assertEqual(cmd, f"echo ui --record {shlex.quote(folder)} --from-board --open build")
         self.assertTrue(popen.call_args[1]["start_new_session"])
-        self.assertNotIn("PLEXCACHE_PROGRESS", popen.call_args[1]["env"])
+        self.assertNotIn("CALLBOARD_PROGRESS", popen.call_args[1]["env"])
 
     def test_the_board_pushes_on_p_while_the_checks_run(self):
         """A section that only told, with a "go" (a check's Sync block: how the NAS stands): once it has told, its key runs
@@ -1676,12 +1663,12 @@ class UITests(unittest.TestCase):
             fh.write('\n[tour]\nhost = "nas"\napp = "myapp"\ndest = "/mnt/tank/myapp"\n')
         self.assertEqual([b["id"] for b in data.view()["blocks"]], ["sync", "unit", "build"])
         self.assertEqual(data.view()["modules"], ["unit", "build", "tour"])
-        # the .callboard from before [tour] is a Tour too
+        # a .callboard (bin/callboard's KEY=value file from before [tour]) is no Tour
         old = tempfile.mkdtemp(dir=TMP)
         _toml(old, unit="echo 1 test passed")
         with open(os.path.join(old, ".callboard"), "w", encoding="utf-8") as fh:
             fh.write("TN_APP=myapp\nTN_DEST=/mnt/tank/myapp  # where\n")
-        self.assertEqual(policy.modules(policy.Config(os.path.join(old, "callboard.toml"))), ["unit", "tour"])
+        self.assertEqual(policy.modules(policy.Config(os.path.join(old, "callboard.toml"))), ["unit"])
         page = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
         self.assertIn('if (attrs && attrs.module !== undefined && !installed(attrs.module)) return null;', page)
         self.assertIn('if (!installed("tour")) return null;', page)   # (Connected to, and Push and Restart in it)
@@ -2644,7 +2631,7 @@ sys.exit(checks.run([Check(which, lambda: Outcome(which, "1.0", found))]))
         git("add", "empty")
         git("commit", "-qm", "three")
         env = dict(os.environ, XDG_STATE_HOME=os.path.join(folder, "state"), CALLBOARD_CONFIG=os.path.join(folder, "empty"), TMPDIR=TMP)
-        for k in ("PLEXCACHE_PROGRESS", "CALLBOARD_PROGRESS", "CALLBOARD_STEP", "CALLBOARD_RUNS", "CALLBOARD_CONTEXT", "CALLBOARD_GATE", "CALLBOARD_INTEGRATION", "GITHUB_ACTIONS",
+        for k in ("CALLBOARD_PROGRESS", "CALLBOARD_STEP", "CALLBOARD_RUNS", "CALLBOARD_CONTEXT", "CALLBOARD_GATE", "CALLBOARD_INTEGRATION", "GITHUB_ACTIONS",
                   "GITHUB_EVENT_NAME", "GITHUB_REF", "GITHUB_REF_TYPE", "GITHUB_REF_NAME"):
             env.pop(k, None)
 
@@ -4517,7 +4504,7 @@ console.log(JSON.stringify(out));
             return rc, out.getvalue()
 
         with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache, "CALLBOARD_STANDARD": os.path.join(cache, "none.toml"), "CALLBOARD_GATE": "", "GITHUB_ACTIONS": "",
-                                          "CALLBOARD_LOCAL": "", "PLEXCACHE_PROGRESS": "", "CALLBOARD_PROGRESS": "", "CALLBOARD_DETAIL": os.path.join(cache, "detail.json"), "CALLBOARD_ONLY_TOOL": "", "CALLBOARD_TRIAL": ""}), \
+                                          "CALLBOARD_LOCAL": "", "CALLBOARD_PROGRESS": "", "CALLBOARD_DETAIL": os.path.join(cache, "detail.json"), "CALLBOARD_ONLY_TOOL": "", "CALLBOARD_TRIAL": ""}), \
                 mock.patch.object(checks, "ROOT", root), mock.patch.object(measure, "tried", trial):
             os.environ.pop("CALLBOARD_CACHE", None)
             path, _ = install.write_defaults(root)
@@ -4633,7 +4620,7 @@ console.log(JSON.stringify(out));
             done.wait(10)
             time.sleep(0.1)
             return slow()
-        with mock.patch.dict(os.environ, {"PLEXCACHE_PROGRESS": "", "CALLBOARD_PROGRESS": ""}), mock.patch.object(checks, "ROOT", root), \
+        with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": ""}), mock.patch.object(checks, "ROOT", root), \
                 mock.patch.object(policy, "lit", side_effect=lit):
             rc = checks.run([Check("Stylelint", quick), Check("ESLint", later)], stream=io.StringIO(), rules=cfg.rules("dhtml", policy.Context()))
         self.assertEqual(rc, policy.FAIL)
@@ -4688,7 +4675,7 @@ console.log(JSON.stringify(out));
 
         def run(cfg, why):
             out = io.StringIO()
-            with mock.patch.dict(os.environ, {"PLEXCACHE_PROGRESS": "", "CALLBOARD_PROGRESS": ""}):
+            with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": ""}):
                 rc = checks.run([Check("Stylelint", lambda: Outcome("Stylelint", "", None, why))], stream=out, rules=cfg.rules("dhtml", policy.Context()))
             return rc, out.getvalue()
 
@@ -4750,7 +4737,7 @@ class GateTests(unittest.TestCase):
         git("add", "-A")
         git("commit", "-qm", "one")
         env = dict(os.environ, XDG_STATE_HOME=os.path.join(folder, "state"), CALLBOARD_CONFIG="")
-        for k in ("PLEXCACHE_PROGRESS", "CALLBOARD_RUNS", "GITHUB_ACTIONS", "GITHUB_EVENT_NAME", "GITHUB_REF", "GITHUB_REF_TYPE", "GITHUB_REF_NAME"):
+        for k in ("CALLBOARD_PROGRESS", "CALLBOARD_RUNS", "GITHUB_ACTIONS", "GITHUB_EVENT_NAME", "GITHUB_REF", "GITHUB_REF_TYPE", "GITHUB_REF_NAME"):
             env.pop(k, None)
         return folder, git, env
 
@@ -5068,7 +5055,7 @@ class CheckToolTests(unittest.TestCase):
         broken = Check("C", lambda: Outcome("C", "3.0", None, "C couldn't be fetched: no network"))
         def run(*cs, github=False):   # (where it runs pinned: on GitHub's runners a finding is annotated on its line too)
             out = io.StringIO()
-            with mock.patch.dict(os.environ, {"PLEXCACHE_PROGRESS": ""}), mock.patch.object(checks, "ON_GITHUB", github):
+            with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": ""}), mock.patch.object(checks, "ON_GITHUB", github):
                 return checks.run(list(cs), stream=out), out.getvalue().splitlines()
         self.assertEqual(run(clean), (0, ["0 A findings"]))
         self.assertEqual(run(clean, found), (4, ["  x.sh:1:2 - warning: m (B SC1)", "0 A findings · 1 B finding"]))   # (a warning: held as one, exit 4)
@@ -5157,7 +5144,7 @@ class CheckToolTests(unittest.TestCase):
         sent = []
 
         def run(cs):
-            with mock.patch.dict(os.environ, {"PLEXCACHE_PROGRESS": "feed"}):
+            with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}):
                 return checks.run(cs, stream=out)
         with mock.patch("callboard.progress.Progress._feed", lambda self: sent.append((self.done, self.total, self.unit))):
             threading.Timer(0.3, gate.set).start()
@@ -5531,7 +5518,7 @@ class CoverageTests(unittest.TestCase):
         out = io.StringIO()
         from callboard.progress import record
         with mock.patch.object(coverage, "SAVED", os.path.join(folder, "none.json")), contextlib.redirect_stdout(out), \
-                mock.patch.dict(os.environ, _policy_env(PLEXCACHE_PROGRESS="feed")):
+                mock.patch.dict(os.environ, _policy_env(CALLBOARD_PROGRESS="feed")):
             self.assertEqual(coverage.main(["--callboard"]), 4)   # (nothing saved: "not measured", a warning ([coverage] not_measured), not a test to add)
         self.assertIn("Coverage not measured · no coverage saved yet: the unit tests save it as they run (callboard tool unittests): run them once",
                       out.getvalue())
@@ -5557,6 +5544,47 @@ class CoverageTests(unittest.TestCase):
 
 class UnitTestsToolTests(unittest.TestCase):
     """Unit Tests for a project with no runner of its own (callboard/unittests.py): its suite run with the shared bar."""
+
+    def test_a_run_killed_outright_leaves_nothing_the_next_one_keeps(self):
+        """The temp folders a run that's gone left behind are removed by the next (sweep): one whose run (claim's pid)
+        isn't running, or one with no pid a day old; never one whose run is, this run's own, a newer one with no pid
+        yet, or what isn't a folder of ours."""
+        import time
+
+        from callboard import unittests
+        top = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        was = tempfile.tempdir
+        tempfile.tempdir = top
+        try:
+            def folder(name: str, pid: str | None = None, age: float = 0.0) -> str:
+                path = os.path.join(top, name)
+                os.mkdir(path)
+                if pid is not None:
+                    with open(os.path.join(path, "pid"), "w", encoding="utf-8") as fh:
+                        fh.write(pid)
+                if age:
+                    os.utime(path, (time.time() - age, time.time() - age))
+                return path
+            dead = subprocess.Popen([sys.executable, "-c", ""])
+            dead.wait()
+            gone = [folder("t-dead", str(dead.pid)), folder("t-old", age=2 * 86400), folder("t-blank", "", age=2 * 86400)]
+            kept = [folder("t-live", str(os.getppid())), folder("t-mine", age=2 * 86400), folder("t-new"),
+                    folder("t-garbled", "not a number"), folder("other-dead", str(dead.pid))]
+            unittests.claim(kept[1])
+            with open(os.path.join(top, "t-file"), "w", encoding="utf-8") as fh:
+                fh.write("")
+            os.symlink(gone[0], os.path.join(top, "t-link"))
+            self.assertEqual(sorted(unittests.sweep("t-")), sorted(gone))
+            self.assertEqual(sorted(os.listdir(top)), ["other-dead", "t-file", "t-garbled", "t-link", "t-live", "t-mine", "t-new"])
+            self.assertEqual(unittests.sweep("t-"), [])
+            with mock.patch.object(unittests.os, "lstat", side_effect=FileNotFoundError):   # (gone already: another run's sweep)
+                self.assertEqual(unittests.sweep("other-"), [])
+        finally:
+            tempfile.tempdir = was
+        self.assertTrue(unittests.alive(os.getpid()))
+        self.assertFalse(unittests.alive(dead.pid))
+        self.assertTrue(unittests.alive(1))   # (another's: only not ours to signal)
+        self.assertFalse(unittests.alive(-(2 ** 70)))
 
     def project(self, tests: str, failures: str = "fail", skipped: str = "") -> str:
         folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
@@ -5701,28 +5729,67 @@ class UnitTestsToolTests(unittest.TestCase):
         got = subprocess.run([sys.executable, os.path.join(DEVLIB, "unittests.py")], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
 
-    def test_workers_split_the_suite_by_class(self):
-        """--workers (or [unit] workers): that many processes, each a share of the classes, into the one bar; every test
-        run once, the coverage of all of them merged. No flag and no setting: one, the safe default."""
+    def test_the_workers_setting_says_its_choices_as_they_hold(self):
+        """[unit] workers, as the Integrations page draws it: a switch (Not set, Auto, a number of its own) and what
+        holds in words — auto's as many at once as unittests.workers starts, not set's one at a time."""
+        from callboard import schemas, unittests
+        s = schemas.TESTS.settings["workers"]
+        self.assertEqual([c[:2] for c in s.choices], [("auto", "Auto")])
+        self.assertEqual(s.choices[0][2], f"{unittests.workers(None, ['--workers=auto'])[0]} at once")
+        self.assertEqual((s.typed, s.says.format(4), s.unset), ("A number", "4 at once", "1 at a time"))
+        self.assertEqual(unittests.workers(None, [])[0], 1)   # (what "1 at a time" says)
+        with open(os.path.join(DEVLIB, "devui.html"), encoding="utf-8") as fh:
+            self.assertIn("function choiceField(", fh.read())   # (the page's field for any setting with named values)
+
+    def test_workers_take_the_suite_from_one_queue(self):
+        """--workers (or [unit] workers): that many processes, taking the classes from one queue as each is done with
+        its last (the longest the last run took first), into the one bar; every test run once, the coverage of all of
+        them merged, what each class took kept for the next run. No flag and no setting: one, the safe default."""
         import subprocess
 
         from callboard import testfeed, unittests
         self.assertEqual(unittests.workers(None, ["-k", "x"]), (1, ["-k", "x"]))   # (no file, no flag: one)
         self.assertEqual(unittests.workers(None, ["--workers", "3", "tests"]), (3, ["tests"]))
-        self.assertEqual(unittests.workers(None, ["--workers=auto"])[0], os.cpu_count() or 1)
+        self.assertEqual(unittests.workers(None, ["--workers=auto"])[0], 2 * (os.cpu_count() or 1))   # (two a core: most tests wait more than they compute)
         self.assertEqual(unittests.workers(None, ["--workers", "lots"])[0], 1)   # (not a number: the safe default)
-        with mock.patch.object(testfeed, "_SHARD", "1/2"):
-            self.assertEqual(testfeed.share(["A", "A", "B", "C", "D"]), {"B", "D"})   # (each class whole, every other one)
-        # (a class that asks for a worker of its own, the page checks' minutes, has one, from the start; the rest share the
-        # others, and one is always left for them)
-        for k, mine in enumerate([{"C"}, {"A", "D"}, {"B"}]):
-            with mock.patch.object(testfeed, "_SHARD", f"{k}/3"):
-                self.assertEqual(testfeed.share(["A", "B", "C", "D"], {"C"}), mine)
-        with mock.patch.object(testfeed, "_SHARD", "1/2"):
-            self.assertEqual(testfeed.share(["A", "B", "C"], {"A", "C"}), {"B", "C"})
-        with mock.patch.object(testfeed, "_SHARD", "0/1"):
-            self.assertEqual(testfeed.share(["A", "B"], {"A"}), {"A", "B"})
+        # (a class that asks to go first, the page checks' minutes, does; then the longest last time, the rest as found)
+        self.assertEqual(testfeed.order(["A", "A", "B", "C", "D"]), ["A", "B", "C", "D"])
+        self.assertEqual(testfeed.order(["A", "B", "C", "D"], {"C"}, {"B": 2, "D": 9, "C": 1, "A": "x"}), ["C", "D", "B", "A"])
         self.assertEqual([testfeed._alone(type("T", (), {"own_worker": w})) for w in ("why", " ", None)], [True, False, False])
+        self.assertEqual(testfeed.order(["A", "B", "C"], took={"A": 1}, sizes={"B": 1, "C": 4}), ["C", "A", "B"])   # (not timed yet: half a second a test)
+        # (a class set up once for its tests, or that asks to go first, is taken whole; any other test on its own, so a
+        # long class is shared out among the workers too: Dionysus's tests/run.py's way, 104 s down to 64 s there)
+
+        class Whole(unittest.TestCase):
+            @classmethod
+            def setUpClass(cls):
+                pass
+
+            def test_a(self):
+                pass
+
+            def test_b(self):
+                pass
+
+        class Apart(unittest.TestCase):
+            def test_a(self):
+                pass
+
+            def test_b(self):
+                pass
+
+        class First(Apart):
+            own_worker = "minutes"
+        got = testfeed.groups([Whole("test_a"), Whole("test_b"), Apart("test_a"), Apart("test_b"), First("test_a")])
+        self.assertEqual({k.rsplit("<locals>.", 1)[1]: len(v) for k, v in got.items()}, {"Whole": 2, "Apart.test_a": 1, "Apart.test_b": 1, "First": 1})
+        folder = tempfile.mkdtemp(dir=TMP)
+        one, two = testfeed.Queue(folder, ["A", "B", "C"], "0"), testfeed.Queue(folder, ["A", "B", "C"], "1")
+        self.assertEqual([one.take(), two.take(), two.take(), one.take(), two.take()], ["A", "B", "C", None, None])   # (each group once, whoever's free)
+        one.spent("A", 1.5)
+        one.spent("A", 1.0)
+        with open(os.path.join(folder, "took-0.json"), encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh), {"A": 2.5})
+        self.assertIsNone(testfeed.Queue(os.path.join(folder, "gone"), ["A"]).take())   # (its folder gone: nothing more to take)
         classes = "".join(f"class T{c}(unittest.TestCase):\n    def test_a(self):\n        self.assertEqual(m.used(), 1)\n\n    def test_b(self):\n        pass\n\n" for c in "ABC")
         folder = self.project("import unittest\n\nfrom pkg import m\n\n" + classes)
         os.makedirs(os.path.join(folder, "pkg"))
@@ -5738,8 +5805,36 @@ class UnitTestsToolTests(unittest.TestCase):
         self.assertRegex(got.stdout.rstrip().splitlines()[-1], r"^6 passed · 0 failed · 0 warnings · 6 total · Python \S+ \(\d+ s, 3 workers\)$")
         with open(os.path.join(cache, "callboard", "coverage.json"), encoding="utf-8") as fh:
             self.assertEqual(json.load(fh)["hit"], {os.path.join("pkg", "m.py"): [1, 2]})   # (every worker's, merged)
+        with open(os.path.join(cache, "callboard", "test-times.json"), encoding="utf-8") as fh:
+            self.assertEqual(sorted(json.load(fh)), [f"test_x.T{c}.test_{t}" for c in "ABC" for t in "ab"])   # (every test's time, for the next run's order)
+        self.assertEqual([x for x in os.listdir(tempfile.gettempdir()) if x.startswith("callboard-queue-")], [])   # (the queue gone with the run)
         got = subprocess.run([sys.executable, os.path.join(DEVLIB, "unittests.py"), "--workers", "1"], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
         self.assertRegex(got.stdout.rstrip().splitlines()[-1], r"^6 passed · .* \(\d+ s\)$")   # (the flag over the file)
+        # (a worker whose Python ends part way through its group: the others take the rest of the queue, and what it
+        # left unfinished is a failure, by its group and the test under way)
+        _write(folder, "tests/test_y.py", "import os\nimport unittest\n\n\nclass Gone(unittest.TestCase):\n    @classmethod\n    def setUpClass(cls):\n        pass\n\n"
+               "    def test_ends(self):\n        os._exit(3)\n\n    def test_after(self):\n        pass\n")
+        got = subprocess.run([sys.executable, os.path.join(DEVLIB, "unittests.py"), "--workers", "2"], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
+        self.assertIn("The worker running it ended (exit code 3) before its tests were done: Gone.test_ends was the one under way.", got.stdout)
+        self.assertRegex(got.stdout.rstrip().splitlines()[-1], r"^6 passed · 1 failed · ")   # (every other test run)
+
+    @needs(package="pytest")   # (callboard needs nothing from PyPI: its tests do, pyproject.toml's dev group)
+    def test_a_pytest_suite_takes_from_the_queue_too(self):
+        """pytest's suite on several workers: each class (else each file's tests outside one) taken whole from the one
+        queue, its fixtures kept as pytest keeps them; every test run once, the one bar's total the whole suite's."""
+        import subprocess
+        tests = "import pytest\n\n@pytest.fixture(scope='class')\ndef once():\n    return []\n\n" + "".join(
+            f"class Test{c}:\n    def test_a(self, once):\n        once.append(1)\n        assert once == [1]\n\n    def test_b(self, once):\n        assert once == [1]\n\n" for c in "ABCD")
+        folder = self.project(tests + "def test_loose():\n    pass\n")
+        with open(os.path.join(folder, "pyproject.toml"), "w", encoding="utf-8") as fh:
+            fh.write("[tool.pytest.ini_options]\n")
+        cache = os.path.join(folder, "cache")
+        env = bare_env() | {"XDG_CACHE_HOME": cache}
+        got = subprocess.run([sys.executable, os.path.join(DEVLIB, "unittests.py"), "--workers", "3"], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        self.assertRegex(got.stdout.rstrip().splitlines()[-1], r"^9 passed · 0 failed · 0 warnings · 9 total · Python \S+ · pytest \S+ \(\d+ s, 3 workers\)$")
+        with open(os.path.join(cache, "callboard", "test-times.json"), encoding="utf-8") as fh:
+            self.assertEqual(sorted(json.load(fh)), ["tests/test_x.py", *(f"tests/test_x.py::Test{c}" for c in "ABCD")])
 
     @needs(package="pytest")   # (callboard needs nothing from PyPI: its tests do, pyproject.toml's dev group)
     def test_a_pytest_suite_runs_on_the_shared_bar_too(self):
@@ -6100,7 +6195,7 @@ class TypeCheckTests(unittest.TestCase):
                     mock.patch.object(typecheck, "mypy", lambda: ran.append("mypy") or Outcome("mypy", "2.4.1", [checks.Finding("mypy", "a.py", 1, 1, "error", "m", "misc")])), \
                     mock.patch.object(checks, "tool_rules", lambda tool: "rules"), mock.patch.object(checks, "ticked", lambda r, o: o in ("pyright", "ruff") or (o == "mypy" and ticked)), \
                     mock.patch.object(checks, "levels", lambda integration="", rules=None: None), mock.patch.object(sys, "argv", ["typecheck"]), \
-                    mock.patch.object(sys, "stdout", out), mock.patch.dict(os.environ, {"PLEXCACHE_PROGRESS": "", "CALLBOARD_PROGRESS": ""}):
+                    mock.patch.object(sys, "stdout", out), mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": ""}):
                 rc = typecheck.main()
             return rc, ran[:], out.getvalue().splitlines()[-1]
         self.assertEqual(go(False), (0, [], "0 x findings · 0 x findings"))
@@ -6839,7 +6934,7 @@ class StandardsTests(unittest.TestCase):
         def go(ctx):
             out = io.StringIO()
             with mock.patch.object(policy, "changed_lines", lambda base, root="", paths=None: {"a.py": {9}}), mock.patch.object(checks, "changed_base", lambda: "origin/main"), \
-                    mock.patch.dict(os.environ, {"PLEXCACHE_PROGRESS": "", "CALLBOARD_PROGRESS": ""}):
+                    mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": ""}):
                 rc = checks.run([found], stream=out, rules=cfg.rules("types", ctx))
             return rc, out.getvalue().splitlines()
         self.assertEqual(go(policy.Context()), (1, ["  a.py:9:1 - error: new (A)", "1 outside the change"]))
@@ -7218,6 +7313,17 @@ class CatalogTests(unittest.TestCase):
                      "b.level !== w.level && b.level !== r.was", "own.some(m => m.level === x)", "|| got.some(b => b.nogit)", "its git opt-out"):
             self.assertIn(said, body)
 
+    def test_the_gates_page_reads_callboard_toml_before_its_layer_row(self):
+        """The Gates page draws its Viewing row (layerPick) from callboard.toml's read (CONFIG), so it asks for it as the
+        Integrations page does and waits for it: opened first, before any other page read it, it never offers to start a
+        project config the project has. What layerPick leaves out (null) is never appended, where it would show as "null"."""
+        html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
+        page = html[html.index("function gates() {"):html.index("function stagedGates(")]
+        self.assertIn("askConfig(false);", page)
+        self.assertIn('if (!CONFIG || CONFIG.error) return loading("callboard.toml", CONFIG, "Gates");', page)
+        self.assertIn("askGates(true); askConfig(true);", page)   # (Read again reads both)
+        self.assertIn("page.append(...layerPick(g.local_only, g.local_name, g.defaults).filter(x => x));", page)
+
     def test_tools_and_layers_show_what_is_here_and_offer_the_rest(self):
         """An integration's tools are shown as the gate rules are (devui.html's toolList): a row for each on, × to turn
         one off, and "+ More … tools" with what the project has a use for first ("Found here", counted as configurable)
@@ -7479,7 +7585,7 @@ class CatalogTests(unittest.TestCase):
                     self.assertEqual(settingslib.info_problems(s), [])
                     self.assertEqual(s["label"], f["settings"][k].get("label") or k.replace("_", " "))   # (a formula's own name for it, where it gives one)
         with tempfile.TemporaryDirectory() as tmp:
-            page = settings.tour_page({"formula": "home-assistant", "host": "ha.local"}, {"host": "10.0.0.7, ha.ts.net", "port": 2222}, {}, tmp, "callboard.toml", "callboard.local.toml")
+            page = settings.tour_page({"formula": "home-assistant", "host": "ha.local"}, {"host": "10.0.0.7, ha.ts.net", "port": 2222}, tmp, "callboard.toml", "callboard.local.toml")
         self.assertEqual(sorted(page["settings"]), sorted(["tour_formula"] + [tour.setting_id(fid, k) for fid, f in listed.items() for k in f["settings"]]))
         self.assertEqual(page["states"]["tour_formula|*"]["value"], "home-assistant")
         self.assertEqual(sorted(v for v, _ in page["states"]["tour_formula|*"]["choices"]), sorted(listed))
@@ -7494,7 +7600,7 @@ class CatalogTests(unittest.TestCase):
         # a Tour that names its remotes: each setting as it stands for each, a remote's own over what [tour] says for all
         with tempfile.TemporaryDirectory() as tmp:
             page = settings.tour_page({"formula": "home-assistant", "config": "/config", "remotes": {"ha": {}, "nas": {"formula": "truenas-app", "app": "plex"}}},
-                                      {"remotes": {"ha": {"host": ["10.0.0.7", "ha.ts.net"]}}}, {}, tmp, "callboard.toml", "callboard.local.toml")
+                                      {"remotes": {"ha": {"host": ["10.0.0.7", "ha.ts.net"]}}}, tmp, "callboard.toml", "callboard.local.toml")
         states = page["states"]
         self.assertEqual((states["tour_formula|ha"]["value"], states["tour_formula|ha"]["default"]), (None, {"value": "home-assistant", "says": "every remote's", "how": "shared"}))
         self.assertEqual((states["tour_formula|nas"]["value"], states["tour_truenas_app_app|nas"]["value"], states["tour_truenas_app_app|nas"]["shown"]), ("truenas-app", "plex", True))
@@ -7565,7 +7671,7 @@ class CatalogTests(unittest.TestCase):
         # (a setting of the settings format says its info in that format's own three parts, each a paragraph of the
         # drawer's bubble under its own label: none carries another's label with it either)
         from callboard import settings as own
-        docs += [(f"settings.{id_}.{part}", words) for id_, s in own.tour_page({}, {}, {}, ROOT, "callboard.toml", "callboard.local.toml")["settings"].items() for part, words in s["info"].items()]
+        docs += [(f"settings.{id_}.{part}", words) for id_, s in own.tour_page({}, {}, ROOT, "callboard.toml", "callboard.local.toml")["settings"].items() for part, words in s["info"].items()]
         for table in ("BROW_INFO", "SPEC_INFO"):
             block = html[html.index(f"const {table} = {{"):]
             docs += [(f"{table}.{k}", v) for k, v in re.findall(r'^\s+"([^"]+)": "((?:[^"\\]|\\.)*)",$', block[:block.index("\n};")], re.M)]
@@ -8080,7 +8186,7 @@ class CatalogTests(unittest.TestCase):
             with mock.patch.object(typecheck, "pyright", tool("pyright")), mock.patch.object(typecheck, "ruff", tool("ruff")), mock.patch.object(typecheck, "mypy", tool("mypy")), \
                     mock.patch.object(checks, "tool_rules", lambda tool: "rules"), mock.patch.object(checks, "ticked", lambda r, o: o in on), \
                     mock.patch.object(checks, "levels", lambda integration="", rules=None: None), mock.patch.object(sys, "argv", ["typecheck"]), \
-                    mock.patch.object(sys, "stdout", out), mock.patch.dict(os.environ, {"PLEXCACHE_PROGRESS": "", "CALLBOARD_PROGRESS": ""}):
+                    mock.patch.object(sys, "stdout", out), mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": ""}):
                 rc = typecheck.main()
             return rc, sorted(ran), out.getvalue()
         self.assertEqual(go({"pyright", "ruff"})[:2], (0, ["pyright", "ruff"]))
@@ -8116,7 +8222,7 @@ class AuditToolTests(unittest.TestCase):
         with open(os.path.join(folder, "callboard.toml"), "w", encoding="utf-8") as fh:
             fh.write('[config]\nversion = 2\n\n[integrations.audit]\ntitle = "Security Audit"\nkind = "audit"\ncmd = "callboard tool audit"\n\n' + rules)
         env = dict(os.environ, PATH=fake + os.pathsep + os.environ.get("PATH", ""), CALLBOARD_INTEGRATION="audit", XDG_STATE_HOME=os.path.join(folder, "state"))
-        for k in ("PLEXCACHE_PROGRESS", "CALLBOARD_RULES", "CALLBOARD_GATE", "CALLBOARD_DIFF", "CALLBOARD_BASE", "GITHUB_ACTIONS"):
+        for k in ("CALLBOARD_PROGRESS", "CALLBOARD_RULES", "CALLBOARD_GATE", "CALLBOARD_DIFF", "CALLBOARD_BASE", "GITHUB_ACTIONS"):
             env.pop(k, None)
         return folder, env, os.path.join(folder, "asked")
 
@@ -8213,7 +8319,7 @@ class ReleaseToolTests(unittest.TestCase):
         os.makedirs(os.path.join(folder, "changes"))
         write("changes/new-thing.md", "A new thing.\n")
         env = dict(os.environ, CALLBOARD_INTEGRATION="release", CALLBOARD_RULES="release", XDG_STATE_HOME=os.path.join(folder, "state"))
-        for k in ("PLEXCACHE_PROGRESS", "CALLBOARD_CONTEXT", "CALLBOARD_GATE", "CALLBOARD_DIFF", "CALLBOARD_REPO", "GITHUB_ACTIONS", "CALLBOARD_DETAIL"):
+        for k in ("CALLBOARD_PROGRESS", "CALLBOARD_CONTEXT", "CALLBOARD_GATE", "CALLBOARD_DIFF", "CALLBOARD_REPO", "GITHUB_ACTIONS", "CALLBOARD_DETAIL"):
             env.pop(k, None)
         return folder, env
 
@@ -8299,7 +8405,7 @@ class TranslationsToolTests(unittest.TestCase):
             with open(os.path.join(folder, rel), "w", encoding="utf-8") as fh:
                 fh.write(text)
         env = dict(os.environ, CALLBOARD_INTEGRATION="i18n", CALLBOARD_RULES="dev", XDG_STATE_HOME=os.path.join(folder, "state"))
-        for k in ("PLEXCACHE_PROGRESS", "CALLBOARD_CONTEXT", "CALLBOARD_GATE", "CALLBOARD_DIFF", "CALLBOARD_REPO", "GITHUB_ACTIONS", "CALLBOARD_DETAIL"):
+        for k in ("CALLBOARD_PROGRESS", "CALLBOARD_CONTEXT", "CALLBOARD_GATE", "CALLBOARD_DIFF", "CALLBOARD_REPO", "GITHUB_ACTIONS", "CALLBOARD_DETAIL"):
             env.pop(k, None)
         return folder, env
 
@@ -8405,7 +8511,7 @@ sys.exit(upkeep.main(["upkeep", *sys.argv[2:]]))
         subprocess.run(["git", "-C", folder, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"], check=True, capture_output=True)
         env = dict(os.environ, CALLBOARD_INTEGRATION="upkeep", CALLBOARD_RULES="dev", XDG_STATE_HOME=os.path.join(folder, "state"),
                    CALLBOARD_CACHE=os.path.join(folder, "cache"), FAKE_UPSTREAM=os.path.join(folder, "upstream.json"))
-        for k in ("PLEXCACHE_PROGRESS", "CALLBOARD_CONTEXT", "CALLBOARD_GATE", "CALLBOARD_DIFF", "CALLBOARD_REPO", "GITHUB_ACTIONS", "CALLBOARD_DETAIL",
+        for k in ("CALLBOARD_PROGRESS", "CALLBOARD_CONTEXT", "CALLBOARD_GATE", "CALLBOARD_DIFF", "CALLBOARD_REPO", "GITHUB_ACTIONS", "CALLBOARD_DETAIL",
                   "CALLBOARD_UPKEEP", "CALLBOARD_COPY", "CALLBOARD_BRANCH", "GITHUB_TOKEN", "GH_TOKEN"):
             env.pop(k, None)
         return folder, env
@@ -8554,7 +8660,7 @@ if what == "before":
                 fh.write(text)
         subprocess.run(["git", "-C", folder, "init", "-q", "-b", "dev"], check=True, capture_output=True)
         env = dict(os.environ, CALLBOARD_INTEGRATION="style", CALLBOARD_RULES="dev", XDG_STATE_HOME=os.path.join(folder, "state"), CALLBOARD_CACHE=os.path.join(folder, "cache"))
-        for k in ("PLEXCACHE_PROGRESS", "CALLBOARD_CONTEXT", "CALLBOARD_GATE", "CALLBOARD_DIFF", "CALLBOARD_REPO", "GITHUB_ACTIONS", "CALLBOARD_DETAIL", "CALLBOARD_SAMPLE", "CALLBOARD_RECHECK"):
+        for k in ("CALLBOARD_PROGRESS", "CALLBOARD_CONTEXT", "CALLBOARD_GATE", "CALLBOARD_DIFF", "CALLBOARD_REPO", "GITHUB_ACTIONS", "CALLBOARD_DETAIL", "CALLBOARD_SAMPLE", "CALLBOARD_RECHECK"):
             env.pop(k, None)
         return folder, env
 
@@ -9147,7 +9253,7 @@ class TourTests(unittest.TestCase):
             fh.write("[tour]\n" + "".join(f"{k} = {json.dumps(v)}\n" for k, v in said.items()))
         env = dict(os.environ, PATH=fake + os.pathsep + os.environ.get("PATH", ""), CALLBOARD_CONFIG=os.path.join(folder, "none"),
                    XDG_STATE_HOME=os.path.join(folder, "state"), XDG_CONFIG_HOME=os.path.join(folder, "xdg"), TMPDIR=folder, CALLBOARD_TOUR_NAP="0.1")
-        env.pop("PLEXCACHE_PROGRESS", None)
+        env.pop("CALLBOARD_PROGRESS", None)
         return project, folder, env
 
     def push(self, project: str, env: dict[str, str], *args: str) -> tuple[int, str]:
@@ -9171,9 +9277,9 @@ class TourTests(unittest.TestCase):
         self.assertEqual(t["steps"]["activate"]["fallback"][:3], ["sudo", "-n", "/usr/bin/midclt"])
         lines = dict(ln.split("=", 1) for ln in tour.shell_lines(t))
         self.assertEqual((lines["TN_APP"], lines["TN_PATHS"], lines["TOUR_ACTIVATE"]), ("myapp", ".", "midclt call -j app.redeploy myapp"))
-        # (set up: a formula named, or the app and the folder a TrueNAS Tour needs — from [tour] or the files before it)
-        self.assertEqual([tour.set_up(t_, b) for t_, b in (({}, {}), ({"host": "x"}, {}), ({"formula": "home-assistant"}, {}), ({"app": "a"}, {"dest": "/d"}))],
-                         [False, False, True, True])
+        # (set up: a formula named, or the app and the folder a TrueNAS Tour needs)
+        self.assertEqual([tour.set_up(t_) for t_ in ({}, {"host": "x"}, {"formula": "home-assistant"}, {"app": "a"}, {"app": "a", "dest": "/d"})],
+                         [False, False, True, False, True])
 
     def test_a_home_assistant_tour_is_worked_out_from_the_project(self):
         """A Home Assistant integration's Tour needs one line: the domain is its manifest.json's, the rest the formula's
@@ -9186,10 +9292,6 @@ class TourTests(unittest.TestCase):
         self.assertEqual((t["dest"], t["paths"], t["name"], t["whole"]), ("/config", ["custom_components/my_thing"], "Home Assistant", False))
         self.assertEqual([(k, v["run"], v["login_shell"], v["wait"]) for k, v in t["steps"].items()],
                          [("check", ["ha", "core", "check"], True, 0), ("activate", ["ha", "core", "restart"], True, 0), ("verify", ["ha", "core", "info"], True, 300)])
-        # (the shared KEY=value file's NAS — its host, its admin — is a TrueNAS Tour's alone: never where a Home Assistant push goes)
-        before = {"host": "nas.example", "user": "truenas_admin", "port": "2222", "dest": "/mnt/tank/app"}
-        self.assertEqual(tour.resolve({"formula": "home-assistant"}, project, before)["settings"], t["settings"])
-        self.assertEqual(tour.resolve({"app": "myapp"}, project, before)["settings"]["host"], "nas.example")
         self.assertTrue(tour.fits(tour.formula("home-assistant"), project))
         self.assertFalse(tour.fits(tour.formula("home-assistant"), ROOT))
         os.makedirs(os.path.join(project, "custom_components", "other"))
@@ -9452,7 +9554,7 @@ class TourTests(unittest.TestCase):
         t = tour.resolve(table, ROOT)
         self.assertEqual((t["remote"], t["others"], t["name"], t["dest"], t["settings"]["host"], t["settings"]["user"], t["paths"]),
                          ("nas2", ["nas"], "other", "/mnt/pool/apps/myapp", "10.0.0.2", "admin", ["app"]))
-        t = tour.resolve(table, ROOT, {"host": "from.the.old.file", "app": "old"}, "nas")   # (the KEY=value files: never a named remote's)
+        t = tour.resolve(table, ROOT, "nas")
         self.assertEqual((t["remote"], t["others"], t["name"], t["settings"]["host"], t["settings"]["user"]), ("nas", ["nas2"], "myapp", "10.0.0.1", "admin"))
         lines = dict(ln.split("=", 1) for ln in tour.shell_lines(t))
         self.assertEqual((lines["TOUR_REMOTE"], lines["TOUR_OTHERS"], lines["TN_HOST"]), ("nas", "nas2", "10.0.0.1"))
@@ -9477,16 +9579,16 @@ class TourTests(unittest.TestCase):
                          ({**table, "remotes": {"all": {}}}, "[tour.remotes.all]: a remote's name"),
                          ({**table, "remotes": "nas"}, "[tour.remotes]: a table for each remote"),
                          ({**table, "remotes": {"nas": {"dest": "/d", "config": "/config"}}}, "[tour.remotes.nas] config: not a setting of the Tour"),
-                         ({**table, "remotes": {"nas": {"dest": "relative"}}}, "TN_DEST must be an absolute path"),
+                         ({**table, "remotes": {"nas": {"dest": "relative"}}}, "the Tour's dest must be an absolute path"),
                          ({**table, "nope": 1}, "[tour] nope: not a setting of any remote's formula here"),
-                         ({**table, "app": "Not An App"}, "TN_APP 'Not An App' doesn't look like a TrueNAS app name"),
+                         ({**table, "app": "Not An App"}, "the Tour's app 'Not An App' doesn't look like a TrueNAS app name"),
                          ({**table, "remotes": {"nas": {"formula": "nope"}}}, "no such formula")):
             with self.subTest(why=why), self.assertRaises(tour.FormulaError) as e:
                 tour.validate(bad)
             self.assertIn(why, str(e.exception))
         with self.assertRaises(tour.FormulaError) as e:   # (a setting a remote needs, missing: said by that remote's table)
             tour.resolve({"remotes": {"nas": {"app": "a", "dest": "/d"}}}, ROOT)
-        self.assertEqual(str(e.exception), "TN_HOST isn't set: [tour.remotes.nas] host in callboard.toml or callboard.local.toml")
+        self.assertEqual(str(e.exception), "the Tour's host isn't set: [tour.remotes.nas] host in callboard.toml or callboard.local.toml")
         # the file, written back (the Integrations page's save): [tour], then a table a remote
         text = policy.dumps({"config": {"version": 2}, "tour": shared})
         self.assertIn('\n[tour]\nformula = "truenas-app"\npaths = ["app"]\napp = "myapp"\ndefault = "nas2"\n\n[tour.remotes.nas]\ndest = "/mnt/tank/apps/myapp"\n\n[tour.remotes.nas2]\n', text)
@@ -9582,7 +9684,7 @@ class TourTests(unittest.TestCase):
                                                                                    "dev": {"host": "dev.example", "config": f"{folder}/config2"}}})
         t = policy.Config(os.path.join(project, "callboard.toml")).table("tour")
         from callboard import tour
-        self.assertEqual([tour.resolve(t, project, None, n)["settings"]["user"] for n in ("one", "dev")], ["me", "me"])
+        self.assertEqual([tour.resolve(t, project, n)["settings"]["user"] for n in ("one", "dev")], ["me", "me"])
         with self.assertRaisesRegex(ValueError, "not a setting of any remote's formula here"):   # (held to the remotes' formulas before anything is written)
             data.tour({"shared": {"formula": "home-assistant", "app": "x"}, "local": {}})
         data.tour({"on": False})   # (unticked: every remote off, each kept)
@@ -9820,75 +9922,58 @@ class TourTests(unittest.TestCase):
         self.assertEqual((got.returncode, got.stdout), (2, ""))
         self.assertIn("--to nope: no such remote", got.stderr)
 
-    def test_the_tour_on_the_integrations_page_reads_this_computers_file_as_a_push_does(self):
-        from callboard import catalog, policy, tour
-        # The NAS's host, user and port in this computer's KEY=value file (bin/callboard's GLOBAL_CONF, every project's),
-        # the app and its folder in the project's [tour]: the push reads both, so the page's Tour is ready, with them.
+    def test_the_tour_reads_no_key_value_files(self):
+        from callboard import catalog, policy
+        # The NAS's host, user and port are the Tour's own settings ([tour] host, in callboard.local.toml): a KEY=value
+        # file of bin/callboard's from before [tour] (~/.config/callboard/config, a project's .callboard) is read by nothing.
         folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
         conf = os.path.join(folder, "config")
         with open(conf, "w", encoding="utf-8") as fh:
-            fh.write("# this computer's\nTN_HOST=nas.local\nTN_USER='admin'\nTN_PORT=\"2222\"  # ssh\n")
+            fh.write("TN_HOST=nas.local\nTN_USER=admin\nTN_PORT=2222\n")
         project = os.path.join(folder, "project")
         os.mkdir(project)
+        with open(os.path.join(project, ".callboard"), "w", encoding="utf-8") as fh:
+            fh.write("TN_HOST=other.local\n")
         path = _toml(project, unit="echo 1 test passed")
         with open(path, "a", encoding="utf-8") as fh:
             fh.write('\n[tour]\napp = "my-app"\ndest = "/mnt/tank/apps/my-app"\npaths = ["src"]\n')
+        entry = lambda: next(x for x in catalog.entries(policy.Config(path), project) if x["key"] == "tour")
         with mock.patch.dict(os.environ, {"CALLBOARD_CONFIG": conf}):
-            self.assertEqual(tour.computer_file(), conf)
-            e = next(x for x in catalog.entries(policy.Config(path), project) if x["key"] == "tour")
-            self.assertEqual((e["enabled"], e["ready"], e["tour"]["error"]), (True, True, ""))
-            self.assertEqual((e["tour"]["push"]["host"], e["tour"]["push"]["user"], e["tour"]["push"]["port"]), ("nas.local", "admin", "2222"))
-            self.assertEqual(e["tour"]["legacy"], {"host": "nas.local", "user": "admin", "port": "2222"})
-            with open(os.path.join(project, ".callboard"), "w", encoding="utf-8") as fh:   # (the project's .callboard over it)
-                fh.write("TN_HOST=other.local\n")
-            self.assertEqual(policy._tour_legacy(project), {"host": "other.local", "user": "admin", "port": "2222"})
-        with mock.patch.dict(os.environ, {"CALLBOARD_CONFIG": path}):   # (a check's run names the project's callboard.toml: never this file)
-            self.assertNotEqual(tour.computer_file(), path)
-        os.remove(conf)   # (no such file: not ready, and the page says where host goes)
-        os.remove(os.path.join(project, ".callboard"))
-        with mock.patch.dict(os.environ, {"CALLBOARD_CONFIG": conf}):
-            e = next(x for x in catalog.entries(policy.Config(path), project) if x["key"] == "tour")
+            e = entry()
             self.assertFalse(e["ready"])
-            self.assertIn(f"TN_HOST in {conf}", e["tour"]["error"])
+            self.assertIn("the Tour's host isn't set: [tour] host in callboard.toml or callboard.local.toml", e["tour"]["error"])
+            self.assertNotIn("legacy", e["tour"])
+        _tour_local(project, host="nas.local", user="admin", port=2222)
+        e = entry()
+        self.assertEqual((e["enabled"], e["ready"], e["tour"]["error"]), (True, True, ""))
+        self.assertEqual((e["tour"]["push"]["host"], e["tour"]["push"]["user"], e["tour"]["push"]["port"]), ("nas.local", "admin", "2222"))
 
     def test_a_home_assistant_tours_panel_shows_the_host_its_push_goes_to(self):
-        """This computer's KEY=value file names the NAS (TN_HOST, TN_USER, TN_PORT): a TrueNAS Tour's, never a Home Assistant
-        push's. The Integrations panel's fields are what that push reads, so they never hold the NAS's host as if it were
-        the box's: blank, and the push the formula's default; the host saved there (callboard.local.toml) is the push's."""
+        """The Integrations panel's fields are what a Home Assistant push reads: blank, and the push the formula's default;
+        the host saved there (callboard.local.toml) is the push's, on the page and in bin/callboard's own read of it."""
         import tomllib
 
-        from callboard import catalog, devui, policy, tour
+        from callboard import catalog, devui, policy
         project, _box, _env = self.ha_project()
         os.remove(os.path.join(project, "callboard.local.toml"))
-        conf = os.path.join(os.path.dirname(project), "computer-config")
-        with open(conf, "w", encoding="utf-8") as fh:
-            fh.write("# tnsync shared settings\nTN_HOST=192.168.50.222\nTN_USER=admin\nTN_PORT=22\n")
         path = os.path.join(project, "callboard.toml")
         with open(path, "a", encoding="utf-8") as fh:   # (the project names its formula; where the box is, this computer's)
             fh.write('\n[tour]\nformula = "home-assistant"\n')
         entry = lambda: next(x for x in catalog.entries(policy.Config(path), project) if x["key"] == "tour")
-        with mock.patch.dict(os.environ, {"CALLBOARD_CONFIG": conf}):
-            self.assertEqual(policy._tour_legacy(project)["host"], "192.168.50.222")   # (the file is read: a TrueNAS Tour's)
-            e = entry()
-            self.assertEqual(e["tour"]["legacy"], {})   # (none of it the panel's: its fields blank, as the push has them)
-            self.assertEqual((e["tour"]["push"]["host"], e["tour"]["push"]["user"]), ("homeassistant.local", "root"))
-            devui.Data(runs=tempfile.mkdtemp(dir=TMP), root=project).tour(
-                {"shared": {"formula": "home-assistant"}, "local": {"host": "192.168.50.137", "user": "admin", "port": 22}})
-            self.assertEqual(tomllib.loads(_read(os.path.join(project, "callboard.local.toml"), encoding="utf-8"))["tour"],
-                             {"host": "192.168.50.137", "user": "admin", "port": 22})
-            push = entry()["tour"]["push"]
-            self.assertEqual((push["host"], push["user"], push["port"]), ("192.168.50.137", "admin", "22"))
-            # (and bin/callboard's own read of it, with the KEY=value file's NAS in its environment as load_conf leaves it)
-            got = subprocess.run([sys.executable, os.path.join(DEVLIB, "policy.py"), "tour", "--repo", project], cwd=project,
-                                 env={**os.environ, "CALLBOARD_PROJECT": project, "CALLBOARD_TOUR_HOST": "192.168.50.222",
-                                      "CALLBOARD_TOUR_USER": "admin", "CALLBOARD_TOUR_PORT": "22"},
-                                 capture_output=True, text=True, check=False)
-            self.assertEqual(got.returncode, 0, got.stderr)
-            lines = dict(ln.split("=", 1) for ln in got.stdout.splitlines() if "=" in ln)
-            self.assertEqual((lines["TN_HOST"], lines["TN_USER"], lines["TN_PORT"]), ("192.168.50.137", "admin", "22"))
-        # (a TrueNAS Tour still takes the file's NAS, on the panel and in the push)
-        self.assertEqual(tour.facts({"formula": "truenas-app", "app": "a", "dest": "/mnt/a"}, {}, project, {"host": "nas.local"})["legacy"], {"host": "nas.local"})
-        self.assertEqual(tour.facts({"formula": "home-assistant"}, {}, project, {"host": "nas.local"})["legacy"], {})
+        e = entry()
+        self.assertEqual((e["tour"]["push"]["host"], e["tour"]["push"]["user"]), ("homeassistant.local", "root"))
+        devui.Data(runs=tempfile.mkdtemp(dir=TMP), root=project).tour(
+            {"shared": {"formula": "home-assistant"}, "local": {"host": "192.168.50.137", "user": "admin", "port": 22}})
+        self.assertEqual(tomllib.loads(_read(os.path.join(project, "callboard.local.toml"), encoding="utf-8"))["tour"],
+                         {"host": "192.168.50.137", "user": "admin", "port": 22})
+        push = entry()["tour"]["push"]
+        self.assertEqual((push["host"], push["user"], push["port"]), ("192.168.50.137", "admin", "22"))
+        # (and bin/callboard's own read of it)
+        got = subprocess.run([sys.executable, os.path.join(DEVLIB, "policy.py"), "tour", "--repo", project], cwd=project,
+                             env={**os.environ, "CALLBOARD_PROJECT": project}, capture_output=True, text=True, check=False)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        lines = dict(ln.split("=", 1) for ln in got.stdout.splitlines() if "=" in ln)
+        self.assertEqual((lines["TN_HOST"], lines["TN_USER"], lines["TN_PORT"]), ("192.168.50.137", "admin", "22"))
 
     def test_the_tour_is_on_the_integrations_page_ticked_and_saved_there(self):
         """The Tour is listed on the Integrations page (callboard/catalog.py's tour_entry), last in Release and delivery:
@@ -9912,7 +9997,7 @@ class TourTests(unittest.TestCase):
         self.assertEqual(read("callboard.toml")["tour"], {"formula": "truenas-app"})
         e = entry()
         self.assertEqual((e["enabled"], e["ready"]), (True, False))   # (a Tour, its settings still to give)
-        self.assertIn("TN_HOST isn't set", e["tour"]["error"])
+        self.assertIn("the Tour's host isn't set", e["tour"]["error"])
         data.tour({"shared": {"formula": "truenas-app", "app": "my-app", "dest": "/mnt/tank/apps/my-app/code", "paths": ["src"]},
                    "local": {"host": "192.168.4.104", "port": 2222}})
         self.assertEqual(read("callboard.toml")["tour"], {"formula": "truenas-app", "app": "my-app", "dest": "/mnt/tank/apps/my-app/code", "paths": ["src"]})
@@ -9923,7 +10008,7 @@ class TourTests(unittest.TestCase):
         self.assertEqual((push["host"], push["user"], push["port"], push["dest"], push["paths"]), ("192.168.4.104", "admin", "2222", "/mnt/tank/apps/my-app/code", ["src"]))
         self.assertEqual([(s["step"], s["run"]) for s in push["steps"]], [("activate", "midclt call -j app.redeploy my-app")])
         self.assertIn("tour", policy.modules(policy.Config(os.path.join(project, "callboard.toml"))))
-        with self.assertRaisesRegex(ValueError, "TN_DEST must be an absolute path"):   # (held to the formula before anything is written)
+        with self.assertRaisesRegex(ValueError, "the Tour's dest must be an absolute path"):   # (held to the formula before anything is written)
             data.tour({"shared": {"formula": "truenas-app", "app": "my-app", "dest": "apps/x"}, "local": {}})
         with self.assertRaisesRegex(ValueError, "not a setting of the Tour"):
             data.tour({"shared": {"formula": "home-assistant", "app": "my-app"}, "local": {}})
@@ -9937,7 +10022,7 @@ class TourTests(unittest.TestCase):
         self.assertEqual((entry()["enabled"], entry()["in_file"]), (False, True))
         data.tour({"on": True})
         self.assertEqual(read("callboard.toml")["tour"], {"formula": "truenas-app", "app": "my-app", "dest": "/mnt/tank/apps/my-app/code", "paths": ["src"]})
-        # a Home Assistant integration's project: ticking names its formula; and the settings from the .callboard of before are the panel's
+        # a Home Assistant integration's project: ticking names its formula; and a Tour in the file is the panel's, last in Release and delivery
         ha, _box, _env = self.ha_project()
         os.remove(os.path.join(ha, "callboard.toml"))
         os.remove(os.path.join(ha, "callboard.local.toml"))
@@ -9946,12 +10031,12 @@ class TourTests(unittest.TestCase):
         self.assertEqual(tomllib.loads(_read(os.path.join(ha, "callboard.toml"), encoding="utf-8"))["tour"], {"formula": "home-assistant"})
         old = os.path.realpath(tempfile.mkdtemp(dir=TMP))
         _toml(old, unit="echo 1 test passed")
-        with open(os.path.join(old, ".callboard"), "w", encoding="utf-8") as fh:
-            fh.write("TN_APP=old-app\nTN_DEST=/mnt/tank/old\n")
+        with open(os.path.join(old, "callboard.toml"), "a", encoding="utf-8") as fh:
+            fh.write('\n[tour]\napp = "old-app"\ndest = "/mnt/tank/old"\n')
         listed = catalog.entries(policy.Config(os.path.join(old, "callboard.toml")), old)
         self.assertEqual([x["id"] for x in listed if x["group"] == "care"][-1], "tour")   # (last in Release and delivery)
         e = next(x for x in listed if x["key"] == "tour")
-        self.assertEqual((e["in_file"], e["enabled"], e["tour"]["legacy"]), (True, True, {"app": "old-app", "dest": "/mnt/tank/old"}))
+        self.assertEqual((e["in_file"], e["enabled"], e["tour"]["shared"]), (True, True, {"app": "old-app", "dest": "/mnt/tank/old"}))
 
 
 class PinTests(unittest.TestCase):
@@ -11503,7 +11588,7 @@ def _git_in(folder: str, *args: str) -> str:
 
 
 # (what a tool run here is told of where it runs: its own project's file, no board to feed, no gate)
-_QUIET = {"CALLBOARD_CONFIG": "", "CALLBOARD_PROJECT": "", "CALLBOARD_PROGRESS": "", "PLEXCACHE_PROGRESS": "", "CALLBOARD_CONTEXT": "", "CALLBOARD_GATE": "", "CALLBOARD_DIFF": "",
+_QUIET = {"CALLBOARD_CONFIG": "", "CALLBOARD_PROJECT": "", "CALLBOARD_PROGRESS": "", "CALLBOARD_CONTEXT": "", "CALLBOARD_GATE": "", "CALLBOARD_DIFF": "",
           "CALLBOARD_REPO": "", "GITHUB_ACTIONS": "", "CALLBOARD_DETAIL": "", "CALLBOARD_SAMPLE": "", "CALLBOARD_RECHECK": "", "CALLBOARD_STANDARD": "", "CALLBOARD_LOCAL": ""}
 
 
@@ -11762,7 +11847,7 @@ class ShippedPageChecksTests(unittest.TestCase):
         def popen(cmd, **_kw):
             if ran is not None:
                 ran.append(cmd)
-            return types.SimpleNamespace(stdout=iter(lines), stderr=iter([err] if err else []), wait=lambda: 0, kill=lambda: None)
+            return types.SimpleNamespace(stdout=iter(lines), stderr=iter([err] if err else []), wait=lambda *_: 0, poll=lambda: 0, kill=lambda: None)
         return popen
 
     def test_what_a_project_leaves_out_needs_its_reason(self):
@@ -14196,9 +14281,11 @@ class CoverageEdgeTests(unittest.TestCase):
                 self.assertEqual((told["package"], told["root"], os.environ["PYTHONPATH"].split(os.pathsep)[0]), (os.path.join(root, "pkg"), root, coverage.CHILDREN_PATH))
                 run = subprocess.run([sys.executable, os.path.join(root, "pkg", "m.py"), "go"], capture_output=True, text=True, timeout=60)
                 subprocess.run([sys.executable, os.path.join(root, "other.py")], capture_output=True, timeout=60)   # (nothing of the package: nothing left)
-                slow = subprocess.Popen([sys.executable, "-c", "import sys, time; sys.path.insert(0, sys.argv[1]); import m; print('up', flush=True); time.sleep(60)", os.path.join(root, "pkg")],
+                slow = subprocess.Popen([sys.executable, "-c", "import sys, time; sys.path.insert(0, sys.argv[1]); import m; print('up', flush=True)\nfor _ in range(600):\n    time.sleep(0.1)", os.path.join(root, "pkg")],
                                         stdout=subprocess.PIPE, text=True)
                 self.assertEqual(cast(Any, slow.stdout).readline(), "up\n")
+                # (asleep a moment at a time: a SIGTERM that comes between its print and a long sleep's start was
+                # left till that sleep ended, the run busy, and the test waited out its 30 s)
                 slow.terminate()   # (a server the tests stop: what it ran is left as it goes)
                 self.assertEqual(slow.wait(30), -15)
                 cast(Any, slow.stdout).close()
@@ -15415,9 +15502,9 @@ class TourEdgeTests(unittest.TestCase):
                 return f
             return mock.patch.object(tour, "formula", formula)
         with changed(lambda f: f["copy"].update(whole=False)), self.assertRaisesRegex(tour.FormulaError, "the TrueNAS App formula never mirrors a whole project into /mnt/apps/plex"):
-            tour._resolve(nas, folder, None, "[tour]")
+            tour._resolve(nas, folder, "[tour]")
         with changed(lambda f: f["steps"]["activate"].update(run=["midclt", "{dest}; reboot"])), self.assertRaisesRegex(tour.FormulaError, r"\[steps.activate\]: .* isn't a word a command can have"):
-            tour._resolve({**nas, "dest": "/mnt/apps/plex"}, folder, None, "[tour]")
+            tour._resolve({**nas, "dest": "/mnt/apps/plex"}, folder, "[tour]")
         with self.assertRaisesRegex(tour.FormulaError, "the Tour's TOUR_SAYS can't be said on one line"):
             tour.shell_lines({**got, "steps": {"activate": {**got["steps"]["activate"], "says": "two\nlines"}}})
         # (the Integrations page's facts: a remote that can't be worked out says why, the rest still shown; a table said wrong, likewise)
@@ -16206,11 +16293,13 @@ class TestFeedEdgeTests(unittest.TestCase):
     """What a run of tests tells its runner (callboard/testfeed.py), read off the pipe it's told on: a worker's share
     of pytest's tests, a teardown that fails, a test expected to fail, and a warning unittest prints."""
 
-    def heard(self, does: Any, shard: str = "") -> list[dict]:
-        """Each event said while ``does`` ran (a worker of several where ``shard`` says so: "k/N")."""
+    def heard(self, does: Any, queue: str = "", worker: str = "", took: str = "") -> list[dict]:
+        """Each event said while ``does`` ran (a worker of several where ``queue`` names the run's queue's folder, and
+        ``worker`` which it is)."""
         from callboard import testfeed
         r, w = os.pipe()
-        with mock.patch.object(testfeed, "_FD", str(w)), mock.patch.object(testfeed, "_OUT", None), mock.patch.object(testfeed, "_SHARD", shard):
+        with mock.patch.object(testfeed, "_FD", str(w)), mock.patch.object(testfeed, "_OUT", None), mock.patch.object(testfeed, "_QUEUE", queue), \
+                mock.patch.object(testfeed, "_WORKER", worker), mock.patch.object(testfeed, "_TOOK", took):
             try:
                 does()
             finally:
@@ -16230,15 +16319,30 @@ class TestFeedEdgeTests(unittest.TestCase):
         session = types.SimpleNamespace(items=[1, 2, 3])
         with mock.patch.object(importlib.metadata, "version", side_effect=importlib.metadata.PackageNotFoundError("pytest")):
             self.assertEqual(self.heard(lambda: testfeed.pytest_collection_finish(session)), [{"runner": "pytest"}, {"total": 3}])
-        # (a worker of two: every other class, or module of tests outside a class, each whole; the rest deselected)
-        items = [types.SimpleNamespace(nodeid=n) for n in ("t/test_a.py::A::test_1", "t/test_a.py::B::test_1", "t/test_a.py::A::test_2", "t/test_b.py::test_x", "t/test_c.py::test_y")]
-        gone: list = []
-        config = types.SimpleNamespace(hook=types.SimpleNamespace(pytest_deselected=lambda items: gone.extend(items)))
-        self.heard(lambda: testfeed.pytest_collection_modifyitems(None, config, items), shard="1/2")
-        self.assertEqual(([i.nodeid for i in items], len(gone)), (["t/test_a.py::B::test_1", "t/test_c.py::test_y"], 3))
-        whole = list(gone)
-        self.heard(lambda: testfeed.pytest_collection_modifyitems(None, config, whole))   # (the whole suite: nothing taken out)
-        self.assertEqual(len(whole), 3)
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        with mock.patch.object(importlib.metadata, "version", side_effect=importlib.metadata.PackageNotFoundError("pytest")):
+            self.assertEqual(self.heard(lambda: testfeed.pytest_collection_finish(session), folder, "1"), [{"runner": "pytest"}, {"total": 0}])   # (the first worker says the suite's)
+        # (a worker of several: each class, or file of tests outside a class, taken whole from the run's queue, the
+        # longest last time first; each test run as pytest's own loop runs it, told the one after it)
+        ran: list = []
+        hook = types.SimpleNamespace(pytest_runtest_protocol=lambda item, nextitem: ran.append((item.nodeid, nextitem and nextitem.nodeid)))
+        config = types.SimpleNamespace(hook=hook, option=types.SimpleNamespace(collectonly=False, continue_on_collection_errors=False))
+        items = [types.SimpleNamespace(nodeid=n, config=config, cls=None) for n in ("t/test_a.py::A::test_1", "t/test_a.py::B::test_1", "t/test_a.py::A::test_2", "t/test_b.py::test_x")]
+        session = types.SimpleNamespace(items=items, config=config, testsfailed=0, shouldfail=False, shouldstop=False)
+        _write(folder, "took.json", json.dumps({"t/test_b.py": 5, "t/test_a.py::B": 1}))
+        looped: list = []
+        self.heard(lambda: looped.append(testfeed.pytest_runtestloop(session)))   # (the whole suite: pytest's own loop)
+        self.assertEqual(looped, [None])
+        looped.clear()
+        self.heard(lambda: looped.append(testfeed.pytest_runtestloop(session)), folder, "1", os.path.join(folder, "took.json"))
+        self.assertEqual(looped, [True])
+        self.assertEqual(ran, [("t/test_b.py::test_x", "t/test_a.py::B::test_1"), ("t/test_a.py::B::test_1", "t/test_a.py::A::test_1"),
+                               ("t/test_a.py::A::test_1", "t/test_a.py::A::test_2"), ("t/test_a.py::A::test_2", None)])
+        with open(os.path.join(folder, "took-1.json"), encoding="utf-8") as fh:
+            self.assertEqual(sorted(json.load(fh)), ["t/test_a.py::A", "t/test_a.py::B", "t/test_b.py"])
+        ran.clear()
+        self.heard(lambda: testfeed.pytest_runtestloop(session), folder, "2")   # (another worker: every one taken already)
+        self.assertEqual(ran, [])
         # (a teardown that fails fails the test after all)
         report = types.SimpleNamespace(nodeid="t/test_a.py::A::test_1", when="teardown", failed=True, passed=False, skipped=False, longreprtext="the folder was still there")
         self.assertEqual(self.heard(lambda: testfeed.pytest_runtest_logreport(report)),
@@ -16264,6 +16368,27 @@ class TestFeedEdgeTests(unittest.TestCase):
         (warned,) = [e["text"] for e in events if e.get("warned")]
         self.assertRegex(warned, r"^DeprecationWarning: going away \(.*test_feed_edges\.py:15\)$")
         self.assertEqual((len(said), events[1]), (1, {"total": 3}))   # (shown as it would have been, too)
+
+    def test_a_worker_sets_each_module_up_once_whatever_order_it_takes_them(self):
+        """A worker of several takes its classes from the queue in no order of their modules, from one to another and
+        back: each module is set up once, the first time it comes, and every one torn down at the end, as one module
+        after another would be — a module's folder never taken away from its classes still to come."""
+        from callboard import testfeed
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        log = os.path.join(folder, "log.txt")
+        for m in "ab":
+            _write(folder, f"test_q{m}.py", f"import unittest\n\n\ndef note(x):\n    with open({log!r}, 'a') as fh:\n        fh.write(x + ' ')\n\n\n"
+                   f"def setUpModule():\n    note('up-{m}')\n\n\ndef tearDownModule():\n    note('down-{m}')\n\n\n"
+                   + "".join(f"class {m.upper()}{k}(unittest.TestCase):\n    def test_x(self):\n        note('{m}{k}')\n\n\n" for k in "12"))
+        _write(folder, "took.json", json.dumps({"test_qa.A1.test_x": 9, "test_qb.B1.test_x": 8, "test_qa.A2.test_x": 7, "test_qb.B2.test_x": 6}))   # (a test each: no class sets itself up)
+        queue = os.path.join(folder, "queue")
+        os.makedirs(queue)
+        got: list[int] = []
+        with mock.patch.dict(sys.modules), mock.patch.object(sys, "path", list(sys.path)):
+            events = self.heard(lambda: got.append(testfeed.run_unittest(folder)), queue, "0", os.path.join(folder, "took.json"))
+        with open(log, encoding="utf-8") as fh:
+            self.assertEqual(fh.read().split(), ["up-a", "a1", "up-b", "b1", "a2", "b2", "down-b", "down-a"])
+        self.assertEqual((got, [e["total"] for e in events if "total" in e]), ([0], [4]))
 
 
 class SmallToolEdgeTests(unittest.TestCase):
@@ -16775,7 +16900,7 @@ class ProgressEdgeTests(unittest.TestCase):
     def test_what_is_told_to_the_board_and_the_page(self):
         from callboard import progress
         out = io.StringIO()
-        with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed", "PLEXCACHE_PROGRESS": ""}):
+        with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}):
             progress.lights({"push": "?", "merge": "pass"}, out, why={"push": "no branch to compare with"})
             bar = progress.Progress(2, stream=out, unit="steps")
             bar.more(3, unit="pins")
@@ -16785,7 +16910,7 @@ class ProgressEdgeTests(unittest.TestCase):
         # (drawn where a terminal is, or will be: CALLBOARD_PROGRESS=bar; never on what has no terminal to ask)
         with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "bar"}):
             self.assertTrue(progress.drawn(io.StringIO()))
-        with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "", "PLEXCACHE_PROGRESS": ""}):
+        with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": ""}):
             self.assertFalse(progress.drawn(object()))
         blocked = _write(os.path.realpath(tempfile.mkdtemp(dir=TMP)), "blocked", "")
         with mock.patch.dict(os.environ, {"CALLBOARD_DETAIL": os.path.join(blocked, "detail.json")}):

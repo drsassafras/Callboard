@@ -1766,7 +1766,7 @@ function tourDrawer(T, draft, ro, one) {
         one ? "" : ". A remote's settings are saved only in the project's local config, " + CONFIG.local_name + ". It's never committed, so each computer keeps its own remotes.");
     }});
 }
-// A value as the file keeps it: one typed in its field is that already; one from the KEY=value files before callboard.toml is text
+// A value as the file keeps it: one typed in its field is that already; one given as text is held to its type
 function tourTyped(s, v) {
   if (typeof v !== "string") return v;
   const all = v.split(/[,\s]+/).filter(Boolean);
@@ -1776,14 +1776,12 @@ function tourPanel(e) {
   const T = e.tour, one = CONFIG.local_only || CONFIG.defaults, ro = RO() || layer(CONFIG.local_only) === "standard";
   if (!T.page) return h("div", {class: "catdetail one"}, h("div", {class: "banner bn-warn"}, h("span", {class: "light l-warn"}), "The Tour's settings can't be read: " + T.error));
   if (DRAFT.tour ? DRAFT.tour.remotes : (T.remotes || []).length) return tourRemotes(e);   // (a Tour that names its remotes: a card each)
-  const was = () => { const all = Object.assign({}, T.legacy, T.shared, T.local); return {formula: all.formula || "", values: Object.fromEntries(Object.entries(all).filter(([k]) => k !== "formula" && k !== "enabled"))}; };
+  const was = () => { const all = Object.assign({}, T.shared, T.local); return {formula: all.formula || "", values: Object.fromEntries(Object.entries(all).filter(([k]) => k !== "formula" && k !== "enabled"))}; };
   const draft = DRAFT.tour || (DRAFT.tour = was());
   const F = T.formulas.find(f => f.id === (draft.formula || T.default)) || {id: draft.formula, title: draft.formula, settings: []};
-  const old = !!Object.keys(T.legacy).length && !Object.keys(T.shared).length && !Object.keys(T.local).length;   // (all of it from the files before callboard.toml)
   EDITED = () => { if (!ro) tourSoon(); };   // (a change is saved as it's made: tourStore)
   const panel = h("div", {class: "catdetail one"}), S = tourDrawer(T, draft, ro, one);
   panel.append(h("div", {class: "catsec"}, h("h3", {}, "Where it goes", one ? null : h("span", {class: "lyr mine rlocal"}, "Local")),
-    Object.keys(T.legacy).length && !Object.keys(T.shared).length ? h("p", {class: "hint"}, "These are from the .callboard file from before callboard.toml: a change here moves them into " + (one ? "callboard.toml" : CONFIG.local_name) + ".") : null,
     tourLights("", tourTable(T, draft), ro, (k, v) => { draft.values[k] = v; EDITED(); render(); }),
     h("div", {class: "fields"}, ...S.drawGroup("tour", "*")),
     // (more than one place to push to: this one named, and another beside it — tourRemotes' cards from then on)
@@ -1797,8 +1795,7 @@ function tourPanel(e) {
         h("div", {class: "det mono"}, P.paths.join(", ") + " → " + P.user + "@" + P.host + ":" + P.dest + ((P.hosts || []).length > 1 ? " (else at " + P.hosts.slice(1).join(", then ") + ", the first that answers)" : "") + " (mirrored" + (P.exclude.length ? "; leaving out " + P.exclude.join(", ") : "") + ")"))),
       ...P.steps.map((st, n) => h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, (n + 2) + " · " + ({check: "check", activate: "restart", verify: "wait"})[st.step]),
         h("div", {class: "det mono"}, st.run + (st.wait ? " (asked for up to " + st.wait + " s)" : "")))))) : null));
-  if (!ro) panel.append(h("div", {class: "acts catacts"}, tourSaidLine(),
-    old ? h("button", {class: "btn", onclick: () => tourStore(true)}, "Move them into " + (one ? "callboard.toml" : CONFIG.local_name)) : null));
+  if (!ro) panel.append(h("div", {class: "acts catacts"}, tourSaidLine()));
   return panel;
 }
 // The Tour's panel where it names its remotes ([tour.remotes.<name>], callboard/tour.py): a card a remote — its light (on
@@ -1933,7 +1930,7 @@ async function tourStore(now) {
   if (top) top.replaceWith(tourUnsaved());
 }
 document.addEventListener("focusout", () => setTimeout(() => { if (TOURSAVE.stale && !TOURSAVE.busy && !tourTyping() && WHERE === "integrations") { TOURSAVE.stale = false; render(); } }, 0));
-function tourFlatWas(T) { const all = Object.assign({}, T.legacy, T.shared, T.local); return {formula: all.formula || "", values: Object.fromEntries(Object.entries(all).filter(([k]) => k !== "formula" && k !== "enabled"))}; }
+function tourFlatWas(T) { const all = Object.assign({}, T.shared, T.local); return {formula: all.formula || "", values: Object.fromEntries(Object.entries(all).filter(([k]) => k !== "formula" && k !== "enabled"))}; }
 function tourValues(table) { return Object.fromEntries(Object.entries(table || {}).filter(([k]) => !["formula", "enabled", "remotes", "default"].includes(k))); }
 function tourWas(T) {   // (the draft as the files have it)
   const base = Object.assign({}, T.shared, T.local), every = tourValues(base), names = [...new Set([...Object.keys(T.shared.remotes || {}), ...Object.keys(T.local.remotes || {})])];
@@ -2074,7 +2071,9 @@ function catPanel(e) {
   const own = new Set([...e.tools.map(t => t.option).filter(Boolean), "browsers"]);   // (the tools' toggles and the target browsers: the Tools section's)
   const settings = Object.fromEntries(Object.entries(sch.settings).filter(([n, st]) => !own.has(n) && !isRule(st) && !st.of && (!st.tool || runsTool(i.cmd, st.tool))));
   if (Object.keys(settings).length && !floored) panel.append(fold(id, "settings", "Settings", "how this check behaves, the same at every gate",
-    Object.entries(settings).map(([n, st]) => (st.label || n.replace(/_/g, " ")) + " " + (draft[n] === undefined ? "not set" : typeof draft[n] === "boolean" ? (draft[n] ? "on" : "off") : draft[n] + (st.unit ? " " + st.unit : ""))).join(" · "),
+    Object.entries(settings).map(([n, st]) => (st.label || n.replace(/_/g, " ")) + " " + (named(st) ? (draft[n] === undefined ? settingWords(st) + (st.unset ? " · not set" : "")
+      : (st.choices || []).some(c => c[0] === String(draft[n]).toLowerCase()) ? String(draft[n]).toLowerCase() + ": " + settingWords(st, draft[n]) : settingWords(st, draft[n]))
+      : draft[n] === undefined ? "not set" : typeof draft[n] === "boolean" ? (draft[n] ? "on" : "off") : draft[n] + (st.unit ? " " + st.unit : ""))).join(" · "),
     h("div", {class: "catsec"}, local ? h("p", {class: "hint"}, "This computer's own (callboard.local.toml). ", toLocal()) : fields(draft, Object.assign({}, sch, {settings}), i))));
   // its place on the board ([integrations.<id>]): title, letter, command, what it waits for
   const others = CONFIG.integrations.filter(x => x.id !== id);
@@ -2580,12 +2579,46 @@ function fields(table, sch, i) {
       field = h("label", {class: "chk"}, h("input", {type: "checkbox", checked: now ? true : null, onchange: (e) => put(name, e.target.checked === !!s.on ? "" : e.target.checked)}), now ? "on" : "off");
     }
     else if (s.kind === "list") field = h("input", {type: "text", value: Array.isArray(v) ? v.join(", ") : "", placeholder: "one, another", "aria-label": name, onchange: (e) => put(name, e.target.value.trim() ? e.target.value.split(",").map(x => x.trim()).filter(Boolean) : "")});
+    else if (named(s)) field = choiceField(name, s, v, put, (i ? i.id : "") + ":" + name);
     else field = h("input", {type: "text", value: v === undefined ? "" : String(v), "aria-label": name, onchange: (e) => put(name, e.target.value.trim())});
     const said = s.label || name.replace(/_/g, " ");
-    rows.push(withInfo(h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, said), h("div", {class: "det"}, (s.doc || "").split(/[;:] /)[0])), field), "f:" + (i ? i.id : "") + ":" + name, said,
+    rows.push(withInfo(h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, said), h("div", {class: "det"}, (s.doc || "").split(/[;:] /)[0])), field,
+        named(s) ? inEffect(s, v, i ? i.id : "", name) : null), "f:" + (i ? i.id : "") + ":" + name, said,
       ["Content", sentence(s.doc || said)], ["Saved as", h("span", {class: "mono"}, (i ? "[" + i.id + "] " : "") + name)]));
   }
   return h("div", {class: "fields"}, ...rows);
+}
+// A text setting with named values (policy.py's Setting: choices, typed): a switch — Not set, each named value, a whole
+// number of its own — the number's box to its left, so the switch stays put as it comes and goes; and under the row,
+// what holds now and whose say it is.
+function named(s) { return !!((s.choices || []).length || s.typed); }
+function settingWords(s, v) {   // (a value as it holds: a named one's words, a number's by says; unset: the schema's unset)
+  if (v === undefined || v === null || v === "") return s.unset || "not set";
+  const c = (s.choices || []).find(c => c[0] === String(v).toLowerCase());
+  return c ? c[2] || c[1] : s.says ? s.says.replace("{}", String(v)) : String(v);
+}
+function choiceField(name, s, v, put, key) {
+  const typed = DRAFT._typed || (DRAFT._typed = {}), set = !(v === undefined || v === null || v === "");
+  const c = set && (s.choices || []).find(c => c[0] === String(v).toLowerCase());
+  const now = !set && !typed[key] ? "" : c ? c[0] : "#";   // ("#": a number of its own, typed or about to be)
+  const pick = (k) => { typed[key] = k === "#"; if (k === "#") { if (c) put(name, ""); render(); refocus("num-" + key); } else { put(name, k); render(); } };
+  const opts = [["", "Not set"], ...(s.choices || []).map(c => [c[0], c[1]]), ...(s.typed ? [["#", s.typed]] : [])];
+  return h("span", {class: "pair"},
+    now === "#" ? h("input", {type: "number", class: "num mono", id: "num-" + key, min: "1", step: "1", value: set && !c ? String(v) : "", "aria-label": name + ": " + s.typed.toLowerCase(),
+      onchange: (e) => { const n = parseInt(e.target.value, 10); put(name, n > 0 ? n : ""); render(); }}) : null,
+    h("div", {class: "seg small", role: "tablist", "aria-label": name}, ...opts.map(([k, label]) => h("button", {type: "button", role: "tab", "aria-selected": String(now === k), onclick: () => pick(k)}, label))));
+}
+function inEffect(s, v, id, name) {   // (the project's stands; else the page's own, Local's or my standard's; else no file sets it.
+  // On the Project page its draft is the project's say, saved or about to be)
+  const has = (x) => !(x === undefined || x === null || x === ""), page = layer(CONFIG.local_only);
+  const proj = CONFIG.local_only ? undefined : ((CONFIG.data || {})[id] || {})[name], loc = ((CONFIG.local || {})[id] || {})[name];
+  const mineHere = page === "mine" || page === "standard";
+  const [val, whose] = mineHere && has(proj) ? [proj, "project"] : has(v) ? [v, mineHere ? page : CONFIG.local_only ? "mine" : "project"] : has(loc) ? [loc, "mine"] : [undefined, ""];
+  const c = has(val) && (s.choices || []).find(c => c[0] === String(val).toLowerCase());
+  const why = !has(val) ? "not set anywhere, so the default" + ((s.doc || "").split("not set: ")[1] ? ": " + (s.doc.split("not set: ")[1].split(" (")[0]) : "")
+    : "from " + LAYER_NAMES[whose] + (whose === "project" ? " (callboard.toml)" : whose === "mine" ? " (" + CONFIG.local_name + ")" : "") + (c && c[3] ? " · " + c[0] + ": " + c[3] : "");
+  return h("div", {class: "tfact"}, whose ? tdot(whose, true) : null, h("b", {}, settingWords(s, val)), h("span", {class: "from"}, why),
+    mineHere && has(proj) && has(v) && String(v) !== String(proj) ? h("span", {class: "from"}, "· " + LAYER_NAMES[page] + " says " + settingWords(s, v) + ", and the project's stands") : null);
 }
 // Where one of my standard's integrations applies, picked in its panel (saved with it): everywhere, or my projects alone
 function scopePick(id, tree, edited) {
@@ -2670,16 +2703,17 @@ document.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && CFGSAVE
 // hook here, GitHub, the branches, the tags), and a release's own: the change notes since the last one, the manual
 // items, ticked here.
 function gates() {
-  askGates(false);
+  askGates(false); askConfig(false);   // (the layer row is drawn from callboard.toml's read: without it, every file looks missing)
   if (!GATES || GATES.error) return loading("the gates", GATES, "Gates");
+  if (!CONFIG || CONFIG.error) return loading("callboard.toml", CONFIG, "Gates");
   const g = GATES, ro = g.read_only, gh = g.github.enabled;
   const local = g.local_only || ["mine", "standard"].includes(layer(g.local_only));   // (a local config: GitHub never reads it, so nothing of GitHub's per rule)
   const tag = (cls, text) => h("span", {class: "tag " + cls}, text);
   const act = async (path, body) => { try { const got = await api(path, body); toast(got.said || "Done"); askGates(true); askConfig(true); } catch (err) { toast(err.message, true); } };
   const page = h("div", {class: "stack gatespage"}, h("div", {class: "top"}, h("div", {}, h("h1", {}, "Gates"),
       h("div", {class: "sub"}, "The whole picture · set each one in its integration")),
-      h("div", {class: "acts"}, h("button", {class: "btn", onclick: () => { askGates(true); render(); }}, "Read again"))));
-  page.append(...layerPick(g.local_only, g.local_name, g.defaults));
+      h("div", {class: "acts"}, h("button", {class: "btn", onclick: () => { askGates(true); askConfig(true); render(); }}, "Read again"))));
+  page.append(...layerPick(g.local_only, g.local_name, g.defaults).filter(x => x));   // (append says a null as "null": what isn't drawn is left out)
   return gatesTail(stagedGates(page, g, ro, gh, local, act, tag), g);
 }
 // The Gates page's own: what belongs to each gate (its branches, its kinds of tag — or

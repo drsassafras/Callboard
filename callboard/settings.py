@@ -35,16 +35,15 @@ def drawer() -> str:
         return fh.read()
 
 
-def tour_page(shared: dict, local: dict, legacy: dict, root: str, project_file: str, computer_file: str) -> dict:
+def tour_page(shared: dict, local: dict, root: str, project_file: str, computer_file: str) -> dict:
     """The Tour's settings for the Integrations page (the library's page(): each definition, and each setting as it
     stands): the formula, and every formula's own settings, each shown while its formula is the one picked, for every
     remote ("*": what [tour] says, all there is where it names none) and for each remote it names. What's saved is
-    [tour] as the two files and the KEY=value files from before them lay it (``legacy`` under ``shared`` under
-    ``local``); ``project_file`` and ``computer_file`` are the two files' names, as "Saved as" says them (one name for
+    [tour] as the two files lay it (``local`` over ``shared``); ``project_file`` and ``computer_file`` are the two files' names, as "Saved as" says them (one name for
     both where this computer's file holds it all)."""
     from callboard import tour
     cat = catalog()
-    said: dict[str, Any] = {"tour": {**legacy, **tour.laid(shared, local)}}
+    said: dict[str, Any] = {"tour": tour.laid(shared, local)}
     named = said["tour"].get("remotes")
     cat.answer("tour_remotes", lambda member: list(named) if isinstance(named, dict) else [])
     cat.store("project", settingslib.MemoryStore(said, project_file))
