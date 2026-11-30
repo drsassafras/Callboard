@@ -137,6 +137,7 @@ STYLE = Schema("style", "Wardrobe", {
     "sample_pages": Setting("list", "the pages a theme's colour, a font or a decoration is seen on"),
     "page_names": Setting("text", "every page of the app, read from a script: \"<script> /<the part that lists them>/ /<a page's name in it>/\" (sample_pages, where it isn't said)"),
     "opens": Setting("list", "parts of a page drawn only once opened, a line each: \"<name>: <the part> opened by <what opens it> id <the attribute naming each opener>\""),
+    "not_drawn": Setting("list", "what a page of the app says until it's drawn (\"Loading…\"): a picture still showing it, or with something the page's security policy blocked, is taken again, then said to have failed, never compared as a change"),
     "made_from": Setting("list", "what else the sample's pictures depend on (the demo's data, say): a change to any of it makes the sample out of date"),
     "packages": Setting("text", "the folder whose node_modules has Playwright (the project's own, found by itself)"),
 }, "The looks the app wears, against the style guide.")

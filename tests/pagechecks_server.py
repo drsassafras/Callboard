@@ -7,7 +7,8 @@ lets in only the first (callboard/devpage.py's Session). Test-only: never run it
 The sample project is a copy of callboard's own callboard.toml in a folder of its own (its runs, its state, my standard
 none), so nothing the checks type or click is saved anywhere that's kept; it's removed when the server stops. It has a
 run already (record): each block's page has what a run leaves on it (a check tool's "7 files checked", its output) for
-the checks to open and wait on while the page draws itself again.
+the checks to open and wait on while the page draws itself again; and Web Security's has a run of the page checks to
+read (security_record: three pages in two groups, one of them not conforming), so every part of its page is drawn.
 """
 
 import atexit
@@ -67,7 +68,7 @@ def record(runs: str, project: str) -> None:
     for n, (sid, spec) in enumerate(ints):
         page = str(spec.get("letter") or sid[0])
         plan.append({"id": sid, "title": spec.get("title") or sid, "page": page, "cmd": spec.get("cmd") or ""})
-        checks = spec.get("kind") == "checks"
+        checks = spec.get("kind") in ("checks", "websecurity")
         sections.append({"id": sid, "title": spec.get("title") or sid, "page": page, "key": page, "state": "pass", "shown": "pass", "status": "PASS",
                          "note": "", "last": "0 findings", "rc": 0, "issues": [], "started": now - 60 + n, "ended": now - 50 + n,
                          "bar": {"done": len(files), "total": len(files), "unit": "files checked", "label": ""} if checks else None})
@@ -77,11 +78,42 @@ def record(runs: str, project: str) -> None:
             with open(os.path.join(folder, "detail", f"{sid}.json"), "w", encoding="utf-8") as fh:
                 json.dump({"kind": "checks", "result": "0 findings", "files": files, "level": "", "rc": 0, "note": "", "context": {}, "rules": [], "skipped": [],
                            "tools": [{"name": sid, "tool": "sample", "version": "1.0", "ran": True, "why": "", "fix": "", "facts": ["0 sample findings"],
-                                      "failed": False, "level": "", "findings": []}]}, fh)
+                                      "failed": False, "level": "", "findings": []}]}
+                          | (security_record(project) if spec.get("kind") == "websecurity" else {}), fh)
     with open(os.path.join(folder, "plan.json"), "w", encoding="utf-8") as fh:
         json.dump({"kind": "run", "mode": "local", "started": now - 60, "sections": plan}, fh)
     with open(os.path.join(folder, "state.json"), "w", encoding="utf-8") as fh:
         json.dump({"done": True, "started": now - 60, "ended": now - 40, "sections": sections}, fh)
+
+
+def security_record(project: str) -> dict:
+    """Web Security's page for the sample (callboard/websecurity.py's page), from a run of the page checks made up for
+    it: two pages one policy answers and one another does, one of them with something found, and what the sample
+    declares it lets in (one of them used by every page, one by its own word, one by none)."""
+    import json
+
+    from callboard import websecurity
+    with open(os.path.join(project, "tests", "secureheaders.json"), "w", encoding="utf-8") as fh:
+        json.dump({"code": [], "runtime": {}, "allow": {
+            "script": {"'self'": "the sample's own scripts, and nothing inline"},
+            "img": {"data:": {"why": "the tab icon, made in the page", "used": "a page the checks never draw"}},
+            "font": {"'self'": "the sample's own fonts"}}}, fh)
+    strict = "default-src 'none'; script-src 'self'; img-src data:; font-src 'self'; require-trusted-types-for 'script'; trusted-types 'none'"
+    loose = "default-src 'none'; script-src 'self'; require-trusted-types-for 'script'; trusted-types 'none'"
+
+    def page(label: str, path: str, policy: str, lets: list[str], used: list[str], findings: list[dict], **more) -> dict:
+        return {"label": label, "path": path, "server": "sample", "findings": findings,
+                "security": {"responses": 4, "policies": [policy], "lets_in": lets, "used": used, "blocked": [], "cookies": [], "foreign": [], **more}}
+    found = [{"path": "", "line": 0, "col": 0, "severity": "error", "code": "cookies_guarded",
+              "message": "the cookie \"seen\" (no HttpOnly) is set without what keeps it from scripts and other sites, on sign in"}]
+    rec = {"template": "pagechecks", "at": 1767225600.0, "left_out": {}, "declared": None, "used": ["script 'self'"],
+           "pages": [page("home", "/", strict, ["font 'self'", "img data:", "script 'self'"], ["script 'self'"], []),
+                     page("settings", "/settings", strict, ["font 'self'", "img data:", "script 'self'"], ["script 'self'"], [],
+                          foreign=[{"ask": "POST /api/save", "status": 403}]),
+                     page("sign in", "/login", loose, ["script 'self'"], ["script 'self'"], found, cookies=[{"name": "seen", "http_only": False, "same_site": "Lax"}])],
+           "together": [{"path": "", "line": 0, "col": 0, "severity": "warning", "code": "nothing_spare",
+                         "message": "font 'self' is declared and nothing used it while the pages were checked, on the pages together"}]}
+    return websecurity.page(project, websecurity.rows(project, rec, None), rec)
 
 
 def orphaned(parent: int, base: str, every: float = 2.0) -> None:
@@ -110,7 +142,9 @@ def main(argv: list[str]) -> int:
         threading.Thread(target=orphaned, args=(os.getppid(), os.path.dirname(project)), daemon=True).start()
     os.chdir(project)
     from callboard import devpage, devui
-    devpage.Session.ok = lambda self, handler, port: True   # (every browser: the checks' own, a fresh one for each check)
+    # (every browser: the checks' own, a fresh one for each check. Still never another site's page, as the real one
+    # refuses: the page checks send each request again as one would, and hold the pages to refusing it: foreign_refused)
+    devpage.Session.ok = lambda self, handler, port: handler.headers.get("Sec-Fetch-Site", "same-origin") in ("same-origin", "none")
     real = devpage.serve
 
     def serve(*args, **kw):   # (up until the checks stop it: never closed for a tab gone, nor for being idle)

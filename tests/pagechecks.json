@@ -72,6 +72,12 @@
   },
   {
    "server": "ui",
+   "path": "/#websecurity",
+   "label": "websecurity",
+   "scheme": "light"
+  },
+  {
+   "server": "ui",
    "path": "/#dhtml",
    "label": "dhtml",
    "scheme": "light"

@@ -14,6 +14,12 @@
 //                   comet round a badge (app.js comets) or a bar fitted to its text keeps that size until the next redraw;
 //                   whether the fonts won that race changed the picture from one shot to the next
 //   settle(page)    waits for the page's fonts and the frames after them, before it's photographed
+//   watch(ctx)      hears, from the moment each page of the context opens, what its security policy blocks (a
+//                   script, a style, HTML handed to the page outside a Trusted Types policy): unfinished() reads it
+//   unfinished(page, words)  why the page isn't drawn as the app draws it, or "" when it is: something its security
+//                   policy blocked (watch), or an element that says only one of ``words`` — the page's own placeholder
+//                   ("Loading…", "Can't reach the service") — still showing. A picture of that isn't of the look: the
+//                   tools take it again, and say the capture failed rather than call what differs a change
 //   crops(sides)    where to crop one element on each side of a comparison: the same size everywhere, and each side's
 //                   crop round that side's own element at the same spot in the picture, so a page that's taller or
 //                   shorter above it on one side doesn't slide the element out of that side's picture (Before and After
@@ -72,6 +78,36 @@ async function settle(page) {
   });
 }
 
+function watch(ctx) {
+  return ctx.addInitScript(() => {
+    const heard = [];
+    Object.defineProperty(globalThis, "__stillBlocked", { value: heard });
+    globalThis.document.addEventListener("securitypolicyviolation", (e) => {
+      const what = String(e.blockedURI || "").replace(/^https?:\/\/[^/]+/, "").split("?")[0] || "inline";
+      const from = e.sourceFile ? ", from " + String(e.sourceFile).split("/").pop() + (e.lineNumber ? ":" + e.lineNumber : "") : "";
+      const line = `${what} (${e.effectiveDirective || e.violatedDirective}${from})`;
+      if (!heard.includes(line)) heard.push(line);
+    });
+  });
+}
+
+async function unfinished(page, words) {
+  return page.evaluate((words) => {
+    const blocked = globalThis.__stillBlocked || [];
+    if (blocked.length) return "its security policy blocked " + blocked.slice(0, 3).join("; ") + (blocked.length > 3 ? ` (and ${blocked.length - 3} more)` : "");
+    const want = new Set((words || []).map((w) => String(w).replace(/\s+/g, " ").trim()).filter(Boolean));
+    if (!want.size || !globalThis.document.body) return "";
+    const longest = Math.max(...[...want].map((w) => w.length));
+    for (const el of globalThis.document.body.querySelectorAll("*")) {
+      const text = (el.textContent || "").replace(/\s+/g, " ").trim();
+      if (text.length > longest || !want.has(text)) continue;
+      const r = el.getBoundingClientRect(), cs = globalThis.getComputedStyle(el);
+      if (r.width > 0 && r.height > 0 && cs.visibility !== "hidden") return `it still said "${text}" (the page hadn't finished drawing)`;
+    }
+    return "";
+  }, words || []);
+}
+
 // sides: {name: {box: {x, y, w, h} (page coordinates) or null, size: {w, h} (the page's)}}; opts: {minW, maxH, pad}.
 // Returns null when no side has the element, else {clips: {name: {x, y, width, height}}, aligned}: one size for every
 // side (never narrower than minW nor taller than maxH, nor bigger than the smallest page), the element at the same
@@ -108,4 +144,4 @@ function crops(sides, opts) {
   return { clips, aligned };
 }
 
-module.exports = { SHOT, isData, dataAt, frozen, fontsFirst, settle, crops };
+module.exports = { SHOT, isData, dataAt, frozen, fontsFirst, settle, watch, unfinished, crops };

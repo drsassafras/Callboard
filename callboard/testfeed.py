@@ -67,6 +67,7 @@ class Queue:
     What each group took is written for the next run's order (took-<worker>.json)."""
 
     def __init__(self, folder: str, groups: list[str], worker: str = "0") -> None:
+        """The queue in ``folder`` of ``groups``, in the order they're taken, for ``worker``: none taken yet."""
         self.folder, self.groups, self.worker = folder, groups, worker
         self.at = 0
         self.took: dict[str, float] = {}

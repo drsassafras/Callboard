@@ -780,7 +780,7 @@ def main(argv: list[str] | None = None) -> int:
                 m = f["formula"]
                 tested = f.get("tested", {})
                 on = f" on {', '.join(tested['on'])}" if m["status"] == "tested" and tested.get("on") else ""
-                print(f"{id_:<18} {SUPPORT.get(m['status'], m['status']) + on:<28} {m['title']}{' · fits this project' if fits(f, root) else ''}")
+                print(f"{id_:<18} {str(SUPPORT.get(m['status'], m['status'])) + on:<28} {m['title']}{' · fits this project' if fits(f, root) else ''}")
                 if m.get("about"):
                     print(f"{'':<18} {m['about']}")
             return 0

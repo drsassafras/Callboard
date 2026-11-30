@@ -1024,6 +1024,53 @@ class UITests(unittest.TestCase):
         self.assertIn('data-theme="classic"', _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8").split("\n", 3)[1])
         self.assertEqual(themekit.DEFAULT, {"theme": "classic", "mode": "auto"})
 
+    def test_a_dev_page_sends_the_standards_headers(self):
+        """Every response of a dev tool's page (callboard's own, the style review's) sends the shared standard's headers,
+        built by the one library (callboard/secureheaders.py, callboard's copy of MyStandards'): only the page's own
+        script and styles run, by this response's nonce (no 'unsafe-inline': no style="" in its markup, no inline
+        handler), nothing loads from anywhere else but data: pictures, no other site's window or files come near it,
+        every browser feature is off, and nothing is kept. A script hands the page HTML only through the pages' one
+        Trusted Types policy, which each page makes once and every such place goes through."""
+        from callboard import devpage, secureheaders, style
+        nonce = "n" * 24
+        for sent in (devpage.headers(nonce), devpage.headers(), devpage.headers(nonce, img="'self'")):
+            self.assertEqual(secureheaders.problems(sent), [])
+            self.assertEqual(dict(sent)["Cache-Control"], "no-store")
+        self.assertEqual(dict(devpage.headers(nonce))["Content-Security-Policy"],
+                         f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; img-src data:; font-src 'self'; "
+                         "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; "
+                         "require-trusted-types-for 'script'; trusted-types callboard dionysus-decor dionysus-theme")
+        self.assertIn("script-src 'none'; style-src 'none';", dict(devpage.headers())["Content-Security-Policy"])   # (a page with no script of its own: none runs)
+        self.assertIn("img-src 'self' data:;", dict(devpage.headers(nonce, img="'self'"))["Content-Security-Policy"])
+        with self.assertRaises(ValueError):   # (a loose value is never sent)
+            devpage.headers(nonce, img="*")
+
+        class Handler:   # (what send puts on a response: the same, and each header once)
+            def __init__(self):
+                self.sent, self.wfile = [], io.BytesIO()
+
+            def send_response(self, code):
+                self.code = code
+
+            def send_header(self, k, v):
+                self.sent.append((k, v))
+
+            def end_headers(self):
+                pass
+        handler = Handler()
+        devpage.send(handler, 403, devpage.REFUSED, "text/plain; charset=utf-8")
+        self.assertEqual(secureheaders.problems(handler.sent), [])
+        self.assertEqual(len(handler.sent), len({k.lower() for k, _ in handler.sent}))
+        page = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
+        self.assertEqual(page.count('createPolicy("callboard"'), 1)
+        handed = [m.group(1).strip() for m in re.finditer(r"\.(?:innerHTML|outerHTML)\s*=(?!=)\s*([^;]+)", page)]
+        self.assertTrue(handed)
+        for given in handed:
+            self.assertTrue(given.startswith("trusted("), given[:80])
+        self.assertNotRegex(page, r"insertAdjacentHTML\(|document\.write\(|\beval\(|new Function\(")
+        self.assertEqual((style._JS.count("createPolicy('callboard'"), style._JS.count("parseFromString(tt(html),"), style._JS.count("parseFromString(")), (1, 2, 2))
+        self.assertEqual(devpage.POLICY, "callboard")
+
     def test_the_menu_shows_the_logo_not_the_bare_name(self):
         """The menu's top is the logo: the tab icon's tile (the stage, as icon-128.svg draws it) beside the name on its
         stage edge with the footlights, the subtitle under them. The name stays text ("callboard", read and copied as
@@ -1674,6 +1721,55 @@ class UITests(unittest.TestCase):
         self.assertIn('if (!installed("tour")) return null;', page)   # (Connected to, and Push and Restart in it)
         self.assertEqual(page.count('h("section", {class: "card conn", module: "tour"'), 3)
 
+    def test_a_block_whose_tool_has_a_page_opens_it_from_a_button(self):
+        """A block whose tool serves a page of its own (devui.py's TOOL_PAGES: the Wardrobe's review page) has a button for
+        it in the view (its words, and whether it's open now), shown on its page and its hub card while it waits on you.
+        Pressed, the tool's own command runs in the project in a session of its own (the integration's cmd, its check
+        replaced by review --ui); pressed again while it's open, it says so; a block with no page of its own has none."""
+        from callboard import devui
+        project = tempfile.mkdtemp(dir=TMP)
+        _toml(project, unit="echo 1 test passed", style="callboard tool style check")
+        runs = tempfile.mkdtemp(dir=TMP)
+        done = {"header": ["Local Copy"], "commit": "aaa", "started": 1.0, "ended": 9.0, "done": True, "aborted": False}
+        self.record(runs, "20260101-100000-1", {"kind": "checks", "mode": "local", "header": ["Local Copy"], "sections": []},
+                    dict(done, sections=[self.section("unit", "Unit Tests", "pass", "1 test passed", "u"),
+                                         self.section("style", "Wardrobe", "warn", "1 look needs your approval: callboard tool style review")]))
+        data = devui.Data(runs=runs, root=project)
+        blocks = {b["id"]: b for b in data.view()["blocks"]}
+        self.assertNotIn("opens", blocks["unit"])
+        self.assertEqual(blocks["style"]["opens"], {"label": "Review looks", "what": "the review page", "open": False})
+        started: list = []
+        real = devui.subprocess.Popen
+
+        class Proc:
+            def __new__(cls, args, **kw):   # (git, asked where the project is: itself)
+                return real(args, **kw) if args[0] == "git" else super().__new__(cls)
+
+            def __init__(self, args, **kw):
+                started.append((args, kw))
+                self.returncode = None
+
+            def poll(self):
+                return self.returncode
+        with mock.patch.object(devui.subprocess, "Popen", Proc):
+            self.assertEqual(data.open_page({"id": "style"}), {"ok": True, "what": "the review page", "already": False})
+            (args, kw), = started
+            self.assertEqual(args, ["bash", "-c", "callboard tool style review --ui"])
+            self.assertEqual((kw["cwd"], kw["stdin"], kw["start_new_session"], kw["env"]["CALLBOARD_INTEGRATION"]), (project, devui.subprocess.DEVNULL, True, "style"))
+            self.assertTrue(data.view()["blocks"][1]["opens"]["open"])
+            self.assertEqual(data.open_page({"id": "style"})["already"], True)   # (open already: not started twice)
+            self.assertEqual(len(started), 1)
+            data.pages["style"].proc.returncode = 0   # (its page closed: pressed again, opened again)
+            self.assertEqual(data.open_page({"id": "style"})["already"], False)
+            for sid in ("unit", "nope", ""):
+                with self.assertRaises(ValueError):
+                    data.open_page({"id": sid})
+        page = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
+        self.assertIn('api("/api/open-page", {id: b.id})', page)
+        self.assertIn('waitsOnYou(b) ? pageBtn(b, true) : null', page)   # (its page's top)
+        self.assertIn('waitsOnYou(b) ? pageBtn(b) : runBtn("Run again"', page)   # (its hub card: in Run again's place)
+        self.assertIn('"/api/open-page": data.open_page', _read(os.path.join(DEVLIB, "devui.py"), encoding="utf-8"))
+
     def test_connected_to_isnt_shown_where_no_file_says_theres_a_tour(self):
         """A project with no callboard.toml (nor callboard.local.toml) has no Tour: the view hides nothing of its checks (there's
         no file to say what it has), but the Tour's copy isn't on the hub, and the page draws no Connected to, tabs, Push or
@@ -1753,6 +1849,16 @@ class UITests(unittest.TestCase):
 
 
     @needs(command="node")
+    def test_no_address_the_page_asks_is_one_a_content_blocker_takes_for_a_tracker(self):
+        """A block's output is read from /api/output, never an address with "/log?" in it: the privacy lists content
+        blockers go by (EasyPrivacy's "/log?id=") block such a request in the browser, so the server never sees it and
+        the page can only say it got no answer, for good, while everything else on it works."""
+        for name in ("devui.html", "devui.py", "devpage.py"):
+            with open(os.path.join(ROOT, "callboard", name), encoding="utf-8") as fh:
+                text = fh.read()
+            for taken in ("/log?", '/log"', "/track", "/beacon", "/analytics", "/collect?"):
+                self.assertNotIn(taken, text, f"{name}: {taken}")
+
     def test_what_couldnt_be_read_is_said_as_an_error_with_a_retry(self):
         """A block's output or detail the page couldn't get is an error, in the error banner's look, saying why, with Try
         again (devui.html's readFailed, the one form for every tool's page): never a grey line. A request with no answer
@@ -1786,7 +1892,7 @@ global.setTimeout = (fn) => fn();
   out.none = lostBanner();
   let asked = 0;
   global.fetch = () => { asked++; return Promise.reject(new TypeError("Failed to fetch")); };
-  try { await api("/api/log?id=x"); } catch (e) { out.err = [e.message, e.gone]; }
+  try { await api("/api/output?id=x"); } catch (e) { out.err = [e.message, e.gone]; }
   out.one = [LOST, MISSES];   // (one request with no answer: not lost)
   await poll(); await poll(); out.two = [LOST, MISSES];
   global.fetch = () => Promise.resolve({ok: false, status: 400, json: () => Promise.resolve({error: "no such block"})});
@@ -1797,7 +1903,7 @@ global.setTimeout = (fn) => fn();
   const top = lostBanner(); out.topCls = top.attrs.class; out.top = text(top);
   const before = asked; top.kids[top.kids.length - 1].attrs.onclick(); out.retry = asked - before; await new Promise(r => setImmediate(r));
   global.fetch = () => Promise.resolve({ok: true, json: () => Promise.resolve({run: "r"})});
-  out.got = await api("/api/log?id=x"); out.back = [LOST, MISSES];
+  out.got = await api("/api/output?id=x"); out.back = [LOST, MISSES];
   console.log(JSON.stringify(out));
 })();
 """
@@ -1820,6 +1926,70 @@ global.setTimeout = (fn) => fn();
         self.assertIn("window.pageLost = ", html)   # (the beat not answered: callboard/devpage.py's beat calls it)
         self.assertGreaterEqual(devui.BEAT_GONE, 120)
         self.assertIn("gone=(3.0, BEAT_GONE)", _read(os.path.join(DEVLIB, "devui.py"), encoding="utf-8"))
+
+    @needs(command="node")
+    def test_a_read_that_got_no_answer_is_asked_again_not_called_the_server_gone(self):
+        """A block's output or detail asked once (devui.html's ask, the one way the hub's failed output, a block's Output and
+        its Detail are read): a request that got no answer at all while the server's there (one dropped while a run works
+        the computer hard) shows "Loading…" and is asked again by itself until it comes. It's never kept as "callboard isn't
+        answering": that was the hub's "Couldn't load DHTML's output", pointing at a note at the top that wasn't there,
+        with the server answering every poll. Only once the poll has found the server gone (LOST) is it said so; an
+        error the server gives is said as it is. And a request that never gets an answer while the poll does (the browser
+        itself stopping it: a content blocker that took /api/log?id= for a tracker's) isn't asked for ever behind
+        "Loading…": after ASK_TRIES it's said as that, with Try again."""
+        html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
+        for site in ('failed.forEach(b => ask(LOGS, b.id, "/api/output?id=" + encodeURIComponent(b.id), "hub"));',
+                     'if (b.detail) ask(DETAILS, id, "/api/detail?id=" + encodeURIComponent(id), id);',
+                     'ask(LOGS, id, "/api/output?id=" + encodeURIComponent(id), id);'):
+            self.assertIn(site, html)
+        self.assertEqual(html.count('api("/api/output'), 0)   # (every read of a block's output goes by ask)
+        self.assertEqual(html.count('api("/api/detail'), 0)
+        script = html[html.index("async function api("):html.index("function lostBanner(")]
+        js = r"""
+const h = (tag, attrs, ...kids) => ({tag, attrs: attrs || {}, kids: kids.flat().filter(k => k !== null && k !== undefined)});
+const text = (n) => typeof n === "string" ? n : n.kids.map(text).join("");
+let LOST = false, MISSES = 0, renders = 0, WHERE = "hub", LOGS = {}, DETAILS = {}, later = [];
+const TOKEN = "t", render = () => { renders++; };
+global.setTimeout = (fn, ms) => { later.push([fn, ms]); };
+const tick = async () => { const now = later; later = []; now.forEach(([fn]) => fn()); await new Promise(r => setImmediate(r)); };
+""" + script + r"""
+(async () => {
+  const out = {};
+  let n = 0;
+  global.fetch = (path) => { n++; return n === 1 ? Promise.reject(new TypeError("Failed to fetch"))
+    : Promise.resolve({ok: true, json: () => Promise.resolve({id: "dhtml", text: "1 finding"})}); };
+  ask(LOGS, "dhtml", "/api/output?id=dhtml", "hub"); await new Promise(r => setImmediate(r));
+  out.dropped = [LOGS.dhtml, later.map(([, ms]) => ms)];   // (no answer once: still loading, asked again in a moment)
+  await tick(); ask(LOGS, "dhtml", "/api/output?id=dhtml", "hub"); await new Promise(r => setImmediate(r));   // (the page drawn again: asks)
+  out.came = [LOGS.dhtml, n];
+  ask(LOGS, "dhtml", "/api/output?id=dhtml", "hub"); out.once = n;   // (had: not asked again)
+  global.fetch = () => Promise.resolve({ok: false, status: 400, json: () => Promise.resolve({error: "no such block"})});
+  ask(LOGS, "nope", "/api/output?id=nope", "hub"); await new Promise(r => setImmediate(r));
+  out.refused = LOGS.nope;   // (the server's own error: said as it is)
+  let tries = 0;
+  global.fetch = () => { tries++; return Promise.reject(new TypeError("Failed to fetch")); };   // (the browser stops this one, every time)
+  ask(LOGS, "types", "/api/output?id=types", "hub"); await new Promise(r => setImmediate(r));
+  for (let i = 0; i < 5 && LOGS.types === null; i++) { await tick(); ask(LOGS, "types", "/api/output?id=types", "hub"); await new Promise(r => setImmediate(r)); }
+  out.blocked = [LOGS.types, tries, later.length];
+  out.said = text(readFailed("Code Validation's output", LOGS.types, () => {}));
+  LOST = true; global.fetch = () => Promise.reject(new TypeError("Failed to fetch"));
+  ask(DETAILS, "unit", "/api/detail?id=unit", "unit"); await new Promise(r => setImmediate(r));
+  out.lost = [DETAILS.unit, later.length];   // (the poll has found it gone: now it's said)
+  console.log(JSON.stringify(out));
+})();
+"""
+        got = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=60)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        r = json.loads(got.stdout)
+        self.assertEqual(r["dropped"], [None, [2000]])
+        self.assertEqual(r["came"], [{"id": "dhtml", "text": "1 finding"}, 2])
+        self.assertEqual(r["once"], 2)
+        self.assertEqual(r["refused"], {"error": "no such block", "gone": False, "blocked": False})
+        self.assertEqual(r["blocked"], [{"error": "Failed to fetch", "gone": True, "blocked": True}, 3, 0])
+        self.assertIn("got no answer to this one request 3 times, though callboard answers the page's others", r["said"])
+        self.assertIn("content blocker", r["said"])
+        self.assertNotIn("isn't answering", r["said"])
+        self.assertEqual(r["lost"], [{"error": "Failed to fetch", "gone": True, "blocked": False}, 0])
 
 class PolicyTests(unittest.TestCase):
     """callboard.toml, read through callboard/policy.py: the one place every rule lives — each kind of integration's schema, the branches' roles and the tags' phases, what a role inherits and its cap, full and diff mode, the gates, the exit codes every check shares, the menu letters, and callboard/plan.py's board from it."""
@@ -2333,11 +2503,86 @@ class FailedTestIssueTests(unittest.TestCase):
         from callboard import unittests
         t = unittests.Tally.__new__(unittests.Tally)
         t.failed = t.skipped = t.warned = 0
-        t.skips, t.missing, t.failures, t.progress, t.held = [], {}, [], None, None
+        t.skips, t.missing, t.failures, t.progress, t.held, t.causes = [], {}, [], None, None, set()
         with mock.patch.object(unittests, "issue") as issue, mock.patch.object(unittests, "tell"):
             t.end("pkg.TestA", True, False, "boom", fix="go test pkg -run '^TestA$'")
             t.end("pkg.TestB", False, False)
         issue.assert_called_once_with("error", "FAIL: pkg.TestA", fix="go test pkg -run '^TestA$'")
+
+    def test_tests_that_failed_of_one_cause_are_told_once(self):
+        """A failed test's issue says what it failed of (its traceback's last exception, an assertion's message alone,
+        cut short), and its traceback is told in full above the board only the first time that cause comes: the next
+        of it is in the section's log, not above the board again."""
+        from callboard import unittests
+        tb = ("Traceback (most recent call last):\n  File \"t.py\", line 3, in test\n    self.fail(x)\n"
+              "AssertionError: the page checks didn't run: the showcase server didn't start within a minute\n")
+        self.assertEqual(unittests.cause(tb), "the page checks didn't run: the showcase server didn't start within a minute")
+        self.assertEqual(unittests.cause("Traceback (most recent call last):\nValueError: Not yet: make room first\n"), "ValueError: Not yet: make room first")
+        self.assertEqual(unittests.cause("AssertionError: '" + "x" * 500 + "' not found in 'y'"), "'" + "x" * 31 + "…' (500 characters) not found in 'y'")
+        self.assertEqual(unittests.cause("AssertionError: " + "x" * 500), "x" * 160 + "…")
+        self.assertEqual(unittests.cause("--- FAIL: TestA (0.00s)\nFAIL"), "")   # (no exception: nothing to fold it by)
+        t = unittests.Tally()
+        with mock.patch.object(unittests, "issue") as issue, mock.patch.object(unittests, "tell") as tell:
+            t.end("t.P.test_a", True, False, tb, fix="python3 -m unittest t.P.test_a")
+            t.end("t.P.test_b", True, False, tb, fix="python3 -m unittest t.P.test_b")
+        tell.assert_called_once_with("t.P.test_a\n" + tb)
+        why = "the page checks didn't run: the showcase server didn't start within a minute"
+        self.assertEqual(issue.call_args_list, [
+            mock.call("error", f"FAIL: t.P.test_a: {why}", fix="python3 -m unittest t.P.test_a"),
+            mock.call("error", f"FAIL: t.P.test_b: {why}", fix="python3 -m unittest t.P.test_b", log="t.P.test_b\n" + tb)])
+
+
+class FailFoldTests(unittest.TestCase):
+    def test_tests_that_failed_of_one_cause_are_one_issue(self):
+        """Tests that failed of the same cause are one issue — how many, the cause, which (their class said once, the
+        first few named and the rest counted) and the one command that runs them all again — in the Issues and above the
+        board, where a cause said once isn't said again as more of them come; a failure of its own cause as it is."""
+        from callboard import board
+        why = "the page checks didn't run: the showcase server didn't start within a minute"
+        found = [{"level": "error", "text": f"FAIL: tests.t.PageChecks.test_page_{x:02}: {why}",
+                  "fix": f"python3 -m unittest tests.t.PageChecks.test_page_{x:02}", "where": ""} for x in range(1, 21)]
+        alone = {"level": "error", "text": "FAIL: tests.t.ThemeTests.test_theme: 'abc' not found in 'xyz'",
+                 "fix": "python3 -m unittest tests.t.ThemeTests.test_theme", "where": ""}
+        got = board.folded([found[0], alone, *found[1:]])
+        self.assertEqual(board.issue_lines("Unit Tests", got), [
+            "    Unit Tests · error",
+            f"      20 tests failed: {why}",
+            "        tests.t.PageChecks: test_page_01, test_page_02, test_page_03, test_page_04, test_page_05, test_page_06 and 14 more",
+            "        python3 -m unittest tests.t.PageChecks",
+            "      FAIL: tests.t.ThemeTests.test_theme: 'abc' not found in 'xyz'",
+            "        python3 -m unittest tests.t.ThemeTests.test_theme"])
+        two = board.folded(found[:2])   # (a few: each named in the one command)
+        self.assertEqual(two[0]["fix"], "python3 -m unittest tests.t.PageChecks.test_page_01 tests.t.PageChecks.test_page_02")
+        go = [{"level": "error", "text": f"FAIL: pkg.Test{x}: panic", "fix": f"go test pkg -run '^Test{x}$'", "where": ""} for x in "AB"]
+        self.assertEqual(board.folded(go)[0]["fix"], "go test pkg -run '^TestA$'")   # (no name at its end: the first one's)
+        b = board.Board({"header": ["x"], "sections": [{"id": "unit", "title": "Unit Tests", "cmd": "true"}]}, tempfile.mkdtemp(), tty=True)
+        s = b.by_id["unit"]
+        s.fresh = [found[0]]
+        self.assertIn("test_page_01", b.telling(s))
+        s.fresh = [found[1], alone]
+        later = b.telling(s)
+        self.assertNotIn("test_page_02", later)   # (its cause said already: the Issues count it)
+        self.assertIn("ThemeTests.test_theme", later)
+
+    def test_what_is_told_is_trimmed_above_the_board_and_whole_in_its_log(self):
+        """A traceback told above the board: no runner's rules, no line past TOLD_WIDE (how much more), and of a long one
+        its first line and its end, then where all of it is; the section's log has every word of it."""
+        from callboard import board, progress
+        b = board.Board({"header": ["x"], "sections": [{"id": "unit", "title": "Unit Tests", "cmd": "true"}]}, tempfile.mkdtemp(), tty=True)
+        s = b.by_id["unit"]
+        text = "t.A.test_x\n" + "=" * 70 + "\nFAIL: test_x\n" + "\n".join(f"  frame {n}" for n in range(60)) + "\nAssertionError: " + "z" * 5000
+        s.line(progress.FEED + json.dumps({"tell": text, "level": "error"}))
+        shown = s.telling[0]
+        self.assertNotIn("=" * 70, shown)
+        self.assertTrue(shown.startswith("Unit Tests · error\n"))
+        self.assertIn("lines left out\n", shown)
+        self.assertIn(f"AssertionError: {'z' * 224}… (4,776 more characters)\n(all of it: {s.log})", shown)
+        self.assertLessEqual(len(shown.split("\n")), board.TOLD_LINES)
+        self.assertNotIn("frame 5\n", shown)
+        self.assertIn("frame 59", shown)
+        s.out.flush()
+        with open(s.log, encoding="utf-8") as fh:
+            self.assertIn(text, fh.read())
 
 
 class OwnPackagesTests(unittest.TestCase):
@@ -2911,6 +3156,117 @@ console.log(JSON.stringify({dots, before, settled}));
         # (a warning or a note found is said at once too: it can only get worse; a pass so far is still running)
         self.assertEqual(r["settled"], ["glight g-run at", "glight g-warn", "glight g-info"])
 
+    @needs(command="node")
+    def test_the_pages_gate_row_says_a_warning_found_while_it_runs(self):
+        """devui.html's gate row, the dots beside a check's bar, holds a running check's lights as its card's lights do:
+        a warning or a note found already is said at once, not shown as still running."""
+        html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
+        start = html.index("function gateRow(b)")
+        script = html[html.index("const LIGHT_GATES = "):html.index("// A check's card on a run with a focus")] + html[start:html.index("function lightsKey()", start)]
+        js = r"""
+global.location = {search: "", pathname: "/", hash: ""};
+const h = (tag, attrs, ...kids) => ({tag, attrs: attrs || {}, style: {}, kids: kids.flat().filter(k => k !== null && k !== undefined)});
+let VIEW = {focus: "dev"};
+const BARS = {}, share = () => 0, barCounts = () => "";
+""" + script + r"""
+const row = gateRow({state: "running", status: "running", lights: {stable: "warn", release: "info"}});
+console.log(JSON.stringify(row.kids[0].kids.map(d => d.attrs.class)));
+"""
+        got = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=60)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual(json.loads(got.stdout)[1:], ["gdot g-warn", "gdot g-info"])
+
+    def test_a_checks_letters_are_lit_only_while_its_work_runs(self):
+        """callboard/board.py: a gate letter says what is happening now — blue while its check is at work, dim while it
+        only waits its turn (nothing is running yet), and its result's colour once it has one; the header's likewise,
+        blue only while one of the board's checks is at work."""
+        from callboard import board
+        from callboard.progress import ZERO
+        logs = tempfile.mkdtemp(dir=TMP)
+        b = board.Board({"header": ["Local Copy · Dev Gate"], "focus": "dev", "sections": [
+            {"id": "types", "title": "Code Validation", "cmd": "true", "lights": True}]}, logs, tty=False)
+        t = b.by_id["types"]
+        self.assertEqual(t.state, "waiting")
+        head = t.lines(100)[0]
+        for g in "DSR":
+            self.assertIn(f"{ZERO}{g}", head)
+            self.assertNotIn(f"{board.BUSY}{g}", head)
+        t.state, t.started = "running", time.time()
+        head = t.lines(100)[0]
+        for g in "DSR":
+            self.assertIn(f"{board.BUSY}{g}", head)
+
+    def test_a_stopped_checks_row_shows_no_work_under_way(self):
+        """callboard/board.py: a check stopped part way (another's first failure, or Enter) has nobody at work any more:
+        its row says no workers, its bar's step is where it stopped ("stopped at …"), not one under way, its letters are
+        dim, and its page is told the same (no workers, not ticking)."""
+        from callboard import board
+        from callboard.progress import FEED
+        logs = tempfile.mkdtemp(dir=TMP)
+        b = board.Board({"header": ["Local Copy · Dev Gate"], "focus": "dev", "sections": [
+            {"id": "future", "title": "Previews", "cmd": "sleep 30", "lights": True}]}, logs, tty=False)
+        s = b.by_id["future"]
+        s.start("sleep 30")
+        self.addCleanup(lambda: s.proc is not None and s.proc.kill())
+        s.line(FEED + json.dumps({"bar": "tests", "done": 11, "total": 678, "tests": True, "workers": 4,
+                                  "label": "build ffmpeg 2/4: RUN apt-get update"}))
+        self.assertIn("4 workers", board.ANSI.sub("", s.lines(120)[0]))
+        s.stop("stopped: Unit Tests failing", "skipped")
+        drawn = [board.ANSI.sub("", x) for x in s.lines(120)]
+        self.assertIn("STOPPED: UNIT TESTS FAILING", drawn[0])
+        self.assertNotIn("worker", drawn[0])
+        self.assertIn("stopped at build ffmpeg 2/4", drawn[1])
+        head = s.lines(120)[0]
+        for g in "DSR":
+            self.assertNotIn(f"{board.BUSY}{g}", head)
+        bar = b.snapshot()["sections"][0]["bar"]
+        self.assertEqual((bar["workers"], bar["ticking"]), (None, False))
+        s.line(FEED + json.dumps({"bar": "tests", "workers": 4, "label": "build ffmpeg 3/4"}))   # (what it said as it went down)
+        s.finished(-15)
+        drawn = [board.ANSI.sub("", x) for x in s.lines(120)]
+        self.assertNotIn("worker", drawn[0])
+        self.assertIn("stopped at build ffmpeg 3/4", drawn[1])
+
+    def test_a_first_steps_warning_shows_while_its_second_step_runs(self):
+        """callboard/board.py: a check of two steps whose first found a warning (the looks waiting, while the sample is
+        made) is orange now, its letter for the board's gate orange with it, on its row and the header's — not blue until
+        it all ends. A first step that found a failure is red likewise; one that found nothing stays as it was. (The
+        dependencies' second step says their result again, as their move may make them current: blue until it has.)"""
+        from callboard import board
+        from callboard.progress import FAILED, FEED, WARNED
+        logs = tempfile.mkdtemp(dir=TMP)
+        b = board.Board({"header": ["Local Copy · Dev Gate"], "focus": "dev", "sections": [
+            {"id": "style", "title": "Wardrobe", "cmd": "true", "lights": True, "warn": {"rc": 4},
+             "then": {"cmd": "true", "doing": "making sample"}},
+            {"id": "upkeep", "title": "Dependencies", "cmd": "true", "upkeep": True, "lights": True,
+             "then": {"cmd": "true", "after": ["style"]}}]}, logs, tty=False)
+        w, u = b.by_id["style"], b.by_id["upkeep"]
+        w.state = "running"
+        w.finished(4)   # (its first step: looks waiting)
+        self.assertEqual((w.phase, w.state, w.shown, w.lamps.get("dev")), (1, "waiting", "warn", "warn"))
+        w.state = "running"   # (its second step at work: the sample)
+        self.assertEqual((w.shown, w.lamps.get("dev")), ("warn", "warn"))
+        self.assertIn(f"{WARNED}D", w.lines(100)[0])
+        self.assertEqual(b.lights()["dev"], "warn")
+        u.state = "running"
+        for line in ("behind", FEED + json.dumps({"then": 1})):
+            u.line(line)
+        u.finished(0)
+        self.assertEqual((u.phase, u.state, u.shown, u.lamps.get("dev")), (1, "waiting", "waiting", None))
+        w.finished(0)   # (the sample made: its first step's warning is its result)
+        self.assertEqual((w.state, w.shown, w.lamps.get("dev")), ("warn", "warn", "warn"))
+        f = board.Section({"id": "x", "title": "X", "cmd": "true", "warn": {"rc": 4}, "then": {"cmd": "true"}}, logs)
+        self.addCleanup(f.out.close)
+        f.own, f.state = "dev", "running"
+        f.finished(1)
+        self.assertEqual((f.shown, f.lamps), ("fail", {"dev": "fail"}))
+        self.assertIn(f"{FAILED}D", board.gate_box(board.GATE_ORDER, f.lamps, "")[0])
+        ok = board.Section({"id": "y", "title": "Y", "cmd": "true", "warn": {"rc": 4}, "then": {"cmd": "true"}}, logs)
+        self.addCleanup(ok.out.close)
+        ok.own, ok.state = "dev", "running"
+        ok.finished(0)
+        self.assertEqual((ok.shown, ok.lamps), ("waiting", {}))
+
 
 class ModeTests(unittest.TestCase):
     """The three modes: defaults (no file: what's found, the starter's rules, kept in this computer's cache, no gate, and
@@ -3299,7 +3655,7 @@ class TemplateTests(unittest.TestCase):
                 got = unittest.TestResult()
                 unittest.defaultTestLoader.loadTestsFromTestCase(cls).run(got)
                 self.assertEqual((got.failures, got.errors), ([], []))
-                self.assertEqual(got.testsRun, 2)   # (the plan's own test, and its one page's)
+                self.assertEqual(got.testsRun, 3)   # (the plan's own test, its one page's, and the pages together's)
         self.assertEqual(len(runs), 2)
 
     def test_the_persons_own_template_and_a_copy_behind_it(self):
@@ -3391,7 +3747,7 @@ class TemplateTests(unittest.TestCase):
             fh.write('[config]\nversion = 2\n\n[templates.pagechecks.checks]\nsteady_clicks = "nothing on the page opens or closes"\nnot_a_check = "x"\n')
         st = templates.state(root, "pagechecks")
         self.assertEqual(st["state"], "current")
-        self.assertEqual(len(st["unexplained"]), 12)   # (10 left out by its probes, info_popovers by its skip — steady_clicks has its reason — and a check it hasn't got)
+        self.assertEqual(len(st["unexplained"]), 23)   # (21 left out by its probes, info_popovers by its skip — steady_clicks has its reason — and a check it hasn't got)
         self.assertIn("tests/pagechecks.json leaves info_popovers out (skip) with no reason: say why in callboard.toml [templates.pagechecks.checks]", st["unexplained"])
         self.assertNotIn("steady_clicks", " ".join(st["unexplained"][:-1]))
         self.assertIn("[templates.pagechecks.checks] not_a_check: Page checks has no such check", st["unexplained"][-1])
@@ -3474,12 +3830,12 @@ class TemplateTests(unittest.TestCase):
             json.dump({"pages": [{"url": "x", "label": "/x"}, {"url": "y", "label": "/y"}], "probes": ["info_buttons"]}, fh)
         with open(os.path.join(root, "callboard.toml"), "w", encoding="utf-8") as fh:
             fh.write('[config]\nversion = 2\n\n[templates.pagechecks.checks]\nsteady_clicks = "nothing opens or closes"\n')
-        self.assertEqual(run(), {"00_plan": "FAIL", "page_1_x": "FAIL", "page_2_y": "FAIL",   # (the rest left out by its probes, with no reason)
+        self.assertEqual(run(), {"00_plan": "FAIL", "page_1_x": "FAIL", "page_2_y": "FAIL", "pages_together": "FAIL",   # (the rest left out by its probes, with no reason)
                                  "left_out_steady_clicks": "skipped 'opted out in callboard.toml: nothing opens or closes'"})
         with open(os.path.join(root, "callboard.toml"), "w", encoding="utf-8") as fh:
             fh.write('[config]\nversion = 2\n\n[templates.pagechecks]\nopt_out = "a command-line tool"\n')
         said = run()
-        self.assertEqual(sorted(said), ["00_plan", "page_1_x", "page_2_y"])
+        self.assertEqual(sorted(said), ["00_plan", "page_1_x", "page_2_y", "pages_together"])
         self.assertEqual(set(said.values()), {"skipped 'opted out in callboard.toml: a command-line tool'"})
 
 
@@ -3577,6 +3933,225 @@ class SharedCodeTests(unittest.TestCase):
         test = page["requirements"][0]
         self.assertEqual((test["state"], test["folder"]), ("missing", "tests/callboard_pagechecks"))
         self.assertTrue(test["asks"] and all(": " in a for a in test["asks"]))
+
+class WebSecurityTests(unittest.TestCase):
+    """Web Security (callboard/websecurity.py): what the project's pages are held to against other sites and injected
+    code, one integration of the catalogue's, held to the rules callboard.toml gives it. Each of its checks is a shared
+    test's (the secure headers', the page checks' that are about security), on unless callboard.toml says why it's left
+    out; what the page checks found is read from their last run's record, never drawn again. Its rules: not_held,
+    no_reason, spare, not_run."""
+
+    POLICY = "default-src 'none'; script-src 'self'"
+
+    def _project(self) -> str:
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        _toml(folder, unit="echo 1 test passed", websecurity="callboard tool websecurity")
+        os.makedirs(os.path.join(folder, "tests"))
+        with open(os.path.join(folder, "tests", "secureheaders.json"), "w", encoding="utf-8") as fh:
+            json.dump({"allow": {"script": {"'self'": "the app's own scripts"}, "font": {"'self'": "the app's own fonts"},
+                                 "img": {"data:": {"why": "the tab icon, made in the page", "used": "a page the checks never draw"}}}}, fh)
+        return folder
+
+    def _env(self, folder: str) -> dict:
+        return {**os.environ, "CALLBOARD_MYSTANDARDS": "", "CALLBOARD_GATE": "", "GITHUB_ACTIONS": "", "CALLBOARD_LOCAL": "", "CALLBOARD_CACHE": os.path.join(folder, ".cache"),
+                "CALLBOARD_PROGRESS": "feed", "CALLBOARD_DETAIL": "", "CALLBOARD_INTEGRATION": "websecurity"}
+
+    def _run(self, folder: str, *args: str, **env: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, os.path.join(ROOT, "callboard", "websecurity.py"), *args], cwd=folder, env={**self._env(folder), **env}, capture_output=True, text=True)
+
+    def _record(self, folder: str, found: list[dict] | None = None, together: list[dict] | None = None) -> dict:
+        """A run of the page checks kept for the project, as their tests keep one: two pages one policy answers and one
+        another does (``found``: what was found on that one), every page using script 'self'."""
+        from callboard import websecurity
+
+        def page(label: str, policy: str, findings: list[dict]) -> dict:
+            return {"label": label, "path": "/" + label, "server": "app", "findings": findings,
+                    "security": {"responses": 3, "policies": [policy], "lets_in": ["script 'self'"], "used": ["script 'self'"], "blocked": [], "cookies": [], "foreign": []}}
+        rec = {"template": "pagechecks", "at": 1.0, "left_out": {}, "declared": None, "used": ["script 'self'"], "together": together or [],
+               "pages": [page("home", self.POLICY, []), page("settings", self.POLICY, []), page("login", self.POLICY + "; form-action 'self'", found or [])]}
+        with mock.patch.dict(os.environ, {"CALLBOARD_CACHE": os.path.join(folder, ".cache")}):
+            where = websecurity.record_file(folder)
+        os.makedirs(os.path.dirname(where), exist_ok=True)
+        with open(where, "w", encoding="utf-8") as fh:
+            json.dump(rec, fh)
+        return rec
+
+    @staticmethod
+    def _finding(code: str, said: str, where: str, severity: str = "error") -> dict:
+        return {"path": "", "line": 0, "col": 0, "severity": severity, "code": code, "message": f"{said}, on {where}"}
+
+    def test_its_block_counts_each_check_and_reads_the_page_checks_last_run(self):
+        """Its block is every check's (callboard/checks.py's run): a requirement for each web security check. With no
+        run of the page checks to go by it says so, a warning as the starter has it; with one, each check is held or
+        not by what that run found, and how many pages conform is said."""
+        folder = self._project()
+        got = self._run(folder)
+        self.assertEqual(got.returncode, 4, got.stdout + got.stderr)
+        lines = _assert_standard_block(self, got.stdout, got.returncode, total=12, title="Web Security")
+        self.assertIn("web security checks held", lines[1])
+        self.assertIn("no run of the page checks to go by", got.stdout)
+        self._record(folder)
+        got = self._run(folder)
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        lines = _assert_standard_block(self, got.stdout, got.returncode, total=11, title="Web Security")
+        self.assertIn("11 web security checks held", lines[2])
+        self.assertIn("3 of 3 pages conform", lines[2])
+        self._record(folder, [self._finding("cookies_guarded", 'the cookie "seen" (no HttpOnly) is set without what keeps it from scripts', "login")])
+        got = self._run(folder)
+        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)   # (not held: a failure)
+        self.assertIn("(no HttpOnly) is set without what keeps it from scripts (on login) (Web Security)", got.stdout)
+        self.assertIn("2 of 3 pages conform", got.stdout)
+
+    def test_what_is_declared_and_never_used_is_spare_and_held_by_its_own_rule(self):
+        """Something the project declares it lets in that no page used is the page checks' nothing_spare: held here by
+        a rule of its own (spare: a warning as the starter has it), so it can be raised without the rest."""
+        from callboard import websecurity
+        folder = self._project()
+        rec = self._record(folder, together=[self._finding("nothing_spare", "font 'self' is declared and nothing used it", websecurity.TOGETHER, "warning")])
+        got = self._run(folder)
+        self.assertEqual(got.returncode, 4, got.stdout + got.stderr)
+        self.assertIn("nothing_spare: font 'self' is declared and nothing used it", got.stdout)
+        row, = [r for r in websecurity.rows(folder, rec) if r["id"] == "nothing_spare"]
+        self.assertEqual((row["state"], [k for _, k, _ in row["lines"]], row["held"]), ("not_held", ["spare"], 3))
+        self.assertIn("spare", websecurity.SCHEMA.settings)
+
+    def test_a_check_is_left_out_only_with_a_reason(self):
+        """A check is on unless callboard.toml says why it's left out ([templates.<name>.checks]): set_reason writes it
+        there (what the page's tick box does), refuses one with no reason or a check that isn't one, and lets it run
+        again; a reason left empty in the file is a failure of its own (no_reason)."""
+        from callboard import websecurity
+        folder = self._project()
+        rec = self._record(folder)
+        with self.assertRaises(ValueError):
+            websecurity.set_reason(folder, "pagechecks", "isolation", "no")
+        with self.assertRaises(ValueError):
+            websecurity.set_reason(folder, "pagechecks", "steady_clicks", "not a check about security at all")   # (the page checks' own, not Web Security's)
+        text = websecurity.set_reason(folder, "pagechecks", "isolation", "this project opens another site's window")
+        self.assertIn('isolation = "this project opens another site\'s window"', text)
+        with mock.patch.dict(os.environ, {"CALLBOARD_MYSTANDARDS": ""}):
+            row, = [r for r in websecurity.rows(folder, rec) if r["id"] == "isolation"]
+        self.assertEqual((row["state"], row["reason"], row["lines"]), ("left_out", "this project opens another site's window", []))
+        got = self._run(folder)
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        self.assertIn("1 left out, callboard.toml says why", got.stdout)
+        websecurity.set_reason(folder, "pagechecks", "isolation", None)
+        self.assertNotIn("isolation", _read(os.path.join(folder, "callboard.toml"), encoding="utf-8"))
+        with open(os.path.join(folder, "callboard.toml"), "a", encoding="utf-8") as fh:
+            fh.write('\n[templates.pagechecks.checks]\nisolation = ""\n')
+        with mock.patch.dict(os.environ, {"CALLBOARD_MYSTANDARDS": ""}):
+            row, = [r for r in websecurity.rows(folder, rec) if r["id"] == "isolation"]
+        self.assertEqual((row["state"], [k for _, k, _ in row["lines"]]), ("no_reason", ["no_reason"]))
+
+    def test_its_page_says_how_each_page_stands(self):
+        """Its page (checks.run's ``more``, devui.html's KINDS.websecurity): how many pages conform, each check, what
+        the project lets in (why, and the pages that used it; one used only by its own word; one by none), and the
+        pages in groups — the ones one server answers with one policy — so what many share reads once."""
+        from callboard import websecurity
+        folder = self._project()
+        rec = self._record(folder, [self._finding("types_said", "/api/x: JSON as text/html", "login")])
+        with mock.patch.dict(os.environ, {"CALLBOARD_MYSTANDARDS": ""}):
+            page = websecurity.page(folder, websecurity.rows(folder, rec), rec)
+        self.assertEqual((page["kind"], page["pages"], page["conforming"]), ("websecurity", 3, 2))
+        self.assertEqual([(g["title"], len(g["pages"]), g["conforming"]) for g in page["groups"]], [("app, policy 1", 2, 2), ("app, policy 2", 1, 0)])
+        self.assertEqual(page["groups"][1]["pages"][0]["findings"], ["/api/x: JSON as text/html"])
+        lets = {f"{a['kind']} {a['what']}": a for a in page["let_in"]}
+        self.assertEqual((lets["script 'self'"]["all"], lets["font 'self'"]["by"], lets["img data:"]["used"]), (True, [], "a page the checks never draw"))
+        self.assertEqual({r["id"] for r in page["security"]}, set(websecurity.SENT))
+        html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
+        self.assertIn("websecurity(d) {", html)
+        self.assertIn('"/api/websecurity": data.websecurity', _read(os.path.join(DEVLIB, "devui.py"), encoding="utf-8"))
+
+    def test_the_secure_headers_checks_are_read_from_the_code_with_the_projects_own_copy(self):
+        """What the code is held to (the secure headers' checks) is found with the project's own copy of them, the same
+        code its tests run (FOUND_BY): each a row, not held where it finds something; with no copy, said."""
+        from callboard import websecurity
+        folder = self._project()
+        self.assertIn("no copy of the secure headers", websecurity.code_checks(folder))
+        copy = os.path.join(folder, "tests", "callboard_secureheaders")
+        os.makedirs(copy)
+        with open(os.path.join(copy, "test_secureheaders.py"), "w", encoding="utf-8") as fh:
+            fh.write('FOUND_BY = {"only_source": lambda root, plan: ["app.py:3: names X-Frame-Options itself"], "every_server": lambda root, plan: []}\n')
+        self.assertEqual(websecurity.code_checks(folder), {"only_source": ["app.py:3: names X-Frame-Options itself"], "every_server": []})
+
+    def test_the_page_checks_keep_their_run_for_it(self):
+        """The page checks' tests keep each whole run where Web Security reads it (test_pagechecks.py's _keep, at
+        $PAGECHECKS_RECORD, else callboard's own place for the project): every page with what was found on it and what
+        was heard of its security; a run that didn't reach every page keeps nothing."""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_kept_pagechecks", os.path.join(DEVLIB, "templates", "pagechecks", "test_pagechecks.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        where = os.path.join(tempfile.mkdtemp(dir=TMP), "kept", "run.json")
+        plan = {"pages": [{"server": "app", "path": "/", "label": "home"}, {"server": "app", "path": "/x", "label": "x"}]}
+        done = {0: {"page": 0, "label": "home", "findings": [], "security": {"responses": 2}}, 1: {"page": 1, "label": "x", "findings": [{"code": "types_said"}], "security": None},
+                2: {"page": 2, "label": "the pages together", "findings": [{"code": "nothing_spare"}], "security": None}}
+        end = {"pages": 2, "findings": [], "security": {"pages": {}, "declared": {"img data:": {"why": "w", "used": ""}}, "used": ["img data:"]}}
+        with mock.patch.dict(os.environ, {"PAGECHECKS_RECORD": where}), mock.patch.object(mod, "_plan", lambda: plan):
+            mod._keep({0: done[0]}, end)   # (cut short)
+            self.assertFalse(os.path.exists(where))
+            mod._keep(done, {"fail": "the page checks didn't run"})
+            self.assertFalse(os.path.exists(where))
+            mod._keep(done, end)
+        with open(where, encoding="utf-8") as fh:
+            kept = json.load(fh)
+        self.assertEqual([(p["label"], p["path"], p["server"], len(p["findings"])) for p in kept["pages"]], [("home", "/", "app", 0), ("x", "/x", "app", 1)])
+        self.assertEqual((kept["together"], kept["used"], kept["pages"][0]["security"]), ([{"code": "nothing_spare"}], ["img data:"], {"responses": 2}))
+
+    def test_it_sits_with_security_waits_on_nothing_and_its_options_are_on_integrations(self) -> None:
+        """Web Security is one of "Security and dependencies", beside the audit. It waits on no other block: it reads
+        the page checks' last run kept, and says how long ago that was, so it's never "not run" for a failing test.
+        Its checks and what the project lets in are in its panel on Integrations too (/api/config carries them), and a
+        page drawn again while the settings are being read never asks for them again on top of that read."""
+        from callboard import devui
+
+        def _toml_of(file: str) -> dict:
+            with open(file, "rb") as fh:
+                return tomllib.load(fh)
+
+        listed = _toml_of(os.path.join(ROOT, "callboard", "catalog.toml"))
+        self.assertEqual((listed["websecurity"]["group"], listed["audit"]["group"], "after" in listed["websecurity"]), ("security", "security", False))
+        for file in (os.path.join(ROOT, "callboard", "starter.toml"), os.path.join(ROOT, "callboard.toml")):
+            self.assertNotIn("after", _toml_of(file)["integrations"]["websecurity"], file)
+        folder = self._project()
+        self._record(folder)
+        with mock.patch.dict(os.environ, {"CALLBOARD_CACHE": os.path.join(folder, ".cache"), "CALLBOARD_MYSTANDARDS": "", "CALLBOARD_LOCAL": ""}):
+            got = next(e for e in devui.Data(runs=os.path.join(folder, "runs"), root=folder).config({})["catalog"] if e.get("kind") == "websecurity")
+        self.assertIn("csp_strict", [r["id"] for r in got["websecurity"]["security"]])
+        self.assertEqual(len(got["websecurity"]["let_in"]), 3)
+        with open(os.path.join(ROOT, "callboard", "devui.html"), encoding="utf-8") as fh:
+            page = fh.read()
+        for said in ("if ((CONFIG !== null || CONFIG_ASKED) && !force) return;", "function webSecurityTables(d, stood)", 'fold(id, "checks", "Checks"'):
+            self.assertIn(said, page)
+        self.assertIn("as the page checks drew them", self._run(folder).stdout)
+
+    def test_with_no_run_kept_it_makes_one_itself_and_says_why_when_it_cannot(self) -> None:
+        """Run again on Web Security with no run of the page checks kept runs the project's own copy of them once (as
+        its tests run it), told where to keep the run, and reads that: every page's row filled, not "not run". Where
+        there's no copy, or the run keeps nothing, the finding says which. A run already kept is read, never made again."""
+        folder = self._project()
+        self.assertIn("the project has no copy of the page checks", self._run(folder).stdout)
+        copy = os.path.join(folder, "tests", "callboard_pagechecks")
+        os.makedirs(copy)
+        rec = self._record(folder)
+        with mock.patch.dict(os.environ, {"CALLBOARD_CACHE": os.path.join(folder, ".cache")}):
+            from callboard import websecurity
+            where = websecurity.record_file(folder)
+        os.unlink(where)
+        with open(os.path.join(copy, "test_pagechecks.py"), "w", encoding="utf-8") as fh:
+            fh.write("import json, os\nopen(os.path.join(os.path.dirname(__file__), 'ran'), 'a').write('x')\n"
+                     "print('the page checks need Node')\n"
+                     "if os.path.exists(os.path.join(os.path.dirname(__file__), 'keep')):\n"
+                     f"    json.dump({rec!r}, open(os.environ['PAGECHECKS_RECORD'], 'w'))\n")
+        got = self._run(folder)
+        self.assertIn("the page checks ran and kept nothing: the page checks need Node", got.stdout)
+        open(os.path.join(copy, "keep"), "w").close()
+        got = self._run(folder)
+        self.assertIn("3 of 3 pages conform", got.stdout + got.stderr)
+        self.assertNotIn("no run of the page checks to go by", got.stdout)
+        self._run(folder)
+        with open(os.path.join(copy, "ran"), encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "xx")   # (the third time there's a run kept: read, not made)
+
 
 class CascadeTests(unittest.TestCase):
     """The gates as a cascade (callboard/policy.py): Dev, Stable, Release, in the order code meets them — each handed
@@ -5249,10 +5824,11 @@ class CheckToolTests(unittest.TestCase):
                 with mock.patch.object(checks, "share", lambda: 0.01):
                     clock[0] += 60
                     self.assertTrue(stuck.up())   # (the most a busy computer stretches it to)
-            quiet = checks.Patient(10)
-            clock[0] += 10
-            self.assertTrue(quiet.up())
-            self.assertEqual(quiet.said(), "10 seconds")
+            with mock.patch.object(checks, "share", lambda: 1.0):   # (a quiet computer, whatever this one's load is as the test runs)
+                quiet = checks.Patient(10)
+                clock[0] += 10
+                self.assertTrue(quiet.up())
+                self.assertEqual(quiet.said(), "10 seconds")
         self.assertEqual(checks.no_answer(subprocess.TimeoutExpired(["t"], 5)), "no answer within 5 seconds")
         self.assertEqual(checks.no_answer(subprocess.TimeoutExpired(["t"], 5, output="5 seconds (30 on the clock: the computer was busy)")),
                          "no answer within 5 seconds (30 on the clock: the computer was busy)")
@@ -5263,7 +5839,8 @@ class CheckToolTests(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             checks.call([py, "-c", "raise SystemExit(3)"], check=True, capture_output=True, timeout=30)
         self.assertEqual(checks.call([py, "-c", "raise SystemExit(3)"], timeout=30).returncode, 3)
-        with mock.patch.object(checks, "TICK", 0.05), self.assertRaises(subprocess.TimeoutExpired) as stuck_run:
+        with mock.patch.object(checks, "TICK", 0.05), mock.patch.object(checks, "share", lambda: 1.0), \
+                self.assertRaises(subprocess.TimeoutExpired) as stuck_run:   # (a quiet computer's: this one's load as the test runs aside)
             checks.call([py, "-c", "import time; time.sleep(30)"], capture_output=True, timeout=0.2)
         self.assertEqual(stuck_run.exception.output, "0.2 seconds")
         with mock.patch.object(checks, "TICK", 0.05), mock.patch.object(checks.subprocess, "run", mock.Mock(side_effect=AssertionError("no timeout: run as asked"))):
@@ -6410,6 +6987,9 @@ class WebCheckTests(unittest.TestCase):
         self.assertIn("process.env.BROWSERSLIST = JOB.targets.join", tool)
         self.assertIn('"web-compat/compat": JOB.nocompat ? "off" : "error"', tool)
         self.assertIn('"plugin/no-unsupported-browser-features": [true, { ignorePartialSupport: true, ignore: graceful }]', tool)
+        # (and what a script can do without is said the same way, in the one list: "graceful"'s js.<name>, nowhere else)
+        self.assertIn('const graceful = Object.keys(JOB.graceful || {}).filter((id) => id.startsWith("js.")).map((id) => id.slice(3));', tool)
+        self.assertIn("lintAllEsApis: true, polyfills: graceful }", tool)
         self.assertIn("preserve: false", tool)
 
     def test_the_tools_run_on_a_project(self):
@@ -7731,6 +8311,84 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("runs a second part on", found["Twice"]["message"])
         self.assertIn('starts the "Content:" sentence with a small letter', found["Small"]["message"])
 
+    def test_the_page_checks_hold_a_server_to_what_it_declares_and_how_it_answers(self):
+        """The Web security checks, on a server made here, drawn in Chromium: what its headers let in and the project
+        doesn't declare (nothing_undeclared), what's declared and no page uses (nothing_spare: a warning, said once for
+        the pages together; not one that says where it's used), a cookie a script can read or another site's request
+        carries (cookies_guarded), a request that changes something answered when another site's page sends it
+        (foreign_refused; one refused isn't found), an answer that doesn't say what it is and JSON sent as a page
+        (types_said). And what was heard of each page is handed back with the findings (security)."""
+        needs(command="node")()
+        needs(tool="pages")()
+        from callboard import checks
+        folder, why = checks.packages("pages")
+        if folder is None:
+            self.fail(f"the page checks didn't run: {why}")
+        server = r'''
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+CSP = "default-src 'none'; script-src 'self'; style-src 'none'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def out(self, code, body, ctype, more=()):
+        self.send_response(code)
+        if ctype: self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Security-Policy", CSP)
+        self.send_header("Permissions-Policy", "camera=(), clipboard-write=(self)")
+        for k, v in more: self.send_header(k, v)
+        self.end_headers(); self.wfile.write(body)
+    def do_GET(self):
+        p = self.path.split("?")[0]
+        if p == "/": return self.out(200, b"<!doctype html><html lang=en><title>t</title><body><p>page</p><script src=/app.js></script></body></html>", "text/html; charset=utf-8",
+                                     [("Set-Cookie", "loose=1; Path=/"), ("Set-Cookie", "kept=1; Path=/; HttpOnly; SameSite=Strict"), ("Set-Cookie", "lent=1; Path=/; HttpOnly; SameSite=None")])
+        if p == "/app.js": return self.out(200, b"fetch('/open',{method:'POST',body:'{}'});fetch('/shut',{method:'POST',body:'{}'});fetch('/json');fetch('/untyped');", "text/javascript")
+        if p == "/json": return self.out(200, b'{"a": 1}', "text/html; charset=utf-8")
+        if p == "/untyped": return self.out(200, b"x", "")
+        self.out(404, b"", "text/plain")
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.path == "/shut" and self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin": return self.out(403, b"", "text/plain")
+        self.out(200, b"{}", "application/json")
+ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+'''
+        only = ["nothing_undeclared", "nothing_spare", "cookies_guarded", "foreign_refused", "types_said"]
+        with tempfile.TemporaryDirectory() as tmp:
+            _write(tmp, "server.py", server)
+            _write(tmp, "plan.json", json.dumps({"servers": {"app": {"cmd": [sys.executable, os.path.join(tmp, "server.py"), "{port}"], "ready": "/"}},
+                                                 "pages": [{"server": "app", "path": "/", "label": "the page"}], "probes": only, "live_wait": 500}))
+            _write(tmp, "secureheaders.json", json.dumps({"allow": {"script": {"'self'": "the page's own script"}, "connect": {"'self'": "the page's own server"},
+                                                                    "font": {"'self'": "a font nothing loads"}, "media": {"'self'": {"why": "a film", "used": "a page the checks don't draw"}},
+                                                                    "features": {"clipboard-write": "copying, which nothing here does"}}}))
+            env = dict(os.environ, NODE_PATH=os.pathsep.join(p for p in (os.path.join(folder, "node_modules"), os.environ.get("NODE_PATH", "")) if p))
+            js = os.path.join(DEVLIB, "templates", "pagechecks", "pagechecks.js")
+            got = subprocess.run(["node", js, os.path.join(tmp, "plan.json"), "--stream"], capture_output=True, text=True, timeout=300, env=env, cwd=tmp)
+            os.remove(os.path.join(tmp, "secureheaders.json"))   # (a project that declares nothing: the two checks of it aren't run)
+            bare = subprocess.run(["node", js, os.path.join(tmp, "plan.json"), "--json"], capture_output=True, text=True, timeout=300, env=env, cwd=tmp)
+        lines = [json.loads(line) for line in got.stdout.splitlines() if line.strip()]
+        said = lines[-1]
+        self.assertNotIn("error", said, got.stdout + got.stderr)
+        found = sorted((f["code"], f["severity"], f["message"].split(" is ")[0].split(" was ")[0]) for f in said["findings"])
+        self.assertEqual(found, [("cookies_guarded", "error", '"lent" (no SameSite=Strict or Lax (it says None)) (GET /)'),
+                                 ("cookies_guarded", "error", '"loose" (no HttpOnly, no SameSite) (GET /)'),
+                                 ("foreign_refused", "error", "POST /open (answered 200)"),
+                                 ("nothing_spare", "warning", "features clipboard-write"), ("nothing_spare", "warning", "font 'self'"),
+                                 ("nothing_undeclared", "error", "img 'self' (every response)"), ("nothing_undeclared", "error", "img data: (every response)"),
+                                 ("types_said", "error", "JSON as text/html (GET /json)"), ("types_said", "error", "no Content-Type (GET /untyped)")], said)
+        spare = [f for f in said["findings"] if f["code"] == "nothing_spare"]
+        self.assertTrue(all(f["message"].endswith(", on the pages together") for f in spare), spare)
+        # (a line for the page as it's done, then one for the pages together, then the run's own)
+        self.assertEqual([(line.get("page"), line.get("label")) for line in lines[:-1]], [(0, "the page"), (1, "the pages together")])
+        self.assertEqual(sorted(f["code"] for f in lines[1]["findings"]), ["nothing_spare", "nothing_spare"])
+        heard = said["security"]["pages"]["the page"]
+        self.assertEqual(heard, lines[0]["security"])
+        self.assertEqual(heard["lets_in"], ["connect 'self'", "features clipboard-write", "img 'self'", "img data:", "script 'self'"])
+        self.assertEqual(heard["used"], ["connect 'self'", "script 'self'"])
+        self.assertEqual(sorted((c["name"], c["http_only"], c["same_site"]) for c in heard["cookies"]), [("kept", True, "Strict"), ("lent", True, "None"), ("loose", False, "")])
+        self.assertEqual(sorted((a["ask"], a["status"]) for a in heard["foreign"]), [("POST /open", 200), ("POST /shut", 403)])
+        self.assertEqual(said["security"]["used"], ["connect 'self'", "script 'self'"])
+        self.assertEqual(sorted(f["code"] for f in json.loads(bare.stdout)["findings"]), ["cookies_guarded", "cookies_guarded", "foreign_refused", "types_said", "types_said"], bare.stdout)
+
     def test_a_tools_own_settings_are_set_layer_by_layer(self):
         """A tool's own settings (callboard/toolsettings.py): each one of the tool's real settings. The project's are
         written into the file the tool reads (the package.json's key for it); Local's and my standard's are in
@@ -8787,6 +9445,52 @@ if what == "before":
             got = subprocess.run(["node", "--check", os.path.join(DEVLIB, name)], capture_output=True, text=True, timeout=60)
             self.assertEqual(got.returncode, 0, got.stderr)
 
+
+    def test_a_picture_of_a_page_that_didnt_finish_drawing_is_known(self):
+        """still.js, shared by the tools that photograph the app: a page whose security policy blocked something (watch:
+        a script the Content-Security-Policy or Trusted Types refused) or that still says only its own placeholder
+        ([style] not_drawn: "Loading…") isn't drawn as the app draws it (unfinished), so its picture isn't taken for a
+        change in the look; a placeholder inside more text (a meter's "Loading… 3 of 10"), or not showing, is no sign."""
+        script = r"""
+const { unfinished, watch } = require(process.argv[1]);
+const page = (doc, blocked) => ({ evaluate: async (fn, arg) => {
+  globalThis.document = doc; globalThis.__stillBlocked = blocked; globalThis.getComputedStyle = () => ({ visibility: "visible" });
+  try { return fn(arg); } finally { delete globalThis.document; delete globalThis.__stillBlocked; delete globalThis.getComputedStyle; } } });
+const el = (text, w = 10) => ({ textContent: text, getBoundingClientRect: () => ({ width: w, height: w }) });
+const doc = (...els) => ({ body: { querySelectorAll: () => els } });
+(async () => {
+  const out = [];
+  out.push(await unfinished(page(doc(el("x"), el("  Loading…\n")), []), ["Loading…"]));
+  out.push(await unfinished(page(doc(el("Loading… 3 of 10")), []), ["Loading…"]));
+  out.push(await unfinished(page(doc(el("Loading…", 0)), []), ["Loading…"]));
+  out.push(await unfinished(page(doc(el("Loading…")), []), []));
+  out.push(await unfinished(page(doc(el("Loading…")), ["/static/theme.js (script-src-elem)"]), ["Loading…"]));
+  let heard = null;
+  const ctx = { addInitScript: async (fn) => {
+    const on = {};
+    globalThis.document = { addEventListener: (k, f) => { on[k] = f; } };
+    fn();
+    for (let i = 0; i < 2; i++) on.securitypolicyviolation({ effectiveDirective: "script-src-elem", blockedURI: "http://127.0.0.1:5/static/theme.js?v=2", sourceFile: "", lineNumber: 0 });
+    on.securitypolicyviolation({ effectiveDirective: "require-trusted-types-for", blockedURI: "trusted-types-sink", sourceFile: "http://127.0.0.1:5/static/app.js", lineNumber: 12 });
+    heard = [...globalThis.__stillBlocked];
+    delete globalThis.document;
+  } };
+  await watch(ctx);
+  out.push(heard);
+  console.log(JSON.stringify(out));
+})();
+"""
+        got = subprocess.run(["node", "-e", script, os.path.join(DEVLIB, "still.js")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual(json.loads(got.stdout), [
+            'it still said "Loading…" (the page hadn\'t finished drawing)', "", "", "",
+            "its security policy blocked /static/theme.js (script-src-elem)",
+            ["/static/theme.js (script-src-elem)", "trusted-types-sink (require-trusted-types-for, from app.js:12)"]])
+        # (style-sample.js asks it of every page it opens, opens one that hasn't finished once more, and compares none that still hasn't)
+        js = _read(os.path.join(DEVLIB, "style-sample.js"), encoding="utf-8")
+        for bit in ("await watch(ctx);", "const failed = await unfinished(p, NOT_DRAWN);", "return open(browser, look, page, width, side, judge, media, true);",
+                    'const c = failed ? { same: false } : await compared(before, after, tag + "-diff.png");', "plan.not_drawn"):
+            self.assertIn(bit, js, bit)
 
 class CVETests(unittest.TestCase):
     """callboard/cves.py, the dependency check's CVEs: each rule of what's shown (only what needs doing, always a warning)
@@ -11887,11 +12591,12 @@ class ShippedPageChecksTests(unittest.TestCase):
         mod, _ = self.shipped(plan={"pages": pages})
         names = sorted(n for n in vars(mod.PageChecks) if n.startswith("test_"))
         self.assertEqual(names, ["test_00_plan", "test_page_01_hub", "test_page_02_runs", "test_page_03_two_words", "test_page_04_page",
-                                 "test_page_05_x", "test_page_06_hub", "test_page_07_runs", "test_page_08_two_words", "test_page_09_page", "test_page_10_x"])
+                                 "test_page_05_x", "test_page_06_hub", "test_page_07_runs", "test_page_08_two_words", "test_page_09_page", "test_page_10_x",
+                                 "test_pages_together"])   # (and one for what's found of the pages together: what's declared and no page uses)
         self.assertEqual(unittest.defaultTestLoader.getTestCaseNames(mod.PageChecks), names)
         _write(mod.ROOT, "tests/pagechecks.json", json.dumps({"pages": pages[:1]}))
         mod.make_tests()   # (made anew: none of the old ones left)
-        self.assertEqual(unittest.defaultTestLoader.getTestCaseNames(mod.PageChecks), ["test_00_plan", "test_page_1_hub"])
+        self.assertEqual(unittest.defaultTestLoader.getTestCaseNames(mod.PageChecks), ["test_00_plan", "test_page_1_hub", "test_pages_together"])
 
     def test_the_one_run_is_made_with_what_the_project_says_and_read(self):
         """pagechecks.js --stream is run once on the project's plan, told what callboard.toml leaves out; each page's
@@ -11905,6 +12610,8 @@ class ShippedPageChecksTests(unittest.TestCase):
         lines = [json.dumps({"page": 1, "label": "/y", "findings": [{"code": "search_holds", "severity": "warning", "message": "slow to redraw"}]}) + "\n",
                  json.dumps({"page": 0, "label": "/x", "findings": [{"code": "stays_open", "severity": "error", "message": "the menu closed on a redraw, on /x"},
                                                                    {"code": "stays_open", "severity": "warning", "message": "slow to redraw"}]}) + "\n",
+                 # (and what's found of the pages together, a line of its own after the last page's: the plan's three pages, so 3)
+                 json.dumps({"page": 3, "label": "the pages together", "findings": [{"code": "nothing_spare", "severity": "warning", "message": "font 'self' is declared and unused"}]}) + "\n",
                  json.dumps({"pages": 3, "findings": []})]
         ran: list[list[str]] = []
         with mock.patch.object(mod.subprocess, "Popen", self.node(lines, ran=ran)), mock.patch.object(mod, "needs", lambda **_kw: lambda: None), \
@@ -11912,7 +12619,7 @@ class ShippedPageChecksTests(unittest.TestCase):
             mod.PageChecks.setUpClass()
             got = unittest.TestResult()
             unittest.defaultTestLoader.loadTestsFromTestCase(mod.PageChecks).run(got)
-        self.assertEqual(got.testsRun, 5)
+        self.assertEqual(got.testsRun, 6)   # (the plan's, a page's each, the pages together's — passed: a warning isn't its failure — and the one left out)
         self.assertEqual([(t.id().rsplit(".", 1)[1], why) for t, why in got.skipped],
                          [("test_left_out_focus_holds", "opted out in callboard.toml: the search box takes the focus on purpose")])
         self.assertEqual(sorted(t.id().rsplit(".", 1)[1] for t, _ in got.failures), ["test_page_1_x", "test_page_3_z"])
@@ -13127,6 +13834,70 @@ class WardrobeEdgeTests(unittest.TestCase):
             with mock.patch.object(style, "feeding", lambda: True):
                 self.assertEqual(_told(style.main, ["style", "check"])[0], 0)
 
+    def test_a_page_that_didnt_finish_drawing_is_a_failed_capture_never_a_change(self):
+        """A picture of a page that hadn't finished drawing — a script its security policy blocked, its "Loading…" still
+        showing — is said to have failed on the review page, in place of how many pixels differ: never "the same" (so
+        never put in the guide by itself), and the sample says how many there were. [style] not_drawn goes to the pictures."""
+        folder, style = self.app(self.STYLE + 'not_drawn = ["Loading…", "Can’t reach the service. Retrying…"]\n')
+        self.approved(folder, style)
+        self.changed(folder)
+        why = {"before": "Before: its security policy blocked /theme.js (script-src-elem)"}
+
+        def shots(plan):
+            by = {it["look"]: it for it in plan["items"]}
+            return {str(by["css body"]["id"]): [{"label": "Classic light · index.html", "before": "fb.png", "after": "fa.png", "same": False, "failed": why}],
+                    str(by["css .same"]["id"]): [{"label": "Classic light · index.html", "before": "sb.png", "after": "sa.png", "same": False, "failed": why}]}
+        rc, out, plans = self.sampled(folder, style, shots)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(plans[0]["not_drawn"], ["Loading…", "Can’t reach the service. Retrying…"])
+        self.assertEqual(len(plans), 1)   # (nothing changed while it was made: taken once)
+        self.assertIn("2 pictures couldn't be taken fairly (a page that didn't finish drawing, or that its security policy blocked a script of): "
+                      "the review page says which. Those aren't changes in the look.", out)
+        self.assertNotIn("drew exactly the same before and after: into the style guide", out)
+        page = _read(os.path.join(folder, "style-sample", "index.html"), encoding="utf-8")
+        self.assertIn("Capture failed, not a change in the look: Before: its security policy blocked /theme.js (script-src-elem). Run the sample again once the page draws.", page)
+        self.assertEqual(json.loads(_read(os.path.join(folder, "style-sample", "sample.json"), encoding="utf-8"))["failed"], 2)
+        with self.at(folder, style):
+            self.assertNotIn("css .same", style.load_guide()["looks"])
+            self.assertEqual(style.failed_captures(os.path.join(folder, "style-sample")), 2)
+            self.assertEqual(style.failed_captures(os.path.join(folder, "nowhere")), 0)
+            self.assertEqual(style._failed({"failed": {"after": "After: b", "before": "Before: a"}}), ["Before: a", "After: b"])
+            self.assertEqual(style._failed({"failed": "it"}), ["it"])
+
+    def test_pictures_that_failed_while_the_code_changed_are_taken_once_more(self):
+        """A sample whose pages didn't finish drawing, made while the code changed (a script the security policy blocked,
+        marked safe meanwhile), is made once more by itself before anyone is asked to approve it — once only."""
+        folder, style = self.app()
+        self.approved(folder, style)
+        self.changed(folder)
+        calls = []
+
+        def shots(plan):
+            calls.append(1)
+            by = {it["look"]: it for it in plan["items"]}
+            if len(calls) == 1:   # (the first time: blocked, and the policy changes while it's made)
+                _write(folder, "app/server.py", "POLICY = 'script marked safe'\n")
+                return {str(by["css body"]["id"]): [{"label": "Classic light · index.html", "before": "fb.png", "after": "fa.png", "same": False,
+                                                    "failed": {"after": "After: its security policy blocked /app.js (script-src-elem)"}}]}
+            return {str(by["css body"]["id"]): [{"label": "Classic light · index.html", "before": "0b.png", "after": "0a.png", "diff": "0d.png", "px": 9, "areas": 1}]}
+        rc, out, plans = self.sampled(folder, style, shots)
+        self.assertEqual((rc, len(plans)), (0, 2), out)
+        self.assertIn("Some pages didn't finish drawing, and the code changed while the sample was made (a security policy, say): making it once more.", out)
+        made = json.loads(_read(os.path.join(folder, "style-sample", "sample.json"), encoding="utf-8"))
+        self.assertEqual(made.get("failed"), 0)
+        self.assertNotIn("Capture failed", _read(os.path.join(folder, "style-sample", "index.html"), encoding="utf-8"))
+        # (still failing the second time, the code changing again: not made a third time — said on the page instead)
+        calls.clear()
+
+        def failing(plan):
+            calls.append(1)
+            _write(folder, "app/server.py", f"POLICY = {len(calls)}\n")
+            by = {it["look"]: it for it in plan["items"]}
+            return {str(by["css body"]["id"]): [{"label": "Classic light · index.html", "before": "fb.png", "after": "fa.png", "same": False, "failed": {"after": "After: x"}}]}
+        rc, out, plans = self.sampled(folder, style, failing)
+        self.assertEqual((rc, len(plans)), (0, 2), out)
+        self.assertEqual(json.loads(_read(os.path.join(folder, "style-sample", "sample.json"), encoding="utf-8"))["failed"], 1)
+
     def test_a_sample_that_cant_be_made_says_why_and_leaves_the_last_one(self):
         folder, style = self.app()
         self.approved(folder, style)
@@ -13308,6 +14079,9 @@ class WardrobeEdgeTests(unittest.TestCase):
             seen: dict = {}
 
             def page(server, url, token):
+                if visit is None:   # (no page opened: what the review does by itself, with no browser to race it as it ends)
+                    return
+
                 def run():
                     try:
                         b = _Browser(url, token)
@@ -13364,7 +14138,7 @@ class WardrobeEdgeTests(unittest.TestCase):
             with self.at(folder, style):
                 style.write_guide(style.looks(), {"date": "2026-01-02", "on": "test"})
             return 0
-        seen, out = reviewed(approved_meanwhile, lambda b, seen: None)
+        seen, out = reviewed(approved_meanwhile, None)
         self.assertIn("Every look is in the style guide.", out)
 
     def test_review_makes_the_sample_first_where_it_doesnt_show_what_waits(self):
@@ -13383,6 +14157,10 @@ class WardrobeEdgeTests(unittest.TestCase):
             self.assertEqual(asked.pop(), ("sample", {"before": os.path.join(folder, "old")}))
             self.assertEqual(_told(style.main, ["style", "review", "--board"])[0], 0)
             self.assertEqual((asked[0]["log"], asked[1]), (os.path.join(folder, "style-sample", "review.log"), ("sample", {"live": None, "stop": None})))
+            del asked[:]
+            # (--ui: the callboard UI's Review looks, no terminal: said to the same file, the page opened at once all the same)
+            self.assertEqual(_told(style.main, ["style", "review", "--ui"])[0], 0)
+            self.assertEqual((asked[0]["log"], asked[0]["terminal"], asked[1]), (os.path.join(folder, "style-sample", "review.log"), True, ("sample", {"live": None, "stop": None})))
             del asked[:]
             rc, out = _told(style.main, ["style", "review", "--step"])   # (a step of the board: the sample made before the page)
             self.assertEqual((rc, asked), (0, [("sample", {}), {"log": None, "terminal": True, "step": True}]), out)
@@ -13631,7 +14409,7 @@ class UIEdgeTests(unittest.TestCase):
             threading.Thread(target=visit, daemon=True).start()
         self.data.scan = mock.Mock(side_effect=ValueError("no script here"))
         asked = iter([False])
-        self.data.busy = lambda: next(asked, True)   # (nothing under way as it starts; a run started from the page still going as it closes)
+        self.data.busy = lambda slot="": next(asked, True)   # (nothing under way as it starts; a run started from the page still going as it closes)
         self.data.jobs["checks"].what = "the checks"
         self.data.jobs["checks"].proc = cast(Any, mock.Mock(poll=lambda: None))   # (still going as it closes)
         with mock.patch.object(devui, "BEAT_GONE", 0.6), mock.patch.object(devui.devpage, "serve", self.quick(devui.devpage.serve)):
@@ -13686,8 +14464,10 @@ class PageServerTests(unittest.TestCase):
                     seen["error"] = repr(e)
                     server.shutdown()
             threading.Thread(target=run, daemon=True).start()
-        routes_post = {"/save": lambda q: {"saved": q}, "/fail": mock.Mock(side_effect=ValueError("not that"))}
-        _, out = _told(devpage.serve, "tests", lambda token: f"<html><head></head><body>{token}</body></html>", {"/read": lambda q: q}, routes_post,
+        routes_post = {"/save": lambda q: {"saved": q}, "/fail": mock.Mock(side_effect=ValueError("not that")),
+                       "/fault": mock.Mock(side_effect=KeyError("sections"))}
+        routes_get = {"/read": lambda q: q, "/fault": mock.Mock(side_effect=TypeError("not a dict"))}
+        _, out = _told(devpage.serve, "tests", lambda token: f"<html><head></head><body>{token}</body></html>", routes_get, routes_post,
                        **{"gone": (0.2, 0.6), "open_browser": False, "ready": ready, **kw})
         self.assertIsNone(seen.get("error"), out)
         return seen, out
@@ -13708,7 +14488,14 @@ class PageServerTests(unittest.TestCase):
             seen["post"] = [b.ask("/save", {"a": 1})[1], b.ask("/save", [1])[1], b.ask("/fail", {})[0], b.ask("/nothing", {})[0], b.ask("/save", raw=b"{not json")[0],
                             b.ask("/save", {}, token="wrong")[0]]
             seen["beats"] = [b.ask("/alive?tab=t1&t=wrong", post=True)[0], b.ask(f"/alive?t={token}", post=True)[0], b.ask(f"/alive?tab=t1&t={token}", post=True)]
+            # (a fault in the tool's own code: answered, with what went wrong — left to http.server, the connection closed
+            # with no answer, and the page said the server wasn't answering while it answered every poll)
+            seen["fault"] = [b.ask("/fault"), b.ask("/fault", {}), b.ask("/read?a=2")[0]]
         seen, out = self.served(visit, files={"gone.png": missing}, stale=lambda: True)
+        self.assertEqual([(c, json.loads(t)) for c, t in seen["fault"][:2]],
+                         [(500, {"error": "tests hit a fault answering this (TypeError: not a dict); what it printed says more"}),
+                          (500, {"error": "tests hit a fault answering this (KeyError: 'sections'); what it printed says more"})])
+        self.assertEqual(seen["fault"][2], 200)   # (and it goes on answering)
         self.assertEqual(seen["stranger"], [403, 403, 403, 403, 200])
         self.assertEqual((seen["again"], seen["other site"]), (200, [403, 403]))
         self.assertEqual(seen["get"], [200, b'{"a": "1"}', 403, 404, 404])

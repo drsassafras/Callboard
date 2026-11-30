@@ -28,6 +28,11 @@
 <script>
 /*THEME_JS*/
 const TOKEN = "__TOKEN__";
+// A script hands the page HTML only through this one Trusted Types policy: the page's Content-Security-Policy names it and
+// takes a string no other way (devpage.py's headers, POLICY), so the few places that do (a drawing's own markup: ico,
+// lockIcon, the identicon) are found by one name. A browser without Trusted Types takes the string as it is.
+const POLICY = window.trustedTypes && window.trustedTypes.createPolicy ? window.trustedTypes.createPolicy("callboard", {createHTML: (s) => s}) : null;
+const trusted = (s) => POLICY ? POLICY.createHTML(s) : s;
 const PROJECT = /*PROJECT*/null || {name: "", icon: ""};   // (the project this page is for: devui.py's project)
 const STATES = {pass: "b-pass", warn: "b-warn", fail: "b-fail", running: "b-running", waiting: "b-waiting", stopped: "b-stopped",
                 skipped: "b-info", notrun: "b-info", info: "b-info"};
@@ -38,6 +43,7 @@ let VIEW = null, WHERE = "hub", LOGS = {}, DETAILS = {}, TIMER = null, SHOWN = n
 // callboard.toml as the server reads it (/api/config: the Integrations page; null while asked), what
 // the Config tabs changed and haven't saved (by integration), and the Gates page's facts (/api/gates)
 let CONFIG = null, DRAFT = {}, GATES = null;
+let WEBSEC = null;   // (the Web Security page: the check being left out, while its reason is typed — {key, text})
 const LEVELS = ["fail", "warn", "info", "off"];
 // Connected to: the code picked to push (the last run's until one is picked here), how the NAS stands beside each code
 // as callboard status last said (by code; null while it's asked), and whether a run from here was under way at the last poll
@@ -66,11 +72,32 @@ async function api(path, body) {
   if (!r.ok) throw new Error(got.error || ("HTTP " + r.status));
   return got;
 }
+// A block's output or detail (``path``) read into ``kept`` (LOGS, DETAILS) under ``id``, once: null while it's asked, then
+// what the server said, or the error it gave. A request that got no answer at all while the server's there (one dropped
+// while a run works the computer hard) is asked again by itself, "Loading…" meanwhile: never kept as "isn't answering",
+// which only the poll can know (LOST). ``where``: the page drawn again when it comes, while it's the one shown.
+// After ASK_TRIES with no answer while the server answers the poll, it's said: the browser itself is stopping that one
+// request (a content blocker that takes the address for a tracker's, another extension), which asking again won't change.
+const ASK_AGAIN = 2000, ASK_TRIES = 3, ASK_MISSED = {};
+function ask(kept, id, path, where) {
+  if (kept[id] !== undefined) return;
+  kept[id] = null;
+  const shown = () => { if (WHERE === where) render(); };
+  api(path).then(got => { delete ASK_MISSED[path]; kept[id] = got; shown(); }).catch(err => {
+    if (err.gone && !LOST && (ASK_MISSED[path] = (ASK_MISSED[path] || 0) + 1) < ASK_TRIES) {
+      setTimeout(() => { if (kept[id] === null) { delete kept[id]; shown(); } }, ASK_AGAIN); return;
+    }
+    const blocked = !!err.gone && !LOST;
+    delete ASK_MISSED[path];   // (Try again: its tries afresh)
+    kept[id] = {error: err.message, gone: !!err.gone, blocked}; shown();
+  });
+}
 // What a page asked the server for and couldn't get (a block's output, its detail): said as an error, in the error
 // banner's look (the one the page's other errors wear), with a way to ask again. ``got``: the failed read
 // ({error, gone}); ``what``: what it was ("the output"); ``retry``: asks again.
 function readFailed(what, got, retry) {
-  const why = got.gone ? "callboard isn't answering, so the page can't ask for it. See the note at the top of the page." : got.error;
+  const why = got.blocked ? "Your browser got no answer to this one request " + ASK_TRIES + " times, though callboard answers the page's others: something in the browser, such as a content blocker or another extension, is likely stopping it."
+    : got.gone ? "callboard isn't answering, so the page can't ask for it. See the note at the top of the page." : got.error;
   return h("div", {class: "banner bn-fail unsetup", role: "alert"}, h("span", {class: "light l-fail"}),
     h("span", {class: "grow"}, h("b", {}, "Couldn't load " + what + "."), " " + why),
     h("button", {class: "btn sm", onclick: retry}, "Try again"));
@@ -175,7 +202,7 @@ function gateRow(b) {
   const cells = Object.keys(LIGHT_GATES).map(g => {
     if (g === at) return h("div", {class: "gbar g-" + (BARS[state] || "info"), role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": LIGHT_GATES[g] + " gate: " + text},
       fill, h("span", {class: "gtext"}, h("span", {}, text.replace(/[a-z]/i, c => c.toUpperCase()))));   // (its first letter a capital: "1 Warning", "Passed")
-    const busy = ["running", "waiting"].includes(b.state) && !["-", "fail"].includes(l0(b, g)), l = lightOf(b, g);
+    const busy = ["running", "waiting"].includes(b.state) && !["-", "fail", "warn", "info"].includes(l0(b, g)), l = lightOf(b, g);   // (as the card's lights: a warning or a note found already is said, not running)
     const says = LIGHT_GATES[g] + " gate: " + (busy ? (b.state === "running" ? "running" : "waiting") : LIGHT_SAYS[l] || ("not known" + (why[g] ? " (" + why[g] + ")" : l === "" ? " (this check doesn't say how other gates hold it)" : "")));
     return h("button", {class: "gdot g-" + (busy ? (b.state === "running" ? "run" : "wait") : LIGHT_SAYS[l] ? (l === "-" ? "off" : l) : "unk"), title: says + ". Click to see the board as this gate holds it", "aria-label": says,
       onclick: () => see(g)}, l0(b, g) === "-" ? "–" : LIGHT_GATES[g][0]);
@@ -241,6 +268,21 @@ function runBtn(label, fn, pri, slot) {   // (slot: the checks', unless it's the
     try { const got = await fn(); toast("Started: " + got.what); poll(); } catch (err) { toast(err.message, true); e.target.disabled = false; }
   }}, label);
 }
+// A block whose tool serves a page of its own (devui.py's TOOL_PAGES: the Wardrobe's review page), with looks or the
+// like waiting: its button, on its page and its hub card. Pressed, the tool opens its page in a tab of its own; once
+// it's open, pressed again it says so. Opening it approves nothing: that's the page's own buttons, pressed by you.
+function waitsOnYou(b) { return !!b.opens && ["warn", "fail"].includes(b.shown || b.state); }
+function pageBtn(b, pri) {
+  return h("button", {class: "btn" + (pri ? " pri" : ""), title: b.opens.open ? "Open in a tab of its own" : null, onclick: async (e) => {
+    e.target.disabled = true;
+    try {
+      const got = await api("/api/open-page", {id: b.id});
+      toast(got.already ? "The " + got.what.replace(/^the /, "") + " is already open, in a tab of its own" : "Opening " + got.what + " in a new tab");
+      poll();
+    } catch (err) { toast(err.message, true); }
+    e.target.disabled = false;
+  }}, b.opens.label);
+}
 
 // ---------------------------------------------------------------- the pages
 function render() {
@@ -283,7 +325,7 @@ const ICONS = {
 function ico(id) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("class", "ico pic"); svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("aria-hidden", "true");
-  svg.innerHTML = ICONS[id] || ICONS.block;
+  svg.innerHTML = trusted(ICONS[id] || ICONS.block);
   return svg;
 }
 function renderNav() {
@@ -420,7 +462,7 @@ function connected() {
   if (st.error && !st.host) return h("section", {class: "card conn", module: "tour", "aria-label": "Connected to"}, head, h("div", {class: "banner bn-" + (st.slow ? "warn" : "fail")}, h("span", {class: "light l-" + (st.slow ? "warn" : "fail")}), st.error), acts);
   const he = st.hello || {}, id = he.identity || {};
   const pic = h("span", {class: "connpic"});
-  pic.innerHTML = he.fingerprint || id.id ? stIdenticon(id.id || he.fingerprint) : "";   // (the identity the app's own pages show)
+  pic.innerHTML = trusted(he.fingerprint || id.id ? stIdenticon(id.id || he.fingerprint) : "");   // (the identity the app's own pages show)
   const who = h("div", {class: "who"}, pic, h("div", {class: "grow"},
     h("div", {class: "what"}, h("strong", {}, st.app), " on " + st.host + (st.web_port ? ":" + st.web_port : "")),
     he.error ? h("div", {class: "det muted"}, "No Dionysus answers at " + (he.url || st.host) + ": " + he.error)
@@ -509,12 +551,12 @@ function hub() {
     failedOutput());
 }
 // At the bottom of the hub: what every failed block printed, one after another (each under its title), with a button that
-// copies it all. Each block's output as the board kept it (/api/log): what went above the board as it came is in it too.
+// copies it all. Each block's output as the board kept it (/api/output): what went above the board as it came is in it too.
 function failedOutput() {
   const failed = VIEW.blocks.filter(b => (b.shown || b.state) === "fail");
   if (!failed.length) return null;
-  failed.forEach(b => { if (LOGS[b.id] === undefined) { LOGS[b.id] = null; api("/api/log?id=" + encodeURIComponent(b.id)).then(l => { LOGS[b.id] = l; if (WHERE === "hub") render(); }).catch(err => { LOGS[b.id] = {error: err.message, gone: !!err.gone}; if (WHERE === "hub") render(); }); } });
-  const text = failed.map(b => { const l = LOGS[b.id]; return "== " + b.title + " ==\n" + (l === null ? "Loading…" : l && l.error ? "Couldn't load the output: " + (l.gone ? "callboard isn't answering." : l.error) : l && l.text ? (l.cut ? "… (cut: the first part only)\n" : "") + l.text.replace(/\s+$/, "") : "Nothing printed."); }).join("\n\n");
+  failed.forEach(b => ask(LOGS, b.id, "/api/output?id=" + encodeURIComponent(b.id), "hub"));
+  const text = failed.map(b => { const l = LOGS[b.id]; return "== " + b.title + " ==\n" + (l === null ? "Loading…" : l && l.error ? "Couldn't load the output: " + (l.blocked ? "the browser got no answer to this request (a content blocker?)." : l.gone ? "callboard isn't answering." : l.error) : l && l.text ? (l.cut ? "… (cut: the first part only)\n" : "") + l.text.replace(/\s+$/, "") : "Nothing printed."); }).join("\n\n");
   const copy = h("button", {class: "btn", onclick: () => navigator.clipboard.writeText(text).then(() => { copy.textContent = "Copied"; setTimeout(() => { copy.textContent = "Copy"; }, 1500); }, () => { copy.textContent = "Couldn't copy"; })}, "Copy");
   const unread = failed.filter(b => LOGS[b.id] && LOGS[b.id].error);
   return h("section", {class: "card failed", "aria-label": "Output of the failed blocks"},
@@ -530,7 +572,7 @@ function card(b) {
     VIEW.focus && b.lights ? gateRow(b) : meter(b),
     h("div", {class: "det"}, b.last || ""),
     b.before ? h("div", {class: "before muted"}, "last time: " + (b.before.status || b.before.state || "").toLowerCase()) : null,   // (the result alone: no details)
-    h("div", {class: "acts"}, h("button", {class: "btn", onclick: () => go(b.id)}, "Open"), runBtn("Run again", () => api("/api/rerun", {id: b.id}))));
+    h("div", {class: "acts"}, h("button", {class: "btn", onclick: () => go(b.id)}, "Open"), waitsOnYou(b) ? pageBtn(b) : runBtn("Run again", () => api("/api/rerun", {id: b.id}))));   // (looks waiting: only approving them clears it, so Review looks in Run again's place; its page has both)
 }
 // A block that found something this computer is missing: the Environment block (its key, i: callboard setup), or a
 // run of tests with tests not run for want of what they need (its detail's ``missing``). Its page offers the install.
@@ -546,7 +588,7 @@ function block(id) {
   page.append(h("div", {class: "top"}, h("div", {}, h("h1", {}, lettered(b.title, b.page || b.key)),
     h("div", {class: "sub"}, [b.started ? "took " + took(b.started, b.ended) : "", b.run ? "run " + b.run : ""].filter(Boolean).join(" · "))),
     h("div", {class: "acts"}, missingHere(b) ? runBtn("Install what's missing", () => api("/api/setup", {})) : null,
-      runBtn("Run again", () => api("/api/rerun", {id: b.id}), true))));
+      waitsOnYou(b) ? pageBtn(b, true) : null, runBtn("Run again", () => api("/api/rerun", {id: b.id}), !waitsOnYou(b)))));
   const tone = {pass: "ok", fail: "fail", warn: "warn", stopped: "warn", running: "run", waiting: "wait"}[b.shown || b.state] || "wait";
   page.append(h("div", {class: "banner state bn-" + tone}, h("span", {class: "light l-" + tone}), h("span", {class: "word"}, (b.status || b.state || "").toLowerCase()),
     b.last ? h("span", {class: "says"}, b.last) : null));
@@ -554,9 +596,12 @@ function block(id) {
   if (bar) page.append(h("div", {class: "card"}, bar));
   if (b.before) page.append(h("div", {class: "card"}, h("h2", {}, "Last time"), h("div", {class: "det"}, (b.before.status || b.before.state || "").toLowerCase())));
   const detail = DETAILS[id];
-  if (b.detail && detail === undefined) { DETAILS[id] = null; api("/api/detail?id=" + encodeURIComponent(id)).then(d => { DETAILS[id] = d; if (WHERE === id) render(); }).catch(err => { DETAILS[id] = {error: err.message, gone: !!err.gone}; if (WHERE === id) render(); }); }
+  if (b.detail) ask(DETAILS, id, "/api/detail?id=" + encodeURIComponent(id), id);
   if (detail && detail.detail) page.append(...(PAGES[id] || KINDS[detail.detail.kind] || generic)(detail.detail, b));
   else if (detail && detail.error) page.append(h("div", {class: "card"}, h("h2", {}, "Detail"), readFailed("this page's detail", detail, () => { delete DETAILS[id]; render(); })));
+  else if (waitsOnYou(b))   // (its page is the tool's own, opened by the button at the top: what it shows, where the detail would be)
+    page.append(h("div", {class: "card"}, h("h2", {}, b.opens.label),
+      h("p", {class: "hint"}, "The review page shows each change Before and After, with Diff and Slider views. Nothing is approved until you press Approve there.")));
   else if (!b.detail && b.cmd && /--callboard\b/.test(b.cmd) === false && !/^printf/.test(b.cmd) && b.state !== "waiting" && b.state !== "notrun")
     page.append(h("div", {class: "card"}, h("h2", {}, "Detail"), h("p", {class: "hint"}, "This block's tool wrote no page: it's run as “" + b.cmd + "”. The tools write their page with --callboard (callboard.toml: [integrations." + b.id + "] cmd = \"… --callboard\").")));
   if (b.issues && b.issues.length) page.append(h("div", {class: "card"}, h("h2", {}, "Issues"),
@@ -564,7 +609,7 @@ function block(id) {
       h("div", {class: "grow"}, h("div", {class: "what"}, i.where ? i.text + " · " + i.where : i.text), i.fix ? h("div", {class: "fix mono"}, i.fix) : null)))));
   if (b.state === "notrun") return page;   // (ticked on the board since the last run: no output yet, Run again its first)
   const out = h("div", {class: "card"}, h("div", {class: "head"}, h("h2", {}, "Output"), h("button", {class: "link", onclick: () => { delete LOGS[id]; render(); }}, "refresh")));
-  if (LOGS[id] === undefined) { LOGS[id] = null; api("/api/log?id=" + encodeURIComponent(id)).then(l => { LOGS[id] = l; if (WHERE === id) render(); }).catch(err => { LOGS[id] = {error: err.message, gone: !!err.gone}; if (WHERE === id) render(); }); }
+  ask(LOGS, id, "/api/output?id=" + encodeURIComponent(id), id);
   const log = LOGS[id];
   out.append(log && log.text ? h("pre", {class: "log out"}, (log.cut ? "… (cut: the first part only)\n" : "") + log.text)
     : log && log.error ? readFailed("the output", log, () => { delete LOGS[id]; render(); })
@@ -594,6 +639,42 @@ function secs(s) { s = Math.max(0, Math.round(s || 0)); return Math.floor(s / 60
 function download(name, text) {   // a file of the page's own making, saved by the browser
   const a = h("a", {href: URL.createObjectURL(new Blob([text], {type: "application/json"})), download: name});
   document.body.append(a); a.click(); a.remove();
+}
+// Web Security's two tables (callboard/websecurity.py's page), on its block's page and in its panel on Integrations:
+// each check with its tick box (on unless callboard.toml says why it's left out: unticking asks for the reason and
+// writes it there) and, with ``stood`` (a run to go by), how it stands; and what the project lets in, with why and
+// which pages used it
+function webSecurityTables(d, stood) {
+  const rows = d.security || [], lets = d.let_in || [], many = (c, one, more) => c + " " + (c === 1 ? one : more || one + "s");
+  const live = CONFIG && !CONFIG.error && CONFIG.data ? CONFIG.data.templates || {} : null;
+  const reasonNow = (r) => { if (!live) return r.reason; const t = live[r.template] || {}; return t.opt_out || (t.checks || {})[r.id] || null; };
+  const STATE = {held: ["b-pass", "held"], not_held: ["b-fail", "not held"], left_out: ["b-info", "left out"], no_reason: ["b-fail", "no reason"], not_run: ["b-warn", "not run"]};
+  const save = async (r, reason) => {
+    try { await api("/api/websecurity", {template: r.template, check: r.id, reason}); WEBSEC = null;
+      toast(r.id + (reason === null ? ": on again" : ": left out") + " in callboard.toml: commit it to keep it"); askConfig(true); }
+    catch (err) { toast(err.message, true); }
+  };
+  const tick = (r) => { const why = reasonNow(r), whole = live && (live[r.template] || {}).opt_out;
+    return h("input", {type: "checkbox", checked: why === null ? true : null, disabled: !CONFIG || CONFIG.error || CONFIG.read_only || whole ? true : null, "aria-label": r.id + ": held here",
+      onchange: (ev) => { if (ev.target.checked) save(r, null); else { WEBSEC = {key: r.template + "." + r.id, text: ""}; render(); } }}); };
+  const asking = (r) => WEBSEC && WEBSEC.key === r.template + "." + r.id ? withInfo(h("form", {class: "row", onsubmit: (ev) => { ev.preventDefault(); save(r, WEBSEC.text); }},
+    h("input", {type: "text", class: "grow", value: WEBSEC.text, placeholder: "Why this project leaves it out", "aria-label": "Why " + r.id + " is left out here", required: true, minlength: "12",
+      oninput: (ev) => { WEBSEC.text = ev.target.value; }}),
+    h("button", {type: "submit", class: "btn sm pri"}, "Leave out"), h("button", {type: "button", class: "btn sm", onclick: () => { WEBSEC = null; render(); }}, "Cancel")),
+    "ws:" + WEBSEC.key, "why " + r.id + " is left out", ["Content", "Why this project leaves the check out, in a few words. A check left out with no reason fails."], ["Saved as", "callboard.toml [templates." + r.template + ".checks] " + r.id]) : null;
+  const stands = (r) => { const why = reasonNow(r), st = STATE[r.state] || ["b-info", r.state];
+    if ((why === null) !== (r.reason === null)) return h("span", {class: "badge b-info", says: "callboard.toml has changed since this run: run it again"}, why === null ? "on, not run yet" : "left out since");
+    return h("span", {class: "badge " + st[0]}, r.state === "held" && r.pages ? "held on " + many(r.pages, "page") : r.state === "not_held" && r.held < r.pages ? "held on " + r.held + " of " + r.pages : st[1]); };
+  return {
+    checks: !rows.length ? null : h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "On"), h("th", {}, "Check"), h("th", {}, "What it holds"), stood ? h("th", {}, "Here") : null)),
+      h("tbody", {}, ...rows.map(r => { const why = reasonNow(r);
+        return h("tr", {}, h("td", {}, tick(r)), h("td", {class: "nw"}, h("span", {class: "mono"}, r.id), h("div", {class: "muted small"}, r.of)),
+          h("td", {}, h("div", {}, r.about), why ? h("div", {class: "muted small"}, "Left out here: " + why) : null, asking(r), ...(stood ? r.found || [] : []).map(x => h("div", {class: "muted small"}, x))),
+          stood ? h("td", {class: "nw"}, stands(r)) : null); })))),
+    lets: !lets.length ? null : h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Let in"), h("th", {}, "Why"), h("th", {}, "Used by"))),
+      h("tbody", {}, ...lets.map(a => h("tr", {}, h("td", {class: "mono"}, a.kind + " " + a.what), h("td", {}, a.why || h("span", {class: "badge b-fail"}, "no reason")),
+        h("td", {}, a.all ? "Every page" : a.by.length ? a.by.slice(0, 4).join(", ") + (a.by.length > 4 ? " and " + (a.by.length - 4) + " more" : "")
+          : a.used ? h("span", {}, a.used, h("div", {class: "muted small"}, "by its own word: no page the checks drew used it")) : d.pages ? h("span", {class: "badge b-warn"}, "no page") : h("span", {class: "muted"}, "not run yet")))))))};
 }
 const KINDS = {
   upkeep(d) {   // callboard/upkeep.py: each dependency as it stands, what moved and what's left to you, the CVEs as judged
@@ -749,6 +830,34 @@ const KINDS = {
     return out;
   },
   shared(d) { return KINDS.mystandard(d); },   // callboard/shared.py's check (Shared Code): drawn as My standard's is, its own heading and kinds
+  websecurity(d) {   // callboard/websecurity.py's check (Web Security): the checks' own tiles and findings first, then how many pages conform, each check with its tick box (left out only with a reason: callboard.toml's), what the project lets in, and the pages in groups
+    const out = KINDS.checks(d), rows = d.security || [], lets = d.let_in || [], groups = d.groups || [], many = (c, one, more) => c + " " + (c === 1 ? one : more || one + "s");
+    askConfig();   // (what callboard.toml says now: a tick is the file's, the state beside it the last run's)
+    const tables = webSecurityTables(d, true);
+    if (d.pages || rows.length) out.unshift(h("div", {class: "tiles rtiles"}, d.pages ? tile(d.conforming + " of " + d.pages, d.pages === 1 ? "page conforms" : "pages conform", d.conforming === d.pages ? "r-ok" : "r-fail") : null,
+      tile(rows.filter(r => r.state === "held").length, "checks held", "r-ok"), tile(rows.filter(r => r.state === "not_held" || r.state === "no_reason").length, "not held", rows.some(r => r.state === "not_held" || r.state === "no_reason") ? "r-fail" : ""),
+      tile(rows.filter(r => r.state === "left_out").length, "left out"), tile(lets.length, "let in")));
+    if (tables.checks) out.push(h("div", {class: "card"}, h("div", {class: "head"}, h("h2", {}, "What this project is held to"),
+        h("span", {class: "hint"}, "Every check is on unless callboard.toml says why it's left out. Untick one to leave it out with its reason; nothing is committed.")), tables.checks));
+    if (tables.lets) out.push(h("div", {class: "card"}, h("div", {class: "head"}, h("h2", {}, "What this project lets in"),
+        h("span", {class: "hint"}, "Each source, Trusted Types policy and browser feature the headers allow, declared in tests/secureheaders.json with why. One no page uses is spare.")), tables.lets));
+    if (groups.length) out.push(h("div", {class: "card"}, h("div", {class: "head"}, h("h2", {}, "The pages"),
+        h("span", {class: "hint"}, d.conforming + " of " + many(d.pages, "page") + " conform, as the page checks last drew them" + (d.at ? " (" + ago(d.at) + ")" : "") + ". Pages one server answers with one policy are a group.")),
+      h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Group"), h("th", {}, "Pages"), h("th", {}, "Conforming"), h("th", {}, "Not conforming"))),
+        h("tbody", {}, ...groups.map(g => { const off = g.pages.filter(p => !p.conforms), said = [...new Set(off.flatMap(p => p.findings))];
+          return h("tr", {}, h("td", {}, g.title), h("td", {}, String(g.pages.length)), h("td", {}, String(g.conforming)),
+            h("td", {}, off.length ? h("div", {}, off.map(p => p.label).join(", ")) : null, ...said.slice(0, 3).map(x => h("div", {class: "muted small"}, x)))); })))),
+      ...groups.map(g => h("details", {}, h("summary", {}, g.title + ": " + many(g.pages.length, "page")),
+        h("div", {class: "muted small"}, "Sent with every response:"), ...g.policies.map(x => pre(x.split("; ").join(";\n"))),
+        ...g.pages.map(p => h("details", {}, h("summary", {}, p.label + " ", h("span", {class: "badge " + (p.conforms ? "b-pass" : "b-fail")}, p.conforms ? "conforms" : "doesn't conform"), p.path ? h("span", {class: "muted small mono"}, " " + p.path) : null),
+          ...p.findings.map(x => h("div", {class: "muted small"}, "Found: " + x)),
+          h("div", {class: "muted small"}, many(p.responses, "response") + " read · used: " + (p.used.length ? p.used.join(", ") : "nothing it's let")),
+          p.blocked.length ? h("div", {class: "muted small"}, "Blocked by its policy: " + p.blocked.join(" · ")) : null,
+          p.cookies.length ? h("div", {class: "muted small"}, "Cookies: " + p.cookies.map(c => c.name + " (" + (c.http_only ? "HttpOnly" : "read by scripts") + ", SameSite " + (c.same_site || "not said") + ")").join(", ")) : null,
+          p.foreign.length ? h("div", {class: "muted small"}, "Asked as another site would: " + p.foreign.map(f => f.ask + " answered " + f.status).join(" · ")) : null))))));
+    if (!d.pages && rows.some(r => r.state === "not_run")) out.push(h("div", {class: "card"}, h("p", {class: "hint"}, "The page checks haven't run here yet: the project's tests draw each page in Chromium and keep what they found, and this page reads it.")));
+    return out;
+  },
   tests(d) {   // tests/run.py's run: the counts, the failures as unittest printed them, what it ran on, the slowest classes
     const out = [h("div", {class: "tiles rtiles"}, tile(d.passed, "passed", "r-ok"), tile(d.failed, "failed", d.failed ? "r-fail" : ""),
       tile(d.warnings, "warnings", d.warnings ? "r-warn" : ""), d.not_run ? tile(d.not_run, "not run", "r-warn") : null,
@@ -776,11 +885,12 @@ function runs() {
 }
 
 // ---------------------------------------------------------------- callboard.toml: the Integrations page, the Config tabs, the Gates page
+let CONFIG_ASKED = false;   // (a read of it is out: a page drawn again meanwhile waits for that one, never asks again on top of it)
 function askConfig(force) {
-  if (CONFIG !== null && !force) return;
-  CONFIG = null;
-  api("/api/config").then(c => { CONFIG = c; DRAFT = DRAFT._gopen ? {_gopen: DRAFT._gopen} : {}; render(); })   // (the gates opened stay open)
-    .catch(err => { CONFIG = {error: err.message}; render(); });   // (what the server couldn't read is said, never "Reading…" for good)
+  if ((CONFIG !== null || CONFIG_ASKED) && !force) return;
+  CONFIG = null; CONFIG_ASKED = true;
+  api("/api/config").then(c => { CONFIG_ASKED = false; CONFIG = c; DRAFT = DRAFT._gopen ? {_gopen: DRAFT._gopen} : {}; render(); })   // (the gates opened stay open)
+    .catch(err => { CONFIG_ASKED = false; CONFIG = {error: err.message}; render(); });   // (what the server couldn't read is said, never "Reading…" for good)
 }
 // Whose rules are in view, on the Integrations and the Gates pages: the baseline's (what the project's own tools hold
 // already: read only), the project's (callboard.toml: committed, what a gate holds) or mine (callboard.local.toml: this
@@ -1318,7 +1428,7 @@ function tdot(page, glow) { return h("i", {class: "tdot " + page + (glow ? " glo
 function lockIcon() {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("class", "lock"); svg.setAttribute("viewBox", "0 0 12 12"); svg.setAttribute("aria-hidden", "true");
-  svg.innerHTML = '<rect x="2" y="5.5" width="8" height="5.5" rx="1.2" fill="currentColor"/><path d="M4 5.5V4a2 2 0 0 1 4 0v1.5" stroke="currentColor" stroke-width="1.4" fill="none"/>';
+  svg.innerHTML = trusted('<rect x="2" y="5.5" width="8" height="5.5" rx="1.2" fill="currentColor"/><path d="M4 5.5V4a2 2 0 0 1 4 0v1.5" stroke="currentColor" stroke-width="1.4" fill="none"/>');
   return svg;
 }
 function refocus(id) { const el = document.getElementById(id); if (el) el.focus({preventScroll: true}); }
@@ -2075,6 +2185,12 @@ function catPanel(e) {
       : (st.choices || []).some(c => c[0] === String(draft[n]).toLowerCase()) ? String(draft[n]).toLowerCase() + ": " + settingWords(st, draft[n]) : settingWords(st, draft[n]))
       : draft[n] === undefined ? "not set" : typeof draft[n] === "boolean" ? (draft[n] ? "on" : "off") : draft[n] + (st.unit ? " " + st.unit : ""))).join(" · "),
     h("div", {class: "catsec"}, local ? h("p", {class: "hint"}, "This computer's own (callboard.local.toml). ", toLocal()) : fields(draft, Object.assign({}, sch, {settings}), i))));
+  // Web Security's own: its checks, each ticked on unless callboard.toml says why it's left out, and what the project lets in
+  if (e.websecurity && !local && !floored) { const ws = e.websecurity, tables = webSecurityTables(ws, false), left = (ws.security || []).filter(r => r.reason !== null).length;
+    if (tables.checks) panel.append(fold(id, "checks", "Checks", "what the pages are held to, each on unless callboard.toml says why it's left out",
+      (ws.security || []).length + " checks" + (left ? " · " + left + " left out" : "") + ((ws.let_in || []).length ? " · " + ws.let_in.length + " let in" : ""),
+      h("div", {class: "catsec"}, h("p", {class: "hint"}, "Untick a check to leave it out with its reason, kept in callboard.toml; nothing is committed. How each stands is on Web Security's own page."), tables.checks,
+        tables.lets ? h("h3", {}, "What this project lets in") : null, tables.lets ? h("p", {class: "hint"}, "Declared in tests/secureheaders.json, each with why.") : null, tables.lets))); }
   // its place on the board ([integrations.<id>]): title, letter, command, what it waits for
   const others = CONFIG.integrations.filter(x => x.id !== id);
   const after = spec.after || [];
@@ -2861,9 +2977,16 @@ if (typeof KEPT.tset === "string") TSET = KEPT.tset;
 if (KEPT.gopen && typeof KEPT.gopen === "object") DRAFT._gopen = KEPT.gopen;
 if (KEPT.boxes && typeof KEPT.boxes === "object") BOXES = KEPT.boxes;
 if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+// and the board as the page last had it, with the page in hand's detail, so a reload draws that page at once — its boxes
+// opened and its place scrolled to with it — and the first poll then brings it up to date, rather than an empty page till
+// the server has answered twice (the run, then the detail: slow on a busy computer). Kept apart from the rest, so a board
+// too big to keep never loses what's opened and where.
+let DRAWN = null;
+try { DRAWN = JSON.parse(sessionStorage.getItem("callboard.drawn") || "null"); } catch (e) { /* (no storage, or not ours) */ }
 addEventListener("pagehide", () => {
   keepOpen(document.getElementById("main"), h("div", {}));   // (the boxes as they are this moment, not at the last poll)
   try { sessionStorage.setItem("callboard.kept", JSON.stringify({open: OPEN, tset: TSET, gopen: DRAFT._gopen || {}, boxes: BOXES, scroll: Object.assign({}, KEPT.scroll, {[WHERE]: scrollY})})); } catch (e) { /* (not kept) */ }
+  try { sessionStorage.removeItem("callboard.drawn"); if (VIEW) sessionStorage.setItem("callboard.drawn", JSON.stringify({view: VIEW, where: WHERE, detail: DETAILS[WHERE] || null})); } catch (e) { /* (not kept: the first poll draws it) */ }
 });
 (function scrollBack(y, left) {
   if (!(y > 0) || left <= 0) return;
@@ -2878,6 +3001,11 @@ addEventListener("pagehide", () => {
 pickers();
 fitLogo(); if (document.fonts) document.fonts.ready.then(fitLogo);
 showProject();
+if (DRAWN && DRAWN.view && typeof DRAWN.view === "object" && Array.isArray(DRAWN.view.blocks)) {   // (the board as the page last had it, drawn till the first poll answers)
+  VIEW = Object.assign({}, DRAWN.view, {wanted: ""}); SHOWN = VIEW.run;
+  if (DRAWN.where === WHERE && DRAWN.detail && DRAWN.detail.detail) DETAILS[WHERE] = DRAWN.detail;
+  try { render(); } catch (e) { VIEW = null; DETAILS = {}; }   // (one kept by another callboard that can't be drawn: the poll's own)
+}
 if (window.ResizeObserver) new ResizeObserver(fitLogo).observe(document.getElementById("logoname"));   // (a theme's font)
 poll();
 TIMER = setInterval(poll, 1000);

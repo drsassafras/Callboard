@@ -166,6 +166,35 @@ def wanted(held: policy.Rules | None, lang: str) -> bool:
     return policy.toggle_default(SCHEMA.settings[lang])
 
 
+CAUSE = re.compile(r"^(?:[A-Za-z_][\w.]*\.)?[A-Za-z_]\w*(?:Error|Exception|Exit|Interrupt|Failure)(?::\s*(.*))?$")
+CAUSE_WIDE = 160   # (the most of a cause an issue says: an assertion's 100 KB, its start)
+
+
+def cause(text: str) -> str:
+    """What a test failed of, in a line: a Python traceback's last exception (an AssertionError its message alone,
+    the first line of it), cut at CAUSE_WIDE — the same for each of twenty tests whose server didn't start, so the
+    board folds them into one (board.folded). "" when the text has none (go test's, a runner's own): it isn't folded."""
+    found = ""
+    for line in text.splitlines():
+        m = CAUSE.match(line.strip())
+        if m and not line.startswith((" ", "\t")):
+            found = line.strip()
+            if found.startswith("AssertionError"):
+                found = (m.group(1) or "").strip() or "AssertionError"
+    if (m := COMPARED.match(found)) and len(found) > CAUSE_WIDE:   # (assertIn's, assertEqual's: each side's start, and its size)
+        found = f"{_side(m.group(1))} {m.group(2)} {_side(m.group(3))}"
+    return found if len(found) <= CAUSE_WIDE else found[:CAUSE_WIDE] + "…"
+
+
+COMPARED = re.compile(r"^('.*') (not found in|unexpectedly found in|!=|==) ('.*')$", re.S)
+
+
+def _side(literal: str) -> str:
+    """One side of a comparison an assertion says, as a cause says it: whole when it's short, else its start and how
+    long it is ('(function(){let INFO=…' (91,233 characters))."""
+    return literal if len(literal) <= 40 else f"{literal[:32]}…' ({len(literal) - 2:,} characters)"
+
+
 class Tally:
     """The one bar every runner counts into, and what came of each test: the runners run one after another, each test
     they report one more of the total (a runner that knows its total says it at once; go test's grow as they start).
@@ -187,6 +216,7 @@ class Tally:
         self.missing: dict[str, list[str]] = {}   # (what a test needed and didn't have, "pytest (package)": the tests)
         self.skips: list[dict] = []   # (each test skipped, not as missing what it needs: {"test", "why"} — why, as it said)
         self.failures: list[dict] = []
+        self.causes: set[str] = set()   # (what the tests that failed failed of, as said: cause — a traceback told once a cause)
         self.held: policy.Rules | None = None   # (the rules it runs by: main sets them; as the run finds things, the gates they settle are lit)
         self.lit: tuple = ()   # (what the run had found when the gates were last lit: lit again only when that changes)
         self.ran: list[str] = []
@@ -252,11 +282,16 @@ class Tally:
             self.skips.append({"test": name, "why": why})
         if skipped and missing:
             self.missing.setdefault(missing, []).append(name)
+        why = cause(text) if failed else ""
         if failed and text:
             self.failures.append({"test": name, "text": text})
-            tell(f"{name}\n{text}")
+            if why not in self.causes:   # (told in full once a cause: the next of it only in its log, its issue folded with the first's)
+                tell(f"{name}\n{text}")
         if failed:
-            issue("error", f"FAIL: {name}", fix=fix)
+            issue("error", f"FAIL: {name}" + (f": {why}" if why else ""), fix=fix,
+                  **({"log": f"{name}\n{text}"} if text and why and why in self.causes else {}))
+            if why:
+                self.causes.add(why)
         self.early()
         if counted and self.progress:   # (every test skipped, missing what it needs or not, in the bar's skipped count: never as passed)
             self.progress.draw(name, self.failed, self.warned, self.skipped + sum(len(v) for v in self.missing.values()))

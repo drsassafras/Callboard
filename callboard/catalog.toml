@@ -224,6 +224,15 @@ network = true
 about = "The dependencies: what's current, what's behind upstream, and the CVEs to act on."
 why = "Keeps the pinned versions moving and the known vulnerabilities in sight."
 
+[websecurity]
+title = "Web Security"
+kind = "websecurity"
+group = "security"
+cmd = "callboard tool websecurity"
+langs = ["Python", "Go", "JavaScript"]
+about = "What the project's pages are held to against other sites and injected code: the secure headers every response sends, what they let in and why, cookies, and requests from another site. Each check is a shared test's (the secure headers, the page checks), on unless callboard.toml says why it's left out; its page shows how each page stands, from the last time the tests drew them."
+why = "One place that says whether every page conforms, what the project lets in and why, and what it lets in that nothing uses."
+
 [style]
 title = "Wardrobe"
 kind = "style"

@@ -1,0 +1,29 @@
+{
+ "code": [
+  "callboard/*.py",
+  "callboard/*.html",
+  "callboard/*.js",
+  "callboard/settingslib/*"
+ ],
+ "runtime": {
+  "callboard": [
+   "secureheaders.py"
+  ]
+ },
+ "allow": {
+  "img": {
+   "data:": "the tab icon and the pages' own drawings, made in the page"
+  },
+  "font": {
+   "'self'": "the theme kit's fonts, served by the page's own server"
+  },
+  "connect": {
+   "'self'": "the page's own server, which it reads and tells what to do"
+  },
+  "policies": {
+   "callboard": "the icons' and the identicon's own markup, and the style review's page read again (devui.html, style.py)",
+   "dionysus-decor": "the theme kit's decorations are drawn as SVG (the kit's decor.js)",
+   "dionysus-theme": "the theme kit loads its decorations' script (the kit's theme.js)"
+  }
+ }
+}

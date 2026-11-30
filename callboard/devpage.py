@@ -1,6 +1,16 @@
 """What the dev tools' own pages share (callboard/style.py's review page, callboard/devui.py's callboard
 page): their colours, light and dark, and their tab icon (callboard's stage: icons), so they look like one set of tools. Not the app's look: the app's pages are the style guide's. And how their
-servers answer: to the browser that opened the address they printed only (Session), with the same headers (send)."""
+servers answer: to the browser that opened the address they printed only (Session), with the same headers (send): the
+shared standard's (callboard/secureheaders.py: MyStandards' library, callboard's own copy)."""
+
+from callboard import secureheaders
+
+# The Trusted Types policy a dev page's script makes, the one way it hands the page HTML (devui.html, style.py's review
+# page: each makes it once, by this name)
+POLICY = "callboard"
+# And the theme kit's own (Dionysus's theme.js and decor.js, which the pages wear: callboard/themekit.py): the one its
+# script loads the decorations' script through, and the one that script hands its drawings to the page through
+KIT_POLICIES = ("dionysus-decor", "dionysus-theme")
 
 LIGHT = ("--bg:#f4f4f1;--card:#fff;--ink:#1b1f1d;--mute:#5a625d;--line:#dcdcd6;--code:#f6f7f5;--before:#7f4205;"
          "--before-bg:#fbe8cf;--after:#155c37;--after-bg:#ddefe3;--gone:#8a1c14;--gone-bg:#f8d9d6")
@@ -75,17 +85,13 @@ def wardrobe_logo() -> str:
 
 # ---------------------------------------------------------------- their servers (127.0.0.1, a port of their own)
 def headers(nonce: str = "", img: str = "data:") -> list[tuple[str, str]]:
-    """What every response of a dev tool's page sends: never framed (an Approve or Start button overlaid by another
-    site's page), never sniffed, and a Content-Security-Policy that runs only the page's own script and styles (their
-    nonce, this response's: no style="..." in its markup) and loads nothing from anywhere else (but data: pictures, as
-    the tab icon is: icons)."""
-    script = f"'nonce-{nonce}'" if nonce else "'none'"
-    style = script
+    """What every response of a dev tool's page sends, the shared standard's (secureheaders): never framed (an Approve
+    or Start button overlaid by another site's page), never sniffed, never kept, no other site's window or files let near
+    it, every browser feature off, and a Content-Security-Policy that runs only the page's own script and styles (their
+    nonce, this response's: no style="..." in its markup), loads nothing from anywhere else (but data: pictures, as the
+    tab icon is: icons) and takes HTML from a script only through the pages' one Trusted Types policy (POLICY; and the theme kit's own two, KIT_POLICIES)."""
     img = img if "data:" in img.split() else f"{img} data:"
-    return [("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "DENY"),
-            ("Referrer-Policy", "no-referrer"),
-            ("Content-Security-Policy", f"default-src 'none'; script-src {script}; style-src {style}; connect-src 'self'; "
-                                        f"img-src {img}; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")]
+    return secureheaders.headers(nonce, img=img.split(), font=("'self'",), connect=("'self'",), policies=(POLICY, *KIT_POLICIES))
 
 
 def nonced(page: str, nonce: str) -> str:
@@ -339,9 +345,17 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
         def _json(self, fn, q) -> None:
             try:
                 got = fn(q)
+                body = json.dumps(got, default=str).encode()
             except (ValueError, OSError) as e:
                 return self._send(400, json.dumps({"error": str(e)}).encode(), "application/json")
-            self._send(200, json.dumps(got, default=str).encode(), "application/json")
+            except Exception as e:   # noqa: BLE001 — (a fault in the tool's own code: answered, never a dropped connection)
+                # Left to http.server, the connection closes with no answer at all, and the page can't tell that from a
+                # server that's gone ("Failed to fetch": "isn't answering"). Answered, the page says what went wrong.
+                import traceback
+                traceback.print_exc()
+                return self._send(500, json.dumps({"error": f"{title} hit a fault answering this ({type(e).__name__}: {e}); "
+                                                            "what it printed says more"}).encode(), "application/json")
+            self._send(200, body, "application/json")
 
         def do_GET(self):
             used[0] = time.time()

@@ -125,7 +125,7 @@ TAG_KINDS = ("release", "freeze", "preview", "alpha")
 # unit tests', whose runner is the project's own where it has one (tests/run.py).
 KIND_FILES = {"tests": "tests/run.py", "previews": "callboard/previews.py", "checks": "callboard/checks.py", "coverage": "callboard/coverage.py", "audit": "callboard/audit.py",
               "i18n": "callboard/i18n.py", "release": "callboard/release.py", "upkeep": "callboard/upkeep.py", "style": "callboard/style.py",
-              "shared": "callboard/shared.py", "mystandard": "callboard/standard.py"}
+              "shared": "callboard/shared.py", "mystandard": "callboard/standard.py", "websecurity": "callboard/websecurity.py"}
 def kind_file(kind: str) -> tuple[str, str, str]:
     """Where that kind's schema is: the file, how to say it, and the module it is when it's been imported."""
     path = KIND_FILES[kind]
@@ -1220,7 +1220,7 @@ def bars_clash(s: Setting, bars: Any) -> str:
     if s.kind not in ("threshold", "count") or not isinstance(bars, dict):
         return ""
     fail, warn = bars.get("fail"), bars.get("warn")
-    if not all(isinstance(n, (int, float)) and not isinstance(n, bool) for n in (fail, warn)):
+    if isinstance(fail, bool) or isinstance(warn, bool) or not isinstance(fail, (int, float)) or not isinstance(warn, (int, float)):
         return ""
     unit = s.unit if s.unit == "%" else (" " + s.unit if s.unit else "")
     if fail == warn:

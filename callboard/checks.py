@@ -1165,7 +1165,8 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
         """How another gate's rules hold what these checks found: the run's own judgment made again with them (with
         what ran for the other gates alone, ``others``), each tool that gate doesn't run left out."""
         def by(r: policy.Rules) -> int:
-            assert rules is not None
+            if rules is None:   # (judgeable's test: only a run with rules of its own judges another gate's)
+                raise ValueError("another gate's settings: this run has no rules of its own to judge them by")
             left_out = untaken(rules, r)
             if left_out and judge is not None:
                 raise ValueError("another gate's settings: its tools would run another way")

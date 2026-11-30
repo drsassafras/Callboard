@@ -5,7 +5,8 @@
     callboard tool style sample    # each of those Before (as approved) and After (now), side by side
     callboard tool style sample --before <folder>   # the Before from a folder of the approved look files
     callboard tool style review    # the maintainer only, at a terminal: the sample's page with Approve buttons
-                                   # (or r on callboard's board: review --board, its output in the sample's review.log)
+                                   # (or r on callboard's board: review --board, its output in the sample's review.log;
+                                   # or Review looks in the callboard UI, your browser: review --ui, the same)
     callboard tool style approve   # the maintainer only, at a terminal: the sample's looks go into the guide
 
 What the app is, callboard.toml's [style] says (each with its default):
@@ -43,6 +44,9 @@ What the app is, callboard.toml's [style] says (each with its default):
     sample_pages = ["", "settings"]    # the pages a theme's colour, a font or a decoration is seen on (every page, with no demo of its own)
     page_names = "app.js /PAGES = \\{(.*?)\\};/ /([a-z]+):/"   # every page, read from a script (sample_pages, otherwise)
     opens = ["info: #infopop opened by .info[data-info] id data-info"]   # a part of a page drawn only once it's opened
+    not_drawn = ["Loading…"]       # what a page of the app says until it's drawn (an element saying only that): a
+                                   # picture with one still showing, or with something the page's security policy
+                                   # blocked, is taken again, then said to have failed, never compared as a change
     made_from = ["tests/fakes.py"] # what else the pictures depend on: a change to any of it makes the sample out of date
     packages = "dev"               # the folder whose node_modules has Playwright (the project's own, found by itself)
 
@@ -196,6 +200,7 @@ APP_TOPS = tuple(dict.fromkeys(p.split("/")[0] for p in (WEB_REL, THEME_FILE) if
 DEMO_TREE = tuple(_list(_R, "demo_tree", list(APP_TOPS)))
 FIXED_PAGES = _list(_R, "sample_pages", [""] if OWN_DEMO else list(PAGES))   # where a mark, a colour or a font is seen
 PAGE_NAMES = _text(_R, "page_names")
+NOT_DRAWN = tuple(_list(_R, "not_drawn", []))   # (what a page says until it's drawn: style-sample.js, still.js unfinished)
 # The parts of a page drawn only once something opens them: a look in one is looked for, and photographed, with it open
 # (style-sample.js find) — "<name>: <the part> opened by <what opens it>[ id <the attribute that names each opener>]":
 # opened from each opener on the page in turn until one shows the look, and the same opener on the other side.
@@ -1078,7 +1083,16 @@ def sample(out: str = SAMPLE, before: str | None = None, live=None, stop=None) -
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(work)
     try:
+        started = made_from(before)
         rc = _sample(work, before, out, live, stop)
+        if rc == 0 and failed_captures(work) and made_from(before) != started and not (stop is not None and stop.is_set()):
+            # (pictures that didn't draw, and the code changed while they were taken — a script the security policy
+            # blocked, marked safe meanwhile: taken once more, before anyone is asked to approve what they show)
+            print("Some pages didn't finish drawing, and the code changed while the sample was made (a security policy, say): "
+                  "making it once more.", flush=True)
+            shutil.rmtree(work, ignore_errors=True)
+            os.makedirs(work)
+            rc = _sample(work, before, out, live, stop)
         if rc == 0 and os.path.exists(os.path.join(work, "index.html")):
             for f in os.listdir(out):
                 if f.endswith(".png") or f in ("index.html", "sample.json", "plan.json"):
@@ -1091,6 +1105,16 @@ def sample(out: str = SAMPLE, before: str | None = None, live=None, stop=None) -
     finally:
         shutil.rmtree(work, ignore_errors=True)
         lock.close()
+
+
+def failed_captures(folder: str) -> int:
+    """How many of the sample's pictures in ``folder`` couldn't be taken fairly (sample.json's failed: a page that didn't
+    finish drawing, or whose security policy blocked something: style-sample.js); 0 when it says none."""
+    try:
+        with open(os.path.join(folder, "sample.json"), encoding="utf-8") as f:
+            return int(json.load(f).get("failed") or 0)
+    except (OSError, ValueError, TypeError):
+        return 0
 
 
 def _sample(out: str, before: str | None, shown: str, live=None, stop=None) -> int:
@@ -1184,6 +1208,7 @@ def _sample(out: str, before: str | None, shown: str, live=None, stop=None) -> i
             plan = {"looks": [{"theme": t, "mode": m, "name": n} for t, m, n in LOOKS], "pages": app_pages(), "fixed": FIXED_PAGES,
                     "first": THEME_FIRST, "store": THEME_STORE, "data": DATA_AT, "theme_urls": list(THEME_URLS), "static": STATIC,
                     "opens": {k: {"part": v[0], "by": v[1], "id": v[2]} for k, v in OPEN_PARTS.items()}, "packages": PACKAGES,
+                    "not_drawn": list(NOT_DRAWN),
                     "items": items, "after": demos[0][1], "before": demos[1][1] if tree else None,
                     "time": int(time.time() * 1000)}   # (both sides see the same moment: "3 min ago" reads alike)
             with open(os.path.join(out, "plan.json"), "w", encoding="utf-8") as f:
@@ -1214,7 +1239,7 @@ def _sample(out: str, before: str | None, shown: str, live=None, stop=None) -> i
     with open(os.path.join(out, "sample.json"), "w", encoding="utf-8") as f:
         json.dump({"fingerprint": fp, "made_from": inputs, "made": datetime.datetime.now().isoformat(timespec="seconds"), "looks": count,
                    "workers": pool[0] if pool else None, "took": round(time.time() - started),
-                   "seen": counts["seen"], "code": counts["code"], "same": counts["same"], "shots": sorted(files),
+                   "seen": counts["seen"], "code": counts["code"], "same": counts["same"], "failed": counts.get("failed", 0), "shots": sorted(files),
                    "items": [{k: it[k] for k in ("id", "state", "look", "was", "now")} for it in items]}, f, indent=1)
     os.remove(os.path.join(out, "plan.json"))
     if feeding() and pool:   # (on callboard's board: its block's bar, full, says how the sample was made)
@@ -1226,6 +1251,9 @@ def _sample(out: str, before: str | None, shown: str, live=None, stop=None) -> i
     if src:
         print(f"  {counts['seen']} changed what's drawn, {counts['code']} aren't drawn on the demo pages (judge by the code), "
               f"{counts['same']} drew exactly the same before and after.")
+    if counts.get("failed"):
+        print(f"  {counts['failed']} picture{'s' if counts['failed'] != 1 else ''} couldn't be taken fairly (a page that didn't finish "
+              "drawing, or that its security policy blocked a script of): the review page says which. Those aren't changes in the look.")
     else:
         print("  No Before to compare with (approve keeps the approved files in git; or give one: sample --before <folder>).")
     print(f"For the maintainer to see and approve them: {REVIEW}")
@@ -1472,6 +1500,9 @@ def page_html(items: list, shots: dict, fp: str, off: dict | None, compared: boo
                       '<span class="swl side">Before</span><span class="swh">Click to switch</span></div></div>') if both else ""
             px = (f'<span class="px">{p["px"]:,} px differ, in {p["areas"]} area{"s" if p.get("areas") != 1 else ""} '
                   '(boxed in Diff)</span>') if p.get("px") else ""
+            # (a side that didn't finish drawing, taken twice: not compared, since what differs isn't the look)
+            px += (f'<span class="px warn">Capture failed, not a change in the look: {_esc("; ".join(_failed(p)))}. '
+                   'Run the sample again once the page draws.</span>') if p.get("failed") else ""
             # (the crops couldn't be put round the look at the same spot on both sides: callboard/style-sample.js shoot)
             px += ('<span class="px warn">Not lined up: the look isn\'t at the same spot in Before and After, so the '
                    'difference may be only where it was cropped</span>') if p.get("aligned") is False else ""
@@ -1532,7 +1563,14 @@ def page_html(items: list, shots: dict, fp: str, off: dict | None, compared: boo
     html = ("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
             + devpage.icons("wardrobe-icon") + "<title>Wardrobe</title><style>" + _CSS + devpage.LOGO_CSS + _swatches(body) + "</style></head><body><main>" + body +
             "</main><script>" + _JS + "</script></body></html>")
-    return html, {"seen": seen_looks, "code": len(s["code"]), "same": len(s["same"])}
+    failed = sum(1 for g in s["seen"] for p in g["pairs"] if p.get("failed"))   # (pictures that didn't draw: said where there are some)
+    return html, {"seen": seen_looks, "code": len(s["code"]), "same": len(s["same"]), **({"failed": failed} if failed else {})}
+
+
+def _failed(pair: dict) -> list[str]:
+    """Why a pair's pictures aren't a fair comparison (style-sample.js failed: {side: why}), Before first."""
+    got = pair.get("failed") or {}
+    return [str(got[k]) for k in ("before", "after") if got.get(k)] if isinstance(got, dict) else [str(got)]
 
 
 _CSS = (devpage.THEME + devpage.BASE +   # (the dev tools' pages' colours: callboard/devpage.py)
@@ -1604,7 +1642,12 @@ _CSS = (devpage.THEME + devpage.BASE +   # (the dev tools' pages' colours: callb
         ".making.stuck{background:var(--gone-bg);color:var(--gone)}@keyframes making{to{transform:rotate(360deg)}}"
         "@media (prefers-reduced-motion:reduce){.making::before{animation:none}}")
 
-_JS = ("var R=window.REVIEW;if(R){document.querySelectorAll('.ok,.online').forEach(function(x){x.hidden=false});"
+_JS = ("var R=window.REVIEW;"
+       # (the page read again is handed to the browser's parser through the dev pages' one Trusted Types policy, the only
+       # way their Content-Security-Policy takes a string as HTML: devpage.POLICY)
+       "var TT=window.trustedTypes&&window.trustedTypes.createPolicy?window.trustedTypes.createPolicy('callboard',{createHTML:function(s){return s;}}):null;"
+       "function tt(s){return TT?TT.createHTML(s):s;}"
+       "if(R){document.querySelectorAll('.ok,.online').forEach(function(x){x.hidden=false});"
        "document.querySelector('.offline').hidden=true;}"
        # (the tally: green, the looks approved; orange, the ones left; and once none are left, all of it says so in green)
        "function idsOf(cs){var s={};[].forEach.call(cs,function(c){c.dataset.ids.split(',').filter(Boolean).forEach(function(i){s[i]=1})});return s;}"
@@ -1704,7 +1747,7 @@ _JS = ("var R=window.REVIEW;if(R){document.querySelectorAll('.ok,.online').forEa
        "var o=document.querySelector('.offline');if(o)o.hidden=true;}"
        "document.querySelectorAll('details.same').forEach(function(d){d.open=true;});"
        "if(still)document.querySelectorAll('.flp').forEach(function(sw){sw.classList.add('still');});}"
-       "function redraw(html){var main=document.querySelector('main'),got=new DOMParser().parseFromString(html,'text/html').querySelector('main');"
+       "function redraw(html){var main=document.querySelector('main'),got=new DOMParser().parseFromString(tt(html),'text/html').querySelector('main');"
        "if(!main||!got)return;var fresh=document.importNode(got,true),was={},anchor=null,top=0;"
        "main.querySelectorAll('[data-v]').forEach(function(c){was[c.dataset.v]=c;"
        "if(!anchor&&c.getBoundingClientRect().bottom>0){anchor=c;top=c.getBoundingClientRect().top;}});"
@@ -1714,7 +1757,7 @@ _JS = ("var R=window.REVIEW;if(R){document.querySelectorAll('.ok,.online').forEa
        "if(anchor&&main.contains(anchor)){var d=anchor.getBoundingClientRect().top-top;if(Math.abs(d)>=0.5)window.scrollBy(0,d);}}"
        # (a change new to the page comes onto it with its pictures: they're loaded first, so none shows as an empty card —
        # each given 20 s, then it's drawn all the same)
-       "function loaded(html){var doc=new DOMParser().parseFromString(html,'text/html'),have={},srcs=[];"
+       "function loaded(html){var doc=new DOMParser().parseFromString(tt(html),'text/html'),have={},srcs=[];"
        "document.querySelectorAll('[data-v]').forEach(function(c){have[c.dataset.v]=1;});"
        "doc.querySelectorAll('main [data-v]').forEach(function(c){if(have[c.dataset.v])return;"
        "c.querySelectorAll('img').forEach(function(i){var u=i.getAttribute('src');if(u&&srcs.indexOf(u)<0)srcs.push(u);});});"
@@ -1866,9 +1909,9 @@ def review(out: str = SAMPLE, terminal: bool | None = None, open_browser: bool =
            ready=None, log: str | None = None, idle: float = IDLE, gone: tuple[float, float] = (3.0, 10.0), step: bool = False,
            make=None) -> int:
     """The sample's page with Approve buttons, served to this computer only (127.0.0.1) while it runs: Approve all, or a
-    change at a time, and what's approved leaves the page. Like approve: only at a terminal, and only for looks as the
-    sample showed them. It closes once everything is approved, once its page is closed (each open tab beats every 2 s and
-    says goodbye as it goes: ``gone`` is how long after a goodbye — a reload comes back sooner — and how long without a beat
+    change at a time, and what's approved leaves the page. Like approve: only at a terminal (or from the callboard UI's
+    Review looks, in your browser: --ui), and only for looks as the sample showed them. It closes once everything is
+    approved, once its page is closed (each open tab beats every 2 s and says goodbye as it goes: ``gone`` is how long after a goodbye — a reload comes back sooner — and how long without a beat
     it stops), or after an hour unused (the beats don't count as using it: a tab left open and forgotten doesn't keep it
     open for ever). With log (callboard's board, the
     r key: the board is on the terminal), what it says goes to that file instead. With ``make`` (main's, when the sample
@@ -2085,19 +2128,21 @@ def main(argv: list[str]) -> int:
     if cmd == "approve":
         return approve()
     if cmd == "review":
-        if argv[2:] not in ([], ["--board"], ["--step"]):
-            print("callboard tool style review [--board | --step]", file=sys.stderr)
+        if argv[2:] not in ([], ["--board"], ["--step"], ["--ui"]):
+            print("callboard tool style review [--board | --step | --ui]", file=sys.stderr)
             return 2
         # --board: opened from callboard's board (its r key), which is on the terminal: what it says goes to a file
         # --step: a step of callboard's board (its Wardrobe, once the rest is done): on the board's terminal, what it
         # says sent to the board
-        step = argv[2:] == ["--step"]
-        log = os.path.join(SAMPLE, "review.log") if argv[2:] == ["--board"] else None
+        # --ui: opened from the callboard UI (a block's Review looks), by you in the browser that page was opened in:
+        # no terminal, what it says goes to the same file; the Approve buttons are still yours alone to press
+        step, ui = argv[2:] == ["--step"], argv[2:] == ["--ui"]
+        log = os.path.join(SAMPLE, "review.log") if argv[2:] in (["--board"], ["--ui"]) else None
         diff = pending()
         if any(diff.values()) and not sample_shows(diff, SAMPLE) and not step:
             # (what check flags, the page shows: the page opened at once, the sample made again while it's open)
             os.makedirs(SAMPLE, exist_ok=True)
-            return review(log=log, make=lambda live, stop: sample(live=live, stop=stop))
+            return review(log=log, terminal=True if ui else None, make=lambda live, stop: sample(live=live, stop=stop))
         if any(diff.values()) and not sample_shows(diff, SAMPLE):   # (on callboard's board, a step: made before it, as before)
             import contextlib
             os.makedirs(SAMPLE, exist_ok=True)
@@ -2108,14 +2153,14 @@ def main(argv: list[str]) -> int:
                 if sample():
                     print("The sample couldn't be made: see above.", file=sys.stderr)
                     return 1
-        return review(log=log, terminal=True if step else None, step=step)
+        return review(log=log, terminal=True if step or ui else None, step=step)
     print(__doc__)
     return 2
 
 
 if __name__ == "__main__":
     from callboard import cli  # (callboard/cli.py: what every tool's command line does the same)
-    _answered = cli.front(sys.argv[1:], __doc__, "callboard tool style", options=("--before=", "--board", "--step"), commands=("check", "sample", "approve", "review"))
+    _answered = cli.front(sys.argv[1:], __doc__, "callboard tool style", options=("--before=", "--board", "--step", "--ui"), commands=("check", "sample", "approve", "review"))
     if _answered is not None:
         sys.exit(_answered)
     try:

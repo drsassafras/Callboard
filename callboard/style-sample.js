@@ -10,12 +10,15 @@
 // see the same moment (plan.time), so "3 min ago" reads alike, and the same data: the first answer to each of the app's
 // data requests is kept and given to every page after it (callboard/still.js frozen), and asked for once the page's fonts
 // are in (fontsFirst: nothing measured in a fallback font). Every picture is taken still (still.js
-// SHOT: no animation, transition or caret), so a look photographed twice comes out the same.
+// SHOT: no animation, transition or caret), so a look photographed twice comes out the same. A page that didn't finish
+// drawing (still.js unfinished: something its security policy blocked, or its own "Loading…" still showing: plan.not_drawn)
+// is opened once more; if it still hasn't, its pictures say the capture failed (failed: {side: why}), and they're not
+// compared: what differs there isn't a change in the look.
 //
 // Needs Playwright (the project's own install, plan.packages; style.py passes NODE_PATH too). It says how it's going on stdout, a line of JSON each, for style.py's progress bar (callboard/progress.py):
 // {"total": n} first, {"page": "<what was looked at>"} after each page, {"partial": {"shots", "done": [id, ...]}} each
 // time more looks have all their pictures (callboard/style.py review shows those while the rest are taken), and last
-// {"shots": {"<id>": [{"label", "before", "after", "same", "diff"}, ...]}}: the pictures of each look, two by two.
+// {"shots": {"<id>": [{"label", "before", "after", "same", "diff", "failed"?}, ...]}}: the pictures of each look, two by two.
 // Node runs this (its globals); what a function given to the page reads is the page's, through globalThis.
 "use strict";
 require("./cli.js").front(process.argv.slice(2), "node callboard/style-sample.js", "The style sample's pictures (callboard/style.py sample runs this; not run by hand).",
@@ -24,7 +27,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { createRequire } = require("module");
-const { SHOT, isData, dataAt, frozen, fontsFirst, settle, crops } = require("./still.js");
+const { SHOT, isData, dataAt, frozen, fontsFirst, settle, watch, unfinished, crops } = require("./still.js");
 
 const [OUT] = process.argv.slice(2);
 const plan = JSON.parse(fs.readFileSync(path.join(OUT, "plan.json"), "utf-8"));
@@ -39,16 +42,19 @@ const STATIC = plan.static || "/", THEME_URLS = plan.theme_urls || [], PARTS = p
 const WAIT = 2000;   // the page's first draw and its decorations (a decoration script paints on the next frames)
 const SIDES = plan.before ? ["before", "after"] : ["after"];
 const AFTER = new URL(plan.after).origin;
+const NOT_DRAWN = plan.not_drawn || [];   // ([style] not_drawn: what a page says before it's drawn, "Loading…")
 
 // side "before": the approved app's files over today's data (judge.only: just those paths of it; judge.except: all
-// but those: "document" the page itself, a path ending in / all under it).
+// but those: "document" the page itself, a path ending in / all under it). {ctx, p, failed}: failed, why the page
+// didn't finish drawing (still.js unfinished), when it still hadn't the second time it was opened ("" when it had).
 const ANSWERS = new Map();   // the app's data, as first answered: every page of the sample is given the same (still.js)
-async function open(browser, look, page, width, side, judge, media) {
+async function open(browser, look, page, width, side, judge, media, again) {
   const ctx = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 2, colorScheme: look.mode, ...(media || {}) });
   await ctx.clock.setFixedTime(plan.time);
   // the theme, put on as the app keeps it ([style] theme_store: its localStorage key); with none, the browser's light or dark alone
   if (plan.store) await ctx.addInitScript(([key, o]) => { try { localStorage.setItem(key, JSON.stringify(o)); } catch { /* none */ } }, [plan.store, { theme: look.theme, mode: look.mode }]);
   await fontsFirst(ctx);
+  await watch(ctx);
   const data = frozen(ANSWERS);
   await ctx.route("**/*", async (route) => {
     const req = route.request(), u = new URL(req.url());
@@ -70,10 +76,20 @@ async function open(browser, look, page, width, side, judge, media) {
   });
   const p = await ctx.newPage();
   await p.goto(plan.after + "/" + page);
-  await p.waitForTimeout(WAIT);
+  await p.waitForTimeout(again ? WAIT * 3 : WAIT);
   await settle(p);
-  return { ctx, p };
+  const failed = await unfinished(p, NOT_DRAWN);
+  if (failed && !again) {   // (once more, given longer: a page caught before it was drawn, or a policy changed meanwhile)
+    await ctx.close();
+    return open(browser, look, page, width, side, judge, media, true);
+  }
+  return { ctx, p, failed: failed ? (side === "before" ? "Before: " : "After: ") + failed : "" };
 }
+// What kept a page's pictures from being fair, of the sides given ({side: {failed}}): {side: why}, or null.
+const failures = (opened) => {
+  const f = Object.fromEntries(Object.entries(opened).filter(([, o]) => o && o.failed).map(([sd, o]) => [sd, o.failed]));
+  return Object.keys(f).length ? f : null;
+};
 
 // Marks the first element on the page that wears the look, and is drawn; false if there's none. A look in a part the
 // page draws only once it's opened (f.open: callboard/style.py OPENS) is looked for with that part open — an info bubble,
@@ -391,10 +407,11 @@ async function drained() {
     comparing = c.catch(() => {});
     return c;
   };
-  const pair = async (label, before, after, tag, clip, aligned, caught) => {
-    const c = await compared(before, after, tag + "-diff.png");
+  const pair = async (label, before, after, tag, clip, aligned, caught, failed) => {
+    // (a side that didn't finish drawing: not compared, and never "the same" — the capture failed, not the look)
+    const c = failed ? { same: false } : await compared(before, after, tag + "-diff.png");
     return { label, before, after, same: c.same, diff: c.diff || null, px: c.px || 0, areas: c.areas || 0, clip: clip || null,
-      ...(aligned === false ? { aligned: false } : {}), ...(caught === false ? { caught: false } : {}) };
+      ...(aligned === false ? { aligned: false } : {}), ...(caught === false ? { caught: false } : {}), ...(failed ? { failed } : {}) };
   };
   const done = new Set();
   const drawn = new Array(images.length), shot = [], fixed = [];
@@ -412,7 +429,8 @@ async function drained() {
           const m = /^theme (\w+)(?:\/(\w+))? /.exec(it.look);   // a theme's look: only in that theme (and mode)
           if (m && m[1] !== "font" && (m[1] !== look.theme || (m[2] && m[2] !== look.mode))) continue;
           const b = x.pair[JSON.stringify(it.find.judge)];
-          add(it.id, { label: lookName(look) + " · /" + x.pg, before: b.before, after: x.after, same: b.same, diff: b.diff, px: b.px, areas: b.areas });
+          add(it.id, { label: lookName(look) + " · /" + x.pg, before: b.before, after: x.after, same: b.same, diff: b.diff, px: b.px, areas: b.areas,
+            ...(b.failed ? { failed: b.failed } : {}) });
         }
       }
     }
@@ -467,6 +485,7 @@ async function drained() {
       const [judge, media] = JSON.parse(rest.join(" "));
       const open_ = {};
       for (const side of SIDES) open_[side] = await open(browser, look, pg, Number(width), side, judge, media);
+      const failed = failures(open_);
       const got = [];
       for (const it of list) {
         const ss = Object.fromEntries(SIDES.map((sd) => [sd, null]));
@@ -512,7 +531,7 @@ async function drained() {
       for (const side of SIDES) await open_[side].ctx.close();
       say({ page: lookName(look) + ": " + pg });
       for (const x of got) {
-        x.pair = x.g.before || x.g.after ? await pair(lookName(look) + " · /" + pg + x.label, x.g.before || null, x.g.after || null, "look" + x.it.id + "-" + tag + x.part, x.g.clip, x.g.aligned, x.caught) : null;
+        x.pair = x.g.before || x.g.after ? await pair(lookName(look) + " · /" + pg + x.label, x.g.before || null, x.g.after || null, "look" + x.it.id + "-" + tag + x.part, x.g.clip, x.g.aligned, x.caught, failed) : null;
       }
       shot[n] = { look, got };
       if (!--waiting[pg]) {
@@ -551,21 +570,23 @@ async function drained() {
       queue(Infinity, async () => {
         const file = (side, v) => "page-" + pg + "-" + tag + "-" + side + (v ? "-" + v : "") + ".png";
         const after = file("after");
-        let ctx, p;
-        ({ ctx, p } = await open(browser, look, pg, 1280, "after"));
+        let ctx, p, failed;
+        ({ ctx, p, failed } = await open(browser, look, pg, 1280, "after"));
+        const afterFailed = failed;
         await p.screenshot({ ...SHOT, path: path.join(OUT, after) });
         await ctx.close();
         const pair = {};
         let v = 0;
         for (const [key, judge] of Object.entries(variants)) {
-          if (!plan.before) { pair[key] = { before: null, same: false, diff: null }; continue; }
+          if (!plan.before) { pair[key] = { before: null, same: false, diff: null, ...(afterFailed ? { failed: { after: afterFailed } } : {}) }; continue; }
           const k = String(++v);
           let before = file("before", k);
-          ({ ctx, p } = await open(browser, look, pg, 1280, "before", judge));
+          ({ ctx, p, failed } = await open(browser, look, pg, 1280, "before", judge));
           try { await p.screenshot({ ...SHOT, path: path.join(OUT, before), timeout: 15000 }); } catch { before = null; }   // (it couldn't draw)
           await ctx.close();
-          const c = await compared(before, after, file("diff", k));
-          pair[key] = { before, same: c.same, diff: c.diff || null, px: c.px || 0, areas: c.areas || 0 };
+          const bad = failures({ before: { failed }, after: { failed: afterFailed } });
+          const c = bad ? { same: false } : await compared(before, after, file("diff", k));
+          pair[key] = { before, same: c.same, diff: c.diff || null, px: c.px || 0, areas: c.areas || 0, ...(bad ? { failed: bad } : {}) };
         }
         say({ page: lookName(look) + ": " + pg });
         fixed[n] = { look, pg, after, pair };

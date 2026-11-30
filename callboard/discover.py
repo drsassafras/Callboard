@@ -159,7 +159,8 @@ def _mounts(app: dict) -> list[tuple[str, str]]:
     work = app.get("active_workloads")
     work = work if isinstance(work, dict) else {}
     said = list(work.get("volumes") or []) if isinstance(work.get("volumes"), list) else []
-    for c in (work.get("container_details") if isinstance(work.get("container_details"), list) else []):
+    each = work.get("container_details")
+    for c in (each if isinstance(each, list) else []):
         if isinstance(c, dict) and isinstance(c.get("volume_mounts"), list):
             said += c["volume_mounts"]
     out: list[tuple[str, str]] = []
@@ -294,25 +295,25 @@ def look(table: dict, root: str, run: Callable | None = None, answers: Callable 
     mounts: list[tuple[str, str]] = []   # (the app's folders on the system, where the app list says them)
     app_name = ""
     if "app" in spec:
-        key = spec["app"]["setting"]
-        given = str(held.get(key, ""))
+        setting = spec["app"]["setting"]
+        given = str(held.get(setting, ""))
         words = _words(spec["app"]["run"], held, "[discover.app] run")
         fb = _words(spec["app"].get("fallback", []), held, "[discover.app] fallback") or None
         code, out, err = ask(words, fb) if words else (1, "", "")
         apps = _apps(out) if code == 0 else None
         if apps is None:
-            light("app", "fail" if key in bad else "warn", "The apps here can't be listed", bad.get(key) or _last(err) or "What the remote said isn't a list of apps")
+            light("app", "fail" if setting in bad else "warn", "The apps here can't be listed", bad.get(setting) or _last(err) or "What the remote said isn't a list of apps")
         else:
             names = [a["name"] for a in apps]
             near = difflib.get_close_matches(given, names, n=OFFERS, cutoff=0.6) if given else names[:OFFERS]
-            offers = [{"setting": key, "value": n, "says": f"Use {n}"} for n in near]
+            offers = [{"setting": setting, "value": n, "says": f"Use {n}"} for n in near]
             here = "Apps found here: " + ", ".join(names) if names else "No apps are installed here"
             mine = next((a for a in apps if a["name"] == given), None)
             if mine:
                 found_port, mounts, app_name = mine["port"], mine["mounts"], given
                 light("app", "ok", f"App {given} found", (mine["state"].capitalize() + ". " if mine["state"] else "") + f"{len(names)} app{'s' if len(names) != 1 else ''} on this system.")
-            elif key in bad:
-                light("app", "fail", "The app's name can't be used", bad[key] + ". " + here, offers)
+            elif setting in bad:
+                light("app", "fail", "The app's name can't be used", bad[setting] + ". " + here, offers)
             else:
                 light("app", "warn", f"No app named {given}" if given else "No app chosen yet", here, offers)
 

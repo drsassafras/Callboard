@@ -128,6 +128,8 @@ def gate_box(gates: tuple[str, ...], lights: dict[str, str], bg: str, at: str = 
     wide = 2 * len(gates) + 1
     return f"{bg} {' '.join(cells)} ", wide
 SKIP = re.compile(r"^(\S+) skipped: (.+)$", re.S)   # (a test skipped, as a runner says it: its name, then why)
+FAILED = re.compile(r"^FAIL: (\S+): (.+)$", re.S)   # (a test failed, as a runner says it: its name, then its cause — unittests.cause)
+NAMED = 6   # (the most tests a folded issue names: the rest counted — its fix runs them all)
 
 
 def skip_key(i: dict) -> tuple | None:
@@ -136,32 +138,67 @@ def skip_key(i: dict) -> tuple | None:
     return (i["level"], m.group(2), i.get("fix", ""), i.get("where", "")) if m else None
 
 
+def fail_key(i: dict) -> tuple | None:
+    """What a failed test's issue shares with the others that failed of the same cause (None: not one of them): not
+    its fix, each test's own — the folded one's runs them all (``rerun``)."""
+    m = FAILED.match(i["text"])
+    return ("FAIL", i["level"], m.group(2), i.get("where", "")) if m else None
+
+
+def named(names: list[str]) -> str:
+    """Which tests a folded issue is: their class said once when they share it, the first NAMED of them and how many
+    more — twenty page tests are one line to read, not twenty."""
+    heads = {x.rsplit(".", 1)[0] for x in names if "." in x}
+    same = len(heads) == 1 and all("." in x for x in names)
+    shown = [x.rsplit(".", 1)[1] for x in names] if same else list(names)
+    more = len(shown) - NAMED if len(shown) > NAMED + 1 else 0
+    listed = ", ".join(shown[: len(shown) - more]) + (f" and {more} more" if more else "")
+    return f"{heads.pop()}: {listed}" if same else listed
+
+
+def rerun(names: list[str], fixes: list[str]) -> str:
+    """The one command that runs the tests of a folded failure again: each test's own fix with its name at the end
+    (python3 -m unittest a.B.test_x) given all their names, or their class when they share one and there are more than a
+    few; else the first one's (go test's, its pattern its own)."""
+    prefixes = {f[: -len(n)] for f, n in zip(fixes, names, strict=True) if n and f.endswith(n)}
+    if len(prefixes) != 1 or not all(f.endswith(n) for f, n in zip(fixes, names, strict=True)):
+        return fixes[0] if fixes else ""
+    prefix = prefixes.pop()
+    heads = {x.rsplit(".", 1)[0] for x in names if "." in x}
+    if len(names) > 3 and len(heads) == 1 and all("." in x for x in names):
+        return prefix + heads.pop()
+    return prefix + " ".join(names)
+
+
 def folded(found: list[dict]) -> list[dict]:
-    """The issues with the tests skipped for one reason as one of them: how many, why, and which ("more": their names,
-    their class said once when they share it) — thirteen page tests without their tool are one thing to know, not
-    thirteen. Each where the first of its kind was; anything else as it is."""
+    """The issues with the tests skipped for one reason as one of them, and the tests that failed of one cause: how
+    many, why, and which ("more": their names, named), a failure's fix the one command that runs them all again —
+    thirteen page tests without their tool, or twenty whose server didn't start, are one thing to know, not thirteen or
+    twenty. Each where the first of its kind was; anything else as it is."""
     out: list[dict] = []
-    groups: dict[tuple, list[str]] = {}
+    groups: dict[tuple, list[tuple[str, str]]] = {}
     for i in found:
-        key, m = skip_key(i), SKIP.match(i["text"])
+        key = skip_key(i) or fail_key(i)
+        m = (SKIP if key and key[0] != "FAIL" else FAILED).match(i["text"])
         if key is None or m is None:
             out.append(i)
             continue
         if key not in groups:
             groups[key] = []
             out.append({**i, "_key": key})
-        groups[key].append(m.group(1))
+        groups[key].append((m.group(1), i.get("fix", "")))
     for n, i in enumerate(out):
         key = i.get("_key")
         if key is None:
             continue
-        names = groups[key]
+        names = [x for x, _ in groups[key]]
         i = out[n] = {k: v for k, v in i.items() if k != "_key"}
         if len(names) > 1:
-            heads = {x.rsplit(".", 1)[0] for x in names if "." in x}
-            same = len(heads) == 1 and all("." in x for x in names)
-            i["text"] = f"{len(names)} tests skipped: {key[1]}"
-            i["more"] = (f"{heads.pop()}: " + ", ".join(x.rsplit(".", 1)[1] for x in names)) if same else ", ".join(names)
+            failed = key[0] == "FAIL"
+            i["text"] = f"{len(names)} tests {'failed' if failed else 'skipped'}: {key[2] if failed else key[1]}"
+            i["more"] = named(names)
+            if failed:
+                i["fix"] = rerun(names, [f for _, f in groups[key]])
     return out
 
 
@@ -202,6 +239,24 @@ LOOK_BACK = 30  # (the earlier records read for how long each block took: Board.
 def plain(text: str) -> str:
     """A line as it reads: colours gone, and of a line redrawn with \\r, what it ended as."""
     return ANSI.sub("", text.rsplit("\r", 1)[-1]).replace("\t", "  ").strip()
+
+
+TOLD_WIDE = 240   # (the widest line of what's told that's put above the board: a test's 100 KB assertion, its start)
+TOLD_LINES = 30   # (and the most lines of it: a traceback's end, where its cause is)
+RULE = re.compile(r"^[=\-]{10,}$")   # (a runner's rule between its failures: ===… and ---…)
+
+
+def trimmed(text: str, log: str = "") -> str:
+    """What's told, as it's put above the board: the runner's rules gone, each line cut at TOLD_WIDE, and of more than
+    TOLD_LINES its first line (whose it is) and its last ones (the traceback's end: where it failed, and why); where
+    anything was left out, a last line says where all of it is (``log``: the section's output)."""
+    kept = [x for x in text.split("\n") if not RULE.match(x.strip())]
+    lines = [x if len(x) <= TOLD_WIDE else f"{x[:TOLD_WIDE]}… ({len(x) - TOLD_WIDE:,} more characters)" for x in kept]
+    if len(lines) > TOLD_LINES - 1:
+        lines = [lines[0], f"… {len(lines) - TOLD_LINES + 2} lines left out", *lines[-(TOLD_LINES - 3):]]
+    if log and lines != kept:
+        lines.append(f"(all of it: {log})")
+    return "\n".join(lines)
 
 
 class Section:
@@ -277,7 +332,7 @@ class Section:
         self.then_work: int | None = None   # (what its second step has to do, as its first said: 0, it isn't run)
         self.then_failed = False            # (its second step failed, and said so: then's fail_note)
         self.issues: list[dict] = []        # (what it found, as it said: {"level", "text", "fix"} — dev/progress.issue)
-        self.skipsaid: set[tuple] = set()   # (why tests were skipped, as said above the board already: once a reason)
+        self.skipsaid: set[tuple] = set()   # (why tests were skipped, or failed, as said above the board already: once a reason)
         self.fresh: list[dict] = []         # (those of them not yet said above the board: said at the next frame, as they're found)
         self.said: str | None = None   # (what the tool said came of it, for the line under its bar: dev/progress.said)
         self.expected: float | None = None   # (how long it took the last time it ran to an end: Board.last_times — its bar, while it counts nothing, fills by it)
@@ -310,6 +365,8 @@ class Section:
             return self.viewed[0]
         if self.state == "running" and self.failing:
             return "fail"
+        if self.settled:   # (its first step's result, a warning or a failure, while its second runs or waits: said now)
+            return self.settled
         if self.state in ("running", "pass") and self.warned:
             return "warn"
         return self.state
@@ -326,13 +383,32 @@ class Section:
         return "info", f"not at {self.view}" if light == "-" else f"not known at {self.view}"
 
     @property
+    def settled(self) -> str:
+        """A warning or a failure its run has found already, while it still has a step to go: its first step's result
+        (the looks waiting, while the sample is made) —
+        a result its second step can't make better, so its block and its letter say it now, not once it all ends. ""
+        when it's done, in its first step, or its first step found nothing wrong."""
+        if self.done or self.phase != 1 or self.aside or self.info is not None or self.upkeep:   # (the dependencies' second step says their result again: moved, they may be current)
+            return ""
+        rc = self.rc
+        if not rc:
+            return ""
+        if (self.warn_rc is not None and rc == self.warn_rc) or rc in self.warn_more:
+            return "warn"
+        if rc in (self.tell_rc, self.not_run_rc):
+            return ""
+        return "fail"
+
+    @property
     def lamps(self) -> dict[str, str]:
         """Its lights, with the focus gate's the state it ended in (a check that doesn't say its lights has that one) —
         or, still running with a failure (``failing``), red there already: its block is red by it, and a failure can't
         get better by the end. The other gates' stay to come (blue) until it says them: their rules may hold it otherwise. (A
         check says, at its first failure, the gates that already fail it: those are red then too — policy.lit's early.)"""
-        if self.own and not self.aside and (self.done or self.failing):
-            return {**self.lights, self.own: self.state if self.done else "fail"}
+        if self.own and not self.aside:
+            now = self.state if self.done else "fail" if self.failing else self.settled or ("warn" if self.state == "running" and self.warned else "")
+            if now:   # (a warning found while it runs, or its first step's: orange now, as its block is — it can only get worse)
+                return {**self.lights, self.own: now}
         return self.lights
 
     @property
@@ -476,9 +552,10 @@ class Section:
         if rec is not None and isinstance(rec.get("tell"), str):   # (what there is to read of one, in full, as it comes: said now)
             # (headed with whose it is, what it is, and what it ran on when the tool said: no block beside it says so)
             told = f"{self.heading(str(rec.get('where') or ''), str(rec.get('level') or 'error'))}\n{rec['tell']}"
-            self.telling.append(told)
+            # (above the board, what there is to read of it, trimmed: no line wider than a few of the terminal's, no more
+            # than a screenful — the whole of it in its output as it came, the log the callboard UI shows: trimmed())
+            self.telling.append(trimmed(told, self.log))
             self.told_above.append(told)
-            # (and in its output as it came, the log the callboard UI shows: the same text, what's above the board is what's there)
             self.out.write(told + "\n")
             return
         if rec is not None and isinstance(rec.get("then"), int):   # (what its second step has to do: 0, nothing)
@@ -508,6 +585,7 @@ class Section:
         self.release()
         if self.state in ("stopped", "skipped"):
             self.rc = rc
+            self.halt()   # (what it said as it went down: still not at work)
             return
         if self.final_phase == 1:   # (its action done: its check again next, the end state its)
             self.final_phase, self.phase, self.state = 2, 2, "waiting"
@@ -572,12 +650,21 @@ class Section:
             self.proc.stdout.close()
         self.proc = None
 
+    def halt(self):
+        """Its bars once it's stopped part way: nobody at work on them (no workers, no ticking), and the step it was at
+        said as where it stopped ("stopped at build ffmpeg 2/4: …"), not as one still under way."""
+        for b in self.bars.values():
+            b.workers, b.since = None, None
+            if b.label and not b.label.startswith("stopped at "):
+                b.label = f"stopped at {b.label}"
+
     def stop(self, note: str, state: str = "stopped"):
         """Ended before its end: stopped (Enter: orange), or skipped (another's failure made it pointless: grey)."""
         if self.proc is not None:
             self.state = state
             self.note = note
             stop_group(self.proc)
+            self.halt()
         elif self.state == "waiting":
             self.state = state
             self.note = note
@@ -621,7 +708,7 @@ class Section:
         if n and took:   # (its workers before its time, a dot between the two: the row's facts, left to right)
             took = f"{n} worker{'s' if n != 1 else ''} · {took}"
         room = width - len(took) - 3
-        box, boxed = gate_box(self.gates if self.lit else (), self.lamps, CAPSULE[self.shown], self.view or self.own, busy=self.state in ("running", "waiting"),   # (its letters blue as its block is, at work or yet to start)
+        box, boxed = gate_box(self.gates if self.lit else (), self.lamps, CAPSULE[self.shown], self.view or self.own, busy=self.state == "running",   # (its letters blue while it's at work; dim while it waits, as when it's done)
                                word=SHORT["-"] if (self.aside and not self.view and self.done) or self.lamps.get(self.view or self.own) == "-" else SHORT.get(self.shown, ""), words=self.words)
         if boxed and room - boxed < TITLE + 12:   # (a terminal too narrow for both: the status stays)
             box, boxed = "", 0
@@ -1073,7 +1160,7 @@ class Board:
             body = HEAD if i == 0 else HEAD.replace("[1;", "[")
             right, drawn = (took, took) if i == 0 else self.tally()[::-1] if i == 1 else ("", "")
             box, boxed = gate_box(self.gates if i == 0 and any(s.lit for s in self.sections) else (), self.lights(), HEAD_CAPSULE, self.view,
-                                   busy=any(s.lit and not s.done for s in self.sections),
+                                   busy=any(s.lit and s.state == "running" for s in self.sections),
                                    word="Run" if any(s.lit and not s.done for s in self.sections) else SHORT.get(self.lights().get(self.view, ""), ""), words=self.words)
             tail = "  "
             if boxed and width - 4 - len(right) - boxed - 2 >= TITLE + 12:   # (the whole board's lights, after its time: against the right edge)
@@ -1175,9 +1262,10 @@ class Board:
             s.fresh += s.owed()
         if s.fresh:   # (what it found since the last frame, as the Issues at the end list it: every tool's, the one way)
             # (tests skipped for a reason already said here: not said again as each comes — the Issues count them)
-            keys = [skip_key(i) for i in s.fresh]
-            new, s.fresh = folded([i for i, k in zip(s.fresh, keys, strict=True) if k is None or k[:2] not in s.skipsaid]), []
-            s.skipsaid.update(k[:2] for k in keys if k)
+            # (and tests that failed of a cause already said: not said again, nor told again in full — the Issues count them)
+            keys = [skip_key(i) or (k[:3] if (k := fail_key(i)) else None) for i in s.fresh]
+            new, s.fresh = folded([i for i, k in zip(s.fresh, keys, strict=True) if k is None or k[:3 if k[0] == "FAIL" else 2] not in s.skipsaid]), []
+            s.skipsaid.update(k[:3 if k[0] == "FAIL" else 2] for k in keys if k)
             if new:
                 found = "\n".join(issue_lines(s.title, new))
                 text += f"\n{found}\n"

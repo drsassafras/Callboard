@@ -19,7 +19,7 @@ What it reads:
                        and the scripts in the folders that hold one
     [dhtml] package    the folder of the package.json the checks read; not set, the project's root, else dev. Its
                        "browserslist" is the target browsers (not set: Browserslist's defaults), "graceful" what a target
-                       lacks but the pages can do without ({feature: why}), "stylelint", "eslint" and "htmlvalidate" each
+                       lacks but the pages can do without ({feature: why}; a script's as js.<name>), "stylelint", "eslint" and "htmlvalidate" each
                        tool's own settings (not set: its recommended checks). A tool that package.json names (in its
                        dependencies) is the project's own install of it, with what goes with it; else each is fetched
                        at its pin in callboard/tools.toml the first time it runs.

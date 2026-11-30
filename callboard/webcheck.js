@@ -7,7 +7,8 @@
 // The job (a JSON file callboard/webcheck.py writes): "packages" (the folder whose node_modules has the tool: the
 // project's own, or the one callboard fetched at its pin), "files" (each {"path", "as"}: the file, and what it's called
 // in a finding; "made": true for one the project's plan made, which has no line of the project's to name), "targets"
-// (the browsers, a Browserslist query), "graceful" (what a target lacks but the pages can do without: {feature: why}),
+// (the browsers, a Browserslist query), "graceful" (what a target lacks but the pages can do without: {feature: why}; a CSS feature by its caniuse name, a
+// page's by its MDN path (html.…), a script's as js.<what the script asks for>),
 // "settings" (the tool's own, from the project's package.json), and for TypeScript "tsconfig", for axe-core "a11y".
 // What it prints: one JSON object, {"version", "findings": [{"path", "line", "col", "severity", "message", "code"}]}
 // or {"error": why it couldn't run}. Nothing here decides what a finding is held as: callboard.toml's rules do.
@@ -138,6 +139,9 @@ function eslintConfig(node = []) {
   const presets = { "@eslint/js:recommended": () => need("@eslint/js").configs.recommended,
     "eslint-plugin-compat:flat/recommended": () => need("eslint-plugin-compat").configs["flat/recommended"] };
   const globals = need("globals");
+  // (what a target lacks but the scripts can do without, as "graceful" names it: js.<what the script asks for>, the
+  // name eslint-plugin-compat finds it by. The script asks whether it's there first: that's what makes it one)
+  const graceful = Object.keys(JOB.graceful || {}).filter((id) => id.startsWith("js.")).map((id) => id.slice(3));
   return [
     ...own.extends.map((name) => {
       if (!presets[name]) throw new Error(`eslint settings: no such preset: ${name} (${Object.keys(presets).join(", ")})`);
@@ -145,7 +149,7 @@ function eslintConfig(node = []) {
     }),
     { languageOptions: { ecmaVersion: own.ecmaVersion, sourceType: own.sourceType },
       ...(own.reportUnusedDisableDirectives === undefined ? {} : { linterOptions: { reportUnusedDisableDirectives: own.reportUnusedDisableDirectives ? "error" : "off" } }),
-      settings: { browserslistOpts: { path: JOB.packages }, lintAllEsApis: true }, rules: own.rules || {} },
+      settings: { browserslistOpts: { path: JOB.packages }, lintAllEsApis: true, polyfills: graceful }, rules: own.rules || {} },
     { ...(node.length ? { ignores: node } : {}), languageOptions: { globals: { ...globals.browser, ...(own.globals || {}) } } },
     ...(node.length ? [{ files: node, languageOptions: { sourceType: "commonjs", globals: { ...globals.node, ...(own.globals || {}) } } }] : []),
   ];

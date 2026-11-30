@@ -10,7 +10,7 @@ those records to a page (callboard/devui.html) that polls them, so a run under w
 is judged here: a block's state, its line and its bar are the board's, and a block's page shows the detail file its
 tool wrote beside the record (callboard/progress.py's detail: CALLBOARD_DETAIL). The buttons run callboard itself (bin/callboard,
 next to this file: Run again is ``--checks-only``, a block's Run again ``--only <block>``, Push ``push <code>
---sync-only``, Restart ``restart``), one at a time — Push and Restart one at a time beside the checks, never waiting on them —
+--sync-only``, Restart ``restart``; a block's own page, the Wardrobe's Review looks, its tool's: TOOL_PAGES), one at a time — Push and Restart one at a time beside the checks, never waiting on them —
 and the page shows the record that run writes. Its Connected to says
 where callboard pushes and how the NAS stands beside the code picked (``callboard status <code> --json``), and which Dionysus answers
 there: its fingerprint and identicon, as its own pages show them (its open /peer/v1/hello, at TN_WEB_PORT; the identicon
@@ -165,6 +165,13 @@ SLOTS = ("checks", "remote")
 LOGS = {"checks": "ui-job.log", "remote": "ui-remote.log"}
 
 
+# The pages a block's own tool serves (callboard/devpage.py's, as this one is), opened from its block and its hub card
+# with a button: by the integration's kind, the button's words, what it opens, and the command — the integration's own
+# cmd with its last word (check) replaced by these. One way for every tool that has a page: the Wardrobe's review page
+# (each look Before and After, its Diff and Slider, and the Approve buttons, which only you press, on that page).
+TOOL_PAGES = {"style": {"label": "Review looks", "what": "the review page", "args": "review --ui"}}
+
+
 class Job:
     """One slot's run of callboard started here: its process (while it runs, and after: its exit), what it is, its log."""
 
@@ -197,6 +204,7 @@ class Data:
         # (the runs of callboard started here, one at a time in each slot: the checks — Run again, a block's, Install —
         # and the remote's — Push, Restart — so a push needn't wait for a run of the checks, nor the checks for a push)
         self.jobs = {slot: Job(slot) for slot in SLOTS}
+        self.pages: dict[str, Job] = {}   # (each block's tool page opened from here: TOOL_PAGES, its own process)
         self.lock = threading.Lock()
         self.wanted = ""   # (a block the board asked the page to show, not yet taken)
 
@@ -242,6 +250,13 @@ class Data:
             planned = next((s for s in newest.plan.get("sections") or [] if isinstance(s, dict) and s.get("id") == sid), {})
             block["cmd"] = str(planned.get("cmd") or "")   # (what runs it: the page says when that writes no detail)
             blocks.append(block)
+        # (a block whose tool serves a page of its own: its button's words, and whether it's open now)
+        pages = self.tool_pages()
+        for block in blocks:
+            if block["id"] in pages:
+                spec = TOOL_PAGES[pages[block["id"]]["kind"]]
+                job = self.pages.get(block["id"])
+                block["opens"] = {"label": spec["label"], "what": spec["what"], "open": bool(job and job.running())}
         # What the project has now (callboard.toml, and this computer's file over it): a block of an integration since taken
         # out, or the Tour's copy where there's no Tour, isn't shown, whatever an older record says.
         mods = self.modules()
@@ -438,6 +453,43 @@ class Data:
         except tour.FormulaError as e:
             raise ValueError(str(e)) from None
 
+    def tool_pages(self) -> dict[str, dict]:
+        """The project's integrations whose tool serves a page of its own (TOOL_PAGES), by block id: none when its
+        file can't be read."""
+        try:
+            ints = policy.Config(policy.find_file(self.root)).integrations()
+        except (policy.ConfigError, OSError):
+            return {}
+        return {i["id"]: i for i in ints if i.get("kind") in TOOL_PAGES and str(i.get("cmd") or "").endswith(" check")}
+
+    def open_page(self, q: dict) -> dict:
+        """A block's tool page (TOOL_PAGES), started from its button: the tool's own command, in the project, in a
+        session of its own (as the board's r key starts it), so it opens its page in the browser and outlives this one.
+        What it says goes to a file of yours alone (the review's, review.log beside its sample). One at a time per block:
+        pressed again while it's open, it says so. Nothing is approved by opening it: only the page's Approve buttons do."""
+        sid = str(q.get("id") or "")
+        got = self.tool_pages().get(sid)
+        if got is None:
+            raise ValueError(f"{sid or 'no block'}: no page of its own to open")
+        spec = TOOL_PAGES[got["kind"]]
+        with self.lock:
+            job = self.pages.setdefault(sid, Job("page"))
+            if job.running():
+                return {"ok": True, "what": spec["what"], "already": True}
+            cmd = str(got["cmd"])[: -len(" check")] + " " + spec["args"]
+            env = {k: v for k, v in os.environ.items() if k not in ("CALLBOARD_PROGRESS", "CALLBOARD_STEP")}
+            env.update(home.env(), CALLBOARD_INTEGRATION=sid)
+            os.makedirs(self.runs_dir, exist_ok=True)
+            job.log = os.path.join(self.runs_dir, f"ui-page-{sid}.log")
+            out = devpage.private(job.log)
+            try:
+                job.proc = subprocess.Popen(["bash", "-c", cmd], cwd=self.root, env=env, stdin=subprocess.DEVNULL, stdout=out,
+                                            stderr=subprocess.STDOUT, start_new_session=True)
+            finally:
+                out.close()
+            job.what = spec["what"]
+        return {"ok": True, "what": spec["what"], "already": False}
+
     def ssh_key(self, q: dict) -> dict:
         """Make a key, pressed under a remote's refused sign-in where this computer has no SSH key: one made (never one
         replaced), and its public half to paste into the remote."""
@@ -555,6 +607,16 @@ class Data:
                     t["settings_file"] = own_files[t["id"]][1]
                     t["settings_held"] = t["id"] in toolsettings.HELD   # (no file of its own: callboard's files hold its settings, the Project tab's in callboard.toml)
                     t["settings_of"] = toolsettings.NAMED.get(t["id"], t["name"])
+        # (Web Security's checks as the project stands, for its panel: each with why it's left out, and what the project
+        # lets in — from what the files say and the page checks' last run, nothing run here)
+        from callboard import templates, websecurity
+        for e in listed:
+            if e["kind"] == websecurity.ID:
+                try:
+                    rec = websecurity.record(self.root)
+                    e["websecurity"] = websecurity.page(self.root, websecurity.rows(self.root, rec), rec)
+                except (templates.TemplateError, OSError, ValueError):
+                    pass   # (said by Shared Code: a template that can't be read)
         return {"path": cfg.path, "read_only": cfg.read_only, "data": cfg.own, "local": cfg.local, "local_path": cfg.local_path,
                 "local_only": alone(cfg), "defaults": cfg.defaults, "has_project": os.path.isfile(os.path.join(self.root, policy.FILE)),
                 "local_name": policy.LOCAL, "baseline": floors, "hook": install.hook_state(self.root), "notes": cfg.notes, "standard": self._standard(cfg),
@@ -626,6 +688,21 @@ class Data:
             raise ValueError(f"no template {name!r}")
         changed = templates.sync(self.root, name)
         return {"ok": True, "changed": changed, **templates.state(self.root, name)}
+
+    def websecurity(self, q: dict) -> dict:
+        """A web security check left out here with its reason, or let run again (``reason`` null), in the project's
+        callboard.toml (callboard/websecurity.py's set_reason). Nothing is committed: the change is in the folder."""
+        from callboard import websecurity
+        if self._cfg().read_only:
+            raise ValueError("this project is read only here")
+        reason = q.get("reason")
+        if reason is not None and not isinstance(reason, str):
+            raise ValueError("reason: why it's left out, in words, or null to let it run")
+        try:
+            text = websecurity.set_reason(self.root, str(q.get("template") or ""), str(q.get("check") or ""), reason)
+        except policy.ConfigError as e:
+            raise ValueError(f"{policy.FILE}: {e}") from None
+        return {"ok": True, "text": text}
 
     def mark_mine(self, q: dict) -> dict:
         """This project marked mine (true), not mine (false), or left to its git remote (null), in my standard."""
@@ -1510,14 +1587,15 @@ def serve(data: Data, open_browser: bool = True, port: int = 0, ready=None, firs
 
     def served(token: str) -> str:
         return html.replace("__TOKEN__", token, 1).replace("/*BEAT*/", devpage.beat(token, 5), 1)
-    routes_get = {"/api/run": lambda q: data.view(), "/api/log": data.log, "/api/detail": data.detail, "/api/status": data.status,
+    routes_get = {"/api/run": lambda q: data.view(), "/api/output": data.log, "/api/detail": data.detail, "/api/status": data.status,
                   "/api/config": data.config, "/api/pins": data.pins, "/api/gates": memo.read(data.gates),   # (the Gates page: one read, as /api/config is)
                   "/api/browsers": data.browsers, "/api/look": data.look}
     routes_post = {"/api/scan": data.scan, "/api/rerun": data.rerun, "/api/push": data.push, "/api/restart": data.restart, "/api/setup": data.setup,
                    "/api/config": data.save_config, "/api/integration": data.switch, "/api/pins": data.move_pin, "/api/tick": data.tick,
                    "/api/hook": data.hook, "/api/stages": data.stages, "/api/github": data.github, "/api/project-file": data.make_project, "/api/mine": data.mark_mine,
-                   "/api/template": data.template, "/api/browsers": data.browsers, "/api/fetch-tools": data.fetch_tools,
-                   "/api/tool-setting": data.tool_setting, "/api/tour": data.tour, "/api/ssh-key": data.ssh_key, "/api/look": data.look}
+                   "/api/template": data.template, "/api/websecurity": data.websecurity, "/api/browsers": data.browsers, "/api/fetch-tools": data.fetch_tools,
+                   "/api/tool-setting": data.tool_setting, "/api/tour": data.tour, "/api/ssh-key": data.ssh_key, "/api/look": data.look,
+                   "/api/open-page": data.open_page}
     devpage.serve("callboard", served, routes_get, routes_post, files=files(), gone=(3.0, BEAT_GONE), busy=data.busy,
                   idle=(idle, "callboard ui"), port=port, open_browser=open_browser, ready=ready,
                   note="Ctrl-C to stop; it stops by itself once the page is closed and nothing is running")

@@ -59,6 +59,11 @@ title = "Shared Code"
 kind = "shared"
 cmd = "callboard tool shared"
 
+[integrations.websecurity]
+title = "Web Security"
+kind = "websecurity"
+cmd = "callboard tool websecurity"
+
 [integrations.dhtml]
 title = "DHTML"
 kind = "checks"
@@ -125,6 +130,12 @@ no_reason = "fail"
 [shared.release]
 test_missing = "fail"
 test_behind = "fail"
+
+[websecurity.dev]
+not_held = "fail"
+no_reason = "fail"
+spare = "warn"
+not_run = "warn"
 
 [dhtml.dev]
 errors = "fail"

@@ -25,6 +25,7 @@
   {"name": "callboard tool unittests", "run": ["{python}", "callboard/unittests.py"]},
   {"name": "callboard tool upkeep", "run": ["{python}", "callboard/upkeep.py"]},
   {"name": "callboard tool webcheck", "run": ["{python}", "callboard/webcheck.py"]},
+  {"name": "callboard tool websecurity", "run": ["{python}", "callboard/websecurity.py"]},
   {"name": "python3 callboard/ui/refresh.py", "run": ["{python}", "callboard/ui/refresh.py"]},
   {"name": "node callboard/browsers.js", "run": ["node", "callboard/browsers.js"]},
   {"name": "node callboard/style-sample.js", "run": ["node", "callboard/style-sample.js"]},
