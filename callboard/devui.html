@@ -43,7 +43,6 @@ let VIEW = null, WHERE = "hub", LOGS = {}, DETAILS = {}, TIMER = null, SHOWN = n
 // callboard.toml as the server reads it (/api/config: the Integrations page; null while asked), what
 // the Config tabs changed and haven't saved (by integration), and the Gates page's facts (/api/gates)
 let CONFIG = null, DRAFT = {}, GATES = null;
-let WEBSEC = null;   // (the Web Security page: the check being left out, while its reason is typed — {key, text})
 const LEVELS = ["fail", "warn", "info", "off"];
 // Connected to: the code picked to push (the last run's until one is picked here), how the NAS stands beside each code
 // as callboard status last said (by code; null while it's asked), and whether a run from here was under way at the last poll
@@ -641,36 +640,33 @@ function download(name, text) {   // a file of the page's own making, saved by t
   document.body.append(a); a.click(); a.remove();
 }
 // Web Security's two tables (callboard/websecurity.py's page), on its block's page and in its panel on Integrations:
-// each check with its tick box (on unless callboard.toml says why it's left out: unticking asks for the reason and
-// writes it there) and, with ``stood`` (a run to go by), how it stands; and what the project lets in, with why and
-// which pages used it
+// its settings, each a group of its checks asked up to a level (every level unless callboard.toml sets one lower, with
+// why: the levels are set under Settings in its panel on Integrations, as every tool's settings are), each level with
+// what it adds and the checks it asks, and with ``stood`` (a run to go by) how the setting stands; and what the
+// project lets in, with why and which pages used it
 function webSecurityTables(d, stood) {
-  const rows = d.security || [], lets = d.let_in || [], many = (c, one, more) => c + " " + (c === 1 ? one : more || one + "s");
-  const live = CONFIG && !CONFIG.error && CONFIG.data ? CONFIG.data.templates || {} : null;
-  const reasonNow = (r) => { if (!live) return r.reason; const t = live[r.template] || {}; return t.opt_out || (t.checks || {})[r.id] || null; };
-  const STATE = {held: ["b-pass", "held"], not_held: ["b-fail", "not held"], left_out: ["b-info", "left out"], no_reason: ["b-fail", "no reason"], not_run: ["b-warn", "not run"]};
-  const save = async (r, reason) => {
-    try { await api("/api/websecurity", {template: r.template, check: r.id, reason}); WEBSEC = null;
-      toast(r.id + (reason === null ? ": on again" : ": left out") + " in callboard.toml: commit it to keep it"); askConfig(true); }
-    catch (err) { toast(err.message, true); }
-  };
-  const tick = (r) => { const why = reasonNow(r), whole = live && (live[r.template] || {}).opt_out;
-    return h("input", {type: "checkbox", checked: why === null ? true : null, disabled: !CONFIG || CONFIG.error || CONFIG.read_only || whole ? true : null, "aria-label": r.id + ": held here",
-      onchange: (ev) => { if (ev.target.checked) save(r, null); else { WEBSEC = {key: r.template + "." + r.id, text: ""}; render(); } }}); };
-  const asking = (r) => WEBSEC && WEBSEC.key === r.template + "." + r.id ? withInfo(h("form", {class: "row", onsubmit: (ev) => { ev.preventDefault(); save(r, WEBSEC.text); }},
-    h("input", {type: "text", class: "grow", value: WEBSEC.text, placeholder: "Why this project leaves it out", "aria-label": "Why " + r.id + " is left out here", required: true, minlength: "12",
-      oninput: (ev) => { WEBSEC.text = ev.target.value; }}),
-    h("button", {type: "submit", class: "btn sm pri"}, "Leave out"), h("button", {type: "button", class: "btn sm", onclick: () => { WEBSEC = null; render(); }}, "Cancel")),
-    "ws:" + WEBSEC.key, "why " + r.id + " is left out", ["Content", "Why this project leaves the check out, in a few words. A check left out with no reason fails."], ["Saved as", "callboard.toml [templates." + r.template + ".checks] " + r.id]) : null;
-  const stands = (r) => { const why = reasonNow(r), st = STATE[r.state] || ["b-info", r.state];
-    if ((why === null) !== (r.reason === null)) return h("span", {class: "badge b-info", says: "callboard.toml has changed since this run: run it again"}, why === null ? "on, not run yet" : "left out since");
-    return h("span", {class: "badge " + st[0]}, r.state === "held" && r.pages ? "held on " + many(r.pages, "page") : r.state === "not_held" && r.held < r.pages ? "held on " + r.held + " of " + r.pages : st[1]); };
+  const rows = d.security || [], sets = d.settings || [], lets = d.let_in || [], many = (c, one, more) => c + " " + (c === 1 ? one : more || one + "s");
+  const by = Object.fromEntries(rows.map(r => [r.id, r]));
+  const STATE = {held: ["b-pass", "held"], not_held: ["b-fail", "not held"], left_out: ["b-info", "left out"], no_reason: ["b-fail", "no reason"], not_run: ["b-warn", "not run"], off: ["b-info", "off"]};
+  // (one word for how it stands; where that was looked at — the code as its files stand, or each page drawn in Chromium — on hover)
+  const stands = (st) => { const word = STATE[st.state] || ["b-info", st.state];
+    const how = st.state === "no_reason" ? "Asked below its top level, or a check of it left out, with no reason in callboard.toml."
+      : st.state === "off" ? "None of it is asked here: callboard.toml says why."
+      : st.state === "not_run" ? "The page checks haven't drawn the pages here yet: Run again draws them."
+      : st.pages ? (st.held === st.pages ? "Held on all " + many(st.pages, "page") : "Held on " + st.held + " of " + many(st.pages, "page")) + " the page checks drew in Chromium, the last time they ran."
+      : "Read from the project's code as its files stand now: no page needs drawing for this one.";
+    return h("span", {class: "badge " + word[0], says: how}, word[1]); };
+  const check = (id) => { const r = by[id]; if (!r) return null;
+    const off = r.state === "left_out" ? " · left out: " + r.reason : r.state === "no_reason" ? " · left out with no reason" : r.state === "not_held" ? " · not held" : "";
+    return h("div", {class: "muted small"}, h("span", {class: "mono", says: r.about}, r.id), off, ...(stood ? r.found || [] : []).map(x => h("div", {}, x))); };
+  const level = (st) => h("td", {class: "nw"}, h("div", {}, st.level ? "Level " + st.level + " of " + st.top : "Off"),
+    st.level < st.top ? h("div", {class: "muted small"}, st.why ? "Why: " + st.why : h("span", {class: "badge b-fail"}, "no reason")) : null);
   return {
-    checks: !rows.length ? null : h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "On"), h("th", {}, "Check"), h("th", {}, "What it holds"), stood ? h("th", {}, "Here") : null)),
-      h("tbody", {}, ...rows.map(r => { const why = reasonNow(r);
-        return h("tr", {}, h("td", {}, tick(r)), h("td", {class: "nw"}, h("span", {class: "mono"}, r.id), h("div", {class: "muted small"}, r.of)),
-          h("td", {}, h("div", {}, r.about), why ? h("div", {class: "muted small"}, "Left out here: " + why) : null, asking(r), ...(stood ? r.found || [] : []).map(x => h("div", {class: "muted small"}, x))),
-          stood ? h("td", {class: "nw"}, stands(r)) : null); })))),
+    checks: !sets.length ? null : h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Setting"), h("th", {}, "Asked"), h("th", {}, "What each level adds"), stood ? h("th", {}, "Here") : null)),
+      h("tbody", {}, ...sets.map(st => h("tr", {}, h("td", {}, h("b", {}, st.title), h("div", {class: "muted small"}, st.about)), level(st),
+        h("td", {}, ...st.steps.map(step => h("div", {class: step.asked ? "" : "muted"}, h("div", {}, (st.top > 1 ? step.level + " · " : "") + step.adds + (step.asked ? "" : " (not asked here)")),
+          ...(step.asked ? step.checks.map(check) : [])))),
+        stood ? h("td", {class: "nw"}, stands(st)) : null))))),
     lets: !lets.length ? null : h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Let in"), h("th", {}, "Why"), h("th", {}, "Used by"))),
       h("tbody", {}, ...lets.map(a => h("tr", {}, h("td", {class: "mono"}, a.kind + " " + a.what), h("td", {}, a.why || h("span", {class: "badge b-fail"}, "no reason")),
         h("td", {}, a.all ? "Every page" : a.by.length ? a.by.slice(0, 4).join(", ") + (a.by.length > 4 ? " and " + (a.by.length - 4) + " more" : "")
@@ -830,15 +826,16 @@ const KINDS = {
     return out;
   },
   shared(d) { return KINDS.mystandard(d); },   // callboard/shared.py's check (Shared Code): drawn as My standard's is, its own heading and kinds
-  websecurity(d) {   // callboard/websecurity.py's check (Web Security): the checks' own tiles and findings first, then how many pages conform, each check with its tick box (left out only with a reason: callboard.toml's), what the project lets in, and the pages in groups
-    const out = KINDS.checks(d), rows = d.security || [], lets = d.let_in || [], groups = d.groups || [], many = (c, one, more) => c + " " + (c === 1 ? one : more || one + "s");
-    askConfig();   // (what callboard.toml says now: a tick is the file's, the state beside it the last run's)
+  websecurity(d) {   // callboard/websecurity.py's check (Web Security): the checks' own tiles and findings first, then how many pages conform, its settings (each a group of its checks, asked up to a level), what the project lets in, and the pages in groups
+    const out = KINDS.checks(d), rows = d.security || [], sets = d.settings || [], lets = d.let_in || [], groups = d.groups || [], many = (c, one, more) => c + " " + (c === 1 ? one : more || one + "s");
     const tables = webSecurityTables(d, true);
     if (d.pages || rows.length) out.unshift(h("div", {class: "tiles rtiles"}, d.pages ? tile(d.conforming + " of " + d.pages, d.pages === 1 ? "page conforms" : "pages conform", d.conforming === d.pages ? "r-ok" : "r-fail") : null,
-      tile(rows.filter(r => r.state === "held").length, "checks held", "r-ok"), tile(rows.filter(r => r.state === "not_held" || r.state === "no_reason").length, "not held", rows.some(r => r.state === "not_held" || r.state === "no_reason") ? "r-fail" : ""),
-      tile(rows.filter(r => r.state === "left_out").length, "left out"), tile(lets.length, "let in")));
+      tile(sets.filter(st => st.state === "held").length + " of " + sets.length, "settings held", sets.every(st => st.state === "held") ? "r-ok" : ""),
+      tile(rows.filter(r => r.state === "not_held" || r.state === "no_reason").length, "checks not held", rows.some(r => r.state === "not_held" || r.state === "no_reason") ? "r-fail" : ""),
+      tile(sets.filter(st => st.level < st.top).length, "below top level"), tile(lets.length, "let in")));
     if (tables.checks) out.push(h("div", {class: "card"}, h("div", {class: "head"}, h("h2", {}, "What this project is held to"),
-        h("span", {class: "hint"}, "Every check is on unless callboard.toml says why it's left out. Untick one to leave it out with its reason; nothing is committed.")), tables.checks));
+        h("span", {class: "hint"}, "Each setting is asked at every level unless callboard.toml sets one lower, with why. ",
+          h("button", {class: "linkbtn small", onclick: () => { OPEN = WHERE; go("integrations"); }}, "Set the levels in Integrations ›"))), tables.checks));
     if (tables.lets) out.push(h("div", {class: "card"}, h("div", {class: "head"}, h("h2", {}, "What this project lets in"),
         h("span", {class: "hint"}, "Each source, Trusted Types policy and browser feature the headers allow, declared in tests/secureheaders.json with why. One no page uses is spare.")), tables.lets));
     if (groups.length) out.push(h("div", {class: "card"}, h("div", {class: "head"}, h("h2", {}, "The pages"),
@@ -2185,11 +2182,11 @@ function catPanel(e) {
       : (st.choices || []).some(c => c[0] === String(draft[n]).toLowerCase()) ? String(draft[n]).toLowerCase() + ": " + settingWords(st, draft[n]) : settingWords(st, draft[n]))
       : draft[n] === undefined ? "not set" : typeof draft[n] === "boolean" ? (draft[n] ? "on" : "off") : draft[n] + (st.unit ? " " + st.unit : ""))).join(" · "),
     h("div", {class: "catsec"}, local ? h("p", {class: "hint"}, "This computer's own (callboard.local.toml). ", toLocal()) : fields(draft, Object.assign({}, sch, {settings}), i))));
-  // Web Security's own: its checks, each ticked on unless callboard.toml says why it's left out, and what the project lets in
-  if (e.websecurity && !local && !floored) { const ws = e.websecurity, tables = webSecurityTables(ws, false), left = (ws.security || []).filter(r => r.reason !== null).length;
-    if (tables.checks) panel.append(fold(id, "checks", "Checks", "what the pages are held to, each on unless callboard.toml says why it's left out",
-      (ws.security || []).length + " checks" + (left ? " · " + left + " left out" : "") + ((ws.let_in || []).length ? " · " + ws.let_in.length + " let in" : ""),
-      h("div", {class: "catsec"}, h("p", {class: "hint"}, "Untick a check to leave it out with its reason, kept in callboard.toml; nothing is committed. How each stands is on Web Security's own page."), tables.checks,
+  // Web Security's own: its settings as the file has them now (each level, what it adds and the checks it asks), and what the project lets in
+  if (e.websecurity && !local && !floored) { const ws = e.websecurity, tables = webSecurityTables(ws, false), low = (ws.settings || []).filter(st => st.level < st.top).length;
+    if (tables.checks) panel.append(fold(id, "checks", "Checks", "what each setting's level asks of the pages, as callboard.toml has it now",
+      (ws.settings || []).length + " settings" + (low ? " · " + low + " below top level" : " · all at top level") + ((ws.let_in || []).length ? " · " + ws.let_in.length + " let in" : ""),
+      h("div", {class: "catsec"}, h("p", {class: "hint"}, "The levels are set under Settings, above: a level below the top takes its reason beside it. How each stands is on Web Security's own page."), tables.checks,
         tables.lets ? h("h3", {}, "What this project lets in") : null, tables.lets ? h("p", {class: "hint"}, "Declared in tests/secureheaders.json, each with why.") : null, tables.lets))); }
   // its place on the board ([integrations.<id>]): title, letter, command, what it waits for
   const others = CONFIG.integrations.filter(x => x.id !== id);

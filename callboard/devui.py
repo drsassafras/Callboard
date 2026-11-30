@@ -689,21 +689,6 @@ class Data:
         changed = templates.sync(self.root, name)
         return {"ok": True, "changed": changed, **templates.state(self.root, name)}
 
-    def websecurity(self, q: dict) -> dict:
-        """A web security check left out here with its reason, or let run again (``reason`` null), in the project's
-        callboard.toml (callboard/websecurity.py's set_reason). Nothing is committed: the change is in the folder."""
-        from callboard import websecurity
-        if self._cfg().read_only:
-            raise ValueError("this project is read only here")
-        reason = q.get("reason")
-        if reason is not None and not isinstance(reason, str):
-            raise ValueError("reason: why it's left out, in words, or null to let it run")
-        try:
-            text = websecurity.set_reason(self.root, str(q.get("template") or ""), str(q.get("check") or ""), reason)
-        except policy.ConfigError as e:
-            raise ValueError(f"{policy.FILE}: {e}") from None
-        return {"ok": True, "text": text}
-
     def mark_mine(self, q: dict) -> dict:
         """This project marked mine (true), not mine (false), or left to its git remote (null), in my standard."""
         value = q.get("mine")
@@ -1593,7 +1578,7 @@ def serve(data: Data, open_browser: bool = True, port: int = 0, ready=None, firs
     routes_post = {"/api/scan": data.scan, "/api/rerun": data.rerun, "/api/push": data.push, "/api/restart": data.restart, "/api/setup": data.setup,
                    "/api/config": data.save_config, "/api/integration": data.switch, "/api/pins": data.move_pin, "/api/tick": data.tick,
                    "/api/hook": data.hook, "/api/stages": data.stages, "/api/github": data.github, "/api/project-file": data.make_project, "/api/mine": data.mark_mine,
-                   "/api/template": data.template, "/api/websecurity": data.websecurity, "/api/browsers": data.browsers, "/api/fetch-tools": data.fetch_tools,
+                   "/api/template": data.template, "/api/browsers": data.browsers, "/api/fetch-tools": data.fetch_tools,
                    "/api/tool-setting": data.tool_setting, "/api/tour": data.tour, "/api/ssh-key": data.ssh_key, "/api/look": data.look,
                    "/api/open-page": data.open_page}
     devpage.serve("callboard", served, routes_get, routes_post, files=files(), gone=(3.0, BEAT_GONE), busy=data.busy,

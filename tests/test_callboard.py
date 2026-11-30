@@ -233,6 +233,9 @@ class BoardTests(unittest.TestCase):
         bar = plain(s.lines(100)[1])
         self.assertIn("longer than the last run's 1:00", bar)
         self.assertEqual(bar.count("█"), progress.SWEEP)
+        s.expected = 0.3   # (a last run of under a second: nothing to time it by, never "the last run's 0:00")
+        self.assertIn("working: the last run took under a second", plain(s.lines(100)[1]))
+        self.assertNotIn("0:00", plain(s.lines(100)[1]))
         s.expected = None   # (no earlier run)
         self.assertIn("working: no earlier run to time it by", plain(s.lines(100)[1]))
         self.assertEqual([progress.swept(t / progress.SPEED) for t in (0, 3, progress.BAR - progress.SWEEP, progress.BAR - progress.SWEEP + 2)],
@@ -1759,7 +1762,7 @@ class UITests(unittest.TestCase):
             self.assertTrue(data.view()["blocks"][1]["opens"]["open"])
             self.assertEqual(data.open_page({"id": "style"})["already"], True)   # (open already: not started twice)
             self.assertEqual(len(started), 1)
-            data.pages["style"].proc.returncode = 0   # (its page closed: pressed again, opened again)
+            some(data.pages["style"].proc).returncode = 0   # (its page closed: pressed again, opened again)
             self.assertEqual(data.open_page({"id": "style"})["already"], False)
             for sid in ("unit", "nope", ""):
                 with self.assertRaises(ValueError):
@@ -2507,7 +2510,7 @@ class FailedTestIssueTests(unittest.TestCase):
         with mock.patch.object(unittests, "issue") as issue, mock.patch.object(unittests, "tell"):
             t.end("pkg.TestA", True, False, "boom", fix="go test pkg -run '^TestA$'")
             t.end("pkg.TestB", False, False)
-        issue.assert_called_once_with("error", "FAIL: pkg.TestA", fix="go test pkg -run '^TestA$'")
+        issue.assert_called_once_with("error", "FAIL: pkg.TestA", fix="go test pkg -run '^TestA$'", log="")
 
     def test_tests_that_failed_of_one_cause_are_told_once(self):
         """A failed test's issue says what it failed of (its traceback's last exception, an assertion's message alone,
@@ -2528,7 +2531,7 @@ class FailedTestIssueTests(unittest.TestCase):
         tell.assert_called_once_with("t.P.test_a\n" + tb)
         why = "the page checks didn't run: the showcase server didn't start within a minute"
         self.assertEqual(issue.call_args_list, [
-            mock.call("error", f"FAIL: t.P.test_a: {why}", fix="python3 -m unittest t.P.test_a"),
+            mock.call("error", f"FAIL: t.P.test_a: {why}", fix="python3 -m unittest t.P.test_a", log=""),
             mock.call("error", f"FAIL: t.P.test_b: {why}", fix="python3 -m unittest t.P.test_b", log="t.P.test_b\n" + tb)])
 
 
@@ -3747,7 +3750,7 @@ class TemplateTests(unittest.TestCase):
             fh.write('[config]\nversion = 2\n\n[templates.pagechecks.checks]\nsteady_clicks = "nothing on the page opens or closes"\nnot_a_check = "x"\n')
         st = templates.state(root, "pagechecks")
         self.assertEqual(st["state"], "current")
-        self.assertEqual(len(st["unexplained"]), 23)   # (21 left out by its probes, info_popovers by its skip — steady_clicks has its reason — and a check it hasn't got)
+        self.assertEqual(len(st["unexplained"]), 25)   # (23 left out by its probes, info_popovers by its skip — steady_clicks has its reason — and a check it hasn't got)
         self.assertIn("tests/pagechecks.json leaves info_popovers out (skip) with no reason: say why in callboard.toml [templates.pagechecks.checks]", st["unexplained"])
         self.assertNotIn("steady_clicks", " ".join(st["unexplained"][:-1]))
         self.assertIn("[templates.pagechecks.checks] not_a_check: Page checks has no such check", st["unexplained"][-1])
@@ -3987,14 +3990,14 @@ class WebSecurityTests(unittest.TestCase):
         folder = self._project()
         got = self._run(folder)
         self.assertEqual(got.returncode, 4, got.stdout + got.stderr)
-        lines = _assert_standard_block(self, got.stdout, got.returncode, total=12, title="Web Security")
+        lines = _assert_standard_block(self, got.stdout, got.returncode, total=14, title="Web Security")
         self.assertIn("web security checks held", lines[1])
         self.assertIn("no run of the page checks to go by", got.stdout)
         self._record(folder)
         got = self._run(folder)
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
-        lines = _assert_standard_block(self, got.stdout, got.returncode, total=11, title="Web Security")
-        self.assertIn("11 web security checks held", lines[2])
+        lines = _assert_standard_block(self, got.stdout, got.returncode, total=13, title="Web Security")
+        self.assertIn("13 web security checks held", lines[2])
         self.assertIn("3 of 3 pages conform", lines[2])
         self._record(folder, [self._finding("cookies_guarded", 'the cookie "seen" (no HttpOnly) is set without what keeps it from scripts', "login")])
         got = self._run(folder)
@@ -4016,31 +4019,77 @@ class WebSecurityTests(unittest.TestCase):
         self.assertIn("spare", websecurity.SCHEMA.settings)
 
     def test_a_check_is_left_out_only_with_a_reason(self):
-        """A check is on unless callboard.toml says why it's left out ([templates.<name>.checks]): set_reason writes it
-        there (what the page's tick box does), refuses one with no reason or a check that isn't one, and lets it run
-        again; a reason left empty in the file is a failure of its own (no_reason)."""
+        """A check is on unless callboard.toml says why it's left out ([templates.<name>.checks]): left out with its
+        reason it's no failure, and said; a reason left empty in the file is a failure of its own (no_reason)."""
         from callboard import websecurity
         folder = self._project()
         rec = self._record(folder)
-        with self.assertRaises(ValueError):
-            websecurity.set_reason(folder, "pagechecks", "isolation", "no")
-        with self.assertRaises(ValueError):
-            websecurity.set_reason(folder, "pagechecks", "steady_clicks", "not a check about security at all")   # (the page checks' own, not Web Security's)
-        text = websecurity.set_reason(folder, "pagechecks", "isolation", "this project opens another site's window")
-        self.assertIn('isolation = "this project opens another site\'s window"', text)
+        with open(os.path.join(folder, "callboard.toml"), "a", encoding="utf-8") as fh:
+            fh.write('\n[templates.pagechecks.checks]\nisolation = "this project opens another site\'s window"\n')
         with mock.patch.dict(os.environ, {"CALLBOARD_MYSTANDARDS": ""}):
             row, = [r for r in websecurity.rows(folder, rec) if r["id"] == "isolation"]
         self.assertEqual((row["state"], row["reason"], row["lines"]), ("left_out", "this project opens another site's window", []))
         got = self._run(folder)
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
         self.assertIn("1 left out, callboard.toml says why", got.stdout)
-        websecurity.set_reason(folder, "pagechecks", "isolation", None)
-        self.assertNotIn("isolation", _read(os.path.join(folder, "callboard.toml"), encoding="utf-8"))
-        with open(os.path.join(folder, "callboard.toml"), "a", encoding="utf-8") as fh:
-            fh.write('\n[templates.pagechecks.checks]\nisolation = ""\n')
+        text = _read(os.path.join(folder, "callboard.toml"), encoding="utf-8")
+        with open(os.path.join(folder, "callboard.toml"), "w", encoding="utf-8") as fh:
+            fh.write(text.replace("this project opens another site's window", ""))
         with mock.patch.dict(os.environ, {"CALLBOARD_MYSTANDARDS": ""}):
             row, = [r for r in websecurity.rows(folder, rec) if r["id"] == "isolation"]
         self.assertEqual((row["state"], [k for _, k, _ in row["lines"]]), ("no_reason", ["no_reason"]))
+
+    def test_its_checks_are_in_settings_each_asked_up_to_a_level(self):
+        """Its checks are in groups, its settings (the library, the baseline headers, the content policy, what's let in,
+        cookies and requests), each asked up to a level that adds to the one before: every level unless callboard.toml
+        sets one lower, with why ([websecurity] <setting> = "<level>", <setting>_why). The checks above that level are
+        left out — here, and in the shared tests alike (their own _above_level, by the same template.toml table) — and
+        a level below the top with no reason fails. Every security check of the shared tests is in a setting, and
+        every level of a setting asks something."""
+        import importlib.util
+
+        from callboard import templates, websecurity
+        folder = self._project()
+        rec = self._record(folder, [self._finding("trusted_types", "a Content-Security-Policy with no trusted-types", "login")])
+        with mock.patch.dict(os.environ, {"CALLBOARD_MYSTANDARDS": ""}):
+            listed = websecurity.rows(folder, rec)
+            sets = {st["id"]: st for st in websecurity.settings(folder, listed)}
+            placed = {c: tuple(v) for t in templates.registry().values() for c, v in (t.get("levels") or {}).items()}
+        # (callboard's own templates alone here: the secure headers', MyStandards' — the library in use, and each thing
+        # let in said with why, What is let in's level 2 — aren't in this registry)
+        self.assertEqual(list(sets), ["headers", "content_policy", "let_in", "requests"])
+        self.assertEqual({r["id"] for r in listed}, set(placed))   # (none left outside a setting)
+        for st in sets.values():
+            self.assertEqual((st["level"], [bool(step["checks"]) for step in st["steps"]]), (st["top"], [st["id"] != "let_in" or step["level"] != 2 for step in st["steps"]]), st["id"])
+        self.assertEqual((sets["content_policy"]["state"], sets["content_policy"]["held"], sets["headers"]["state"], sets["headers"]["pages"]), ("not_held", 2, "held", 3))
+        self.assertEqual(self._run(folder).returncode, 1)
+        # asked at level 2, with why: Trusted Types (level 3) is no longer asked, so what was found of it doesn't count
+        with open(os.path.join(folder, "callboard.toml"), "a", encoding="utf-8") as fh:
+            fh.write('\n[websecurity]\ncontent_policy = "2"\ncontent_policy_why = "the setup page still makes its markup outside a policy"\n')
+        with mock.patch.dict(os.environ, {"CALLBOARD_MYSTANDARDS": ""}):
+            listed = websecurity.rows(folder, rec)
+            st = {x["id"]: x for x in websecurity.settings(folder, listed)}["content_policy"]
+        self.assertEqual(sorted(r["id"] for r in listed if r["state"] == "above"), ["csp_strict", "trusted_types"])
+        self.assertEqual((st["level"], st["state"], [step["asked"] for step in st["steps"]]), (2, "held", [True, True, False]))
+        got = self._run(folder)
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        self.assertIn("Content policy at level 2 of 3", got.stdout)
+        # the shared tests leave the same checks out, by the same table and with that reason
+        for name in ("pagechecks", "secureheaders"):
+            spec = importlib.util.spec_from_file_location(f"_levels_{name}", os.path.join(ROOT, "tests", f"callboard_{name}", f"test_{name}.py"))
+            assert spec is not None and spec.loader is not None
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            mine = {c for c, (setting, level) in placed.items() if setting == "content_policy" and level > 2 and c in mod.CHECKS}
+            with mock.patch.object(mod, "ROOT", folder):   # (the copy's own reading of the project's file)
+                self.assertEqual(mod._opt_outs()[1], dict.fromkeys(mine, "the setup page still makes its markup outside a policy"), name)
+        # and with no reason, it fails: a level below the top is a choice the file says why of
+        text = _read(os.path.join(folder, "callboard.toml"), encoding="utf-8")
+        with open(os.path.join(folder, "callboard.toml"), "w", encoding="utf-8") as fh:
+            fh.write(text.replace('content_policy_why = "the setup page still makes its markup outside a policy"\n', ""))
+        got = self._run(folder)
+        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+        self.assertIn("Content policy is asked at level 2 of 3 with no reason", got.stdout)
 
     def test_its_page_says_how_each_page_stands(self):
         """Its page (checks.run's ``more``, devui.html's KINDS.websecurity): how many pages conform, each check, what
@@ -4059,7 +4108,8 @@ class WebSecurityTests(unittest.TestCase):
         self.assertEqual({r["id"] for r in page["security"]}, set(websecurity.SENT))
         html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
         self.assertIn("websecurity(d) {", html)
-        self.assertIn('"/api/websecurity": data.websecurity', _read(os.path.join(DEVLIB, "devui.py"), encoding="utf-8"))
+        self.assertEqual([st["id"] for st in page["settings"]], ["headers", "content_policy", "let_in", "requests"])
+        self.assertIn("function webSecurityTables(d, stood)", html)
 
     def test_the_secure_headers_checks_are_read_from_the_code_with_the_projects_own_copy(self):
         """What the code is held to (the secure headers' checks) is found with the project's own copy of them, the same
@@ -4078,9 +4128,9 @@ class WebSecurityTests(unittest.TestCase):
         $PAGECHECKS_RECORD, else callboard's own place for the project): every page with what was found on it and what
         was heard of its security; a run that didn't reach every page keeps nothing."""
         import importlib.util
-        spec = importlib.util.spec_from_file_location("_kept_pagechecks", os.path.join(DEVLIB, "templates", "pagechecks", "test_pagechecks.py"))
+        spec = some(importlib.util.spec_from_file_location("_kept_pagechecks", os.path.join(DEVLIB, "templates", "pagechecks", "test_pagechecks.py")))
         mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
+        some(spec.loader).exec_module(mod)
         where = os.path.join(tempfile.mkdtemp(dir=TMP), "kept", "run.json")
         plan = {"pages": [{"server": "app", "path": "/", "label": "home"}, {"server": "app", "path": "/x", "label": "x"}]}
         done = {0: {"page": 0, "label": "home", "findings": [], "security": {"responses": 2}}, 1: {"page": 1, "label": "x", "findings": [{"code": "types_said"}], "security": None},
@@ -4132,6 +4182,8 @@ class WebSecurityTests(unittest.TestCase):
         self.assertIn("the project has no copy of the page checks", self._run(folder).stdout)
         copy = os.path.join(folder, "tests", "callboard_pagechecks")
         os.makedirs(copy)
+        with open(os.path.join(folder, "tests", "pagechecks.json"), "w", encoding="utf-8") as fh:
+            json.dump({"pages": [{"path": "/a"}, {"path": "/b"}, {"path": "/c"}]}, fh)
         rec = self._record(folder)
         with mock.patch.dict(os.environ, {"CALLBOARD_CACHE": os.path.join(folder, ".cache")}):
             from callboard import websecurity
@@ -4140,6 +4192,7 @@ class WebSecurityTests(unittest.TestCase):
         with open(os.path.join(copy, "test_pagechecks.py"), "w", encoding="utf-8") as fh:
             fh.write("import json, os\nopen(os.path.join(os.path.dirname(__file__), 'ran'), 'a').write('x')\n"
                      "print('the page checks need Node')\n"
+                     "for n in (1, 2, 3):\n    print(f'test_page_{n}_p (x)\\nEvery page check on p ... ok', flush=True)\n"
                      "if os.path.exists(os.path.join(os.path.dirname(__file__), 'keep')):\n"
                      f"    json.dump({rec!r}, open(os.environ['PAGECHECKS_RECORD'], 'w'))\n")
         got = self._run(folder)
@@ -4147,6 +4200,9 @@ class WebSecurityTests(unittest.TestCase):
         open(os.path.join(copy, "keep"), "w").close()
         got = self._run(folder)
         self.assertIn("3 of 3 pages conform", got.stdout + got.stderr)
+        # (while it draws them its bar counts the pages done, of the plan's: the board's own bar, as every check tool's)
+        sent = [json.loads(ln[1:]) for ln in got.stdout.split("\n") if ln.startswith("\x1e")]   # (progress.FEED: a line for the board)
+        self.assertIn((3, 3, "drawing the pages in Chromium"), [(r.get("done"), r.get("total"), r.get("label")) for r in sent])
         self.assertNotIn("no run of the page checks to go by", got.stdout)
         self._run(folder)
         with open(os.path.join(copy, "ran"), encoding="utf-8") as fh:

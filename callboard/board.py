@@ -128,7 +128,7 @@ def gate_box(gates: tuple[str, ...], lights: dict[str, str], bg: str, at: str = 
     wide = 2 * len(gates) + 1
     return f"{bg} {' '.join(cells)} ", wide
 SKIP = re.compile(r"^(\S+) skipped: (.+)$", re.S)   # (a test skipped, as a runner says it: its name, then why)
-FAILED = re.compile(r"^FAIL: (\S+): (.+)$", re.S)   # (a test failed, as a runner says it: its name, then its cause — unittests.cause)
+FAILURE = re.compile(r"^FAIL: (\S+): (.+)$", re.S)   # (a test failed, as a runner says it: its name, then its cause — unittests.cause)
 NAMED = 6   # (the most tests a folded issue names: the rest counted — its fix runs them all)
 
 
@@ -141,7 +141,7 @@ def skip_key(i: dict) -> tuple | None:
 def fail_key(i: dict) -> tuple | None:
     """What a failed test's issue shares with the others that failed of the same cause (None: not one of them): not
     its fix, each test's own — the folded one's runs them all (``rerun``)."""
-    m = FAILED.match(i["text"])
+    m = FAILURE.match(i["text"])
     return ("FAIL", i["level"], m.group(2), i.get("where", "")) if m else None
 
 
@@ -179,7 +179,7 @@ def folded(found: list[dict]) -> list[dict]:
     groups: dict[tuple, list[tuple[str, str]]] = {}
     for i in found:
         key = skip_key(i) or fail_key(i)
-        m = (SKIP if key and key[0] != "FAIL" else FAILED).match(i["text"])
+        m = (SKIP if key and key[0] != "FAIL" else FAILURE).match(i["text"])
         if key is None or m is None:
             out.append(i)
             continue

@@ -33,7 +33,7 @@ SHIPPED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
 FORMAT = 2
 SPEC = "template.toml"
 FIELDS = {"title": str, "version": int, "about": str, "folder": str, "files": list, "empty": list, "settings": str,
-          "settings_start": str, "tool": str, "checks": dict}
+          "settings_start": str, "tool": str, "checks": dict, "levels": dict}
 
 
 class TemplateError(ValueError):
@@ -61,7 +61,10 @@ def _read_spec(folder: str, name: str) -> dict:
     for k, v in (spec.get("checks") or {}).items():
         if not isinstance(v, str) or not v.strip():
             raise TemplateError(f"{where}: [checks] {k}: what it checks, in a sentence")
-    return {"version": 1, "empty": [], "checks": {}, "about": "", **spec, "name": name}
+    for k, v in (spec.get("levels") or {}).items():
+        if k not in (spec.get("checks") or {}) or not (isinstance(v, list) and len(v) == 2 and isinstance(v[0], str) and isinstance(v[1], int) and v[1] > 0):
+            raise TemplateError(f"{where}: [levels] {k}: one of its checks = [\"<setting>\", <the level it's asked from>]")
+    return {"version": 1, "empty": [], "checks": {}, "levels": {}, "about": "", **spec, "name": name}
 
 
 def _folders() -> dict[str, tuple[str, dict]]:
@@ -167,6 +170,41 @@ def opt_outs(root: str) -> dict[str, dict]:
         out[name] = {"opt_out": reason.strip() if isinstance(reason, str) else None if reason is None else "",
                      "checks": {k: v.strip() if isinstance(v, str) else "" for k, v in checks.items()},
                      "leave_out": {k: v.strip() if isinstance(v, str) else "" for k, v in leave.items()}}
+    # (and the checks above the level the project asks of a Web Security setting: left out as the shared tests leave
+    # them out — each template's own _above_level — with the reason the project gives for that level)
+    asked = levels_asked(root)
+    try:
+        reg = registry() if asked else {}
+    except TemplateError:
+        reg = {}
+    for name, t in reg.items():
+        for check, (setting, level) in (t.get("levels") or {}).items() if not t.get("error") else ():
+            if setting in asked and level > asked[setting][0]:
+                mine = out.setdefault(name, {"opt_out": None, "checks": {}, "leave_out": {}})
+                if check not in mine["checks"]:
+                    mine["checks"][check] = asked[setting][1]
+                    mine.setdefault("by_level", {})[check] = setting
+    return out
+
+
+def levels_asked(root: str) -> dict[str, tuple[int, str]]:
+    """The Web Security settings the project at ``root`` asks less than every level of, as its callboard.toml's
+    [websecurity] says: {setting: (the level asked, why — "" where none is given)}. One it doesn't name is asked whole."""
+    try:
+        with open(os.path.join(root, "callboard.toml"), "rb") as fh:
+            table = tomllib.load(fh).get("websecurity")
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+    out = {}
+    said = table if isinstance(table, dict) else {}
+    for k, v in said.items():
+        if isinstance(v, dict) or k.endswith("_why"):
+            continue
+        try:
+            why = said.get(f"{k}_why")
+            out[k] = (int(v), why.strip() if isinstance(why, str) else "")
+        except (TypeError, ValueError):
+            continue
     return out
 
 

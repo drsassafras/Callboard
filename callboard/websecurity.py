@@ -4,6 +4,12 @@ catalogue's Web Security, id ``websecurity``), held to the rules callboard.toml 
 
     callboard tool websecurity [check]     each web security check, as the project stands
 
+Its checks are in groups, its settings (SETTINGS: the library in use, the baseline headers, the content policy, what
+is let in, cookies and requests), each asked up to a level, every level adding to the one before. A project asks
+every level unless its callboard.toml sets one lower, with why ([websecurity] <setting> = "<level>", <setting>_why =
+"<why>"): the checks above that level are left out, here and in the shared tests alike (their template.toml's
+[levels] says which check is asked from which level).
+
 It checks nothing a second way. Each check is one of the shared tests' (callboard/templates.py), on by default in
 every project and left out only in callboard.toml, with the reason ([templates.<name>.checks] <check> = "<why>"):
 
@@ -41,7 +47,42 @@ if HOME not in sys.path:
 from callboard import policy  # noqa: E402 — the rules (callboard.toml)
 
 ID = "websecurity"   # (the catalogue's entry: callboard/catalog.toml's [websecurity])
+# The checks in groups, each a setting of Web Security's the project asks up to a level (each level what it adds to the
+# one before; every level asked unless callboard.toml sets one lower, with why: [websecurity] <id> = "<level>",
+# <id>_why = "<why>"). Which check is asked from which level is the shared tests' own word (their template.toml's
+# [levels]), so the tests leave out the same checks this does. (id, title, what it's about, what each level adds)
+SETTINGS = (
+    ("library", "Headers come from the library", "Every security header is the shared library's to send, from one place.",
+     ("the app runs the library's own copy, no code names a security header itself, and every file that answers a request sends the library's",)),
+    ("headers", "Baseline headers", "What every response says besides its policy.",
+     ("nosniff, no referrer, never framed, same-origin only, never a shared cache, and every answer says what it is",
+      "other sites kept apart: Cross-Origin-Opener-Policy and Cross-Origin-Embedder-Policy",
+      "every browser feature off (Permissions-Policy), but for the page itself")),
+    ("content_policy", "Content policy", "The Content-Security-Policy: what a page may load and run.",
+     ("one policy, with no eval and no wildcard, and nothing the page does blocked by it",
+      "nothing inline: only the server's own files, nonces and hashes",
+      "it starts from default-src 'none', and asks for Trusted Types")),
+    ("let_in", "What is let in", "What the headers let in, held to what the project declares (tests/secureheaders.json).",
+     ("everything the headers let in is declared", "each with why", "nothing declared goes unused")),
+    ("requests", "Cookies and requests", "How the server answers what another site's page could send.",
+     ("every cookie is HttpOnly and SameSite", "a request that changes something, sent as another site would send it, is refused")),
+)
+TOP = {sid: len(steps) for sid, _, _, steps in SETTINGS}
+
+
+def _level_settings() -> dict:
+    out = {}
+    for sid, title, about, steps in SETTINGS:
+        out[sid] = policy.Setting("text", f"{title}: the level asked of the pages, each adding to the one before. {about} Not set: every level.",
+                                  choices=(("0", "Off", "none of it asked", "the whole setting left out"),
+                                           *((str(n), f"Level {n}", "adds: " + adds, "") for n, adds in enumerate(steps, 1))),
+                                  unset=f"Level {len(steps)}")
+        out[f"{sid}_why"] = policy.Setting("text", f"Why {title} is below its top level: the reason, in words. A level below the top with no reason fails")
+    return out
+
+
 SCHEMA = policy.Schema("websecurity", "Web Security", {
+    **_level_settings(),
     "not_held": policy.Setting("level", "a web security check that found something: in the code, or on a page the last time the page checks drew it", label="A web security check isn't held"),
     "no_reason": policy.Setting("level", "a web security check left out with no reason recorded in callboard.toml", label="A web security check is left out with no reason"),
     "spare": policy.Setting("level", "something the project declares it lets in (tests/secureheaders.json) that no page used", label="Something let in goes unused"),
@@ -51,7 +92,7 @@ KINDS = ("not_held", "no_reason", "spare", "not_run")
 BAR = "websecurity"
 MET = "web security checks held"
 HEADERS, PAGES = "secureheaders", "pagechecks"   # (the two shared tests its checks are: every one of the first, SENT of the second)
-SENT = ("headers_basic", "csp_strict", "trusted_types", "isolation", "permissions_policy", "nothing_blocked", "nothing_undeclared",
+SENT = ("headers_basic", "csp_basic", "csp_no_inline", "csp_strict", "trusted_types", "isolation", "permissions_policy", "nothing_blocked", "nothing_undeclared",
         "nothing_spare", "cookies_guarded", "foreign_refused", "types_said")
 RULE_OF = {"nothing_spare": "spare"}   # (a check's findings held by a rule of their own; the rest: not_held)
 TOGETHER = "the pages together"   # (pagechecks.js's own word for what's found of every page at once)
@@ -84,9 +125,11 @@ def draw(root: str) -> str:
     this runs on), its run kept where ``record`` reads it; "" once it's kept, else why there's still none (in a few
     words, for the finding). Whether a page passed is the tests' to say, never this: a run that found things is kept
     all the same."""
+    import re
     import subprocess
+    import threading
 
-    from callboard import templates
+    from callboard import checks, templates
     try:
         test = os.path.join(root, templates.spec(PAGES)["folder"], "test_pagechecks.py")
     except (templates.TemplateError, KeyError):
@@ -95,16 +138,41 @@ def draw(root: str) -> str:
         return "the project has no copy of the page checks (Shared Code puts it there)"
     env = {k: v for k, v in os.environ.items() if not (k.startswith("CALLBOARD_") and k != "CALLBOARD_HOME")}   # (as the tests are run: callboard/unittests.py)
     env.update(PAGECHECKS_RECORD=record_file(root), PYTHONPATH=os.pathsep.join(p for p in (HOME, env.get("PYTHONPATH", "")) if p))
+    pages = _json(os.path.join(root, str(templates.spec(PAGES).get("settings") or ""))).get("pages")
+    of = len(pages) if isinstance(pages, list) else 0
+    # (its bar on the board while the pages are drawn, as every check tool's is before its checks run: the pages done, of
+    # the plan's — each of the copy's tests says its page as it ends)
+    checks.getting_ready(BAR, "drawing the pages in Chromium", 0, of)
     try:
-        got = subprocess.run([sys.executable, test], cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=DRAW_LIMIT)
-    except subprocess.TimeoutExpired:
-        return f"the page checks didn't finish within {DRAW_LIMIT // 60} minutes"
+        proc = subprocess.Popen([sys.executable, test, "-v"], cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, errors="replace")
     except OSError as e:
         return f"the page checks couldn't start: {e}"
+    late = threading.Timer(DRAW_LIMIT, proc.kill)
+    late.start()
+    said, now, done = [], "", 0
+    for line in proc.stdout or []:
+        line = line.strip()
+        if not line:
+            continue
+        said.append(line)
+        if line.startswith("test_"):
+            now = line.split(" ", 1)[0]
+        if re.search(r" \.\.\. (ok|FAIL|ERROR|skipped\b.*|expected failure|unexpected success)$", line):
+            if now.startswith("test_page_"):
+                done += 1
+                checks.getting_ready(BAR, "drawing the pages in Chromium", min(done, of), of)
+            now = ""
+    rc = proc.wait()
+    cut = not late.is_alive()
+    late.cancel()
+    if cut:
+        return f"the page checks didn't finish within {DRAW_LIMIT // 60} minutes"
     if record(root) is not None:
         return ""
-    said = [ln.strip() for ln in (got.stderr + got.stdout).splitlines() if ln.strip()]
-    why = next((ln for ln in said if "the page checks " in ln or "skipped" in ln.lower()), said[-1] if said else f"exit {got.returncode}")
+    # (why, in the copy's own words: what it says of the run, else why its pages' tests were skipped, else its last line)
+    skipped = next((ln.split(" ... skipped ", 1)[1].strip("'\"") for ln in said if " ... skipped " in ln and "opted out" not in ln), "")
+    why = next((ln for ln in said if "the page checks " in ln), skipped and f"its tests were skipped: {skipped}") or (said[-1] if said else f"exit {rc}")
     return "the page checks ran and kept nothing: " + why[:300]
 
 
@@ -167,7 +235,8 @@ def page_findings(rec: dict) -> dict[str, list[dict]]:
 def rows(root: str, rec: dict | None = None, code: dict[str, list[str]] | str | None = None) -> list[dict]:
     """Each web security check as the project stands: {"id", "template", "of" (its shared test's title), "about",
     "reason" (why it's left out: None where it isn't, "" where no reason is recorded), "state" (held, not_held, left_out,
-    no_reason, not_run), "pages" and "held" (the pages the record has, and how many it's held on: the page checks' only),
+    no_reason, not_run, or above: asked only from a level above the one the project asks of its setting), "setting" and
+    "level" (the Web Security setting it belongs to and the level it's asked from), "pages" and "held" (the pages the record has, and how many it's held on: the page checks' only),
     "lines": [(what's wrong, its rule, its severity)]}."""
     from callboard import templates
     reg = templates.registry()
@@ -183,9 +252,14 @@ def rows(root: str, rec: dict | None = None, code: dict[str, list[str]] | str | 
         for check, about in t["checks"].items():
             if name == PAGES and check not in SENT:
                 continue
-            row = {"id": check, "template": name, "of": t["title"], "about": about, "reason": None, "state": "held", "lines": [], "pages": 0, "held": 0}
+            setting, level = (t.get("levels") or {}).get(check) or ("", 0)
+            row = {"id": check, "template": name, "of": t["title"], "about": about, "reason": None, "state": "held", "lines": [], "pages": 0, "held": 0,
+                   "setting": setting, "level": level}
             whole, own = mine["opt_out"], mine["checks"].get(check)
-            if whole or own:
+            by_level = check in (mine.get("by_level") or {})
+            if by_level and not whole and whole != "":   # (above the level asked: the setting's own row says why, or that it doesn't)
+                row.update(reason=own, state="above")
+            elif whole or own:
                 row.update(reason=whole or own, state="left_out")
             elif whole == "" or own == "":
                 where = f"[templates.{name}] opt_out" if whole == "" else f"[templates.{name}.checks] {check}"
@@ -275,6 +349,31 @@ def groups(rec: dict | None) -> list[dict]:
     return list(out.values())
 
 
+def settings(root: str, listed: list[dict]) -> list[dict]:
+    """Web Security's settings as the project stands, each {"id", "title", "about", "top" (its levels), "level" (the one
+    asked), "why" (the reason it's below the top: "" none), "steps": [{"level", "adds", "asked", "checks": [check
+    ids]}], "state" (held, not_held, not_run, off; no_reason: below the top with no reason), "pages" and "held" (the
+    pages drawn, and how many every check asked of it is held on)}."""
+    from callboard import templates
+    asked = templates.levels_asked(root)
+    out = []
+    for sid, title, about, steps in SETTINGS:
+        mine = [r for r in listed if r["setting"] == sid]
+        if not mine:
+            continue
+        level, why = asked.get(sid, (len(steps), ""))
+        level = max(0, min(len(steps), level))
+        live = [r for r in mine if r["state"] != "above"]
+        states = {r["state"] for r in live}
+        state = "no_reason" if (level < len(steps) and not why) or "no_reason" in states else "off" if not level else \
+            "not_held" if "not_held" in states else "not_run" if "not_run" in states else "held"
+        drawn = [r for r in live if r["pages"]]
+        out.append({"id": sid, "title": title, "about": about, "top": len(steps), "level": level, "why": why, "state": state,
+                    "pages": max((r["pages"] for r in drawn), default=0), "held": min((r["held"] for r in drawn), default=0),
+                    "steps": [{"level": n, "adds": adds, "asked": n <= level, "checks": [r["id"] for r in mine if r["level"] == n]} for n, adds in enumerate(steps, 1)]})
+    return out
+
+
 def page(root: str, listed: list[dict], rec: dict | None) -> dict:
     """The Web Security block's page beyond its checks (checks.run's ``more``): how many pages conform, each check and
     how it stands, what the project lets in, and the pages in groups."""
@@ -282,37 +381,8 @@ def page(root: str, listed: list[dict], rec: dict | None) -> dict:
     return {"kind": "websecurity", "root": root, "at": rec.get("at") if rec else None,
             "pages": sum(len(g["pages"]) for g in found), "conforming": sum(g["conforming"] for g in found),
             "security": [{k: v for k, v in r.items() if k != "lines"} | {"found": [line for line, _, _ in r["lines"]]} for r in listed],
+            "settings": settings(root, listed),
             "let_in": let_in(root, rec), "groups": found}
-
-
-def set_reason(root: str, template: str, check: str, reason: str | None) -> str:
-    """A check left out with its reason (``reason`` in words), or let run again (None), in the project's callboard.toml
-    ([templates.<template>.checks]): the file written whole, checked first (policy.save); what it says now. Nothing is
-    committed: the change is in the folder, to look at and commit."""
-    from callboard import templates
-    t = templates.registry().get(template)
-    if template not in (HEADERS, PAGES) or not t or check not in t.get("checks", {}) or (template == PAGES and check not in SENT):
-        raise ValueError(f"no web security check {template}.{check}")
-    if reason is not None and len(reason.strip()) < 12:
-        raise ValueError("say why it's left out, in a few words: the reason is what's kept")
-    found = policy.find_file(root)
-    if not found or os.path.dirname(os.path.realpath(found)) != os.path.realpath(root):
-        raise ValueError("no callboard.toml in this project to say it in")
-    cfg = policy.Config(found, local=False)
-    data = json.loads(json.dumps(cfg.own))
-    said = data.setdefault("templates", {}).setdefault(template, {})
-    table = said.setdefault("checks", {})
-    if reason is None:
-        table.pop(check, None)
-    else:
-        table[check] = reason.strip()
-    if not table:
-        said.pop("checks", None)
-    if not said:
-        data["templates"].pop(template, None)
-    if not data["templates"]:
-        data.pop("templates", None)
-    return policy.save(cfg, data)
 
 
 def check() -> int:
@@ -346,7 +416,11 @@ def check() -> int:
         got = [Finding("Web Security", "", 0, 0, severity, line, level=level[kind], rule=kind) for line, kind, severity in lines]
         return Check(name, lambda: Outcome("Web Security", "", got))
 
-    reqs = [(r["id"], r["lines"]) for r in listed]
+    reqs = [(r["id"], r["lines"]) for r in listed if r["state"] != "above"]
+    for st in settings(root, listed):   # (a level below the top is a choice the file gives its reason for)
+        if st["level"] < st["top"] and not st["why"]:
+            reqs.append((st["title"], [(f"{st['title']} is asked at level {st['level']} of {st['top']} with no reason: say why in callboard.toml "
+                                        f"([websecurity] {st['id']}_why), or raise it", "no_reason", "error")]))
     waits = [r for r in listed if r["template"] == PAGES and r["state"] == "not_run"]
     if waits:
         reqs.append(("the page checks' last run", [("no run of the page checks to go by: run the project's tests here (they draw each page in Chromium and keep what they found)", "not_run", "warning")]))
@@ -360,6 +434,9 @@ def check() -> int:
         facts.append(f"{shown['conforming']} of {counted(shown['pages'], 'page', 'pages')} conform, as the page checks drew them {_ago(rec.get('at'))}")
     if left:
         facts.append(f"{left} left out, callboard.toml says why")
+    low = [f"{st['title']} at level {st['level']} of {st['top']}" for st in settings(root, listed) if st["level"] < st["top"]]
+    if low:
+        facts.append(", ".join(low))
     return checks.run([unit(n, lines) for n, lines in reqs], bar=BAR, rules=rules, met=MET, facts=facts,
                       notes=dict.fromkeys(policy.LEVELS, "web security check not held"), more=page(root, listed, rec))
 

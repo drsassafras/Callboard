@@ -409,7 +409,10 @@ class Progress:
             words = f"about {clock(left + 1)} left · the last run took {clock(self.expected)}"
         else:
             pct = -1.0
-            words = f"longer than the last run's {clock(self.expected)}" if self.expected else "working: no earlier run to time it by"
+            # (a last run of under a second is no time to go by: "longer than the last run's 0:00" says nothing)
+            last = self.expected or 0.0
+            words = f"longer than the last run's {clock(last)}" if last >= 1 else \
+                "working: the last run took under a second" if self.expected else "working: no earlier run to time it by"
         if pct >= 0:
             eighths = int(BAR * 8 * pct)
             cells = "█" * (eighths // 8) + (EIGHTHS[eighths % 8] if eighths % 8 else "") if GLYPHS else "#" * (eighths // 8)

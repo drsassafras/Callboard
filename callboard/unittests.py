@@ -289,7 +289,7 @@ class Tally:
                 tell(f"{name}\n{text}")
         if failed:
             issue("error", f"FAIL: {name}" + (f": {why}" if why else ""), fix=fix,
-                  **({"log": f"{name}\n{text}"} if text and why and why in self.causes else {}))
+                  log=f"{name}\n{text}" if text and why and why in self.causes else "")
             if why:
                 self.causes.add(why)
         self.early()
