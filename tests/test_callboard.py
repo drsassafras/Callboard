@@ -8678,7 +8678,9 @@ ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
         after (nothing_changed_on_read), and a write the code allows with its reason by neither. And a request that
         changes something is sent three more ways: every address as another site's page would (foreign_routes_refused),
         as a page of another program on this computer would (neighbour_refused), and by a name that isn't the server's
-        (wrong_host_refused: the page itself too). What was asked and how it was answered is handed back (security)."""
+        (wrong_host_refused: the page itself too). What was asked and how it was answered is handed back (security). What
+        the server writes once by itself as it finishes starting, after it answers (a save at the end of its start), isn't
+        put down to the page's read: the server is let go still first."""
         needs(command="node")()
         needs(tool="pages")()
         from callboard import checks
@@ -8725,8 +8727,13 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/shut" and not (mine and same): return self.out(403, b"")
         if self.path in ("/open", "/shut", "/api/quiet"): return self.out(200, b"{}", "application/json")
         self.out(404, b"")
+def booted():
+    import time; time.sleep(0.6)
+    open(os.path.join(DATA, "booted"), "w").close()
 safewrites.install()
-ThreadingHTTPServer(("127.0.0.1", int(PORT)), H).serve_forever()
+srv = ThreadingHTTPServer(("127.0.0.1", int(PORT)), H)
+threading.Thread(target=booted, daemon=True).start()
+srv.serve_forever()
 '''
         only = ["foreign_refused", "foreign_routes_refused", "neighbour_refused", "wrong_host_refused", "get_never_writes", "nothing_changed_on_read"]
         with tempfile.TemporaryDirectory() as tmp:
@@ -8748,7 +8755,7 @@ ThreadingHTTPServer(("127.0.0.1", int(PORT)), H).serve_forever()
                                  ("neighbour_refused", "POST /open (answered 200)"),
                                  ("nothing_changed_on_read", "data/behind was added by GET /api/behind"),
                                  ("wrong_host_refused", "GET / (answered 200)"), ("wrong_host_refused", "POST /open (answered 200)")], said)
-        self.assertEqual(kept, ["behind", "kept"])   # (the write the library saw was refused, never made: the checks run it strict)
+        self.assertEqual(kept, ["behind", "booted", "kept"])   # (the write the library saw was refused, never made: the checks run it strict)
         heard = said["security"]["pages"]["the page"]
         for way in ("foreign", "neighbour"):
             self.assertEqual(sorted((a["ask"], a["status"]) for a in heard[way]), [("POST /open", 200), ("POST /shut", 403)], way)
@@ -12976,7 +12983,7 @@ class ShippedPageChecksTests(unittest.TestCase):
         self.assertEqual(len(out), 2, out)
         self.assertTrue(out[0].startswith("the showcase server stopped as it started (exit code 1); it printed: starting | boom: no such library (to see why: "), out[0])
         self.assertTrue(out[1].startswith("the showcase server couldn't be run: "), out[1])
-        self.assertIn("ENOENT; it printed nothing (to see why: no-such-command-here {port})", out[1])
+        self.assertRegex(out[1], r"ENOENT; it printed nothing, on stdout or stderr \(to see why: no-such-command-here \d+\)$")
 
     @staticmethod
     def node(lines: list[str], err: str = "", ran: list | None = None):

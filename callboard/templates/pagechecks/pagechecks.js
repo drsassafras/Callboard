@@ -13,7 +13,7 @@
 // other folders it keeps things in, from the project's folder; "routes_from": the files of its code that name the
 // addresses it answers, as globs, and "routes": addresses besides — each is asked with a GET; "routes_skip":
 // {address: why} the ones not to ask; "table": the file of its table of routes, from the project's folder (MyStandards'
-// routes: everything it can be asked, held at its door — each route of it is asked too, and the door is tried), "quiet": ms a page is left to itself while it's only read (1000), "pages": [{"url"} or {"server", "path"}, with "label", "scheme": "light" | "dark", "storage": {key: value}],
+// routes: everything it can be asked, held at its door — each route of it is asked too, and the door is tried), "quiet": ms a page is left to itself while it's only read (1000), "still": ms what a server keeps goes unchanged before a page of it is only read (twice "quiet", 2000 at least; a minute at most), "pages": [{"url"} or {"server", "path"}, with "label", "scheme": "light" | "dark", "storage": {key: value}],
 // "wait_for": a selector the page has once it's drawn, "settle": ms after it, "live_wait", "settings", "skip": the
 // checks to leave out (none, not set; "probes": the only ones to run, where a project names them that way), "workers":
 // how many pages are checked at once (PAGECHECKS_WORKERS says it too; not set: one a core, 2 to 6)}. Each page has
@@ -43,8 +43,11 @@ async function startServer(name, spec, root, guard = {}) {
   const port = await new Promise((ok) => { const srv = net.createServer().listen(0, "127.0.0.1", () => { const p = srv.address().port; srv.close(() => ok(p)); }); });
   const cmd = spec.cmd.map((a) => String(a).replace("{port}", String(port)));
   // What the server prints is kept (its last few thousand characters), so a server that didn't start says why here:
-  // its own error, not only that it didn't.
-  const proc = spawn(cmd[0], cmd.slice(1), { cwd: root, env: { ...process.env, ...held, ...(spec.env || {}) }, stdio: ["ignore", "pipe", "pipe"] });
+  // its own error, not only that it didn't; and how far it got, one still starting when the minute was up. (A Python
+  // server's printing let through as it prints, not held till its buffer fills: PYTHONUNBUFFERED, where the plan doesn't
+  // say otherwise.)
+  const began = Date.now();
+  const proc = spawn(cmd[0], cmd.slice(1), { cwd: root, env: { ...process.env, PYTHONUNBUFFERED: "1", ...held, ...(spec.env || {}) }, stdio: ["ignore", "pipe", "pipe"] });
   let printed = "", spawned = "", tried = "";
   for (const out of [proc.stdout, proc.stderr]) out.on("data", (d) => { printed = (printed + d).slice(-4000); });
   proc.on("error", (e) => { spawned = e.message; });   // (the command itself couldn't be run: not found, not allowed)
@@ -70,8 +73,10 @@ async function startServer(name, spec, root, guard = {}) {
   const lines = printed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(-6).join(" | ").slice(-700);
   const what = spawned ? `couldn't be run: ${spawned}`
     : i < 120 ? `stopped as it started (${proc.signalCode ? `ended by ${proc.signalCode}` : `exit code ${proc.exitCode}`})`
-      : `didn't start within a minute: ${tried}`;
-  throw new Error(`the ${name} server ${what}${lines ? `; it printed: ${lines}` : "; it printed nothing"} (to see why: ${spec.cmd.join(" ")})`);
+      : `didn't start within a minute (still running ${Math.round((Date.now() - began) / 1000)} seconds after it was started, not answering): ${tried}`;
+  // (the command as it was run, its port and the plan's env with it, to be run by hand as it was here)
+  const again = [...Object.entries(spec.env || {}).map(([k, v]) => `${k}=${v}`), ...cmd].join(" ");
+  throw new Error(`the ${name} server ${what}${lines ? `; it printed: ${lines}` : "; it printed nothing, on stdout or stderr"} (to see why: ${again})`);
 }
 
 // How each page behaves for the person using it, drawn in Chromium by Playwright as axe-core's are (the same "a11y":
@@ -1002,10 +1007,31 @@ async function run(plan, opts = {}) {
   // that sends something that changes as it's drawn isn't only read, and isn't held here), so nothing's changed — but
   // what the server changes by itself, and what a read is let write (a log, a cache: safewrites says which files)
   const QUIET = Number(plan.quiet) || 1000;
+  // (and first, its servers let go still: what one keeps unchanged for "still" ms, its own going-on aside, with nothing
+  // asked of it. A server finishing its start writes each of its files once as it gets there — its libraries read in,
+  // a warm-up at boot done — and on a slow machine that's after its "warm": landing while its page was read, it was put
+  // down to the read. Looked at each second, as from its start, so a file it keeps writing is its own all the same; a
+  // server that never goes still is read after a minute, what it was still writing then put down to it as before.)
+  const STILL = Number(plan.still) || Math.max(2000, 2 * QUIET);
+  const goStill = async (mine) => {
+    for (const s of mine) clearInterval(s.watch);
+    const until = Date.now() + 60000;
+    let was = mine.map((s) => snapshot(s.dirs)), still = Date.now();
+    while (Date.now() - still < STILL && Date.now() < until) {
+      await new Promise((ok) => setTimeout(ok, 1000));
+      const now = mine.map((s) => snapshot(s.dirs));
+      mine.forEach((s, n) => {
+        const self = SELF(s), moved = changed(was[n], now[n]).filter(([file, how]) => !(file.endsWith(path.sep) && how === "changed"));
+        for (const [file] of moved) s.times.set(file, (s.times.get(file) || 0) + 1);
+        if (moved.some(([file]) => !self.has(file))) still = Date.now();
+      });
+      was = now;
+    }
+  };
   const onlyRead = async (job, servers, label) => {
     const mine = Object.values(servers).filter((s) => s.dirs && s.dirs.length);
     if (!mine.length) return;
-    for (const s of mine) { clearInterval(s.watch); await new Promise((ok) => setTimeout(ok, 0)); }
+    await goStill(mine);
     const before = mine.map((s) => snapshot(s.dirs)), from = mine.map((s) => keptBy(s).length);
     const { ctx, p } = await fresh(job, servers);
     let wrote = false;
