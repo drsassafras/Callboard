@@ -1,0 +1,409 @@
+# Web Security's own words (callboard/websecurity.py reads them): its settings, each one's checks in groups by what they
+# guard, and what its page says of each check. Kept here, as data: the code names no security header itself (the secure
+# headers' only_source). Every check the shared tests have about security is placed in one group and has its words
+# (tests/test_callboard.py holds them together).
+#
+# A setting: id, title, of (what it's a setting of), about (what it is), why (why it matters), gate (what its checks say
+# where the one they need is off: the shared tests' template.toml's [needs]) and its groups, each title, line, checks.
+
+[[setting]]
+id = "library"
+title = "Security headers come from one place"
+of = "the secure headers library"
+about = "One shared piece of code adds the security headers to every response. This checks that everything goes through it."
+why = "If one page writes its own headers, it can forget one, or fall behind when the shared code is tightened."
+gate = ""
+
+[[setting.group]]
+title = "One source"
+line = "No page writes its own security headers."
+checks = ["runtime_copy", "only_source", "every_server"]
+
+[[setting]]
+id = "headers"
+title = "Instructions to the browser"
+of = "baseline response headers"
+about = "Short instructions sent with every page that tell the browser how carefully to treat it."
+why = "They close the common ways another site can read, frame or trick your pages."
+gate = ""
+
+[[setting.group]]
+title = "No framing, guessing or leaking"
+line = "Other sites can't frame or snoop on your pages."
+checks = ["frame_refused", "no_sniffing", "no_referrer", "same_origin_only", "no_plugin_policies", "no_shared_cache", "type_said", "json_not_page"]
+
+[[setting.group]]
+title = "Kept apart from other sites"
+line = "Other sites' windows and files can't reach your pages."
+checks = ["opener_isolated", "embedder_isolated", "own_agent_cluster"]
+
+[[setting.group]]
+title = "Browser features off"
+line = "Camera, microphone, location and the rest are switched off."
+checks = ["permissions_policy"]
+
+[[setting]]
+id = "content_policy"
+title = "What a page may load and run"
+of = "Content-Security-Policy"
+about = "A list each page sends of the scripts, styles and images it may use. The browser refuses anything else."
+why = "It is the main defence if someone slips their own script into a page."
+gate = "List on every page first"
+
+[[setting.group]]
+title = "A working list on every page"
+line = "Each page has a list, and the list doesn't break the page."
+checks = ["csp_one", "csp_no_eval", "csp_no_wildcard", "nothing_blocked"]
+
+[[setting.group]]
+title = "No inline code"
+line = "Only your server's own files run."
+checks = ["csp_no_inline", "csp_no_scheme", "csp_no_other_host"]
+
+[[setting.group]]
+title = "Refuse by default"
+line = "Everything is refused unless the list names it."
+checks = ["csp_default_none", "csp_base_uri", "csp_frame_ancestors", "csp_form_action", "trusted_types_required", "trusted_types_named"]
+
+[[setting]]
+id = "let_in"
+title = "Exceptions you allow"
+of = "tests/secureheaders.json"
+about = "Anything from outside your server that the headers let a page use, such as a font host. The project keeps a written list."
+why = "Every exception is a small hole. Writing each one down with its reason keeps them few and deliberate."
+gate = "List exceptions first"
+
+[[setting.group]]
+title = "Every exception is listed"
+line = "Nothing is let in that the list doesn't mention."
+checks = ["sources_declared", "policies_declared", "features_declared"]
+
+[[setting.group]]
+title = "Each one says why"
+line = "No exception without a reason."
+checks = ["allowances_explained"]
+
+[[setting.group]]
+title = "None left unused"
+line = "An exception goes when nothing uses it."
+checks = ["nothing_spare"]
+
+[[setting]]
+id = "outside_text"
+title = "Text from outside the page"
+of = "cross-site scripting"
+about = "A title, a file name, a tool's message or something typed in a box is shown as written, never turned into part of the page."
+why = "If a page builds its HTML out of someone else's words, whoever wrote the words can add to the page."
+gate = ""
+
+[[setting.group]]
+title = "Text stays text"
+line = "Tags hidden in outside text are tried on every page, and none may come to life."
+checks = ["text_stays_text"]
+
+[[setting.group]]
+title = "What may build HTML"
+line = "Each helper that hands the page HTML is listed, with what it is given."
+checks = ["policies_listed"]
+
+[[setting]]
+id = "requests"
+title = "Cookies and requests from other sites"
+of = "cookies and cross-site requests"
+about = "Stops a page on another site from quietly acting as you while you are signed in."
+why = "Without this, a page on another site could quietly act as you while you are signed in."
+gate = ""
+
+[[setting.group]]
+title = "Cookies locked down"
+line = "Scripts and other sites can't use your cookies."
+checks = ["cookies_httponly", "cookies_samesite"]
+
+[[setting.group]]
+title = "Outside requests refused"
+line = "Another site, another program on this computer, or a false name can't make changes through your browser."
+checks = ["foreign_refused", "foreign_routes_refused", "neighbour_refused", "wrong_host_refused"]
+
+[[setting.group]]
+title = "Reading changes nothing"
+line = "Opening a link or loading a page never changes anything on the server."
+checks = ["writers_declared", "writes_behind_writers", "exceptions_explained", "get_never_writes", "nothing_changed_on_read"]
+
+# A check: plain (what it checks, in plain words), looks_for (the header or rule it reads), why (why it matters) and
+# unless (the reasons a project might leave it out).
+
+[check.runtime_copy]
+plain = "The app runs the shared code exactly as shipped"
+looks_for = "the app's copy of the library"
+why = "The security headers are written once, in shared code, and each app carries a copy of it. If this app's copy has been edited or has fallen behind, a fix made to the shared code never reaches it, and the app goes on sending whatever the old copy sends. Comparing the two file for file is the only way to know they still match."
+unless = "Leave it out only while you are deliberately trying a change to the shared code inside this app before moving it back. Any other difference is a sign the copy needs syncing, which takes one command."
+
+[check.only_source]
+plain = "No other code writes a security header"
+looks_for = "code that names a header"
+why = "When two pieces of code set the same header, the browser may get it twice or get whichever ran last, and the result can be weaker than either intended. It also means a later tightening of the shared code silently doesn't apply to that page. Keeping every header in one place is what makes the other checks trustworthy."
+unless = "A third-party component you can't edit, such as a bundled admin panel or a framework default, sets a header itself. In that case say which component it is, so the exception is tied to something specific."
+
+[check.every_server]
+plain = "Every file that answers a request sends them"
+looks_for = "files that answer requests"
+why = "An attacker doesn't need every page to be weak, only one. A forgotten endpoint that answers without the headers, such as an old download route or an error handler, is exactly where framing or script injection gets tried. This check looks at every file that answers requests, including the ones that are easy to forget."
+unless = "A file that never answers a browser, for example a health check polled by another program or a socket that only speaks to a command line tool. Headers there do nothing, so leaving it out costs nothing."
+
+[check.frame_refused]
+plain = "Pages can't be put in a frame by another site"
+looks_for = "X-Frame-Options"
+why = "Clickjacking works by loading your page invisibly inside another site and placing a harmless-looking button over one of yours. You think you're clicking their button, and you are really pressing Delete or Approve on your own page while signed in. Refusing to be framed removes the attack entirely."
+unless = "The page is meant to be shown inside something else, such as a dashboard panel in Home Assistant or a widget on your own portal. Even then it is safer to name exactly who may frame it than to drop the check."
+
+[check.no_sniffing]
+plain = "The browser doesn't guess file types"
+looks_for = "X-Content-Type-Options"
+why = "Browsers used to guess a file's type from its contents when the server's label looked wrong. That let an attacker upload something labelled as an image or text that the browser then ran as a script. This header tells the browser to trust the label and never guess."
+unless = "There is no security reason to leave it out. The only thing it breaks is a file served with the wrong type, for example a script sent as plain text, and the right fix is to correct the type. Leave it out only briefly while tracking such a file down."
+
+[check.no_referrer]
+plain = "The page's address isn't passed on to other sites"
+looks_for = "Referrer-Policy"
+why = "When you follow a link, the browser normally tells the destination which page you came from. Addresses often hold things you wouldn't want to hand over, such as an internal host name, a record id or a reset token. Sending no referrer keeps that to yourself."
+unless = "Something outside needs to know where a visitor came from, such as an affiliate programme, outside analytics, or a partner that only accepts requests from your pages. A middle setting that sends just the site name is usually enough for those."
+
+[check.same_origin_only]
+plain = "Other sites can't load your files into their pages"
+looks_for = "Cross-Origin-Resource-Policy"
+why = "Any site can put an image or script tag on its page that points at a file on your server, and the browser will fetch it using your sign-in. Side-channel attacks such as Spectre showed that data loaded this way can sometimes be read by the other site. This header tells the browser to hand your files only to your own pages."
+unless = "The files are meant for other sites to use, such as a public image host, an embeddable script or an avatar service. A private app like a home server manager has no such need."
+
+[check.no_plugin_policies]
+plain = "Plug-ins such as Flash and PDF readers get no cross-site access"
+looks_for = "X-Permitted-Cross-Domain-Policies"
+why = "Old browser plug-ins such as Flash and Adobe's PDF reader had their own rules for reading data across sites, set by a policy file on the server. An attacker who could place such a file on your server could let their own site read your pages through the plug-in. This header tells those plug-ins that no policy file is to be honoured."
+unless = "The plug-ins it guards against are nearly extinct, so nothing modern breaks with it on. Leave it out only if a proxy in front of the app strips unfamiliar headers and you can't change that."
+
+[check.no_shared_cache]
+plain = "Answers are never kept in a shared cache"
+looks_for = "Cache-Control"
+why = "Between you and the server there can be proxies and caches, and the browser keeps its own. If a private page is stored by one of them, the next person on a shared computer or behind the same proxy can be shown your copy. Marking answers as not to be stored keeps private pages private."
+unless = "Pages and files that are the same for everyone, such as stylesheets, scripts and icons, are better cached because it makes the app faster and they reveal nothing. It is reasonable to hold only the private answers to this."
+
+[check.type_said]
+plain = "Every answer says what kind of file it is"
+looks_for = "Content-Type"
+why = "Every answer should carry a label saying what it is: a page, an image, data. With no label the browser has to guess, and a wrong guess can turn something harmless into something that runs. Stating the type is also what makes the no-guessing header effective."
+unless = "There is no good reason to send an answer without a type. If this fails, some route is forgetting to label what it sends, and labelling it is a one-line fix. Leave it out only while you find that route."
+
+[check.json_not_page]
+plain = "Data is never sent in a way the browser could show as a page"
+looks_for = "Content-Type"
+why = "Data answers often contain text that came from users or from outside, such as file names and titles. If the browser can be made to open that data as a web page, any of that text shaped like a script would run with your sign-in. Sending data strictly as data closes that door."
+unless = "There is no good reason to send data labelled as a page. If this fails, a route is returning data with the wrong label, which is a bug worth fixing. Leave it out only while you correct it."
+
+[check.opener_isolated]
+plain = "A window another site opened can't keep hold of your page"
+looks_for = "Cross-Origin-Opener-Policy"
+why = "When one site opens another in a new window or tab, the two keep a handle on each other. Through it the opener can redirect your page to a look-alike or probe what it has loaded. This header cuts the handle, so your page stands alone however it was opened."
+unless = "Sign-in or payment pop-ups that must report back to the page that opened them, as some single sign-on and payment flows do. Those can often use a gentler setting that still keeps pop-ups the page opens itself."
+
+[check.embedder_isolated]
+plain = "Your page only loads outside files that agreed to be loaded"
+looks_for = "Cross-Origin-Embedder-Policy"
+why = "This is the second half of full isolation. It makes the browser refuse to load any outside file into your page unless that file's server has said it may be used this way. With both halves on, the browser puts your page in its own process, which is the real defence against Spectre-style memory reading."
+unless = "This is the header most often left out, for good reason. Pages that show images, fonts, video or map tiles from servers you don't control will break unless those servers send the matching permission, and many don't. Leave it out while you depend on such a source."
+
+[check.own_agent_cluster]
+plain = "The browser keeps the page apart from sibling sites on the same domain"
+looks_for = "Origin-Agent-Cluster"
+why = "By default a browser may run pages from related addresses, such as two sub-domains of one domain, in the same process, where they can loosen the rules between themselves. This header asks the browser to treat this exact address as its own unit. It matters most where several apps share a domain, as on a home server with one app per sub-domain."
+unless = "A page that deliberately sets document.domain to talk to a sibling sub-domain will stop working. That technique is long deprecated, so this is seldom a reason today."
+
+[check.permissions_policy]
+plain = "Every browser feature is off, except what the page itself declares"
+looks_for = "Permissions-Policy"
+why = "Browsers offer pages powerful features such as the camera, microphone, location, USB and payments. A page that never uses them gains nothing from having them available, but a script injected into it would. Switching every feature off means there is nothing there to abuse."
+unless = "A feature the page really needs is not a reason to drop the check. Declare that one feature as an exception and the rest stay off. Leave the check out only if a library probes for features in a way that breaks when they are denied."
+
+[check.csp_one]
+plain = "Every response has exactly one list"
+looks_for = "one policy"
+why = "The content list is what tells the browser which scripts and files a page may use, so a page without one has no protection of this kind at all. Two lists are also a problem, because the browser applies both and the combination is hard to predict. Every other check in this setting examines that list, which is why they depend on this one."
+unless = "Something in front of the app, such as a reverse proxy or a hosting platform, adds a list of its own that you can't remove. Then the page gets two and this check can't pass until that is changed."
+
+[check.csp_no_eval]
+plain = "Scripts can't build and run code from text"
+looks_for = "no 'unsafe-eval'"
+why = "Some JavaScript features take a piece of text and run it as code. If any part of that text came from a user or another site, they are now running code in your page. Forbidding it removes a whole family of injection bugs, at no cost to code that doesn't use it."
+unless = "A library you depend on needs it. Some template engines, older charting libraries and a few frameworks in development mode build code from text. Check whether a newer version or a build setting avoids it first."
+
+[check.csp_no_wildcard]
+plain = "No catch-all that allows anything"
+looks_for = "no *"
+why = "A star in the list means from anywhere. For scripts that makes the list pointless, because an attacker can host their script on any site they like. It usually gets added to make an error go away, and then stays."
+unless = "For scripts there is no good reason. For images it can be legitimate, for example when the app shows posters or avatars from whatever address a user or metadata service supplies. Prefer naming the hosts if the set is small."
+
+[check.nothing_blocked]
+plain = "Nothing the page needs is refused by its own list"
+looks_for = "what the browser refused"
+why = "This is the practical side of the list. While the checks click through each page they watch for anything the browser refused because of the page's own list. A refusal means a feature is quietly broken for real users, and it is also what tempts people to loosen the list in a hurry."
+unless = "You are partway through tightening the list and know a feature is broken for now. Leaving it out for long hides real breakage, so it is one to turn back on quickly."
+
+[check.csp_no_inline]
+plain = "No scripts or styles written straight into the page"
+looks_for = "no 'unsafe-inline'"
+why = "When attackers get text into a page, what they inject is almost always a script written directly into the HTML. If the browser refuses all inline code and runs only files from your server, that injected script simply doesn't run. This single rule stops most cross-site scripting."
+unless = "Older pages that still use onclick attributes, inline script blocks or style attributes. Moving those into files is the fix and takes time, so it is reasonable to leave this out while that work is under way."
+
+[check.csp_no_scheme]
+plain = "No whole kinds of address allowed at once"
+looks_for = "no https: or data:"
+why = "Instead of naming sites, a list can allow a whole kind of address, such as everything starting with https: or data:. Allowing all of https: is close to allowing every site on the internet. data: lets content be packed into the address itself, which is a common way to smuggle things past a list."
+unless = "Small images embedded as data: addresses are common and fairly low risk, and an app that shows media from many outside sites may truly need https: for images. Keep either away from scripts."
+
+[check.csp_no_other_host]
+plain = "No other website's files"
+looks_for = "no other host"
+why = "Every outside site in the list becomes part of your app's security. If that site is compromised, changes what it serves, or lets users upload files, its content runs or shows in your page with your users' sign-in. Serving everything from your own server removes that dependency."
+unless = "You use an outside service on purpose, such as a font host, map tiles or a poster image service. Declare each as an exception with its reason, which keeps this check passing and keeps the list honest."
+
+[check.csp_default_none]
+plain = "The list starts from refuse-everything"
+looks_for = "default-src 'none'"
+why = "A list has many categories, such as scripts, styles, images, fonts and connections. Any category you don't mention falls back to a default, and if that default is loose, whatever you forgot is allowed. Starting from refuse-everything means forgetting something breaks visibly, which is far safer than it passing silently."
+unless = "Early in a project, before you know everything the pages load, a refuse-everything start causes a lot of breakage. It is reasonable to add this last, once the list has settled."
+
+[check.csp_base_uri]
+plain = "A page can't change where its links point"
+looks_for = "base-uri"
+why = "A page can declare a base address that all its relative links, scripts and form targets are resolved against. If an attacker injects that one tag, every script the page loads by a relative address is fetched from their server. Locking the base address makes the tag harmless."
+unless = "Very few apps set a base address at all, so locking it costs nothing. The exception is a single-page app served under a changing sub-path that relies on a base tag, and it can allow its own address."
+
+[check.csp_frame_ancestors]
+plain = "The list itself says who may frame the page"
+looks_for = "frame-ancestors"
+why = "This is the newer way to say who may show your page in a frame, and it lives inside the content list. Unlike the older X-Frame-Options header it can name several allowed sites and is the one current browsers prefer. Having both covers old and new browsers."
+unless = "The page is meant to be embedded somewhere. That is a reason to name who may embed it, which this rule supports, so there is rarely a need to leave the check out."
+
+[check.csp_form_action]
+plain = "Forms only send to your own server"
+looks_for = "form-action"
+why = "Forms are where passwords and personal details get typed. If an attacker can inject a little markup, they can change where a form sends its contents without running any script at all. Limiting forms to your own server stops that."
+unless = "A form is meant to post to an outside service, such as a payment provider or a hosted sign-in page. Name that service as an exception."
+
+[check.trusted_types_required]
+plain = "The browser checks any HTML a script builds"
+looks_for = "require-trusted-types-for"
+why = "The most common cross-site scripting bug is a script taking some text and inserting it into the page as HTML without cleaning it. With this on, the browser refuses plain text in those places and accepts only values that went through an approved cleaning helper. It turns a bug that is easy to miss in review into an error you see immediately."
+unless = "Libraries that build HTML from text and haven't been updated for it will break, and that includes some popular ones. Only Chromium-based browsers enforce it today, so it protects Chrome and Edge users and is ignored elsewhere."
+
+[check.trusted_types_named]
+plain = "Only named helpers may build that HTML"
+looks_for = "trusted-types"
+why = "Trusted Types works through named helpers that are allowed to produce HTML. If any script can create a helper under any name, an injected script can make its own and the protection is gone. Listing the allowed names limits it to the few you have reviewed."
+unless = "A library creates its own helper under a name you can't predict or that changes between versions. Where the name is stable, add it to the list."
+
+[check.text_stays_text]
+plain = "Text from outside is never drawn as HTML"
+looks_for = "a marker with tags in it, typed in each field, put in the address, and handed to the server"
+why = "This is the test of cross-site scripting itself. A film title, a file name, a tool's message or something typed in a box is only text, and a page that drops it into its HTML lets whoever wrote that text add to the page: a fake sign-in form today, a script the day the policy loosens. The check tries it for real on every page, with harmless tags that carry a mark, and fails if the browser built any of them as an element."
+unless = "A page is meant to show formatted text from outside, such as a plugin's description, and cleans it first with a sanitizer. Leave it out for that project with the sanitizer named as the reason, or better, keep the check and show that text another way."
+
+[check.policies_listed]
+plain = "Every helper that builds HTML is listed, with what it is handed"
+looks_for = "createPolicy in the code, against tests/secureheaders.json's policies"
+why = "Trusted Types only forces HTML through named helpers. Most helpers pass on whatever they are given, so the helper is no filter at all: the safety lies in what the code hands it. Listing each helper, and saying in a sentence what it is only ever handed, turns that into something a person can review and a later change can be held to."
+unless = "A library makes its own helper inside code you don't keep. Where the helper is yours, the only cost is one sentence."
+
+[check.sources_declared]
+plain = "Every outside source is listed"
+looks_for = "sources"
+why = "Each outside site your headers allow is a site you are trusting with your users' pages. Keeping them in a written file means the trust is visible in one place and shows up when it changes. Without it, a host added during a late-night fix stays forever and nobody remembers why."
+unless = "There is little reason to leave this out, since listing a source is one line. The realistic case is a project that hasn't created the list file yet and wants the other checks passing first."
+
+[check.policies_declared]
+plain = "Every helper allowed to build HTML is listed"
+looks_for = "Trusted Types policies"
+why = "Each helper allowed to build HTML is a place where text becomes part of the page. That makes each one a spot worth reviewing, and a new one appearing should be noticed. The list is what makes it noticeable."
+unless = "As with outside sources, listing one is a single line. Leave it out only before the list file exists, or if Trusted Types isn't in use and there is nothing to list."
+
+[check.features_declared]
+plain = "Every browser feature a page keeps on is listed"
+looks_for = "browser features"
+why = "A browser feature a page keeps on, such as the clipboard or full screen, is something an injected script could use too. Writing it down makes keeping it a decision. It also shows a reviewer at a glance what the app can do on a user's device."
+unless = "Listing one is a single line, so the only real case is a project that hasn't created the list file yet."
+
+[check.allowances_explained]
+plain = "Every entry on the list has its reason"
+looks_for = "each entry's why"
+why = "An exception with no reason can't be reviewed. Nobody can tell later whether it is still needed or was only for something long since removed. One sentence of why is what lets it be safely deleted one day."
+unless = "The only cost is writing a sentence. It might be left out briefly when importing a long existing list, with the reasons to be filled in afterwards."
+
+[check.nothing_spare]
+plain = "Some page used each entry while the checks ran"
+looks_for = "what the pages used"
+why = "Exceptions pile up. A font host gets allowed, the font is later bundled into the app, and the permission stays. Each leftover is an open door that nothing uses and nobody watches, so removing them keeps the list as small as the app really needs."
+unless = "An exception that is only used somewhere the checks can't reach, such as a rare error page or a feature that needs real hardware. It can say where it is used, which satisfies the check without leaving it out."
+
+[check.cookies_httponly]
+plain = "Scripts can't read any cookie"
+looks_for = "HttpOnly"
+why = "The sign-in cookie is what proves to the server that you are you. If scripts on the page can read it, one injected script can send it elsewhere and the attacker is signed in as you from their own machine. HttpOnly hides the cookie from all scripts while the browser still sends it normally."
+unless = "A cookie your own script needs to read, such as a theme or language preference. Those hold nothing secret, and it is fine for them to be readable. The sign-in cookie never needs to be."
+
+[check.cookies_samesite]
+plain = "Cookies aren't sent with requests from other sites"
+looks_for = "SameSite"
+why = "By default a browser attaches your cookies to any request to your server, even one triggered by a different site you happen to have open. That lets another site act with your sign-in. SameSite tells the browser to hold cookies back from requests that start elsewhere."
+unless = "Sign-in that returns from another site, such as single sign-on or a payment that redirects back, can need the looser of the two allowed settings. Dropping it entirely is seldom required."
+
+[check.foreign_refused]
+plain = "A request that changes something, sent as another site would send it, is refused"
+looks_for = "a cross-site request"
+why = "This is the server's own defence against forged requests, known as CSRF. The checks replay each changing request the way another site would have to send it and confirm the server says no. It still protects you if a cookie setting is wrong or a browser is old."
+unless = "An endpoint that other services are meant to call, such as a webhook from a download client. It should check a key or token of its own, and say so as its reason."
+
+[check.foreign_routes_refused]
+plain = "Every address the server has refuses a change sent from another site"
+looks_for = "a cross-site POST to each address"
+why = "The check above only replays the requests the page checks happen to make while clicking around. An address nobody clicked, such as an old endpoint or one only another tool calls, would never be tried. This one reads the addresses out of the server's own code and sends each a change the way another site would, so a forgotten endpoint that accepts it is found before an attacker finds it."
+unless = "An address other services are meant to post to, such as a webhook. It should check a key or token of its own, and the reason should say so. List it in the page checks' settings (routes_skip) rather than turning the whole check off."
+
+[check.neighbour_refused]
+plain = "A change sent from another program on the same computer is refused"
+looks_for = "a request from the same host at another port"
+why = "Browsers treat every port on one host as the same site, so the cookie setting that keeps other websites out does nothing against another program running on the same machine. A second local tool, or anything that can serve a page on localhost, could send requests that carry your sign-in. The server has to compare the full address the request came from, port included, and this check poses as that neighbour to prove it does."
+unless = "The app is deliberately split across two ports on one host that call each other from the browser, such as a separate API server. Name the other address as allowed in the app instead where you can, and say which it is."
+
+[check.wrong_host_refused]
+plain = "The server only answers by its own name"
+looks_for = "a request with someone else's Host"
+why = "In a DNS rebinding attack a hostile site points its own domain name at your computer's address. The browser then believes the attacker's page and your server are the same origin, so every other defence, which trusts the origin, lets it read and change things. The only thing that still tells them apart is the name the request asks for. A server that answers only to names it knows turns the attack away, and this check asks by a false name to see that it does."
+unless = "A server reached by names you can't know ahead of time, for example one that sits behind many customer domains. It should then require sign-in for everything, since the name can no longer be trusted. A home server on a fixed address has no such need."
+
+[check.writers_declared]
+plain = "The code that changes data is declared"
+looks_for = "the write guard and the list of writers"
+why = "To know that reading never changes anything, you first have to know everything that can change something. This check holds three things in place: the app runs the shared write guard exactly as shipped, every file that answers requests tells the guard which request it is answering, and the project lists each file that writes with a few words on what it changes. That list is the one place to look when you ask what in this app can alter data."
+unless = "A project that serves no pages at all has nothing to guard. For anything that answers a browser, leaving this out turns off the checks that depend on it, so it is better to fix what it reports."
+
+[check.writes_behind_writers]
+plain = "Nothing writes except a declared writer"
+looks_for = "write calls outside the declared files"
+why = "The list of writers is only worth trusting if nothing writes behind its back. This check reads the code for every call known to change something, such as writing, renaming or removing a file, starting a process, running a database statement or sending a change to another server, and reports any found in a file that is not on the list. A new file that starts writing shows up here the day it is added, so the list cannot quietly fall out of date."
+unless = "Seldom needed. If a file writes, declare it with what it changes, which takes one line. Leave the check out only while moving a large amount of older code behind writers, and say that is why."
+
+[check.exceptions_explained]
+plain = "Every write a read is allowed says why"
+looks_for = "allowed writes in the code"
+why = "Some writes during a read are harmless and expected: adding a line to a log, filling a cache that can be thrown away, working in a scratch file, or running a command that only looks. The guard lets these through where the code marks them, and each mark must give its kind and a reason in plain words. Without the reason, an exception is just a hole someone opened and nobody can later judge whether it should still be there."
+unless = "No good reason. An exception with no explanation should either get one or be removed."
+
+[check.get_never_writes]
+plain = "No GET changes anything while it is answered"
+looks_for = "writes made during a read"
+why = "The web assumes a GET only reads. Browsers send one for any link, picture or page another site shows, and the defences against forged requests let them through for that reason. So a GET that changes data can be triggered by anyone who gets you to open a link. The page checks run the app with its write guard set to refuse, load every page and ask every address the server answers, and report any read that tried to write, with the address and what it wrote."
+unless = "A read that genuinely must write something harmless should be marked as an allowed write in the code, with its reason, rather than turning this off. Turn it off only for an app whose demo cannot run with the guard on, and say what stops it."
+
+[check.nothing_changed_on_read]
+plain = "The server's data is the same after a page is read"
+looks_for = "files changed by reading a page"
+why = "The write guard catches writes it can see. This is the backstop that needs no cooperation from the code: the page checks take a list of every file the server keeps, with its size and the time it was last written, then load the page and compare. Anything added, rewritten or removed by nothing more than looking at a page is reported. It also catches writes made in ways the guard does not watch, such as work handed to a background thread."
+unless = "A server whose data changes constantly for reasons unrelated to requests and cannot be told apart. The check already ignores files the server rewrites on its own schedule and files a read is allowed to write, so this is rare."

@@ -64,6 +64,10 @@ def record(runs: str, project: str) -> None:
         os.makedirs(os.path.join(folder, sub))
     now = time.time()
     files = [f"web/page{i}.html" for i in range(1, 8)]
+    # (the page checks hand every server a marker with tags in it, PAGECHECKS_INJECT (the check text_stays_text): put where
+    # text from outside the tool is shown — what a check tool printed, what it says of itself — so a page that draws
+    # it as HTML is found)
+    mark = os.environ.get("PAGECHECKS_INJECT", "")
     sections, plan = [], []
     for n, (sid, spec) in enumerate(ints):
         page = str(spec.get("letter") or sid[0])
@@ -73,11 +77,11 @@ def record(runs: str, project: str) -> None:
                          "note": "", "last": "0 findings", "rc": 0, "issues": [], "started": now - 60 + n, "ended": now - 50 + n,
                          "bar": {"done": len(files), "total": len(files), "unit": "files checked", "label": ""} if checks else None})
         with open(os.path.join(folder, "logs", f"{sid}.log"), "w", encoding="utf-8") as fh:
-            fh.write(f"{spec.get('title') or sid}: done\n")
+            fh.write(f"{spec.get('title') or sid}: done\n" + (f"{mark}\n" if mark else ""))
         if checks:
             with open(os.path.join(folder, "detail", f"{sid}.json"), "w", encoding="utf-8") as fh:
                 json.dump({"kind": "checks", "result": "0 findings", "files": files, "level": "", "rc": 0, "note": "", "context": {}, "rules": [], "skipped": [],
-                           "tools": [{"name": sid, "tool": "sample", "version": "1.0", "ran": True, "why": "", "fix": "", "facts": ["0 sample findings"],
+                           "tools": [{"name": sid, "tool": "sample", "version": "1.0", "ran": True, "why": "", "fix": "", "facts": ["0 sample findings", *([mark] if mark else [])],
                                       "failed": False, "level": "", "findings": []}]}
                           | (security_record(project) if spec.get("kind") == "websecurity" else {}), fh)
     with open(os.path.join(folder, "plan.json"), "w", encoding="utf-8") as fh:
@@ -89,7 +93,7 @@ def record(runs: str, project: str) -> None:
 def security_record(project: str) -> dict:
     """Web Security's page for the sample (callboard/websecurity.py's page), from a run of the page checks made up for
     it: two pages one policy answers and one another does, one of them with something found, and what the sample
-    declares it lets in (one of them used by every page, one by its own word, one by none)."""
+    declares it lets in (one of them used by every page, one by its own word, one by none) and of its writes."""
     import json
 
     from callboard import websecurity
@@ -98,19 +102,42 @@ def security_record(project: str) -> dict:
             "script": {"'self'": "the sample's own scripts, and nothing inline"},
             "img": {"data:": {"why": "the tab icon, made in the page", "used": "a page the checks never draw"}},
             "font": {"'self'": "the sample's own fonts"}}}, fh)
+    # (and what it declares of its writes, with its own copy of the safe writes: two writers, and one write a read is let make)
+    import shutil
+    here = os.path.dirname(os.path.abspath(__file__))
+    shutil.copytree(os.path.join(here, "callboard_safewrites"), os.path.join(project, "tests", "callboard_safewrites"), ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True)
+    os.makedirs(os.path.join(project, "app"), exist_ok=True)
+    with open(os.path.join(project, "app", "posters.py"), "w", encoding="utf-8") as fh:
+        fh.write('import safewrites\n\n\ndef poster(save):\n    with safewrites.allowed("cache", "a poster fetched is kept so the next page is quick"):\n        save()\n')
+    # (and the Trusted Types policies its code makes, with its own copy of the secure headers: one that passes anything
+    # and says what it's handed, one that checks)
+    shutil.copytree(os.path.join(here, "callboard_secureheaders"), os.path.join(project, "tests", "callboard_secureheaders"), ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True)
+    with open(os.path.join(project, "app", "page.js"), "w", encoding="utf-8") as fh:
+        fh.write('const ICONS = trustedTypes.createPolicy("icons", {createHTML: (s) => s});\n'
+                 'const FILES = trustedTypes.createPolicy("files", {createScriptURL: (u) => { if (!u.startsWith("/static/")) throw new TypeError("not the sample\'s"); return u; }});\n')
+    with open(os.path.join(project, "tests", "secureheaders.json"), encoding="utf-8") as fh:
+        plan = json.load(fh)
+    plan["code"] = ["app/*.js"]
+    plan["allow"]["policies"] = {"icons": {"why": "the icons are drawn as SVG", "takes": "only the icons' own markup, written in the page's script"}, "files": "the page loads its own scripts"}
+    with open(os.path.join(project, "tests", "secureheaders.json"), "w", encoding="utf-8") as fh:
+        json.dump(plan, fh)
+    with open(os.path.join(project, "tests", "safewrites.json"), "w", encoding="utf-8") as fh:
+        json.dump({"code": ["app/*.py"], "runtime": {}, "writers": {"app/settings.py": "saves the settings", "app/posters.py": "keeps the posters it fetched"}}, fh)
     strict = "default-src 'none'; script-src 'self'; img-src data:; font-src 'self'; require-trusted-types-for 'script'; trusted-types 'none'"
     loose = "default-src 'none'; script-src 'self'; require-trusted-types-for 'script'; trusted-types 'none'"
 
     def page(label: str, path: str, policy: str, lets: list[str], used: list[str], findings: list[dict], **more) -> dict:
         return {"label": label, "path": path, "server": "sample", "findings": findings,
-                "security": {"responses": 4, "policies": [policy], "lets_in": lets, "used": used, "blocked": [], "cookies": [], "foreign": [], **more}}
-    found = [{"path": "", "line": 0, "col": 0, "severity": "error", "code": "cookies_guarded",
+                "security": {"responses": 4, "policies": [policy], "lets_in": lets, "used": used, "blocked": [], "cookies": [], "foreign": [], "injected": 2, **more}}
+    found = [{"path": "", "line": 0, "col": 0, "severity": "error", "code": "cookies_httponly",
               "message": "the cookie \"seen\" (no HttpOnly) is set without what keeps it from scripts and other sites, on sign in"}]
     rec = {"template": "pagechecks", "at": 1767225600.0, "left_out": {}, "declared": None, "used": ["script 'self'"],
            "pages": [page("home", "/", strict, ["font 'self'", "img data:", "script 'self'"], ["script 'self'"], []),
                      page("settings", "/settings", strict, ["font 'self'", "img data:", "script 'self'"], ["script 'self'"], [],
-                          foreign=[{"ask": "POST /api/save", "status": 403}]),
+                          foreign=[{"ask": "POST /api/save", "status": 403}], neighbour=[{"ask": "POST /api/save", "status": 403}],
+                          wrong_host=[{"ask": "POST /api/save", "status": 403}, {"ask": "GET /settings", "status": 403}]),
                      page("sign in", "/login", loose, ["script 'self'"], ["script 'self'"], found, cookies=[{"name": "seen", "http_only": False, "same_site": "Lax"}])],
+           "routes": [{"server": "sample", "path": "/api/state", "status": 200, "foreign": 403}, {"server": "sample", "path": "/api/posters", "status": 200, "foreign": 403}],
            "together": [{"path": "", "line": 0, "col": 0, "severity": "warning", "code": "nothing_spare",
                          "message": "font 'self' is declared and nothing used it while the pages were checked, on the pages together"}]}
     return websecurity.page(project, websecurity.rows(project, rec, None), rec)
@@ -144,7 +171,9 @@ def main(argv: list[str]) -> int:
     from callboard import devpage, devui
     # (every browser: the checks' own, a fresh one for each check. Still never another site's page, as the real one
     # refuses: the page checks send each request again as one would, and hold the pages to refusing it: foreign_refused)
-    devpage.Session.ok = lambda self, handler, port: handler.headers.get("Sec-Fetch-Site", "same-origin") in ("same-origin", "none")
+    # (and by this computer's own names only, as the real one answers by its own: never a name some site points here)
+    devpage.Session.ok = lambda self, handler, port: (handler.headers.get("Sec-Fetch-Site", "same-origin") in ("same-origin", "none")
+                                                      and (handler.headers.get("Host") or "").rsplit(":", 1)[0] in ("127.0.0.1", "localhost", self.host))
     real = devpage.serve
 
     def serve(*args, **kw):   # (up until the checks stop it: never closed for a tab gone, nor for being idle)

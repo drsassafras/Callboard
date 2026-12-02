@@ -21,7 +21,10 @@
    "'self'": "the page's own server, which it reads and tells what to do"
   },
   "policies": {
-   "callboard": "the icons' and the identicon's own markup, and the style review's page read again (devui.html, style.py)",
+   "callboard": {
+    "why": "the icons' and the identicon's own markup, and the style review's page read again (devui.html, style.py)",
+    "takes": "only markup the pages' own code builds: the icons, the lock, an identicon's shapes worked out from an id, and the style review's page as callboard wrote it. Never text from a tool, a file or a person put in as it is"
+   },
    "dionysus-decor": "the theme kit's decorations are drawn as SVG (the kit's decor.js)",
    "dionysus-theme": "the theme kit loads its decorations' script (the kit's theme.js)"
   }

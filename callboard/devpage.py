@@ -3,7 +3,7 @@ page): their colours, light and dark, and their tab icon (callboard's stage: ico
 servers answer: to the browser that opened the address they printed only (Session), with the same headers (send): the
 shared standard's (callboard/secureheaders.py: MyStandards' library, callboard's own copy)."""
 
-from callboard import secureheaders
+from callboard import safewrites, secureheaders
 
 # The Trusted Types policy a dev page's script makes, the one way it hands the page HTML (devui.html, style.py's review
 # page: each makes it once, by this name)
@@ -329,6 +329,7 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
     ended = ended if ended is not None else threading.Event()
     tabs: dict[str, list] = {}   # each open tab's page: [its last beat, when it said goodbye (or None)]
 
+    @safewrites.handler   # (each request said, so a read that writes is caught: safewrites)
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, format, *args):   # noqa: A002  (quiet: the tool says what matters on the terminal)
             pass
@@ -379,7 +380,8 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
                 return self._send(200, body, TYPES.get(os.path.splitext(name)[1].lower(), "application/octet-stream"))
             if where not in routes_get or not self._token_ok():
                 return self._send(404 if where not in routes_get else 403, b"", "text/plain")
-            self._json(routes_get[where], {k: v[0] for k, v in urllib.parse.parse_qs(query).items()})
+            with safewrites.allowed("read", "the dev pages' reads ask git and the tools what is there, with commands that only read"):
+                self._json(routes_get[where], {k: v[0] for k, v in urllib.parse.parse_qs(query).items()})
 
         def do_POST(self):
             where, _, query = self.path.partition("?")
@@ -405,6 +407,7 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
                 return self._send(400, b"", "text/plain")
             self._json(routes_post[where], q if isinstance(q, dict) else {})
 
+    safewrites.install()   # (every write made while a GET is answered is seen from here on)
     try:
         server = http.server.ThreadingHTTPServer(("127.0.0.1", kept["port"] if kept else port), Handler)
     except OSError:   # (its old port's taken now: a new address, and a new tab)

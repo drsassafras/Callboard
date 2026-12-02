@@ -4,11 +4,11 @@ catalogue's Web Security, id ``websecurity``), held to the rules callboard.toml 
 
     callboard tool websecurity [check]     each web security check, as the project stands
 
-Its checks are in groups, its settings (SETTINGS: the library in use, the baseline headers, the content policy, what
-is let in, cookies and requests), each asked up to a level, every level adding to the one before. A project asks
-every level unless its callboard.toml sets one lower, with why ([websecurity] <setting> = "<level>", <setting>_why =
-"<why>"): the checks above that level are left out, here and in the shared tests alike (their template.toml's
-[levels] says which check is asked from which level).
+Its checks are in settings (SETTINGS: where the headers come from, the instructions to the browser, what a page may
+load and run, the exceptions allowed, cookies and requests), each setting's in groups by what they guard. Every check
+is on unless callboard.toml leaves it out, with why; its page sets each on or off, or a whole group, and gives the one
+reason for what a setting leaves out (``set_checks``). A check with nothing to check without another goes with it
+(the shared tests' template.toml's [needs]: the checks about the Content-Security-Policy need there to be one).
 
 It checks nothing a second way. Each check is one of the shared tests' (callboard/templates.py), on by default in
 every project and left out only in callboard.toml, with the reason ([templates.<name>.checks] <check> = "<why>"):
@@ -16,6 +16,10 @@ every project and left out only in callboard.toml, with the reason ([templates.<
 * the secure headers' (secureheaders: the project's own copy, tests/callboard_secureheaders): what the code is held
   to — the app runs the library's copy, no code names a security header itself, every file that answers a request
   uses the library, and everything the headers let in is declared with why. Read here, from the code as it stands;
+* the safe writes' (safewrites: the project's own copy, tests/callboard_safewrites): what the code is held to so
+  that a request that only reads changes nothing — the app runs the write guard's copy and tells it each request, the
+  files that write are declared with what they change, nothing else writes, and every write a read is let make says
+  why. Read here too, from the code as it stands;
 * the page checks' that are about security (pagechecks: SENT): what a browser was sent and what the pages did under
   it, on every page, the last time the project's tests drew them in Chromium. Read from that run's record
   (``record_file``: the page checks' tests keep it), never drawn again here. It doesn't wait for this run's tests
@@ -29,8 +33,9 @@ by. Nothing is held that no file says: with no rule at a gate, nothing is.
 
 Reported through the common code every check tool uses (callboard/checks.py's run): a requirement for each check, its
 bar counting the ones held. Its page (``page``): how many pages conform, each check and how it stands, what the
-project lets in (why, and which pages used it), and the pages in groups — the ones one server answers with one policy
-— each with what it was sent, what was found on it, what its policy blocked and what it used.
+project lets in (why, and which pages used it), what can change data (the declared writers, and the writes a read is let make), and the pages in groups — the ones
+one server answers with one policy — each with what it was sent, what was found on it, what its policy blocked and
+what it used.
 """
 
 from __future__ import annotations
@@ -40,6 +45,7 @@ import importlib.util
 import json
 import os
 import sys
+import tomllib
 
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # (the callboard install: its ``callboard`` package is this folder)
 if HOME not in sys.path:
@@ -47,42 +53,21 @@ if HOME not in sys.path:
 from callboard import policy  # noqa: E402 — the rules (callboard.toml)
 
 ID = "websecurity"   # (the catalogue's entry: callboard/catalog.toml's [websecurity])
-# The checks in groups, each a setting of Web Security's the project asks up to a level (each level what it adds to the
-# one before; every level asked unless callboard.toml sets one lower, with why: [websecurity] <id> = "<level>",
-# <id>_why = "<why>"). Which check is asked from which level is the shared tests' own word (their template.toml's
-# [levels]), so the tests leave out the same checks this does. (id, title, what it's about, what each level adds)
-SETTINGS = (
-    ("library", "Headers come from the library", "Every security header is the shared library's to send, from one place.",
-     ("the app runs the library's own copy, no code names a security header itself, and every file that answers a request sends the library's",)),
-    ("headers", "Baseline headers", "What every response says besides its policy.",
-     ("nosniff, no referrer, never framed, same-origin only, never a shared cache, and every answer says what it is",
-      "other sites kept apart: Cross-Origin-Opener-Policy and Cross-Origin-Embedder-Policy",
-      "every browser feature off (Permissions-Policy), but for the page itself")),
-    ("content_policy", "Content policy", "The Content-Security-Policy: what a page may load and run.",
-     ("one policy, with no eval and no wildcard, and nothing the page does blocked by it",
-      "nothing inline: only the server's own files, nonces and hashes",
-      "it starts from default-src 'none', and asks for Trusted Types")),
-    ("let_in", "What is let in", "What the headers let in, held to what the project declares (tests/secureheaders.json).",
-     ("everything the headers let in is declared", "each with why", "nothing declared goes unused")),
-    ("requests", "Cookies and requests", "How the server answers what another site's page could send.",
-     ("every cookie is HttpOnly and SameSite", "a request that changes something, sent as another site would send it, is refused")),
-)
-TOP = {sid: len(steps) for sid, _, _, steps in SETTINGS}
-
-
-def _level_settings() -> dict:
-    out = {}
-    for sid, title, about, steps in SETTINGS:
-        out[sid] = policy.Setting("text", f"{title}: the level asked of the pages, each adding to the one before. {about} Not set: every level.",
-                                  choices=(("0", "Off", "none of it asked", "the whole setting left out"),
-                                           *((str(n), f"Level {n}", "adds: " + adds, "") for n, adds in enumerate(steps, 1))),
-                                  unset=f"Level {len(steps)}")
-        out[f"{sid}_why"] = policy.Setting("text", f"Why {title} is below its top level: the reason, in words. A level below the top with no reason fails")
-    return out
+# The checks in settings, and in each setting in groups by what they guard, with what the page says of each: this
+# tool's own words, kept as data beside it (websecurity.toml: this file names no security header itself). Every check is
+# on unless callboard.toml leaves it out, with why ([templates.<name>.checks] <check> = "<why>"): the page sets each on
+# or off by itself, or a whole group, and gives one reason for what a setting leaves out. A check that has nothing to
+# check without another (the shared tests' own word: their template.toml's [needs]) goes with it.
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "websecurity.toml"), "rb") as _fh:
+    _WORDS = tomllib.load(_fh)
+# (id, title, what it's of, what it is, why it matters, what its gated checks say, its groups: (title, a line, its checks))
+SETTINGS = tuple((st["id"], st["title"], st["of"], st["about"], st["why"], st["gate"], tuple((g["title"], g["line"], tuple(g["checks"])) for g in st["group"])) for st in _WORDS["setting"])
+# (each check: in plain words, the header or rule it looks for, why it matters, the reasons a project might leave it out)
+SAID = {check: (said["plain"], said["looks_for"], said["why"], said["unless"]) for check, said in _WORDS["check"].items()}
+PLACE = {check: (sid, n) for sid, _, _, _, _, _, groups in SETTINGS for n, (_, _, checks) in enumerate(groups) for check in checks}
 
 
 SCHEMA = policy.Schema("websecurity", "Web Security", {
-    **_level_settings(),
     "not_held": policy.Setting("level", "a web security check that found something: in the code, or on a page the last time the page checks drew it", label="A web security check isn't held"),
     "no_reason": policy.Setting("level", "a web security check left out with no reason recorded in callboard.toml", label="A web security check is left out with no reason"),
     "spare": policy.Setting("level", "something the project declares it lets in (tests/secureheaders.json) that no page used", label="Something let in goes unused"),
@@ -91,9 +76,12 @@ SCHEMA = policy.Schema("websecurity", "Web Security", {
 KINDS = ("not_held", "no_reason", "spare", "not_run")
 BAR = "websecurity"
 MET = "web security checks held"
-HEADERS, PAGES = "secureheaders", "pagechecks"   # (the two shared tests its checks are: every one of the first, SENT of the second)
-SENT = ("headers_basic", "csp_basic", "csp_no_inline", "csp_strict", "trusted_types", "isolation", "permissions_policy", "nothing_blocked", "nothing_undeclared",
-        "nothing_spare", "cookies_guarded", "foreign_refused", "types_said")
+# (the shared tests its checks are: every one of the secure headers' and the safe writes', read from the code; SENT of
+# the page checks', read from their last run)
+HEADERS, WRITES, PAGES = "secureheaders", "safewrites", "pagechecks"
+CODE = (HEADERS, WRITES)
+IN_CODE = ("runtime_copy", "only_source", "every_server", "allowances_explained", "policies_listed", "writers_declared", "writes_behind_writers", "exceptions_explained")
+SENT = tuple(c for c in PLACE if c not in IN_CODE)   # (the page checks' that are about security)
 RULE_OF = {"nothing_spare": "spare"}   # (a check's findings held by a rule of their own; the rest: not_held)
 TOGETHER = "the pages together"   # (pagechecks.js's own word for what's found of every page at once)
 
@@ -185,27 +173,87 @@ def _json(path: str) -> dict:
     return got if isinstance(got, dict) else {}
 
 
-def code_checks(root: str) -> dict[str, list[str]] | str:
-    """What the secure headers' own checks find in the code as it stands, by check ({check: [a line for each thing
-    wrong]}), read with the project's own copy of them (tests/callboard_secureheaders/test_secureheaders.py's FOUND_BY,
-    the same code its tests run); or, in words, why they couldn't be read."""
-    folder = os.path.join(root, "tests", "callboard_secureheaders")
-    path = os.path.join(folder, "test_secureheaders.py")
+def code_checks(root: str, name: str = HEADERS) -> dict[str, list[str]] | str:
+    """What one shared test's own checks find in the code as it stands (``name``: the secure headers', the safe
+    writes'), by check ({check: [a line for each thing wrong]}), read with the project's own copy of them
+    (tests/callboard_<name>/test_<name>.py's FOUND_BY, the same code its tests run); or, in words, why they couldn't
+    be read."""
+    folder = os.path.join(root, "tests", f"callboard_{name}")
+    path = os.path.join(folder, f"test_{name}.py")
     if not os.path.isfile(path):
-        return "the project has no copy of the secure headers (tests/callboard_secureheaders): callboard tool shared sync writes it"
-    plan = _json(os.path.join(root, "tests", "secureheaders.json"))
+        return f"the project has no copy of {'the secure headers' if name == HEADERS else 'the safe writes'} (tests/callboard_{name}): callboard tool shared sync writes it"
+    plan = _json(os.path.join(root, "tests", f"{name}.json"))
     was = list(sys.path)
     try:
         sys.path.insert(0, folder)
         sys.path.insert(0, root)
-        spec = importlib.util.spec_from_file_location("_callboard_websecurity_headers", path)
+        spec = importlib.util.spec_from_file_location(f"_callboard_websecurity_{name}", path)
         if spec is None or spec.loader is None:
             return f"{os.path.relpath(path, root)} can't be read"
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        return {name: [str(x) for x in found(root, plan)] for name, found in mod.FOUND_BY.items()}
+        return {check: [str(x) for x in found(root, plan)] for check, found in mod.FOUND_BY.items()}
     except Exception as e:   # noqa: BLE001 — a copy edited till it can't be read: said, never a traceback of the tool's
         return f"{os.path.relpath(path, root)} couldn't be read: {type(e).__name__}: {e}"
+    finally:
+        sys.path[:] = was
+
+
+def writers(root: str) -> dict:
+    """What the project declares of its writes (tests/safewrites.json, with its own copy of the safe writes): {"writers":
+    [{"file", "changes"}] the files that write and what each changes, "exceptions": [{"path", "line", "kind", "why"}]
+    every write its code lets a read make}; both empty where it declares nothing."""
+    plan = _json(os.path.join(root, "tests", f"{WRITES}.json"))
+    said = plan.get("writers")
+    out: dict = {"writers": [{"file": str(k), "changes": v.strip() if isinstance(v, str) else ""} for k, v in (said.items() if isinstance(said, dict) else ())], "exceptions": []}
+    folder = os.path.join(root, "tests", f"callboard_{WRITES}")
+    path = os.path.join(folder, f"test_{WRITES}.py")
+    if not os.path.isfile(path):
+        return out
+    was = list(sys.path)
+    try:
+        sys.path.insert(0, folder)
+        spec = importlib.util.spec_from_file_location(f"_callboard_websecurity_{WRITES}_declared", path)
+        if spec is not None and spec.loader is not None:
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            out["exceptions"] = [{k: e.get(k) for k in ("path", "line", "kind", "why")} for e in mod.exceptions(root, plan)]
+    except Exception:   # noqa: BLE001 — a copy that can't be read: its checks say so (code_checks); nothing to list here
+        pass
+    finally:
+        sys.path[:] = was
+    return out
+
+
+def policies(root: str) -> list[dict]:
+    """The Trusted Types policies the project's code makes (found with its own copy of the secure headers: policies),
+    each {"name", "path", "line", "makes": [{"kind", "any"}], "why", "takes"}: what it lets through as it's written,
+    and what the project declares of it (tests/secureheaders.json's "allow" "policies"); none where there's no copy."""
+    plan = _json(os.path.join(root, "tests", f"{HEADERS}.json"))
+    allow = plan.get("allow")
+    said = allow.get("policies") if isinstance(allow, dict) and isinstance(allow.get("policies"), dict) else {}
+    folder = os.path.join(root, "tests", f"callboard_{HEADERS}")
+    path = os.path.join(folder, f"test_{HEADERS}.py")
+    if not os.path.isfile(path):
+        return []
+    was = list(sys.path)
+    try:
+        sys.path.insert(0, folder)
+        sys.path.insert(0, root)
+        spec = importlib.util.spec_from_file_location(f"_callboard_websecurity_{HEADERS}_policies", path)
+        if spec is None or spec.loader is None:
+            return []
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        out = []
+        for made in mod.policies(root, plan):
+            v = said.get(made["name"])
+            o = v if isinstance(v, dict) else {"why": v if isinstance(v, str) else ""}
+            out.append({"name": made["name"], "path": made["path"], "line": made["line"], "makes": [{"kind": k["kind"], "any": bool(k["any"])} for k in made["makes"]],
+                        "why": str(o.get("why") or "").strip(), "takes": str(o.get("takes") or "").strip()})
+        return out
+    except Exception:   # noqa: BLE001 — a copy that can't be read, or an older one with no list: its checks say so (code_checks)
+        return []
     finally:
         sys.path[:] = was
 
@@ -232,11 +280,12 @@ def page_findings(rec: dict) -> dict[str, list[dict]]:
     return {k: list(v.values()) for k, v in out.items()}
 
 
-def rows(root: str, rec: dict | None = None, code: dict[str, list[str]] | str | None = None) -> list[dict]:
+def rows(root: str, rec: dict | None = None, code: dict[str, dict[str, list[str]] | str | None] | dict[str, list[str]] | str | None = None) -> list[dict]:
     """Each web security check as the project stands: {"id", "template", "of" (its shared test's title), "about",
     "reason" (why it's left out: None where it isn't, "" where no reason is recorded), "state" (held, not_held, left_out,
-    no_reason, not_run, or above: asked only from a level above the one the project asks of its setting), "setting" and
-    "level" (the Web Security setting it belongs to and the level it's asked from), "pages" and "held" (the pages the record has, and how many it's held on: the page checks' only),
+    no_reason, not_run, or needs: every check it needs is left out, so it has nothing to check), "setting" and "group"
+    (where SETTINGS places it), "needs" (the checks it needs: any one will do), "plain", "looks_for", "why", "unless"
+    (what the page says of it: SAID), "pages" and "held" (the pages the record has, and how many it's held on: the page checks' only),
     "lines": [(what's wrong, its rule, its severity)]}."""
     from callboard import templates
     reg = templates.registry()
@@ -244,7 +293,9 @@ def rows(root: str, rec: dict | None = None, code: dict[str, list[str]] | str | 
     total = len(rec["pages"]) if rec else 0
     found = page_findings(rec) if rec else {}
     out = []
-    for name in (HEADERS, PAGES):
+    # (what was read of the code, by shared test; one answer alone is the secure headers')
+    by_code = code if isinstance(code, dict) and set(code) <= set(CODE) and code else {HEADERS: code}
+    for name in (HEADERS, WRITES, PAGES):
         t = reg.get(name)
         if not t or t.get("error"):
             continue
@@ -252,23 +303,23 @@ def rows(root: str, rec: dict | None = None, code: dict[str, list[str]] | str | 
         for check, about in t["checks"].items():
             if name == PAGES and check not in SENT:
                 continue
-            setting, level = (t.get("levels") or {}).get(check) or ("", 0)
+            setting, group = PLACE.get(check) or ("", 0)
+            plain, looks_for, why, unless = SAID.get(check) or (about, "", "", "")
             row = {"id": check, "template": name, "of": t["title"], "about": about, "reason": None, "state": "held", "lines": [], "pages": 0, "held": 0,
-                   "setting": setting, "level": level}
+                   "setting": setting, "group": group, "needs": [n.rpartition(".")[2] for n in (t.get("needs") or {}).get(check) or []],
+                   "plain": plain, "looks_for": looks_for, "why": why, "unless": unless}
             whole, own = mine["opt_out"], mine["checks"].get(check)
-            by_level = check in (mine.get("by_level") or {})
-            if by_level and not whole and whole != "":   # (above the level asked: the setting's own row says why, or that it doesn't)
-                row.update(reason=own, state="above")
-            elif whole or own:
+            if whole or own:
                 row.update(reason=whole or own, state="left_out")
             elif whole == "" or own == "":
                 where = f"[templates.{name}] opt_out" if whole == "" else f"[templates.{name}.checks] {check}"
                 row.update(reason="", state="no_reason", lines=[(f"{check}: callboard.toml {where}: left out with no reason: say why, or let it run", "no_reason", "error")])
-            elif name == HEADERS:
-                if isinstance(code, str):
-                    row.update(state="not_run", lines=[(f"{check}: {code}", "not_run", "warning")])
+            elif name in CODE:
+                read = by_code.get(name)
+                if isinstance(read, str):
+                    row.update(state="not_run", lines=[(f"{check}: {read}", "not_run", "warning")])
                 else:
-                    lines = (code or {}).get(check, [])
+                    lines = (read or {}).get(check, [])
                     row.update(state="not_held" if lines else "held", lines=[(f"{check}: {line}", "not_held", "error") for line in lines])
             elif rec is None:
                 row["state"] = "not_run"   # (said once, of them all: ``check``'s own requirement)
@@ -278,6 +329,12 @@ def rows(root: str, rec: dict | None = None, code: dict[str, list[str]] | str | 
                 row.update(pages=total, held=total - len(off), state="not_held" if mine_found else "held",
                            lines=[(f"{check}: {f['text']}" + (f" (on {_few(f['pages'])})" if f["pages"] else ""), RULE_OF.get(check, "not_held"), f["severity"]) for f in mine_found])
             out.append(row)
+    # (a check with nothing to check: every check it needs is left out, so it goes with them — as the shared tests'
+    # own copies leave it out, their _needing — and what was found of it, which there's then nothing to hold, isn't said)
+    gone = {r["id"] for r in out if r["reason"] is not None}
+    for r in out:
+        if r["reason"] is None and r["needs"] and all(n in gone for n in r["needs"]):
+            r.update(state="needs", lines=[], pages=0, held=0)
     return out
 
 
@@ -322,7 +379,7 @@ def let_in(root: str, rec: dict | None) -> list[dict]:
 def groups(rec: dict | None) -> list[dict]:
     """The record's pages in groups, so what's wrong with many reads once: the pages one server answers with one policy
     (the same Content-Security-Policy, letting the same in). Each {"title", "server", "policies", "lets_in", "pages":
-    [{"label", "path", "conforms", "findings": [text], "used", "blocked", "cookies", "foreign", "responses"}],
+    [{"label", "path", "conforms", "findings": [text], "used", "blocked", "cookies", "foreign", "injected", "responses"}],
     "conforming"}; a page conforms when no security check found anything on it."""
     out: dict[tuple, dict] = {}
     for p in (rec["pages"] if rec else []):
@@ -336,7 +393,8 @@ def groups(rec: dict | None) -> list[dict]:
         found = [_split(str(f.get("message") or ""))[0] for f in p.get("findings") or [] if isinstance(f, dict) and f.get("code") in SENT]
         g["pages"].append({"label": str(p.get("label") or ""), "path": str(p.get("path") or ""), "conforms": not found, "findings": found,
                            "used": list(sec.get("used") or []), "blocked": list(sec.get("blocked") or []), "cookies": list(sec.get("cookies") or []),
-                           "foreign": list(sec.get("foreign") or []), "responses": int(sec.get("responses") or 0)})
+                           "foreign": list(sec.get("foreign") or []), "neighbour": list(sec.get("neighbour") or []), "wrong_host": list(sec.get("wrong_host") or []),
+                           "injected": sec.get("injected") if isinstance(sec.get("injected"), int) else None, "responses": int(sec.get("responses") or 0)})
         g["conforming"] += not found
     per: dict[str, int] = {}
     for g in out.values():
@@ -350,28 +408,60 @@ def groups(rec: dict | None) -> list[dict]:
 
 
 def settings(root: str, listed: list[dict]) -> list[dict]:
-    """Web Security's settings as the project stands, each {"id", "title", "about", "top" (its levels), "level" (the one
-    asked), "why" (the reason it's below the top: "" none), "steps": [{"level", "adds", "asked", "checks": [check
-    ids]}], "state" (held, not_held, not_run, off; no_reason: below the top with no reason), "pages" and "held" (the
-    pages drawn, and how many every check asked of it is held on)}."""
-    from callboard import templates
-    asked = templates.levels_asked(root)
+    """Web Security's settings as the project stands, each {"id", "title", "of", "about", "why", "gate" (what its checks
+    say where the one they need is off), "groups": [{"title", "line", "checks": [check ids]}], "checks" and "on" (how
+    many it has, and how many aren't left out), "reason" (the reason its left-out checks give: the first that gives
+    one; "" none), "state" (held, not_held, not_run, no_reason; off: every check left out, with why)}."""
     out = []
-    for sid, title, about, steps in SETTINGS:
+    for sid, title, of, about, why, gate, groups in SETTINGS:
         mine = [r for r in listed if r["setting"] == sid]
         if not mine:
             continue
-        level, why = asked.get(sid, (len(steps), ""))
-        level = max(0, min(len(steps), level))
-        live = [r for r in mine if r["state"] != "above"]
-        states = {r["state"] for r in live}
-        state = "no_reason" if (level < len(steps) and not why) or "no_reason" in states else "off" if not level else \
-            "not_held" if "not_held" in states else "not_run" if "not_run" in states else "held"
-        drawn = [r for r in live if r["pages"]]
-        out.append({"id": sid, "title": title, "about": about, "top": len(steps), "level": level, "why": why, "state": state,
-                    "pages": max((r["pages"] for r in drawn), default=0), "held": min((r["held"] for r in drawn), default=0),
-                    "steps": [{"level": n, "adds": adds, "asked": n <= level, "checks": [r["id"] for r in mine if r["level"] == n]} for n, adds in enumerate(steps, 1)]})
+        have = {r["id"] for r in mine}
+        live = [r for r in mine if r["reason"] is None and r["state"] != "needs"]
+        states = {r["state"] for r in mine}
+        state = "no_reason" if "no_reason" in states else "off" if not live else "not_held" if "not_held" in states else "not_run" if "not_run" in states else "held"
+        out.append({"id": sid, "title": title, "of": of, "about": about, "why": why, "gate": gate, "state": state, "checks": len(mine), "on": len(live),
+                    "reason": next((r["reason"] for r in mine if r["reason"]), ""),
+                    "groups": [{"title": g, "line": line, "checks": [c for c in checks if c in have]} for g, line, checks in groups if have & set(checks)]})
     return out
+
+
+def set_checks(root: str, setting: str, off: list[str], why: str) -> str:
+    """The checks of one setting the project leaves out (``off``, each with the one reason ``why``), and the rest of
+    it let run, in the project's callboard.toml ([templates.<name>.checks]): the file written whole, checked first
+    (policy.save); what it says now. A check is left out only with its reason: with none given, nothing is written.
+    Nothing is committed: the change is in the folder, to look at and commit."""
+    from callboard import templates
+    reg = templates.registry()
+    mine = {check: name for name in (HEADERS, WRITES, PAGES) for check in (reg.get(name) or {}).get("checks", {}) if PLACE.get(check, ("",))[0] == setting}
+    if not mine:
+        raise ValueError(f"no web security setting {setting!r}")
+    stray = [c for c in off if c not in mine]
+    if stray:
+        raise ValueError(f"{setting} has no check {stray[0]!r}")
+    if off and not why.strip():
+        raise ValueError("say why these checks are left out: the reason is what's kept")
+    found = policy.find_file(root)
+    if not found or os.path.dirname(os.path.realpath(found)) != os.path.realpath(root):
+        raise ValueError("no callboard.toml in this project to say it in")
+    cfg = policy.Config(found, local=False)
+    data = json.loads(json.dumps(cfg.own))
+    tables = data.setdefault("templates", {})
+    for check, name in mine.items():
+        said = tables.setdefault(name, {})
+        table = said.setdefault("checks", {})
+        if check in off:
+            table[check] = why.strip()
+        else:
+            table.pop(check, None)
+        if not table:
+            said.pop("checks", None)
+        if not said:
+            tables.pop(name, None)
+    if not tables:
+        data.pop("templates", None)
+    return policy.save(cfg, data)
 
 
 def page(root: str, listed: list[dict], rec: dict | None) -> dict:
@@ -382,7 +472,7 @@ def page(root: str, listed: list[dict], rec: dict | None) -> dict:
             "pages": sum(len(g["pages"]) for g in found), "conforming": sum(g["conforming"] for g in found),
             "security": [{k: v for k, v in r.items() if k != "lines"} | {"found": [line for line, _, _ in r["lines"]]} for r in listed],
             "settings": settings(root, listed),
-            "let_in": let_in(root, rec), "groups": found}
+            "let_in": let_in(root, rec), "writes": writers(root), "policies": policies(root), "routes": list((rec or {}).get("routes") or []), "groups": found}
 
 
 def check() -> int:
@@ -401,13 +491,13 @@ def check() -> int:
         return checks.run([], bar=BAR, facts=["no file says how hard Web Security is held: give it a gate on the Project tab"])
     level = {k: rules.level(k) for k in KINDS}
     said = templates.opt_outs(root)
-    serves = not (said.get(PAGES, {}).get("opt_out") and said.get(HEADERS, {}).get("opt_out"))
+    serves = not (said.get(PAGES, {}).get("opt_out") and said.get(HEADERS, {}).get("opt_out") and said.get(WRITES, {}).get("opt_out", said.get(HEADERS, {}).get("opt_out")))
     rec = record(root) if not said.get(PAGES, {}).get("opt_out") else None
     why_none = ""
     if rec is None and not said.get(PAGES, {}).get("opt_out"):   # (no run kept at all: one made here, so there's something to go by)
         why_none = draw(root)
         rec = record(root)
-    listed = rows(root, rec, code_checks(root) if not said.get(HEADERS, {}).get("opt_out") else None)
+    listed = rows(root, rec, {name: code_checks(root, name) if not said.get(name, {}).get("opt_out") else None for name in CODE})
     if not serves:
         return checks.run([], bar=BAR, rules=rules, facts=["this project leaves the page checks and the secure headers out (callboard.toml says why): no pages to hold"],
                           more=page(root, listed, None))
@@ -416,11 +506,7 @@ def check() -> int:
         got = [Finding("Web Security", "", 0, 0, severity, line, level=level[kind], rule=kind) for line, kind, severity in lines]
         return Check(name, lambda: Outcome("Web Security", "", got))
 
-    reqs = [(r["id"], r["lines"]) for r in listed if r["state"] != "above"]
-    for st in settings(root, listed):   # (a level below the top is a choice the file gives its reason for)
-        if st["level"] < st["top"] and not st["why"]:
-            reqs.append((st["title"], [(f"{st['title']} is asked at level {st['level']} of {st['top']} with no reason: say why in callboard.toml "
-                                        f"([websecurity] {st['id']}_why), or raise it", "no_reason", "error")]))
+    reqs = [(r["id"], r["lines"]) for r in listed if r["state"] != "needs"]
     waits = [r for r in listed if r["template"] == PAGES and r["state"] == "not_run"]
     if waits:
         reqs.append(("the page checks' last run", [("no run of the page checks to go by: run the project's tests here (they draw each page in Chromium and keep what they found)", "not_run", "warning")]))
@@ -434,9 +520,9 @@ def check() -> int:
         facts.append(f"{shown['conforming']} of {counted(shown['pages'], 'page', 'pages')} conform, as the page checks drew them {_ago(rec.get('at'))}")
     if left:
         facts.append(f"{left} left out, callboard.toml says why")
-    low = [f"{st['title']} at level {st['level']} of {st['top']}" for st in settings(root, listed) if st["level"] < st["top"]]
-    if low:
-        facts.append(", ".join(low))
+    idle = sum(r["state"] == "needs" for r in listed)
+    if idle:
+        facts.append(f"{idle} with nothing to check, the check they need being left out")
     return checks.run([unit(n, lines) for n, lines in reqs], bar=BAR, rules=rules, met=MET, facts=facts,
                       notes=dict.fromkeys(policy.LEVELS, "web security check not held"), more=page(root, listed, rec))
 

@@ -1,0 +1,52 @@
+{
+ "code": [
+  "callboard/*.py",
+  "callboard/settingslib/*.py"
+ ],
+ "runtime": {
+  "callboard": [
+   "safewrites.py"
+  ]
+ },
+ "writers": {
+  "callboard/audit.py": "runs Ghostlight to read the security audit's state",
+  "callboard/board.py": "runs the board's steps, and keeps each run's record in the cache",
+  "callboard/browsers.py": "runs browserslist in a scratch folder to read the target browsers",
+  "callboard/buildcheck.py": "scratch files for the build tools it runs (ShellCheck, actionlint)",
+  "callboard/checks.py": "fetches each check tool at its version into the cache, and runs it",
+  "callboard/copies.py": "writes a shared copy into a project (a theme kit, a test template) with its manifest",
+  "callboard/coverage.py": "keeps what the tests' coverage measured, in the cache",
+  "callboard/cves.py": "asks the vulnerability databases, and keeps what they answered in the cache",
+  "callboard/devpage.py": "the one-time opener page of a dev tool's own page, made and removed",
+  "callboard/devui.py": "what the UI's buttons do: runs callboard again, and saves what the page sets",
+  "callboard/discover.py": "runs ssh to look at a Tour's remote, and keeps what it found",
+  "callboard/envcheck.py": "runs the commands that say what this computer has",
+  "callboard/gate.py": "a gate's run: runs its checks, and keeps the run's record",
+  "callboard/home.py": "asks git where the project is",
+  "callboard/i18n.py": "writes the translation catalogs, and runs the tools that read them",
+  "callboard/install.py": "sets callboard up in a project, and takes it out: its files and git hooks",
+  "callboard/measure.py": "keeps what each check tool's settings measured against the code",
+  "callboard/notes.py": "the project's change notes and release items, as the Gates page ticks them",
+  "callboard/pins.py": "the check tools' pinned versions (dev/tools.toml), and tries a new one",
+  "callboard/plan.py": "keeps the board's plan as read, in the cache",
+  "callboard/policy.py": "callboard.toml itself: the one place a project's rules are saved",
+  "callboard/previews.py": "runs the project's tests on what comes next, in scratch environments",
+  "callboard/progress.py": "keeps how long each step took, for the progress bar",
+  "callboard/release.py": "runs the release checks, and writes the release's own notes",
+  "callboard/setup.py": "installs what the Environment block says is missing, only when asked",
+  "callboard/standard.py": "a person's own standard in their home folder, and its git checkout",
+  "callboard/style.py": "the style guide: its samples, its review page and the style lock",
+  "callboard/templates.py": "writes the shared tests and libraries' copies into a project",
+  "callboard/testfeed.py": "tells the board how a run of tests is going (its feed file)",
+  "callboard/themekit.py": "fetches the theme kit and builds its copy",
+  "callboard/toolsettings.py": "a check tool's own settings file, as the Settings page sets it",
+  "callboard/typecheck.py": "scratch files for the type checkers and linters it runs",
+  "callboard/unedited.py": "keeps the unedited code's coverage by commit, in the cache",
+  "callboard/unittests.py": "runs the project's tests, in scratch folders, and keeps their record",
+  "callboard/upkeep.py": "asks upstream for each dependency's newest release, kept in the cache",
+  "callboard/webcheck.py": "runs the web's checks (Stylelint, ESLint, TypeScript) in scratch folders",
+  "callboard/websecurity.py": "runs the project's own page checks once, where no run is kept",
+  "callboard/settingslib/settingslib.py": "the shared settings format's own writer (MyStandards' settingslib)"
+ },
+ "extra_writes": []
+}

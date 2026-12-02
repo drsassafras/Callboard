@@ -95,7 +95,7 @@ OPTIONS: dict[str, list[dict]] = {
     "pages": [
         {"name": "pages_skip", "key": "skip", "label": "Checks to leave out", "sub": "every check runs, unless named", "kind": "list", "rule": "skips",
          "info": "Which of the page checks don't run, by name: steady_clicks, stays_open, survives_reload, keeps_typing, "
-                 "search_holds, focus_holds, no_surprise_scroll, keeps_selection, all_pages, info_buttons, info_popovers, info_paragraphs, revert_buttons, no_default_words, headers_basic, csp_strict, trusted_types, isolation, permissions_policy, nothing_blocked, nothing_undeclared, nothing_spare, cookies_guarded, foreign_refused, types_said. "
+                 "search_holds, focus_holds, no_surprise_scroll, keeps_selection, all_pages, info_buttons, info_popovers, info_paragraphs, revert_buttons, no_default_words, and the ones about security, which Web Security's own panel names and sets (frame_refused, csp_one, cookies_httponly and the rest). "
                  "Unset, every one runs. In a project of yours, a check left out needs its reason in callboard.toml ([templates.pagechecks.checks] <check> = \"<why>\"), or its test fails. It's the page checks' \"skip\"."},
         {"name": "pages_wait", "key": "live_wait", "label": "Wait for the page's own updates", "sub": "how long each page is watched", "kind": "number", "rule": "ladder", "unit": "ms",
          "stricter": "higher", "note": "Longer is stricter", "default": 4000, "stops": [1000, 2000, 4000, 8000, 15000],

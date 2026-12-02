@@ -137,8 +137,11 @@ no_reason = "fail"
 spare = "warn"
 not_run = "warn"
 
+[websecurity.release]
+spare = "fail"
+not_run = "fail"
+
 [dhtml.dev]
 errors = "fail"
 warnings = "fail"
 information = "info"
-

@@ -6,7 +6,11 @@
     "tests/pagechecks_server.py",
     "{port}"
    ],
-   "ready": "/ping.png"
+   "ready": "/ping.png",
+   "routes_from": [
+    "callboard/devui.py",
+    "callboard/devpage.py"
+   ]
   }
  },
  "pages": [
