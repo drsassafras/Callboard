@@ -23,7 +23,7 @@ from callboard import home, policy
 CATALOG = os.path.join(home.LIB, "catalog.toml")
 # (the page's groups, by what each checks, in its order: "own", the project's own commands, last)
 GROUPS = ("setup", "unit", "integration", "analysis", "build", "coverage", "security", "care", "own")
-FIELDS = ("title", "letter", "kind", "cmd", "requires", "after", "stop_with")   # (what of an entry goes into [integrations.<id>])
+FIELDS = ("title", "letter", "kind", "cmd", "requires", "after", "follows", "stop_with")   # (what of an entry goes into [integrations.<id>])
 
 
 def catalog() -> dict[str, dict]:

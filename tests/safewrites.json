@@ -21,6 +21,7 @@
   "callboard/devui.py": "what the UI's buttons do: runs callboard again, and saves what the page sets",
   "callboard/discover.py": "runs ssh to look at a Tour's remote, and keeps what it found",
   "callboard/envcheck.py": "runs the commands that say what this computer has",
+  "callboard/everywhere.py": "a scratch project for each project it checks (links to its code, the templates and its rules copied), made and removed; keeps each project's last verdict in the cache",
   "callboard/gate.py": "a gate's run: runs its checks, and keeps the run's record",
   "callboard/home.py": "asks git where the project is",
   "callboard/i18n.py": "writes the translation catalogs, and runs the tools that read them",

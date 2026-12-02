@@ -10,7 +10,8 @@
    "routes_from": [
     "callboard/devui.py",
     "callboard/devpage.py"
-   ]
+   ],
+   "table": "callboard/routes_devui.json"
   }
  },
  "pages": [

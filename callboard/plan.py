@@ -180,6 +180,8 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
             sec["aside"] = f"not at {words.get(ctx.focus, ctx.focus).lower()}"
         if i["after"]:
             sec["after"] = [a for a in i["after"] if a in by or a == "sync"]
+        if i.get("follows"):   # (starts once they've ended, however: it reads what they keep. Not on the board: nothing to wait for)
+            sec["follows"] = [a for a in i["follows"] if a in by]
         if i["stop_with"]:
             sec["stop_with"] = [a for a in i["stop_with"] if a in by]
         if i["kind"] == "audit":   # a, once it says there's code to audit and while the board runs: the audits page

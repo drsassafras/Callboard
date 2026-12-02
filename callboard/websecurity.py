@@ -22,8 +22,10 @@ every project and left out only in callboard.toml, with the reason ([templates.<
   why. Read here too, from the code as it stands;
 * the page checks' that are about security (pagechecks: SENT): what a browser was sent and what the pages did under
   it, on every page, the last time the project's tests drew them in Chromium. Read from that run's record
-  (``record_file``: the page checks' tests keep it), never drawn again here. It doesn't wait for this run's tests
-  (a failing test elsewhere would keep it from running at all): it reads the last run kept, and says how old it is.
+  (``record_file``: the page checks' tests keep it), never drawn again here. Run with the tests it starts once
+  they've ended, however they ended ("follows": a failing test never keeps it from running): it reads the run they
+  kept, and says how old it is. That run carries a fingerprint of what its pages were served from (``served``); one
+  drawn from other code than there is now is out of date (``stale``): nothing of it is said, only to run the tests.
   Only where no run is kept at all does it make one itself (``draw``: the project's own copy of the page checks, run
   as its tests run it), so Run again on a project whose tests never finished here still says how every page stands.
 
@@ -33,7 +35,7 @@ by. Nothing is held that no file says: with no rule at a gate, nothing is.
 
 Reported through the common code every check tool uses (callboard/checks.py's run): a requirement for each check, its
 bar counting the ones held. Its page (``page``): how many pages conform, each check and how it stands, what the
-project lets in (why, and which pages used it), what can change data (the declared writers, and the writes a read is let make), and the pages in groups — the ones
+project lets in (why, and which pages used it), what can change data (the declared writers, and the writes a read is let make), what can be asked (the routes, found or declared, and how far the door holds them), and the pages in groups — the ones
 one server answers with one policy — each with what it was sent, what was found on it, what its policy blocked and
 what it used.
 """
@@ -78,11 +80,14 @@ BAR = "websecurity"
 MET = "web security checks held"
 # (the shared tests its checks are: every one of the secure headers' and the safe writes', read from the code; SENT of
 # the page checks', read from their last run)
-HEADERS, WRITES, PAGES = "secureheaders", "safewrites", "pagechecks"
-CODE = (HEADERS, WRITES)
-IN_CODE = ("runtime_copy", "only_source", "every_server", "allowances_explained", "policies_listed", "writers_declared", "writes_behind_writers", "exceptions_explained")
+HEADERS, WRITES, ROUTES, PAGES = "secureheaders", "safewrites", "routes", "pagechecks"
+CODE = (HEADERS, WRITES, ROUTES)
+NAMED = {HEADERS: "the secure headers", WRITES: "the safe writes", ROUTES: "the routes"}
+IN_CODE = ("runtime_copy", "only_source", "every_server", "allowances_explained", "policies_listed", "writers_declared", "writes_behind_writers", "exceptions_explained",
+           "routes_declared", "inputs_through_door", "changes_said")
 SENT = tuple(c for c in PLACE if c not in IN_CODE)   # (the page checks' that are about security)
 RULE_OF = {"nothing_spare": "spare"}   # (a check's findings held by a rule of their own; the rest: not_held)
+SHOWN = 4   # (checks not held named on the result line before the rest are counted)
 TOGETHER = "the pages together"   # (pagechecks.js's own word for what's found of every page at once)
 
 
@@ -90,8 +95,32 @@ def record_file(root: str) -> str:
     """Where the page checks' last whole run on the project at ``root`` is kept (tests/callboard_pagechecks/
     test_pagechecks.py writes it as its run ends): the project's cache, a file of that project's own."""
     from callboard import home
-    mark = hashlib.sha256(os.path.realpath(root).encode()).hexdigest()[:12]
+    mark = hashlib.sha256(_spelled(os.path.realpath(root)).encode()).hexdigest()[:12]
     return os.path.join(home.cache(root), f"websecurity-{mark}.json")
+
+
+def _spelled(path: str) -> str:
+    """``path`` as its folders spell it (a disk that ignores case, as a Mac's does, takes ~/Code/ghostlight for
+    ~/Code/Ghostlight; realpath keeps the case it's given): so a project reached either way has one record, and the run
+    its tests keep (the tests' own spelling) is the one Web Security reads (the spelling it was started from)."""
+    out = os.sep
+    for part in path.strip(os.sep).split(os.sep):
+        here = os.path.join(out, part)
+        try:
+            names = os.listdir(out)
+        except OSError:
+            names = []
+        if part not in names:
+            here = next((os.path.join(out, n) for n in names if n.lower() == part.lower() and _same(os.path.join(out, n), here)), here)
+        out = here
+    return out
+
+
+def _same(a: str, b: str) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
 
 
 def record(root: str) -> dict | None:
@@ -103,6 +132,56 @@ def record(root: str) -> dict | None:
     except (OSError, ValueError):
         return None
     return got if isinstance(got, dict) and isinstance(got.get("pages"), list) else None
+
+
+def served(root: str) -> str:
+    """A fingerprint of what the project's pages are served from, as its files stand: the code the shared tests' plans
+    name (tests/secureheaders.json, safewrites.json and routes.json "code", routes.json's tables, each plan's "runtime"
+    copies), the page checks' own plan with what its servers are started from and their routes read from, the page
+    checks themselves, and callboard.toml (what's left out). The page checks keep it with their run as it starts; a
+    record whose fingerprint isn't the files' now was drawn from other code (stale). "" where nothing can be read."""
+    import glob
+    files = {"callboard.toml", "tests/pagechecks.json"}
+    for name in (HEADERS, WRITES, ROUTES, PAGES):
+        files.add(f"tests/{name}.json")
+        try:
+            with open(os.path.join(root, "tests", f"{name}.json"), encoding="utf-8") as fh:
+                plan = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(plan, dict):
+            continue
+        patterns = [p for p in plan.get("code") or [] if isinstance(p, str)] if isinstance(plan.get("code"), list) else []
+        tables = plan.get("table")
+        patterns += [tables] if isinstance(tables, str) else [t for t in tables if isinstance(t, str)] if isinstance(tables, list) else []
+        runtime = plan.get("runtime")
+        for folder, names in (runtime.items() if isinstance(runtime, dict) else ()):
+            patterns += [os.path.join(str(folder), n) for n in names if isinstance(n, str)] if isinstance(names, list) else []
+        servers = plan.get("servers")
+        for spec in (servers.values() if isinstance(servers, dict) else ()):   # (the page checks' plan: what each server is)
+            if isinstance(spec, dict):
+                for key in ("routes_from", "cmd"):
+                    patterns += [p for p in spec.get(key) or [] if isinstance(p, str)] if isinstance(spec.get(key), list) else []
+                patterns += [spec["table"]] if isinstance(spec.get("table"), str) else []
+        for pattern in patterns:
+            if pattern and not os.path.isabs(pattern) and ".." not in pattern.replace("\\", "/").split("/"):
+                files.update(os.path.relpath(p, root).replace(os.sep, "/") for p in glob.glob(os.path.join(root, pattern), recursive=True) if os.path.isfile(p))
+    files.update(os.path.relpath(p, root).replace(os.sep, "/") for p in glob.glob(os.path.join(root, "tests", f"callboard_{PAGES}", "*")) if os.path.isfile(p))
+    whole = hashlib.sha256()
+    for rel in sorted(files):
+        try:
+            with open(os.path.join(root, rel), "rb") as fh:
+                whole.update(rel.encode() + b"\0" + hashlib.sha256(fh.read()).digest())
+        except OSError:
+            pass
+    return whole.hexdigest()[:32]
+
+
+def stale(root: str, rec: dict | None) -> bool:
+    """Whether a kept run was drawn from other code than the project has now (its "served" isn't served()'s). A run
+    kept with no fingerprint (one from before they were kept) isn't called stale: there's nothing to go by."""
+    was = rec.get("served") if isinstance(rec, dict) else None
+    return isinstance(was, str) and bool(was) and was != served(root)
 
 
 DRAW_LIMIT = 1800   # (s: a run of the page checks made here, every page; their own limit)
@@ -181,7 +260,7 @@ def code_checks(root: str, name: str = HEADERS) -> dict[str, list[str]] | str:
     folder = os.path.join(root, "tests", f"callboard_{name}")
     path = os.path.join(folder, f"test_{name}.py")
     if not os.path.isfile(path):
-        return f"the project has no copy of {'the secure headers' if name == HEADERS else 'the safe writes'} (tests/callboard_{name}): callboard tool shared sync writes it"
+        return f"the project has no copy of {NAMED.get(name, name)} (tests/callboard_{name}): callboard tool shared sync writes it"
     plan = _json(os.path.join(root, "tests", f"{name}.json"))
     was = list(sys.path)
     try:
@@ -231,7 +310,8 @@ def policies(root: str) -> list[dict]:
     and what the project declares of it (tests/secureheaders.json's "allow" "policies"); none where there's no copy."""
     plan = _json(os.path.join(root, "tests", f"{HEADERS}.json"))
     allow = plan.get("allow")
-    said = allow.get("policies") if isinstance(allow, dict) and isinstance(allow.get("policies"), dict) else {}
+    said = allow.get("policies") if isinstance(allow, dict) else None
+    said = said if isinstance(said, dict) else {}
     folder = os.path.join(root, "tests", f"callboard_{HEADERS}")
     path = os.path.join(folder, f"test_{HEADERS}.py")
     if not os.path.isfile(path):
@@ -256,6 +336,43 @@ def policies(root: str) -> list[dict]:
         return []
     finally:
         sys.path[:] = was
+
+
+def asked(root: str, rec: dict | None = None) -> dict:
+    """What can be asked of the project's servers, and how far that's held: {"level", "why", "tables": [{"file",
+    "routes": [{"route", "query", "body", "changes", "serves"}]}], "found": [{"server", "path", "status"}], "door":
+    {"tried", "refused"}}. The level is found (nothing declared: its routes are the ones found by reading its code
+    and asking each, as the page checks do — "found"; "why": the reason the routes are left out, where callboard.toml
+    gives one), reporting (a table, held at a door that only reports what it would refuse: "why" says why not yet) or
+    declared (a table, and a door that refuses the rest). "door": what the page checks tried at it, the last time."""
+    from callboard import templates
+    plan = _json(os.path.join(root, "tests", f"{ROUTES}.json"))
+    out: dict = {"level": "found", "why": "", "tables": [], "found": [r for r in (rec or {}).get("routes") or [] if isinstance(r, dict)], "door": {"tried": 0, "refused": 0}}
+    for p in (rec or {}).get("pages") or []:
+        door = ((p.get("security") if isinstance(p, dict) else None) or {}).get("door")
+        if isinstance(door, dict):
+            out["door"] = {k: out["door"][k] + int(door.get(k) or 0) for k in ("tried", "refused")}
+    left = (templates.opt_outs(root).get(ROUTES) or {}).get("opt_out")
+    if left:
+        return out | {"why": str(left)}
+    said = plan.get("table")
+    files = [said] if isinstance(said, str) and said.strip() else [t for t in said if isinstance(t, str) and t.strip()] if isinstance(said, list) else []
+    path = os.path.join(root, "tests", f"callboard_{ROUTES}", "routes.py")
+    if not files or not os.path.isfile(path):
+        return out
+    try:
+        spec = importlib.util.spec_from_file_location(f"_callboard_websecurity_{ROUTES}_table", path)
+        if spec is None or spec.loader is None:
+            return out
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        for file in files:
+            with open(os.path.join(root, file), encoding="utf-8") as fh:
+                out["tables"].append({"file": file, "routes": mod.load(fh.read()).listing()})
+    except Exception:   # noqa: BLE001 — a table or a copy that can't be read: its checks say so (code_checks); nothing to list here
+        return out | {"tables": []}
+    why = plan.get("reporting")
+    return out | ({"level": "reporting", "why": why.strip()} if isinstance(why, str) and why.strip() else {"level": "declared"})
 
 
 def _split(message: str) -> tuple[str, str]:
@@ -295,7 +412,7 @@ def rows(root: str, rec: dict | None = None, code: dict[str, dict[str, list[str]
     out = []
     # (what was read of the code, by shared test; one answer alone is the secure headers')
     by_code = code if isinstance(code, dict) and set(code) <= set(CODE) and code else {HEADERS: code}
-    for name in (HEADERS, WRITES, PAGES):
+    for name in (HEADERS, WRITES, ROUTES, PAGES):
         t = reg.get(name)
         if not t or t.get("error"):
             continue
@@ -319,7 +436,7 @@ def rows(root: str, rec: dict | None = None, code: dict[str, dict[str, list[str]
                 if isinstance(read, str):
                     row.update(state="not_run", lines=[(f"{check}: {read}", "not_run", "warning")])
                 else:
-                    lines = (read or {}).get(check, [])
+                    lines = (read.get(check) if isinstance(read, dict) else None) or []
                     row.update(state="not_held" if lines else "held", lines=[(f"{check}: {line}", "not_held", "error") for line in lines])
             elif rec is None:
                 row["state"] = "not_run"   # (said once, of them all: ``check``'s own requirement)
@@ -331,9 +448,12 @@ def rows(root: str, rec: dict | None = None, code: dict[str, dict[str, list[str]
             out.append(row)
     # (a check with nothing to check: every check it needs is left out, so it goes with them — as the shared tests'
     # own copies leave it out, their _needing — and what was found of it, which there's then nothing to hold, isn't said)
-    gone = {r["id"] for r in out if r["reason"] is not None}
+    # (and one that needs a check of a shared test the project's standard hasn't got at all: nothing declared to hold)
+    gone, there = {r["id"] for r in out if r["reason"] is not None}, {r["id"] for r in out}
+    # (and the checks of a table of routes, where the project declares none: the Found level — asked says which)
+    found = _json(os.path.join(root, "tests", f"{ROUTES}.json")).get("table") in (None, "", [])
     for r in out:
-        if r["reason"] is None and r["needs"] and all(n in gone for n in r["needs"]):
+        if r["reason"] is None and ((r["needs"] and all(n in gone or n not in there for n in r["needs"])) or (found and r["setting"] == "asked")):
             r.update(state="needs", lines=[], pages=0, held=0)
     return out
 
@@ -434,7 +554,7 @@ def set_checks(root: str, setting: str, off: list[str], why: str) -> str:
     Nothing is committed: the change is in the folder, to look at and commit."""
     from callboard import templates
     reg = templates.registry()
-    mine = {check: name for name in (HEADERS, WRITES, PAGES) for check in (reg.get(name) or {}).get("checks", {}) if PLACE.get(check, ("",))[0] == setting}
+    mine = {check: name for name in (HEADERS, WRITES, ROUTES, PAGES) for check in (reg.get(name) or {}).get("checks", {}) if PLACE.get(check, ("",))[0] == setting}
     if not mine:
         raise ValueError(f"no web security setting {setting!r}")
     stray = [c for c in off if c not in mine]
@@ -472,7 +592,7 @@ def page(root: str, listed: list[dict], rec: dict | None) -> dict:
             "pages": sum(len(g["pages"]) for g in found), "conforming": sum(g["conforming"] for g in found),
             "security": [{k: v for k, v in r.items() if k != "lines"} | {"found": [line for line, _, _ in r["lines"]]} for r in listed],
             "settings": settings(root, listed),
-            "let_in": let_in(root, rec), "writes": writers(root), "policies": policies(root), "routes": list((rec or {}).get("routes") or []), "groups": found}
+            "let_in": let_in(root, rec), "writes": writers(root), "policies": policies(root), "asked": asked(root, rec), "routes": list((rec or {}).get("routes") or []), "groups": found}
 
 
 def check() -> int:
@@ -497,6 +617,9 @@ def check() -> int:
     if rec is None and not said.get(PAGES, {}).get("opt_out"):   # (no run kept at all: one made here, so there's something to go by)
         why_none = draw(root)
         rec = record(root)
+    old = rec if stale(root, rec) else None   # (drawn from other code than there is now: nothing of it is said as if it stood)
+    if old is not None:
+        rec = None
     listed = rows(root, rec, {name: code_checks(root, name) if not said.get(name, {}).get("opt_out") else None for name in CODE})
     if not serves:
         return checks.run([], bar=BAR, rules=rules, facts=["this project leaves the page checks and the secure headers out (callboard.toml says why): no pages to hold"],
@@ -512,12 +635,19 @@ def check() -> int:
         reqs.append(("the page checks' last run", [("no run of the page checks to go by: run the project's tests here (they draw each page in Chromium and keep what they found)", "not_run", "warning")]))
         if why_none:
             reqs[-1][1][0] = (f"no run of the page checks to go by: {why_none}", "not_run", "warning")
+        if old is not None:
+            reqs[-1][1][0] = (f"out of date: the code changed since the page checks drew the pages ({_ago(old.get('at'))}): run the project's tests here, which draw them again", "not_run", "warning")
     off = [n for n, lines in reqs if lines]
     left = sum(r["state"] == "left_out" for r in listed)
-    facts = [counted(len(off), "web security check", "web security checks") + " not held" if off else counted(len(reqs), "web security check", "web security checks") + " held"]
+    # (the bar counts how many aren't held; the line says which: the first few by name, and how many more)
+    few = off if len(off) <= SHOWN + 1 else off[:SHOWN]
+    facts = ["not held: " + ", ".join(few) + (f" and {len(off) - len(few)} more" if len(off) > len(few) else "") if off
+             else counted(len(reqs), "web security check", "web security checks") + " held"]
     if rec:
         shown = page(root, listed, rec)
         facts.append(f"{shown['conforming']} of {counted(shown['pages'], 'page', 'pages')} conform, as the page checks drew them {_ago(rec.get('at'))}")
+    if old is not None:
+        facts.append(f"the pages were drawn {_ago(old.get('at'))}, from code that has changed since: out of date")
     if left:
         facts.append(f"{left} left out, callboard.toml says why")
     idle = sum(r["state"] == "needs" for r in listed)

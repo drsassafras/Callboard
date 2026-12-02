@@ -2046,7 +2046,9 @@ def review(out: str = SAMPLE, terminal: bool | None = None, open_browser: bool =
             ready(server, url, token)
     # (its pictures: served from the copy; its script and styles only by this response's nonce, so the sample has no style="..." of its own)
     try:
-        devpage.serve("review", html, {"/live": lambda q: {"v": cur["v"], "making": cur["making"]}}, {"/approve": approve}, files=files,
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "routes_review.json"), encoding="utf-8") as fh:
+            table = devpage.routes.load(fh.read())   # (everything the page can be asked: what isn't there is refused at the door)
+        devpage.serve("review", html, {"/live": lambda q: {"v": cur["v"], "making": cur["making"]}}, {"/approve": approve}, files=files, table=table,
                       img="'self'", gone=gone, idle=(idle, "callboard tool style review"), open_browser=open_browser, ready=up, ended=ended)
     finally:
         stop.set()

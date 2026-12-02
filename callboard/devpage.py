@@ -3,7 +3,7 @@ page): their colours, light and dark, and their tab icon (callboard's stage: ico
 servers answer: to the browser that opened the address they printed only (Session), with the same headers (send): the
 shared standard's (callboard/secureheaders.py: MyStandards' library, callboard's own copy)."""
 
-from callboard import safewrites, secureheaders
+from callboard import routes, safewrites, secureheaders
 
 # The Trusted Types policy a dev page's script makes, the one way it hands the page HTML (devui.html, style.py's review
 # page: each makes it once, by this name)
@@ -137,7 +137,7 @@ class Session:
     def opener(self, port: int) -> str:
         """The file the browser is sent to: in a folder only you can open, only you can read it, and it takes the
         browser to the page — on its own name if the browser finds it (a tiny picture fetched from there first), else
-        on 127.0.0.1. Removed once the code is spent (close)."""
+        on 127.0.0.1. Removed once the code is spent (close, from serve's watch: the visit that spends it only reads)."""
         import json
         import os
         import tempfile
@@ -189,8 +189,7 @@ class Session:
             return None
         if self.used and not self.ok(handler, port):
             return None
-        self.used, self.at = True, host
-        self.close()   # (the code spent: its file goes)
+        self.used, self.at = True, host   # (the code spent: its file goes, by the server's own watch, never by this read: safewrites)
         return f"{self.cookie(port)}={self.secret}; Path=/; HttpOnly; SameSite=Strict"
 
 
@@ -288,7 +287,7 @@ TYPES = {".png": "image/png", ".svg": "image/svg+xml", ".css": "text/css; charse
 def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | None = None, *, files: dict[str, str] | None = None,
           title: str = "", note: str = "Ctrl-C to stop", img: str = "data:", gone: tuple[float, float] = (3.0, 10.0),
           idle: tuple[float, str] | None = None, busy=None, port: int = 0, open_browser: bool = True, ready=None,
-          ended=None, linger: float = 0.0, stale=None, kept: dict | None = None, keep=None) -> None:
+          ended=None, linger: float = 0.0, stale=None, kept: dict | None = None, keep=None, table: routes.Table) -> None:
     """A dev tool's page, served on 127.0.0.1 (a port of its own) to the browser that opened the address it printed
     (Session: its one-time code, its cookie, its own name), until the page is closed, Ctrl-C, or ``ended`` is set.
 
@@ -304,14 +303,15 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
     true answers each beat "stale": the page's code changed since the server started, and the page says to start it
     again. ``kept`` (port, host, secret, token, at) brings it back on the address and keys it had (a tab still open
     reconnects by itself; no new tab is opened unless none does within seconds) — unless that port's taken now, then a
-    fresh address — and ``keep(info)`` is told the address and keys to keep, as they're set."""
+    fresh address — and ``keep(info)`` is told the address and keys to keep, as they're set. ``table`` (routes.load) is
+    everything the page can be asked: each route and each input it takes; what it doesn't declare is refused at the
+    door (a route that isn't there 404, an input that isn't declared or doesn't fit 400), before any of this runs."""
     import http.server
     import json
     import os
     import secrets
     import threading
     import time
-    import urllib.parse
     title = title or name
     if kept and port and kept.get("port") != port:
         kept = None
@@ -321,6 +321,12 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
         session.host, session.secret, session.at = kept["host"], kept["secret"], str(kept.get("at", ""))
     # (files: the caller's own dict, looked in at each request — one it adds to as it goes, review's while its sample's made)
     routes_get, routes_post, files = routes_get or {}, routes_post or {}, files if files is not None else {}
+    # (the page's table is the whole of what it can be asked: a route handed here that it doesn't declare is a fault of
+    # the tool's own, found as it starts — routes)
+    for method, handed in (("GET", routes_get), ("POST", routes_post)):
+        for path in handed:
+            if table.entry(method, path)[0] is None:
+                raise ValueError(f"{name}: {method} {path} is answered and isn't in the page's table of routes: declare it there")
 
     def kept_now() -> dict:
         return {"port": port, "host": session.host, "secret": session.secret, "token": token, "at": session.at}
@@ -329,8 +335,11 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
     ended = ended if ended is not None else threading.Event()
     tabs: dict[str, list] = {}   # each open tab's page: [its last beat, when it said goodbye (or None)]
 
+    @routes.handler(table)   # (asked of the page's table first: what it doesn't declare is refused before any of this runs)
     @safewrites.handler   # (each request said, so a read that writes is caught: safewrites)
     class Handler(http.server.BaseHTTPRequestHandler):
+        asked: routes.Asked   # (what the door checked of the request: set by it before any method here runs)
+
         def log_message(self, format, *args):   # noqa: A002  (quiet: the tool says what matters on the terminal)
             pass
 
@@ -342,6 +351,9 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
 
         def _send(self, code: int, body: bytes, ctype: str, nonce: str = "") -> None:
             send(self, code, body, ctype, nonce, img=img)
+
+        def routes_refused(self, status: int, message: str) -> None:   # (the door's refusal, with the page's own headers)
+            self._send(status, json.dumps({"error": message}).encode(), "application/json")
 
         def _json(self, fn, q) -> None:
             try:
@@ -381,13 +393,12 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
             if where not in routes_get or not self._token_ok():
                 return self._send(404 if where not in routes_get else 403, b"", "text/plain")
             with safewrites.allowed("read", "the dev pages' reads ask git and the tools what is there, with commands that only read"):
-                self._json(routes_get[where], {k: v[0] for k, v in urllib.parse.parse_qs(query).items()})
+                self._json(routes_get[where], dict(self.asked.query))
 
         def do_POST(self):
             where, _, query = self.path.partition("?")
             if where in ("/alive", "/bye"):   # (a tab's beat or goodbye: not a use of it, for idle's limit)
-                q = urllib.parse.parse_qs(query)
-                tab, t = (q.get("tab") or [""])[0], (q.get("t") or [""])[0]
+                tab, t = self.asked.query.get("tab", ""), self.asked.query.get("t", "")
                 if not self._host_ok() or not tab or not secrets.compare_digest(t, token):
                     return self._send(403, b"", "text/plain")
                 with lock:
@@ -401,11 +412,7 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
             used[0] = time.time()
             if not self._host_ok() or not self._token_ok() or where not in routes_post:
                 return self._send(403, b"", "text/plain")
-            try:
-                q = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", "0")), 2_000_000)) or b"{}")
-            except ValueError:
-                return self._send(400, b"", "text/plain")
-            self._json(routes_post[where], q if isinstance(q, dict) else {})
+            self._json(routes_post[where], dict(self.asked.body or {}))
 
     safewrites.install()   # (every write made while a GET is answered is seen from here on)
     try:
@@ -437,6 +444,8 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
         waits = [1.0, gone[0] / 2, gone[1] / 4] + ([idle[0]] if idle else [])
         closed = None
         while not ended.wait(min(waits)):   # (often enough for the times it keeps to)
+            if session.used and session.folder:   # (the code spent: opener's file goes, here, by no request)
+                session.close()
             now = time.time()
             if idle and now - used[0] > idle[0]:
                 print(f"No one has used the page for {round(idle[0] / 60)} minutes, so it's closed: {idle[1]} opens it again.")

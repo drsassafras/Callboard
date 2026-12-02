@@ -1,0 +1,28 @@
+{
+ "code": [
+  "callboard/*.py",
+  "callboard/settingslib/*.py"
+ ],
+ "runtime": {
+  "callboard": [
+   "routes.py"
+  ]
+ },
+ "table": [
+  "callboard/routes_devui.json",
+  "callboard/routes_review.json"
+ ],
+ "routes_in": [
+  "callboard/devui.py",
+  "callboard/style.py"
+ ],
+ "not_routes": {
+  "/peer/v1/hello": "asked of a Tour's remote, not answered here",
+  "/theme.css": "where a project's own app serves its themes: the style guide's default",
+  "/x.js": "a made-up address in the style guide's own example",
+  "/api/": "where a project's own app serves its data: the style guide's default"
+ },
+ "untried": {
+  "callboard/routes_review.json": "the style review page is up only while a sample is reviewed; its door is the one the UI's page is tried through"
+ }
+}

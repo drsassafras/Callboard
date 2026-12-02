@@ -121,6 +121,12 @@ cmd = "callboard tool shared"
 title = "Web Security"
 kind = "websecurity"
 cmd = "callboard tool websecurity"
+follows = ["unit"]   # (it reads what the tests' page checks drew: run with them, it starts once they've ended)
+
+[integrations.everywhere]
+title = "In every project"
+kind = "checks"
+cmd = "callboard tool everywhere"
 
 [env.dev]
 errors = {level = "fail", git = false}
@@ -149,6 +155,11 @@ information = "info"
 errors = "fail"
 warnings = "fail"
 information = "info"
+
+[everywhere.dev]   # (opted out of git: it reads the projects checked out beside MyStandards, which a push's checkout hasn't)
+errors = {level = "fail", git = false}
+warnings = {level = "fail", git = false}
+information = {level = "info", git = false}
 
 [build.dev]   # (opted out of git: GitHub's own build says whether it builds there)
 errors = {level = "fail", git = false}

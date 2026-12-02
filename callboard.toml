@@ -63,6 +63,7 @@ cmd = "callboard tool shared"
 title = "Web Security"
 kind = "websecurity"
 cmd = "callboard tool websecurity"
+follows = ["unit"]   # (it reads what the tests' page checks drew: run with them, it starts once they've ended)
 
 [integrations.dhtml]
 title = "DHTML"

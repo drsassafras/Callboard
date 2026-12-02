@@ -1,0 +1,37 @@
+{
+ "routes": {
+  "GET /": {
+   "query": {
+    "code": "text 200"
+   },
+   "serves": "the page itself; with its one-time code, the way in"
+  },
+  "GET /ping.png": {
+   "serves": "a one-pixel picture: how the opener knows the page is up"
+  },
+  "POST /alive": {
+   "query": {
+    "tab!": "text 100",
+    "t!": "text 200"
+   },
+   "changes": "notes that a tab of the page is still open"
+  },
+  "POST /bye": {
+   "query": {
+    "tab!": "text 100",
+    "t!": "text 200"
+   },
+   "changes": "notes that a tab of the page closed"
+  },
+  "GET /*": {
+   "serves": "the sample's pictures, by name"
+  },
+  "GET /live": {},
+  "POST /approve": {
+   "body": {
+    "ids!": "list of int 0..1000000"
+   },
+   "changes": "approves the looks picked: the style lock and its pictures"
+  }
+ }
+}

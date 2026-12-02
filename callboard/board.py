@@ -14,6 +14,7 @@ output is kept beside the results (their folder's logs/), and how the board stan
 
     {"id": "current", "title": "Current Tests", "cmd": "python3 tests/run.py", "cwd": "/the/code",
      "after": ["…"],        # (optional) starts only once these have passed; one that didn't (or a test of it failed): not run
+     "follows": ["…"],      # (optional) starts only once these have ended, however they ended: it reads what they keep
      "stop_with": ["…"],    # (optional) stopped when one of these fails, at its first failing test (the future tests, with the current ones)
      "stoppable": true,     # (optional) Enter stops it (the tests; a copy under way is left to finish)
      "warn": {"rc": 1, "note": "…", "more": {"3": "…"}},   # (optional) that exit code is a warning (orange: the style guide's looks to approve), said in its block alone
@@ -50,6 +51,7 @@ The results, per section: ``<id>=pass|fail|warn|notrun|stopped|skipped`` (warn: 
 checked), ``<id>_rc=<exit code>``, ``<id>_log=<its output, a file>``, ``<id>_last=<its last line>``.
 """
 
+import contextlib
 import json
 import os
 import re
@@ -271,6 +273,7 @@ class Section:
         self.cwd = spec.get("cwd") or os.getcwd()
         self.env = {str(k): str(v) for k, v in (spec.get("env") or {}).items()}
         self.after = list(spec.get("after") or [])
+        self.follows = list(spec.get("follows") or [])
         self.stop_with = list(spec.get("stop_with") or [])
         self.stoppable = bool(spec.get("stoppable"))
         self.not_run_rc = spec.get("not_run_rc")
@@ -889,6 +892,8 @@ class Board:
                 return None
             if s.phase == 0 and other.state not in OK:
                 return False
+        if s.phase == 0 and any(not self.by_id[i].done for i in s.follows if i in self.by_id):
+            return None   # (what it reads isn't kept yet: it starts when they've ended, however they end)
         return True
 
     def finale_due(self, s: Section) -> bool:
@@ -944,6 +949,7 @@ class Board:
     def ready_note(self, s: Section) -> str:
         """What a section still waits for, as its line says it ("waiting: Unit Tests"); "" when nothing."""
         wait = s.then.get("after", []) if s.phase == 1 and s.then else s.after
+        wait = [*wait, *(s.follows if s.phase == 0 else [])]
         pending = [self.by_id[i].title for i in wait if i in self.by_id and not self.by_id[i].done]
         return "waiting: " + ", ".join(pending) if pending else ""
 
@@ -1022,6 +1028,8 @@ class Board:
             with open(os.path.join(self.record, "wanted"), "w", encoding="utf-8") as fh:
                 fh.write(page)
             return
+        with contextlib.suppress(OSError):   # (an old word for a page no longer open: the new page takes only what's said to it)
+            os.remove(os.path.join(self.record, "wanted"))
         env = {k: v for k, v in os.environ.items() if k != MODE_VAR}
         cmd = f"{self.ui['cmd']} --record {quoted(self.record)} --from-board" + (f" --open {quoted(page)}" if page else "")
         with open(os.path.join(self.record, "ui.key.log"), "w", encoding="utf-8") as why:
@@ -1108,7 +1116,7 @@ class Board:
             if s.stoppable and not s.done:
                 self.close(s)
                 s.stop("stopped: you pressed Enter")
-            elif not s.done and s.phase == 0 and any(self.by_id[i].stoppable for i in s.after if i in self.by_id):
+            elif not s.done and s.phase == 0 and any(self.by_id[i].stoppable for i in [*s.after, *s.follows] if i in self.by_id):
                 if s.proc is None:
                     s.state, s.note, s.ended = "stopped", "not run: you pressed Enter", time.time()
 

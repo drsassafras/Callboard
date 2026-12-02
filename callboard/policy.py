@@ -52,7 +52,9 @@ project's file starts):
                           No [gate]: the dev gate alone
     [gates]               focus (this computer's pin); [gates.<run>] diff (true: only what changed — a push's and a
                           pull request's are, a tag's isn't), base
-    [integrations.<id>]   enabled, title, kind, cmd, after (the sections it waits for), needs (files it needs), letter,
+    [integrations.<id>]   enabled, title, kind, cmd, after (the sections it waits for: not run unless they pass, and
+                          it sits under them), follows (the sections it starts after, however they ended: it reads
+                          what they keep, and stays where it is), needs (files it needs), letter,
                           requires (the commands it runs: one not installed here is said, the block not run),
                           branches (names or globs: only for code on those branches; unset, every branch)
     [tour]                the copy to a remote system and its restart, for a project that has one: formula (callboard/tour.py:
@@ -97,7 +99,7 @@ FILE = "callboard.toml"
 # reads it (the pre-push hook, GitHub, callboard gate …): what a gate holds the code to is what's committed, for everyone.
 LOCAL = "callboard.local.toml"
 # An integration's place on the board ([integrations.<id>]): every word it may say there. What it's told is its own table's.
-SPEC_KEYS = ("enabled", "title", "kind", "cmd", "after", "stop_with", "needs", "letter", "requires", "branches", "doc")
+SPEC_KEYS = ("enabled", "title", "kind", "cmd", "after", "follows", "stop_with", "needs", "letter", "requires", "branches", "doc")
 OWN_TABLES = ("config", "tags", "github", "gates", "gate", "tour", "templates")   # (callboard.toml's tables that aren't an integration's rules)
 STARTER = os.path.join(home.LIB, "starter.toml")
 
@@ -969,6 +971,9 @@ class Config:
             after = spec.get("after") or []
             if not isinstance(after, list) or not all(isinstance(n, str) for n in after):
                 raise ConfigError(f"[integrations.{id_}] after: a list of integrations")
+            follows = spec.get("follows") or []
+            if not isinstance(follows, list) or not all(isinstance(n, str) for n in follows):
+                raise ConfigError(f"[integrations.{id_}] follows: a list of integrations")
             stop_with = spec.get("stop_with") or []
             if not isinstance(stop_with, list) or not all(isinstance(n, str) for n in stop_with):
                 raise ConfigError(f"[integrations.{id_}] stop_with: a list of integrations")
@@ -982,7 +987,7 @@ class Config:
             enabled = bool(spec.get("enabled", True))
             ready = bool(cmd) and all(os.path.exists(os.path.join(self.root, n)) for n in needs)
             out.append({"id": id_, "title": str(spec.get("title") or id_.title()), "kind": kind, "cmd": cmd,
-                        "after": list(after), "stop_with": list(stop_with), "needs": list(needs), "enabled": enabled, "ready": ready,
+                        "after": list(after), "follows": list(follows), "stop_with": list(stop_with), "needs": list(needs), "enabled": enabled, "ready": ready,
                         "letter": str(spec.get("letter") or "")[:1].lower(), "doc": str(spec.get("doc") or ""),
                         "local": self.is_local(id_), "standard": self.from_standard(id_), "requires": list(requires), "branches": list(only), "gates": self.gates_of(id_), "dev": self.at_dev(id_),
                         "missing": [n for n in requires if shutil.which(n) is None]})
@@ -2025,6 +2030,9 @@ def _check(self: Config) -> list[str]:
         for a in i["after"] + i["stop_with"]:
             if a not in ids and a != "sync":
                 raise ConfigError(f"[integrations.{i['id']}] after = {a!r}: no such integration")
+        for a in i["follows"]:
+            if a not in ids or a == i["id"]:
+                raise ConfigError(f"[integrations.{i['id']}] follows = {a!r}: no such integration")
     if self.table("tour"):
         tour_check(self.table("tour"))
     if "templates" in self.data:   # (the shared tests the project leaves out, each with the reason: callboard/templates.py)

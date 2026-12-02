@@ -207,6 +207,7 @@ class Data:
         self.pages: dict[str, Job] = {}   # (each block's tool page opened from here: TOOL_PAGES, its own process)
         self.lock = threading.Lock()
         self.wanted = ""   # (a block the board asked the page to show, not yet taken)
+        self.wanted_seen: tuple | None = None   # (the board's "wanted" file as last taken: its inode, time and size)
 
     # ------------------------------------------------------------- the records
     def runs(self) -> list[Run]:
@@ -271,14 +272,18 @@ class Data:
         with self.lock:
             jobs = {slot: {"what": j.what, "running": j.running(), "rc": j.rc()} for slot, j in self.jobs.items()}
             wanted, self.wanted = self.wanted, ""
-        if self.record:   # (the board's word on which block to show: taken once)
-            path = os.path.join(self.record, "wanted")
-            try:
-                with open(path, encoding="utf-8") as fh:
-                    wanted = fh.read().strip() or "hub"
-                os.unlink(path)
-            except OSError:
-                pass
+            if self.record:   # (the board's word on which block to show: taken once — each time the board writes it — and
+                # left where it is, a read never changing the record (safewrites); the board clears it as it opens a new page)
+                path = os.path.join(self.record, "wanted")
+                try:
+                    st = os.stat(path)
+                    said = (st.st_ino, st.st_mtime_ns, st.st_size)
+                    if said != self.wanted_seen:
+                        with open(path, encoding="utf-8") as fh:
+                            wanted = fh.read().strip() or "hub"
+                        self.wanted_seen = said
+                except OSError:
+                    pass
         plan = base.plan if base else {}
         return {"header": (base.state or {}).get("header") if base and base.state else (plan.get("header") if base else []),
                 "commit": ((base.state or {}).get("commit") or plan.get("commit", "")) if base else "", "mode": base.mode if base else "local",
@@ -1555,6 +1560,9 @@ def page(root: str = ROOT) -> str:
             .replace("/*PROJECT*/null", json.dumps(project(root)).replace("</", "<\\/"), 1))
 
 
+STATIC = "/static/"   # (where the page's own files are served: its table's GET /static/*)
+
+
 def files() -> dict[str, str]:
     """What the page loads besides itself: the stylesheet, and what the themes load (their fonts and the script that
     draws their decorations) — everything under the kit's static/ (ui/theme/static), by its address."""
@@ -1563,7 +1571,7 @@ def files() -> dict[str, str]:
     for dirpath, _, names in os.walk(static):
         for n in sorted(names):
             full = os.path.join(dirpath, n)
-            out["static/" + os.path.relpath(full, static).replace(os.sep, "/")] = full
+            out[STATIC.lstrip("/") + os.path.relpath(full, static).replace(os.sep, "/")] = full
     return out
 
 
@@ -1597,7 +1605,9 @@ def serve(data: Data, open_browser: bool = True, port: int = 0, ready=None, firs
                    "/api/template": data.template, "/api/websecurity": data.websecurity, "/api/browsers": data.browsers, "/api/fetch-tools": data.fetch_tools,
                    "/api/tool-setting": data.tool_setting, "/api/tour": data.tour, "/api/ssh-key": data.ssh_key, "/api/look": data.look,
                    "/api/open-page": data.open_page}
-    devpage.serve("callboard", served, routes_get, routes_post, files=files(), gone=(3.0, BEAT_GONE), busy=data.busy,
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "routes_devui.json"), encoding="utf-8") as fh:
+        table = devpage.routes.load(fh.read())   # (everything the page can be asked: what isn't there is refused at the door)
+    devpage.serve("callboard", served, routes_get, routes_post, table=table, files=files(), gone=(3.0, BEAT_GONE), busy=data.busy,
                   idle=(idle, "callboard ui"), port=port, open_browser=open_browser, ready=ready,
                   note="Ctrl-C to stop; it stops by itself once the page is closed and nothing is running")
     for job in data.jobs.values():

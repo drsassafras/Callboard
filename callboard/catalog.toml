@@ -229,6 +229,7 @@ title = "Web Security"
 kind = "websecurity"
 group = "security"
 cmd = "callboard tool websecurity"
+follows = ["unit"]   # (it reads what the tests' page checks drew: run with them, it starts once they've ended)
 langs = ["Python", "Go", "JavaScript"]
 about = "What the project's pages are held to against other sites and injected code: the secure headers every response sends, what they let in and why, cookies, and requests from another site. Each check is a shared test's (the secure headers, the page checks), on unless callboard.toml says why it's left out; its page shows how each page stands, from the last time the tests drew them."
 why = "One place that says whether every page conforms, what the project lets in and why, and what it lets in that nothing uses."
@@ -258,6 +259,15 @@ requires = ["git"]
 langs = ["Python", "JavaScript", "CSS"]
 about = "The code copied into the project from one source and kept in step: the shared tests and libraries of your MyStandards (else callboard's), and Dionysus's theme kits. Each copy is here, never edited by hand, and current with its source; callboard tool shared sync writes them."
 why = "Code you keep once and copy into many projects: it says when a copy is missing, edited by hand, or behind its source."
+
+[everywhere]
+title = "In every project"
+kind = "checks"
+group = "analysis"
+cmd = "callboard tool everywhere"
+langs = ["Python", "Go"]
+about = "For a MyStandards checkout: each project beside it that keeps a copy of a shared test or library runs its own Code Validation on the templates as MyStandards has them now, where it keeps them. A project is checked again only when a template it keeps, a file that says its rules, or callboard's Code Validation has changed since the last run."
+why = "A template that would turn a project's board red is red here first, before it's synced anywhere: MyStandards is held to exactly what every project holds it to."
 
 [env]
 title = "Environment"

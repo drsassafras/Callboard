@@ -7,6 +7,7 @@
   {"name": "callboard tool coverage", "run": ["{python}", "callboard/coverage.py"]},
   {"name": "callboard tool devui", "run": ["{python}", "callboard/devui.py"]},
   {"name": "callboard tool envcheck", "run": ["{python}", "callboard/envcheck.py"]},
+  {"name": "callboard tool everywhere", "run": ["{python}", "callboard/everywhere.py"]},
   {"name": "callboard tool i18n", "run": ["{python}", "callboard/i18n.py"]},
   {"name": "callboard gate", "run": ["{python}", "callboard/gate.py"]},
   {"name": "callboard tool install", "run": ["{python}", "callboard/install.py"]},

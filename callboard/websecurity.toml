@@ -129,6 +129,29 @@ title = "Reading changes nothing"
 line = "Opening a link or loading a page never changes anything on the server."
 checks = ["writers_declared", "writes_behind_writers", "exceptions_explained", "get_never_writes", "nothing_changed_on_read"]
 
+[[setting]]
+id = "asked"
+title = "What can be asked"
+of = "the routes and their inputs"
+about = "Lists every address the server answers and every input each one takes, and refuses anything that is not on the list."
+why = "Without this, the only record of what the server accepts is the code itself, and each handler checks its own inputs in its own way, or not at all."
+gate = ""
+
+[[setting.group]]
+title = "Everything declared"
+line = "One table lists each route, each input with its kind and limit, and what each change does."
+checks = ["routes_declared", "changes_said"]
+
+[[setting.group]]
+title = "One door refuses the rest"
+line = "Every request passes one check before the app's code runs, and what is not declared is turned away."
+checks = ["inputs_through_door", "undeclared_refused", "limits_held"]
+
+[[setting.group]]
+title = "The pages keep to it"
+line = "Nothing a page itself asks is outside the table."
+checks = ["asks_as_declared"]
+
 # A check: plain (what it checks, in plain words), looks_for (the header or rule it reads), why (why it matters) and
 # unless (the reasons a project might leave it out).
 
@@ -407,3 +430,39 @@ plain = "The server's data is the same after a page is read"
 looks_for = "files changed by reading a page"
 why = "The write guard catches writes it can see. This is the backstop that needs no cooperation from the code: the page checks take a list of every file the server keeps, with its size and the time it was last written, then load the page and compare. Anything added, rewritten or removed by nothing more than looking at a page is reported. It also catches writes made in ways the guard does not watch, such as work handed to a background thread."
 unless = "A server whose data changes constantly for reasons unrelated to requests and cannot be told apart. The check already ignores files the server rewrites on its own schedule and files a read is allowed to write, so this is rare."
+
+[check.routes_declared]
+plain = "Every route is in the table"
+looks_for = "the route table and the paths the code names"
+why = "A server is easiest to defend when there is one short list of everything it can be asked. This check holds that list to the code in both directions: every address the code that answers requests names must be a route of the table, and every route of the table must be one the code names. It also confirms the app runs the shared door exactly as shipped. A new address added without declaring it shows up here the day it is written."
+unless = "A project still at the Found level, where routes are found by reading the code instead of being declared. Leaving the routes library out in callboard.toml, with the reason, keeps that level. A project that serves no pages has nothing to declare."
+
+[check.changes_said]
+plain = "Each route that changes something says what"
+looks_for = "the \"changes\" line of each route"
+why = "The table is also where you look to learn what a request can alter. Every route that is not a plain read must say in a few words what it changes, and no read may claim to change anything. Together with the list of files that write, this gives a full answer to what in this app can alter data, and by which address."
+unless = "No good reason once a table exists. A route with nothing to say about what it changes is usually a read that should be a GET."
+
+[check.inputs_through_door]
+plain = "Every request goes through the door"
+looks_for = "the door on each file that answers requests"
+why = "A list only protects if something enforces it. Each file that answers requests must pass every request to the shared door first, which compares it with the table and refuses what is not declared before any of the app's own code runs. A door set to only report must say why, so a table that is still being written is visible as unfinished instead of looking complete."
+unless = "Seldom. While a large table is being filled in, keep the door on and reporting, and say so, instead of leaving this out."
+
+[check.undeclared_refused]
+plain = "What is not declared is really refused"
+looks_for = "requests the table does not allow"
+why = "Reading the code shows the door is there. This check shows it works. The page checks ask the running server for an address that is not a route, ask each reading route with an input it does not declare, and send each changing route a body with an input it does not declare. Every one of them must be turned away. None of these requests is ever valid, so nothing is changed by trying."
+unless = "A project whose door only reports for now. Leave it out with that reason until the door refuses."
+
+[check.limits_held]
+plain = "Values past their limits are really refused"
+looks_for = "inputs that are too long, out of range or too big"
+why = "Each input in the table has a kind and a limit: text of at most so many characters, a number in a range, one of a few words, a body of at most so many bytes. The page checks send each reading route every input just past its limit, and each route that takes a body one that is too big, and every one must be refused. This is what stops an oversized or malformed value from reaching code that never expected it."
+unless = "A project whose door only reports for now. Leave it out with that reason until the door refuses."
+
+[check.asks_as_declared]
+plain = "The pages ask only what is declared"
+looks_for = "what the door said of the pages' own requests"
+why = "The table and the pages can drift apart: a page starts sending a new input, or a longer value than the table allows. The door keeps a note of every request it refused or would have refused, and this check reads the notes left while the pages were used. Anything there means either the page or the table is wrong. For a door that only reports, this is also the list of what is still missing from the table."
+unless = "No good reason once a table exists. What it reports is fixed by declaring the input or by correcting the page."

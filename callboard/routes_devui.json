@@ -1,0 +1,219 @@
+{
+ "routes": {
+  "GET /": {
+   "query": {
+    "code": "text 200"
+   },
+   "serves": "the page itself; with its one-time code, the way in"
+  },
+  "GET /ping.png": {
+   "serves": "a one-pixel picture: how the opener knows the page is up"
+  },
+  "POST /alive": {
+   "query": {
+    "tab!": "text 100",
+    "t!": "text 200"
+   },
+   "changes": "notes that a tab of the page is still open"
+  },
+  "POST /bye": {
+   "query": {
+    "tab!": "text 100",
+    "t!": "text 200"
+   },
+   "changes": "notes that a tab of the page closed"
+  },
+  "GET /static/*": {
+   "serves": "the theme kit's own files: stylesheets, fonts, scripts",
+   "query": {
+    "v": "text 40"
+   }
+  },
+  "GET /api/run": {},
+  "GET /api/output": {
+   "query": {
+    "id": "text 200"
+   }
+  },
+  "GET /api/detail": {
+   "query": {
+    "id": "text 200"
+   }
+  },
+  "GET /api/status": {
+   "query": {
+    "mode": "text 40"
+   }
+  },
+  "GET /api/config": {},
+  "GET /api/pins": {
+   "query": {
+    "fresh": "bool"
+   }
+  },
+  "GET /api/gates": {
+   "query": {
+    "layer": "text 40"
+   }
+  },
+  "GET /api/browsers": {
+   "query": {
+    "id": "text 200"
+   }
+  },
+  "GET /api/look": {
+   "query": {
+    "remote": "text 200"
+   }
+  },
+  "POST /api/scan": {
+   "body": {
+    "mode": "text 40",
+    "focus": "text 200"
+   },
+   "changes": "starts a scan of the checks, and keeps its record"
+  },
+  "POST /api/rerun": {
+   "body": {
+    "id": "text 200",
+    "mode": "text 40"
+   },
+   "changes": "runs one step again, and keeps its record"
+  },
+  "POST /api/push": {
+   "body": {
+    "mode": "text 40"
+   },
+   "changes": "starts the push to the remote"
+  },
+  "POST /api/restart": {
+   "body": {},
+   "changes": "restarts the app on the remote"
+  },
+  "POST /api/setup": {
+   "body": {},
+   "changes": "installs what the Environment block says is missing"
+  },
+  "POST /api/config": {
+   "body": {
+    "data": "json",
+    "file": "one of standard|local"
+   },
+   "max": 2000000,
+   "changes": "saves the project's rules (callboard.toml, this computer's own, or my standard)"
+  },
+  "POST /api/integration": {
+   "body": {
+    "key": "text 300",
+    "on": "bool",
+    "file": "one of standard|local",
+    "scope": "text 40"
+   },
+   "changes": "switches an integration on or off in the project's rules"
+  },
+  "POST /api/pins": {
+   "body": {
+    "id": "text 200"
+   },
+   "changes": "moves a check tool's pinned version"
+  },
+  "POST /api/tick": {
+   "body": {
+    "item": "text 2000",
+    "done": "bool"
+   },
+   "changes": "ticks a release item in the project's notes"
+  },
+  "POST /api/hook": {
+   "body": {
+    "on": "bool"
+   },
+   "changes": "installs or removes the project's git hook"
+  },
+  "POST /api/stages": {
+   "body": {
+    "gate": "object"
+   },
+   "changes": "saves which branches and tags each gate holds"
+  },
+  "POST /api/github": {
+   "body": {
+    "on": "bool"
+   },
+   "changes": "writes or removes the project's GitHub workflow"
+  },
+  "POST /api/project-file": {
+   "body": {
+    "fill": "bool"
+   },
+   "changes": "makes the project's callboard.toml"
+  },
+  "POST /api/mine": {
+   "body": {
+    "mine": "json"
+   },
+   "changes": "marks the project mine or not, in my standard"
+  },
+  "POST /api/template": {
+   "body": {
+    "name": "text 200"
+   },
+   "changes": "writes a shared template's copy into the project"
+  },
+  "POST /api/websecurity": {
+   "body": {
+    "setting": "text 100",
+    "off": "list of text 100",
+    "why": "text 2000"
+   },
+   "changes": "saves which web security checks the project leaves out, and why"
+  },
+  "POST /api/browsers": {
+   "body": {
+    "id": "text 200",
+    "layer": "text 40",
+    "queries": "list of text 300"
+   },
+   "changes": "runs browserslist in a scratch folder to try the queries"
+  },
+  "POST /api/fetch-tools": {
+   "body": {
+    "id": "text 200"
+   },
+   "changes": "fetches a check tool into the cache"
+  },
+  "POST /api/tool-setting": {
+   "body": {
+    "id": "text 200",
+    "name": "text 200",
+    "value": "json"
+   },
+   "changes": "saves one setting of a check tool's own file"
+  },
+  "POST /api/tour": {
+   "body": {
+    "on": "bool",
+    "shared": "object",
+    "local": "object"
+   },
+   "changes": "saves the Tour's remotes in the project's rules"
+  },
+  "POST /api/ssh-key": {
+   "body": {},
+   "changes": "makes this computer's ssh key where there is none"
+  },
+  "POST /api/look": {
+   "body": {
+    "remote": "text 200",
+    "table": "object"
+   },
+   "changes": "runs ssh to look at a Tour's remote, and keeps what it found"
+  },
+  "POST /api/open-page": {
+   "body": {
+    "id": "text 200"
+   },
+   "changes": "starts a dev tool's own page and opens it"
+  }
+ }
+}

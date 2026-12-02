@@ -907,6 +907,22 @@ const KINDS = {
       (wr.exceptions || []).length ? h("details", {}, h("summary", {}, many(wr.exceptions.length, "write") + " a read is allowed to make"),
         h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Where"), h("th", {}, "Kind"), h("th", {}, "Why"))),
           h("tbody", {}, ...wr.exceptions.map(e => h("tr", {}, h("td", {class: "mono"}, e.path + ":" + e.line), h("td", {}, e.kind || h("span", {class: "badge b-fail"}, "not said")), h("td", {}, e.why || h("span", {class: "badge b-fail"}, "not said")))))))) : null));
+    const ask = d.asked || {}, askTables = ask.tables || [], askFound = ask.found || [], door = ask.door || {};
+    const LEVEL = {found: ["b-info", "Found"], reporting: ["b-warn", "Declared, reporting"], declared: ["b-pass", "Declared"]}[ask.level] || ["b-info", "Found"];
+    const takes = (f) => f === "any" ? "any bytes" : Object.entries(f || {}).map(([n, k]) => n.replace(/!$/, "") + (n.endsWith("!") ? " (needed)" : "") + ": " + k).join(" · ");
+    if (askTables.length || askFound.length) out.push(h("div", {class: "card"}, h("div", {class: "head"}, h("h2", {}, "What can be asked ", h("span", {class: "badge " + LEVEL[0]}, LEVEL[1])),
+        h("span", {class: "hint"}, ask.level === "declared" ? "Each route and each input it takes is declared, and one door refuses anything else before the app's code runs."
+            + (door.tried ? " The page checks sent " + many(door.tried, "request") + " that break the table, and " + door.refused + " were refused." : "")
+          : ask.level === "reporting" ? "Each route and each input it takes is declared, but the door only reports what it would refuse: " + ask.why
+          : "Nothing is declared: these are the addresses found by reading the code, each asked with a GET. Declaring them in a table of routes, held at one door, is the tighter level."
+            + (ask.why ? " Left out here: " + ask.why : ""))),
+      ...(askTables.length ? askTables.map(t => h("details", {}, h("summary", {}, many(t.routes.length, "route") + " in\u00a0", h("span", {class: "mono"}, t.file)),
+        h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Route"), h("th", {}, "Takes"), h("th", {}, "Changes"))),
+          h("tbody", {}, ...t.routes.map(r => { const read = /^(GET|HEAD|OPTIONS) /.test(r.route);
+            return h("tr", {}, h("td", {class: "mono nw"}, r.route), h("td", {class: "small"}, [takes(r.query), r.body == null ? "" : takes(r.body)].filter(Boolean).join(" · ") || h("span", {class: "muted"}, "nothing")),
+              h("td", {}, read ? h("span", {class: "muted"}, r.serves || "nothing: it only reads") : r.changes || h("span", {class: "badge b-fail"}, "not said"))); }))))))
+        : [h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Address"), h("th", {}, "Server"), h("th", {}, "A GET answered"))),
+          h("tbody", {}, ...askFound.map(r => h("tr", {}, h("td", {class: "mono"}, r.path), h("td", {}, r.server || ""), h("td", {}, String(r.status || "no answer")))))))])));
     if (groups.length) out.push(h("div", {class: "card"}, h("div", {class: "head"}, h("h2", {}, "The pages"),
         h("span", {class: "hint"}, d.conforming + " of " + many(d.pages, "page") + " conform, as the page checks last drew them" + (d.at ? " (" + ago(d.at) + ")" : "") + ". Pages one server answers with one policy are a group.")),
       h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Group"), h("th", {}, "Pages"), h("th", {}, "Conforming"), h("th", {}, "Not conforming"))),
