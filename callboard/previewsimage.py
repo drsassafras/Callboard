@@ -9,6 +9,9 @@ among the computer's workers kept for each of them here (callboard/budget.py's L
                                          # whole suite run inside it; what it chose is printed as a table first
     callboard tool previews --stable     # the next Python only: every tool at the Dockerfile's pin
     callboard tool previews --fresh      # upstream asked again (else the day's answers kept)
+                                         # and the image built and the tests run, whatever is kept: an image built
+                                         # from just this within the day isn't built again, and a clean pass of the
+                                         # whole previews stands until something it read changes
     callboard tool previews --verbose    # the build's and the tools' full output (quiet otherwise: one line that moves)
     callboard tool previews --python 3.17 --tag 3.17-rc-slim-trixie
     callboard tool previews --tag 3.16.0a2-slim-trixie test_a.Class.test_it   # tests by name, in the image on that tag
@@ -54,6 +57,8 @@ part way), so the other runs make room for it.
 
 import argparse
 import contextlib
+import functools
+import glob
 import hashlib
 import json
 import os
@@ -1025,19 +1030,124 @@ def docker_broken_report(line: str, tag: str) -> int:
     return policy.WARN
 
 
+FRESH = [False]   # this run was asked to start again (--fresh; callboard --fresh): nothing kept stands for it
+COPIED = re.compile(r"^[ \t]*(?:COPY|ADD)[ \t]+(.*)$", re.I | re.M)   # a Dockerfile's line that takes files of the project into the image
+NOT_COPIED = {"__pycache__", "node_modules", ".git"}
+
+
+def fresh() -> bool:
+    """Whether this run starts again, whatever is kept (--fresh, or callboard --fresh: the check tools' own word)."""
+    from callboard import checks
+    return FRESH[0] or bool(os.environ.get(checks.FRESH_VAR))
+
+
+def build_reads(tag: str, args: list[str]) -> str:
+    """Everything a build of the image reads, as one word (checks.reads, the check tools' own): its Dockerfile and
+    .dockerignore, every file of the project the Dockerfile copies in (COPY and ADD from the project, a folder by all
+    that's in it), the Python's tag and the build's arguments. "" where that can't be known (a line that copies what
+    can't be found, or is written another way): the image is simply built."""
+    from callboard import checks
+    try:
+        with open(dockerfile(), encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError:
+        return ""
+    files = {dockerfile()}
+    if os.path.isfile(os.path.join(ROOT, ".dockerignore")):
+        files.add(os.path.join(ROOT, ".dockerignore"))
+    for m in COPIED.finditer(text):
+        try:
+            words = shlex.split(m.group(1))
+        except ValueError:
+            return ""
+        if any(w.startswith("--from=") for w in words):   # (from another stage of the build: not the project's files)
+            continue
+        for source in [w for w in words if not w.startswith("--")][:-1]:
+            if "://" in source:   # (ADD's download: the line says it, and the Dockerfile is read)
+                continue
+            found = glob.glob(os.path.join(ROOT, source))
+            if not found:
+                return ""
+            for path in found:
+                if not os.path.isdir(path):
+                    files.add(path)
+                    continue
+                for dirpath, dirs, names in os.walk(path):
+                    dirs[:] = sorted(d for d in dirs if d not in NOT_COPIED)
+                    files.update(os.path.join(dirpath, n) for n in names if not n.endswith(".pyc"))
+    return checks.reads(["previews build", IMAGE, os.path.realpath(ROOT), tag, list(args), PLAN[0].python_arg], sorted(files))
+
+
+def image_id() -> str:
+    """The project's previews image as Docker has it now (its id), "" when it has none."""
+    try:
+        got = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", IMAGE], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return got.stdout.strip() if got.returncode == 0 and isinstance(got.stdout, str) else ""
+
+
+def built_file() -> str:
+    """Where the last good build of the image is kept: what it read, when, and the image it made."""
+    return os.path.join(KEPT, "built.json")
+
+
+def built_before(word: str, now: float | None = None) -> dict | None:
+    """The last good build, where it still stands for ``word`` (build_reads): built from just that, no more than a day
+    ago (the Python's tag is pulled again by a build: upstream may have made it again since), and Docker still has
+    the image it made. None — the image is built — otherwise, with no word, or when the run starts again (fresh)."""
+    if not word or fresh():
+        return None
+    try:
+        with open(built_file(), encoding="utf-8") as fh:
+            kept = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    now = time.time() if now is None else now
+    if not (isinstance(kept, dict) and kept.get("inputs") == word and isinstance(kept.get("at"), (int, float)) and 0 <= now - kept["at"] <= upkeep.A_DAY
+            and isinstance(kept.get("image"), str) and kept["image"]):
+        return None
+    return kept if image_id() == kept["image"] else None
+
+
+def keep_built(word: str) -> None:
+    """A good build kept for ``word``; with no word (or no image to be had), the one kept before gone."""
+    made = image_id() if word else ""
+    if not made:
+        with contextlib.suppress(OSError):
+            os.remove(built_file())
+        return
+    try:
+        os.makedirs(KEPT, exist_ok=True)
+        with open(f"{built_file()}.{os.getpid()}.new", "w", encoding="utf-8") as fh:
+            json.dump({"inputs": word, "at": time.time(), "image": made}, fh)
+        os.replace(f"{built_file()}.{os.getpid()}.new", built_file())
+    except OSError:
+        pass
+
+
 def build_image(tag: str, args: list[str], verbose: bool) -> bool:
     """The project's image built on python:<tag> with the build arguments: with -v as docker prints it; otherwise one line
-    that moves, the full output kept in LOG and its tail shown when the build fails."""
+    that moves, the full output kept in LOG and its tail shown when the build fails. Not built again where the last
+    good build read just what this one would (built_before): the image Docker has is that one."""
+    from callboard import checks
     buildkit = has_buildkit()
     cmd = ["docker", "buildx", "build", "--load", "--progress=plain"] if buildkit else ["docker", "build"]
     debian = re.search(r"-(\w+)$", tag)   # (the tools' stages on the same Debian as this Python: DEBIAN_TAG)
     if debian and debian.group(1) in DEBIAN:
         args = ["--build-arg", f"DEBIAN_TAG={debian.group(1)}-slim", *args]
+    word = build_reads(tag, args)
+    kept = built_before(word)
+    if kept is not None:
+        Line(f"Building the image on python:{tag}").end(f"image built on python:{tag} {checks.ago(time.time() - kept['at'])}: not built again, nothing it's built from has changed ({COMMAND} --fresh builds it)")
+        return True
     cmd += ["--pull", "--build-arg", f"{PLAN[0].python_arg}={tag}", *args, "-t", IMAGE, "-f", dockerfile(), ROOT]
     if not buildkit:
         print(f"    {DIM}(docker's legacy builder. For BuildKit, add docker-buildx's folder to ~/.docker/config.json as brew says when it installs it: brew install docker-buildx){OFF}")
     if verbose:
-        return subprocess.run(cmd).returncode == 0
+        built = subprocess.run(cmd).returncode == 0
+        keep_built(word if built and word == build_reads(tag, args) else "")
+        return built
     line = Line(f"Building the image on python:{tag}")
     cpus = docker_cpus()
     hint = cores_hint(cpus, os.cpu_count() or 0)
@@ -1072,6 +1182,7 @@ def build_image(tag: str, args: list[str], verbose: bool) -> bool:
                 continue
             line.show(text, done, total)
         rc = proc.wait()
+    keep_built(word if rc == 0 and word == build_reads(tag, args) else "")   # (changed while it built: not known to be this)
     if rc == 0:
         line.end(f"image built on python:{tag}")
         return True
@@ -1290,10 +1401,6 @@ def image_route(python: str, tag: str | None, tests: list[str], verbose: bool, s
     if not shutil.which("docker"):
         print("Not run: no docker here. Install Docker Engine or Docker Desktop (on a Mac: brew install docker colima; colima start).")
         return policy.NOTRUN
-    why = docker_up() or ("" if has_buildkit() else NO_BUILDKIT)
-    if why:   # (nothing is known of the next Python from this: not run, not failed)
-        print(f"\nNot run: {why}.".replace("..", "."))
-        return policy.NOTRUN
     debian = debian_of_tag()
     picks: list[Pick] = []
     args: list[str] = []
@@ -1308,6 +1415,18 @@ def image_route(python: str, tag: str | None, tests: list[str], verbose: bool, s
         tag = tag or next(p.value.split(":", 1)[1] for p in picks if p.name == "Python")
         print("The future stack — each dependency's newest pre-release, else its stable release — inside the project's image, every warning an error:")
         print(table(picks))
+    WORD[0], SAME[0], REUSED[0] = "", None, False
+    if not tests and not verbose:   # (the whole previews: a clean pass of just this stands — before Docker is asked anything)
+        SAME[0] = functools.partial(pass_reads, tag, args, picks, stable, exclude, asked)
+        WORD[0] = SAME[0]()
+        kept = passed_before(WORD[0])
+        if kept is not None:
+            REUSED[0] = True
+            return again(kept)
+    why = docker_up() or ("" if has_buildkit() else NO_BUILDKIT)
+    if why:   # (nothing is known of the next Python from this: not run, not failed)
+        print(f"\nNot run: {why}.".replace("..", "."))
+        return policy.NOTRUN
     TESTS[0] = 0 if tests else expected()   # (the bar's total from the start: the build's steps and these)
     if feeding() and not tests and not verbose:   # (on the board: the parts at once)
         return parallel_route(tag, args, picks, node_pick, exclude, stable, asked)
@@ -1378,6 +1497,80 @@ def image_route(python: str, tag: str | None, tests: list[str], verbose: bool, s
     return rc
 
 
+WORD = [""]                                   # this run's word for all it reads (pass_reads): "" where it isn't the whole previews, or can't be known
+SAME: list[Callable[[], str] | None] = [None]   # what works that word out again, once the run is over (nothing changed under it)
+REUSED = [False]                              # a kept clean pass was said again in this run's place
+
+
+def pass_reads(tag: str, args: list[str], picks: list[Pick], stable: bool, exclude: list[str] | None, asked: int) -> str:
+    """Everything a run of the whole previews reads, as one word (checks.project_reads, the check tools' own): every
+    file of the project git doesn't ignore and callboard's own; the Python's tag, the day's choices and the build's
+    arguments; the plan and the run's options; where the project has tests for this computer, its Python and
+    packages and what of the environment tests go by. "" where that can't be known: the previews are simply run."""
+    from callboard import checks, unittests
+    said = ["previews", IMAGE, tag, list(args), [asdict(p) for p in picks], stable, sorted(exclude or []), asked, asdict(PLAN[0]),
+            platform.platform() if PLAN[0].host_tests else "", [(k, os.environ.get(k)) for k in unittests.SAME_ENV]]
+    return checks.project_reads(said, packages=bool(PLAN[0].host_tests))
+
+
+def pass_file() -> str:
+    """Where this project's last clean pass of its whole previews is kept: with the check tools' answers."""
+    from callboard import checks
+    return checks.answer_file("previews")
+
+
+def passed_before(word: str, now: float | None = None) -> dict | None:
+    """The clean pass kept for just what ``word`` says (pass_reads), no older than the check tools' own keep theirs
+    (checks.CLEAN_DAYS). None — the previews run — otherwise, with no word, when the run starts again (fresh), or on
+    the board where the pass was kept off it (with no count of its tests, nor its line, to show there)."""
+    from callboard import checks
+    if not word or fresh():
+        return None
+    try:
+        with open(pass_file(), encoding="utf-8") as fh:
+            kept = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    now = time.time() if now is None else now
+    ok = (isinstance(kept, dict) and kept.get("inputs") == word and isinstance(kept.get("at"), (int, float)) and 0 <= now - kept["at"] <= checks.CLEAN_DAYS * 86400
+          and kept.get("rc") in (policy.PASS, policy.INFO) and isinstance(kept.get("said"), str) and isinstance(kept.get("total"), int) and isinstance(kept.get("skipped"), int))
+    if ok and feeding() and not (kept["said"] and kept["total"] > 0):   # (kept by a run off the board, which doesn't count the tests: the board's row would have no bar and no line to show)
+        return None
+    return kept if ok else None
+
+
+def keep_pass(word: str, rc: int) -> None:
+    """A clean pass of the whole previews kept for ``word``: nothing failed and nothing warned (a test skipped by its
+    own choice is the same skip the next time). Otherwise, or with no word, the one kept before gone: the next run runs."""
+    clean = bool(word) and rc in (policy.PASS, policy.INFO) and not SUITE.get("bad") and not SUITE.get("warned")
+    if not clean:
+        with contextlib.suppress(OSError):
+            os.remove(pass_file())
+        return
+    kept = {"inputs": word, "at": time.time(), "rc": rc, "said": LAST[0], "total": int(SUITE.get("total") or 0), "skipped": int(SUITE.get("skipped") or 0)}
+    try:
+        os.makedirs(os.path.dirname(pass_file()), exist_ok=True)
+        with open(f"{pass_file()}.{os.getpid()}.new", "w", encoding="utf-8") as fh:
+            json.dump(kept, fh)
+        os.replace(f"{pass_file()}.{os.getpid()}.new", pass_file())
+    except OSError:
+        pass
+
+
+def again(kept: dict) -> int:
+    """A kept clean pass said again as this run's (passed_before): its bar full, its result line, and that the
+    previews weren't run again, since when, and what runs them. Nothing is built and no container started."""
+    from callboard import checks
+    note = f"not run again: nothing has changed since they passed {checks.ago(time.time() - kept['at'])} ({COMMAND} --fresh runs them)"
+    if feeding() and kept["total"] > 0:
+        bar = Progress(kept["total"], bar="tests", tests=True)
+        bar.skipped = kept["skipped"]
+        bar.at(kept["total"], kept["total"], "passed before: not run again")
+    say_result(kept["said"], note)
+    print(f"\n{result(kept['said'], note)}", flush=True)
+    return int(kept["rc"])
+
+
 def expected() -> int:
     """How many tests the suite is expected to run, for the bar's total before a container has said: as many as the
     project's last whole run of its tests counted (callboard/unittests.py's), 0 where there's been none."""
@@ -1389,7 +1582,8 @@ def host_route(verbose: bool = False) -> int:
     """The test classes run on this computer after the image's (``host_tests``: what a container can't have — a
     service started here, say), by the same runner on the Python running this, every deprecation an error, told what
     the containers' tests are (``image_env``) and held to this block's rules. On callboard's board they're counted on
-    the suite's bar, after its own, their failures said as they come; the run's line says so when they fail."""
+    the suite's bar, after its own, their failures said as they come and their own result in the output; the run's
+    line says so when they fail."""
     env = dict(os.environ, CI="1", CALLBOARD_INTEGRATION=os.environ.get("CALLBOARD_INTEGRATION") or PLAN[0].id,
                **dict(pair.split("=", 1) for pair in PLAN[0].env))
     env.setdefault(budget.PRIORITY_VAR, str(budget.PRIORITY["previews"]))
@@ -1401,11 +1595,14 @@ def host_route(verbose: bool = False) -> int:
         return subprocess.run(cmd, cwd=ROOT, env=env).returncode
     bar = Progress(SUITE.get("total", 0), bar="tests", tests=True)   # (the suite's bar, gone on with)
     before = dict(SUITE)
+    ran = {"done": 0, "bad": 0, "skipped": 0, "warned": 0}   # (what the bar of this part last counted)
+    ended: list[str] = []   # (this part's own result line: the block's is the whole run's, so it's said in the output instead)
     with subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True, errors="replace") as proc:
         for line in proc.stdout or []:
             rec = record(line)
             if rec is not None and rec.get("bar") == SUITE_BAR:
                 count = {k: int(rec.get(k) or 0) for k in ("done", "total", "bad", "warned", "skipped")}
+                ran = {k: count[k] for k in ran}
                 bar.bad, bar.warned, bar.skipped = (before.get(k, 0) + count[k] for k in ("bad", "warned", "skipped"))
                 bar.workers = rec.get("workers") if isinstance(rec.get("workers"), int) else None
                 busy, has = rec.get("busy"), rec.get("has")
@@ -1413,10 +1610,14 @@ def host_route(verbose: bool = False) -> int:
                 bar.at(before.get("done", 0) + count["done"], before.get("total", 0) + max(count["total"], count["done"]), str(rec.get("label") or ""), ticking=bool(rec.get("ticking")))
                 continue
             if rec is not None and any(k in rec for k in ("said", "status", "lights")):   # (the block's own are the whole run's, not this part's)
+                if isinstance(rec.get("said"), str) and rec["said"] and rec["said"] not in ended:
+                    ended.append(rec["said"])
                 continue
             sys.stdout.write(line)
             sys.stdout.flush()
     rc = proc.returncode
+    SUITE.update({k: before.get(k, 0) + ran[k] for k in ("bad", "warned")})   # (the run's own, with this part's: a pass kept only clean of both)
+    print(f"{names}, on this machine: " + result(f"{ran['done']} run", f"{ran['bad']} failed", f"{ran['skipped']} skipped", *ended), flush=True)
     if policy.state_of(rc) == "fail":
         say_result(LAST[0], f"{names} fail on this machine")
     return rc
@@ -1447,12 +1648,18 @@ def main(argv: list[str], held: policy.Rules | None) -> int:
     ap.add_argument("tests", nargs="*")
     args = ap.parse_args(argv)
     asked = int(args.workers) if args.workers.isdigit() else 0
+    FRESH[0] = args.fresh
     # the whole suite: the host's tests left out of it (they'd only skip there) and run after it, here — the run's
     # result is both. Not when the suite couldn't be run.
     host = [c for c in plan.host_tests if c not in (args.exclude or [])] if not args.tests else []
     exclude = [*(args.exclude or []), *plan.host_tests]
     rc = image_route(args.python, args.tag, args.tests, args.verbose, args.stable, args.fresh, exclude, asked)
-    if not host or rc in (policy.NOTRUN, policy.BROKEN):
+    if REUSED[0]:   # (a kept clean pass said again: the host's tests were in it)
         return rc
-    return combined([rc, host_route(args.verbose)])
+    if host and rc not in (policy.NOTRUN, policy.BROKEN):
+        rc = combined([rc, host_route(args.verbose)])
+    same = SAME[0]
+    if same is not None and rc not in (policy.NOTRUN, policy.BROKEN):   # (the whole previews: kept where it passed clean, and nothing changed under it)
+        keep_pass(WORD[0] if WORD[0] == same() else "", rc)
+    return rc
 

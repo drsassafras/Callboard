@@ -6849,6 +6849,8 @@ class UnitTestsToolTests(unittest.TestCase):
         from callboard import unittests
         with mock.patch.object(sys, "warnoptions", ["error::DeprecationWarning", "default"]), mock.patch.object(sys, "_xoptions", {"dev": True, "importtime": "2"}):
             self.assertEqual(unittests.own_options(), ("-Werror::DeprecationWarning", "-Wdefault", "-X", "dev", "-X", "importtime=2"))
+        with mock.patch.object(sys, "warnoptions", []), mock.patch.object(sys, "_xoptions", {"lazy_imports": "all", "dev": True}):
+            self.assertEqual(unittests.own_options(), ("-X", "dev"), "callboard's own quicker start is not an option for the project's tests")
         folder = self.project("import sys\nimport unittest\nimport warnings\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        warnings.warn('old', DeprecationWarning)\n\n"
                               "    def test_b(self):\n        self.assertNotIn('dev', sys._xoptions)\n")
         env = bare_env() | {"XDG_CACHE_HOME": os.path.join(folder, "cache")}
@@ -9924,12 +9926,12 @@ sys.exit(upkeep.main(["upkeep", *sys.argv[2:]]))
         from callboard import pins
         moved = []
         with mock.patch.object(pins, "move", lambda root, key, new: moved.append((root, key, new))):   # (a tool's own move, as Dependencies makes it)
-            self.assertEqual(found["Ruff"].bump("99.0.0"), f"dev/tools.toml: Ruff {ours['ruff']['version']} → 99.0.0")
+            self.assertEqual(some(found["Ruff"].bump)("99.0.0"), f"dev/tools.toml: Ruff {ours['ruff']['version']} → 99.0.0")
         self.assertEqual(moved, [(folder, "ruff", "99.0.0")])
         installed = []
         with mock.patch.object(upkeep, "npm_install", lambda where, pinned, prefix="": installed.append((where, pinned, prefix))):   # (an npm package moved on its own, with its lock)
             npm = {d.name: d for d in upkeep.npm_deps(folder, ["web/package.json"])}
-            self.assertEqual(npm["left-pad"].bump("1.3.1"), "web/package.json (and its lock): left-pad 1.3.0 → 1.3.1")
+            self.assertEqual(some(npm["left-pad"].bump)("1.3.1"), "web/package.json (and its lock): left-pad 1.3.0 → 1.3.1")
         self.assertEqual(installed, [(os.path.join(folder, "web"), {"left-pad": "1.3.1"}, "^")])
         self.assertEqual((found["Ruff"].kind, found["Ruff"].where, found["Ruff"].major), ("tool", "its version in dev/tools.toml", int(ours["ruff"].get("major") or 1)))
 
@@ -10678,6 +10680,7 @@ class PreviewsImageTests(unittest.TestCase):
         with self.image(python_arg="BASE", dockerfile="docker/Dockerfile") as (pi, folder), mock.patch.object(pi, "has_buildkit", return_value=True), \
                 mock.patch.object(pi.subprocess, "run", side_effect=lambda cmd, **kw: ran.append(cmd) or mock.Mock(returncode=0)):
             pi.build_image("3.16.0a1-slim-trixie", [], verbose=True)
+        ran = [cmd for cmd in ran if "build" in cmd[:3]]   # (the builds: not what Docker was asked of the image they made)
         self.assertIn("BASE=3.16.0a1-slim-trixie", ran[1])
         self.assertEqual(ran[1][-3:], ["-f", os.path.join(folder, "docker", "Dockerfile"), folder])
         # Docker's cores: half the machine's asked for when it has fewer (how, said), nothing when it has them
@@ -10719,7 +10722,8 @@ class PreviewsImageTests(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertIn("didn't start", future.docker_up(wait=1))
         self.assertIn("colima didn't start: no VM", out.getvalue())
-        with mock.patch.object(future.shutil, "which", return_value="/usr/bin/docker"), \
+        with self.image(), mock.patch.object(future.shutil, "which", return_value="/usr/bin/docker"), \
+                mock.patch.object(future, "channels", return_value=[future.Pick("Python", "3.16.0a2", "alpha", value="python:3.16.0a2-slim-trixie")]), \
                 mock.patch.object(future, "docker_up", return_value="Docker's engine isn't running and didn't start"), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(future.image_route("3.16", None, [], False, False, False), policy.NOTRUN)
@@ -10729,7 +10733,8 @@ class PreviewsImageTests(unittest.TestCase):
             self.assertEqual(future.image_route("3.16", None, [], False, False, False), policy.NOTRUN)
         self.assertIn("Not run: no docker here", out.getvalue())
         # a Docker without BuildKit can't build the Dockerfile (its RUN --mount caches): not run, how to get it said
-        with mock.patch.object(future.shutil, "which", return_value="/usr/bin/docker"), mock.patch.object(future, "docker_up", return_value=""), \
+        with self.image(), mock.patch.object(future.shutil, "which", return_value="/usr/bin/docker"), mock.patch.object(future, "docker_up", return_value=""), \
+                mock.patch.object(future, "channels", return_value=[future.Pick("Python", "3.16.0a2", "alpha", value="python:3.16.0a2-slim-trixie")]), \
                 mock.patch.object(future, "has_buildkit", return_value=False), mock.patch.object(future, "build_image") as build, \
                 contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(future.image_route("3.16", None, [], False, False, False), policy.NOTRUN)
@@ -11440,6 +11445,7 @@ class PreviewsImageTests(unittest.TestCase):
             self.assertEqual((bars[-1]["done"], bars[-1]["total"], bars[-1]["bad"]), (13, 13, 0 if want == policy.PASS else 1), bars)   # (one more on the suite's bar: the others aren't run here)
             self.assertEqual([r["said"] for r in recs if "said" in r], [] if want == policy.PASS else ["12 passed · LiveTests fail on this machine"])
             self.assertFalse(any("lights" in r or "status" in r for r in recs))   # (the block's own are the whole run's)
+            self.assertRegex(out.getvalue(), rf"(?m)^LiveTests, on this machine: 1 run · {0 if want == policy.PASS else 1} failed · 0 skipped · ")   # (this part's own result: in the output)
         # the suite not run (no Docker): the host's tests aren't either — nothing is known
         with mock.patch.object(pi, "ROOT", folder), mock.patch.object(pi, "image_route", return_value=policy.NOTRUN), mock.patch.object(pi, "host_route") as host, \
                 mock.patch.object(pi, "planned", return_value=pi.Plan(host_tests=("LiveTests",))):
@@ -11505,6 +11511,282 @@ class PreviewsImageTests(unittest.TestCase):
         self.assertEqual(budget.Lent(4, os.path.join(where, "gone")).allowed(), 4)   # (nothing said yet: all it asked for)
         with mock.patch.object(pi, "docker_cpus", return_value=4), mock.patch.object(pi.budget, "each", return_value=16):
             self.assertEqual((pi.workers(), pi.workers(3)), (16, 3))   # (as many as one tool has, whatever Docker's cores: the pool says how many work at once)
+
+    def test_docker_is_asked_what_it_builds_with(self):
+        """What Docker is asked before a build: how many cores its builds get (docker info's NCPU: 0 when it doesn't
+        say, isn't there or doesn't answer) and whether it builds with BuildKit (the buildx plugin there)."""
+        from callboard import previewsimage as pi
+        asked = []
+
+        def docker(out="", rc=0, fails=None):
+            def run(cmd, **kw):
+                asked.append(cmd)
+                if fails is not None:
+                    raise fails
+                return mock.Mock(returncode=rc, stdout=out)
+            return mock.patch.object(pi.subprocess, "run", side_effect=run)
+        with docker("8\n"):
+            self.assertEqual(pi.docker_cpus(), 8)
+        self.assertEqual(asked.pop(), ["docker", "info", "--format", "{{.NCPU}}"])
+        for patched in (docker("8\n", rc=1), docker("many\n"), docker(""), docker(fails=FileNotFoundError("docker")),
+                        docker(fails=subprocess.TimeoutExpired("docker", 30))):
+            with patched:
+                self.assertEqual(pi.docker_cpus(), 0)
+        asked.clear()
+        with docker():
+            self.assertTrue(pi.has_buildkit())
+        self.assertEqual(asked, [["docker", "buildx", "version"]])
+        with docker(rc=1):
+            self.assertFalse(pi.has_buildkit())   # (the plugin not there: the legacy builder)
+        with docker(fails=FileNotFoundError("docker")):
+            self.assertFalse(pi.has_buildkit())
+
+    def test_upstream_is_asked_where_each_lists_its_releases(self):
+        """Where each kind of dependency's releases are read from: Docker Hub's python tags (every page of them, five
+        at most), nodejs.org's index of a channel, a GitHub repo's releases and an npm package's dist-tags — each
+        through the Dependencies' own reader (upkeep._json), as upstream gave them."""
+        from callboard import previewsimage as pi
+        pages = {"https://hub.docker.com/v2/repositories/library/python/tags?name=3.16.&page_size=100": {"results": [{"name": "3.16.0a2-slim-trixie"}, {"name": "3.16.0a2"}], "next": "page2"},
+                 "page2": {"results": [{"name": "3.16.0a1-slim-trixie"}], "next": None}}
+        with mock.patch.object(pi.upkeep, "_json", side_effect=pages.__getitem__) as read:
+            self.assertEqual(pi.hub_tags("3.16"), ["3.16.0a2-slim-trixie", "3.16.0a2", "3.16.0a1-slim-trixie"])
+        self.assertEqual([c.args[0] for c in read.call_args_list], list(pages))
+        with mock.patch.object(pi.upkeep, "_json", return_value={"results": [{"name": "3.16.0a1"}], "next": "more"}) as read:
+            self.assertEqual(pi.hub_tags("3.16"), ["3.16.0a1"] * 5)   # (a list that never ends: five pages of it)
+        self.assertEqual(read.call_count, 5)
+        with mock.patch.object(pi.upkeep, "_json", return_value={}):
+            self.assertEqual(pi.hub_tags("3.99"), [])
+        with mock.patch.object(pi.upkeep, "_json", side_effect=lambda url: [{"from": url}]) as read:
+            self.assertEqual(pi.node_index("dist"), [{"from": "https://nodejs.org/dist/index.json"}])
+            self.assertEqual(pi.node_index("nightly"), [{"from": "https://nodejs.org/download/nightly/index.json"}])
+            self.assertEqual(pi.node_index("rc"), [{"from": "https://nodejs.org/download/rc/index.json"}])
+            self.assertEqual(pi.github_releases("oxipng/oxipng"), [{"from": "https://api.github.com/repos/oxipng/oxipng/releases?per_page=10"}])
+        with mock.patch.object(pi.upkeep, "_json", side_effect=lambda url: {"latest": "7.0.0", "at": url}):
+            self.assertEqual(pi.npm_tags("typescript"), {"latest": "7.0.0", "at": "https://registry.npmjs.org/-/package/typescript/dist-tags"})
+            self.assertEqual(pi.npm_tags("@axe-core/playwright")["at"], "https://registry.npmjs.org/-/package/@axe-core%2Fplaywright/dist-tags")   # (a scoped name: its slash not a path's)
+
+    def test_the_images_tools_are_the_dependencies_own_list(self):
+        """The tools an image pins in an ARG are read from the Dependencies' own list ([upkeep] also), as
+        callboard/upkeep.py reads its lines: the name, the ARG, where upstream lists it, and the release's address
+        (built=) where it says one. A line that pins something else (not an ARG of the Dockerfile), or isn't a pin at
+        all, is not one of the image's."""
+        from callboard import previewsimage as pi
+        lines = ["ffmpeg: ARG FFMPEG from page:https://ffmpeg.org/releases/ /ffmpeg-(\\d+)/; built=https://ffmpeg.org/releases/ffmpeg-{version}.tar.xz; major",
+                 "oxipng: ARG OXIPNG from github:oxipng/oxipng",
+                 "mkvtoolnix: ARG MKVTOOLNIX from page:https://mkvtoolnix.download/debian/ /(\\d+\\.\\d+)/; cve; built=https://example.org/{version}.deb",
+                 "playwright: dev/package.json playwright from npm:playwright",   # (a pin in another file)
+                 "actions: uses actions/checkout",                                # (no source)
+                 "no colon here ARG X from github:a/b"]
+        with mock.patch.object(pi.upkeep, "said", return_value=lines) as said:
+            got = pi.tools()
+        said.assert_called_once_with("also")
+        self.assertEqual(got, [pi.Tool("ffmpeg", "FFMPEG", "page:https://ffmpeg.org/releases/ /ffmpeg-(\\d+)/", "https://ffmpeg.org/releases/ffmpeg-{version}.tar.xz"),
+                               pi.Tool("oxipng", "OXIPNG", "github:oxipng/oxipng", ""),
+                               pi.Tool("mkvtoolnix", "MKVTOOLNIX", "page:https://mkvtoolnix.download/debian/ /(\\d+\\.\\d+)/", "https://example.org/{version}.deb")])
+        with mock.patch.object(pi.upkeep, "said", return_value=[]):
+            self.assertEqual(pi.tools(), [])
+
+    def test_the_node_chosen_is_fetched_once_for_this_machine(self):
+        """The node the run chose is fetched once into the previews' cache (never left half written), the ones before
+        it removed; had again from there with no network; and when it can't be fetched the run says so and goes on
+        with the image's own node. Its build is this machine's architecture, as node names it."""
+        from callboard import previewsimage as pi
+        for machine, want in (("arm64", "arm64"), ("aarch64", "arm64"), ("AArch64", "arm64"), ("x86_64", "x64"), ("AMD64", "x64")):
+            with mock.patch.object(pi.platform, "machine", return_value=machine):
+                self.assertEqual(pi.host_arch(), want, machine)
+        kept = os.path.join(tempfile.mkdtemp(dir=TMP), "node")
+        pick = pi.Pick("node", "28.0.0-nightly", "nightly", value="https://nodejs.org/download/nightly/v28/node-v28-linux-arm64.tar.xz")
+        asked = []
+
+        def opened(req, timeout=None):
+            asked.append((req.full_url, req.get_header("User-agent"), timeout))
+            return io.BytesIO(b"the tarball")
+        with mock.patch.object(pi, "NODE_DIR", kept):
+            self.assertIsNone(pi.fetch_node(pi.Pick("node", "26.0.0", "pin")))   # (nothing chosen ahead of the pin: none to fetch)
+            self.assertFalse(os.path.exists(kept))
+            os.makedirs(kept)
+            _write(kept, "node-v27-linux-arm64.tar.xz", "the one before")
+            with mock.patch.object(pi.urllib.request, "urlopen", side_effect=opened):
+                path = pi.fetch_node(pick)
+            assert path is not None
+            self.assertEqual(path, os.path.join(kept, "node-v28-linux-arm64.tar.xz"))
+            self.assertEqual(asked, [(pick.value, "callboard-previews", 120)])
+            self.assertEqual(os.listdir(kept), ["node-v28-linux-arm64.tar.xz"])   # (the one before removed, nothing half written left)
+            with open(path, "rb") as fh:
+                self.assertEqual(fh.read(), b"the tarball")
+            with mock.patch.object(pi.urllib.request, "urlopen", side_effect=AssertionError("fetched again")):
+                self.assertEqual(pi.fetch_node(pick), path)
+            newer = pi.Pick("node", "29.0.0-nightly", "nightly", value="https://nodejs.org/download/nightly/v29/node-v29-linux-arm64.tar.xz")
+            out = io.StringIO()
+            with mock.patch.object(pi.urllib.request, "urlopen", side_effect=pi.urllib.error.URLError("no network")), mock.patch.object(sys, "stdout", out):
+                self.assertIsNone(pi.fetch_node(newer))
+            self.assertIn("node 29.0.0-nightly not fetched (no network): Debian's node for this run", out.getvalue())
+            self.assertFalse(os.path.exists(os.path.join(kept, "node-v29-linux-arm64.tar.xz")))
+            self.assertTrue(os.path.exists(path))   # (the one it had: still there for the next run)
+
+    def test_an_image_built_from_just_this_isnt_built_again(self):
+        """The image isn't built again while the last good build stands: built from just what this one would read (its
+        Dockerfile, the project's files it copies in, the Python's tag, the build's arguments), within the day, and
+        Docker still has the image it made. Anything of those changed, the image gone, a day past, a build that failed,
+        or --fresh (callboard --fresh): it's built."""
+        from callboard import checks
+        builds, has = [], ["sha256:made"]
+
+        def docker(cmd, **kw):
+            if cmd[:3] == ["docker", "image", "inspect"]:
+                return mock.Mock(returncode=0 if has[0] else 1, stdout=has[0] + "\n")
+            builds.append(cmd)
+            return mock.Mock(returncode=0)
+        with self.image() as (pi, folder), mock.patch.object(pi, "has_buildkit", return_value=True), mock.patch.object(pi.subprocess, "run", side_effect=docker), \
+                mock.patch.object(pi, "FRESH", [False]), mock.patch.dict(os.environ, {checks.FRESH_VAR: ""}), contextlib.redirect_stdout(io.StringIO()) as out:
+            _write(folder, "app/main.py", "print('one')\n")
+            _write(folder, "app/__pycache__/main.pyc", "compiled")
+            _write(folder, "tests/test_app.py", "")
+            with open(os.path.join(folder, "Dockerfile"), "a", encoding="utf-8") as fh:
+                fh.write("COPY --from=tools /usr/bin/tool /usr/bin/tool\nCOPY app /app\nADD https://example.org/x.tar /x.tar\n")
+
+            def build(tag="3.16.0a1-slim-trixie", args=()):
+                return pi.build_image(tag, list(args), verbose=True)
+            self.assertTrue(build())
+            self.assertEqual(len(builds), 1)
+            self.assertTrue(build())   # (nothing changed: the image Docker has is that one)
+            self.assertEqual(len(builds), 1)
+            self.assertIn("not built again, nothing it's built from has changed (callboard tool previews --fresh builds it)", out.getvalue())
+            _write(folder, "tests/test_app.py", "# a test changed: not in the image\n")
+            _write(folder, "app/__pycache__/main.pyc", "compiled again")
+            self.assertTrue(build())
+            self.assertEqual(len(builds), 1)
+            for n, change in enumerate((lambda: _write(folder, "app/main.py", "print('two')\n"),          # a file it copies in
+                                        lambda: _write(folder, "app/more.py", ""),                          # one more of them
+                                        lambda: _write(folder, ".dockerignore", "tests\n"),
+                                        lambda: _write(folder, "Dockerfile", _read(os.path.join(folder, "Dockerfile")) + "RUN true\n")), start=2):
+                change()
+                self.assertTrue(build())
+                self.assertEqual(len(builds), n, n)
+                self.assertTrue(build())
+                self.assertEqual(len(builds), n, n)
+            self.assertTrue(build(args=("--build-arg", "OXIPNG=11.0.0")))   # (another argument; another Python)
+            self.assertTrue(build(tag="3.16.0a2-slim-trixie"))
+            self.assertEqual(len(builds), 7)
+            self.assertTrue(build(tag="3.16.0a2-slim-trixie"))
+            self.assertEqual(len(builds), 7)
+            has[0] = "sha256:another"   # (the image made again by something else, or gone)
+            self.assertTrue(build(tag="3.16.0a2-slim-trixie"))
+            self.assertEqual(len(builds), 8)
+            with mock.patch.object(pi, "FRESH", [True]):
+                self.assertTrue(build(tag="3.16.0a2-slim-trixie"))
+            with mock.patch.dict(os.environ, {checks.FRESH_VAR: "1"}):
+                self.assertTrue(build(tag="3.16.0a2-slim-trixie"))
+            self.assertEqual(len(builds), 10)
+            word = pi.build_reads("3.16.0a2-slim-trixie", ["--build-arg", "DEBIAN_TAG=trixie-slim"])
+            self.assertIsNotNone(pi.built_before(word))
+            self.assertIsNone(pi.built_before(word, now=time.time() + 2 * 86400))   # (a day past: the Python's tag pulled again)
+            self.assertIsNone(pi.built_before(""))
+            # a build that fails: nothing kept of the one before
+            with mock.patch.object(pi.subprocess, "run", side_effect=lambda cmd, **kw: mock.Mock(returncode=1, stdout="")):
+                self.assertFalse(pi.build_image("3.16.0a2-slim-trixie", ["--build-arg", "X=1"], verbose=True))
+            self.assertFalse(os.path.exists(pi.built_file()))
+            # what can't be known is built: a line copying what isn't there, or written another way
+            for line in ("COPY nothing-here /x\n", 'COPY ["app", "/app"]\n', "COPY 'app /app\n"):
+                _write(folder, "Dockerfile", self.DOCKERFILE + line)
+                self.assertEqual(pi.build_reads("3.16.0a2-slim-trixie", []), "", line)
+            os.remove(os.path.join(folder, "Dockerfile"))
+            self.assertEqual(pi.build_reads("3.16.0a2-slim-trixie", []), "")
+            with mock.patch.object(pi.subprocess, "run", side_effect=FileNotFoundError("docker")):
+                self.assertEqual(pi.image_id(), "")
+
+    def test_a_clean_pass_of_the_whole_previews_is_said_again_until_something_changes(self):
+        """A clean pass of the whole previews (nothing failed, nothing warned) is kept for all it read — the project's
+        files, the day's choices, the plan, the run's options — and said again in the next run's place: nothing built,
+        no container, Docker not asked, the host's tests not run. A change, --fresh, tests by name, a pass with
+        warnings or a failure: the previews run."""
+        from callboard import checks, policy
+        with self.image(host_tests=("LiveTests",)) as (pi, folder):
+            for cmd in (["git", "init", "-q"], ["git", "add", "-A"]):
+                subprocess.run(cmd, cwd=folder, check=True, capture_output=True)
+            picks = [pi.Pick("Python", "3.16.0a2", "alpha", value="python:3.16.0a2-slim-trixie")]
+            held = None   # (the plan is given: what the block's rules would say of it)
+            ran = {"route": 0, "host": 0, "docker": 0}
+            ends = {"rc": policy.INFO, "warned": 0}   # (how the suite's run ends, and how many warnings it had)
+
+            def parallel(tag, args, picks, node, exclude, stable=False, asked=0):
+                ran["route"] += 1
+                pi.SUITE.update(done=14, total=14, bad=0, warned=ends["warned"], skipped=2)
+                pi.say_result("Python 3.16.0a2 · Node 28.0.0-nightly")
+                return ends["rc"]
+
+            def hosted(verbose=False):
+                ran["host"] += 1
+                return policy.PASS
+
+            def up():
+                ran["docker"] += 1
+                return ""
+            out = io.StringIO()
+            cache = tempfile.mkdtemp(dir=TMP)   # (not in the project: what's kept isn't a file of it)
+            with mock.patch.object(pi, "ROOT", folder), mock.patch.object(checks, "ROOT", folder), mock.patch.object(pi, "planned", return_value=pi.Plan(host_tests=("LiveTests",))), \
+                    mock.patch.object(pi, "channels", return_value=picks), mock.patch.object(pi.shutil, "which", return_value="/usr/bin/docker"), \
+                    mock.patch.object(pi, "docker_up", side_effect=up), mock.patch.object(pi, "has_buildkit", return_value=True), mock.patch.object(pi, "expected", return_value=14), \
+                    mock.patch.object(pi, "parallel_route", side_effect=parallel), mock.patch.object(pi, "host_route", side_effect=hosted), \
+                    mock.patch.object(pi, "SUITE", {}), mock.patch.object(pi, "FRESH", [False]), mock.patch.object(checks, "python_packages", return_value=["pkgs"]), \
+                    mock.patch.dict(os.environ, {**bare_env(), "CALLBOARD_PROGRESS": "feed", "CALLBOARD_CACHE": cache, "XDG_CACHE_HOME": cache}, clear=True), \
+                    mock.patch.object(sys, "stdout", out):
+                self.assertEqual(pi.main(["--exclude", "StyleGuideTests"], held), policy.INFO)
+                self.assertTrue(pi.WORD[0])
+                self.assertEqual(ran, {"route": 1, "host": 1, "docker": 1})
+                out.seek(0)
+                out.truncate()
+                self.assertEqual(pi.main(["--exclude", "StyleGuideTests"], held), policy.INFO)   # (as it ended then: its skips told)
+                self.assertEqual(ran, {"route": 1, "host": 1, "docker": 1})
+                recs = [json.loads(x[1:]) for x in out.getvalue().split("\n") if x.startswith("\036")]
+                bar = [r for r in recs if r.get("bar") == "tests"][-1]
+                self.assertEqual((bar["done"], bar["total"], bar["skipped"], bar["label"]), (14, 14, 2, "passed before: not run again"))
+                (line,) = [r["said"] for r in recs if "said" in r]
+                self.assertRegex(line, r"^Python 3\.16\.0a2 · Node 28\.0\.0-nightly · not run again: nothing has changed since they passed \d+ s ago \(callboard tool previews --fresh runs them\)$")
+                # what else is asked for isn't this: other classes left out, tests by name, --fresh (callboard --fresh), -v
+                self.assertEqual(pi.main([], held), policy.INFO)
+                self.assertEqual(ran["route"], 2)
+                self.assertEqual(pi.main(["--exclude", "StyleGuideTests", "--fresh"], held), policy.INFO)
+                with mock.patch.dict(os.environ, {checks.FRESH_VAR: "1"}):
+                    self.assertEqual(pi.main(["--exclude", "StyleGuideTests"], held), policy.INFO)
+                self.assertEqual(ran, {"route": 4, "host": 4, "docker": 4})
+                self.assertEqual(pi.main(["--exclude", "StyleGuideTests"], held), policy.INFO)
+                self.assertEqual(ran["route"], 4)
+                # a file of the project changed; another day's choices
+                _write(folder, "tests/test_new.py", "")
+                self.assertEqual(pi.main(["--exclude", "StyleGuideTests"], held), policy.INFO)
+                self.assertEqual(ran["route"], 5)
+                picks.append(pi.Pick("oxipng", "11.0.0-rc1", "pre-release", value="11.0.0-rc1", arg="OXIPNG"))
+                self.assertEqual(pi.main(["--exclude", "StyleGuideTests"], held), policy.INFO)
+                self.assertEqual(pi.main(["--exclude", "StyleGuideTests"], held), policy.INFO)
+                self.assertEqual(ran["route"], 6)
+                # too old to stand
+                kept = pi.passed_before(pi.WORD[0])
+                self.assertIsNotNone(kept)
+                # one kept by a run off the board (its tests not counted, its line not known) stands off the board only
+                with open(pi.pass_file(), encoding="utf-8") as fh:
+                    whole = json.load(fh)
+                _write(os.path.dirname(pi.pass_file()), os.path.basename(pi.pass_file()), json.dumps({**whole, "said": "", "total": 0, "skipped": 0}))
+                self.assertIsNone(pi.passed_before(pi.WORD[0]))
+                with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": ""}), contextlib.redirect_stdout(io.StringIO()) as plain:
+                    self.assertEqual(pi.again(cast(dict, pi.passed_before(pi.WORD[0]))), policy.INFO)
+                self.assertRegex(plain.getvalue(), r"^\nNot run again: nothing has changed since they passed \d+ s ago \(callboard tool previews --fresh runs them\)\n$")
+                _write(os.path.dirname(pi.pass_file()), os.path.basename(pi.pass_file()), json.dumps(whole))
+                self.assertIsNone(pi.passed_before(pi.WORD[0], now=time.time() + (checks.CLEAN_DAYS + 1) * 86400))
+                # a pass with warnings, and a failure, aren't kept: the next run runs
+                for rc, warned in ((policy.INFO, 3), (policy.FAIL, 0), (policy.NOTRUN, 0)):
+                    _write(folder, "tests/test_new.py", f"# {rc} {warned}\n")
+                    ends.update(rc=rc, warned=warned)
+                    before = ran["route"]
+                    self.assertEqual(pi.main(["--exclude", "StyleGuideTests"], held), rc)
+                    self.assertEqual(pi.main(["--exclude", "StyleGuideTests"], held), rc)
+                    self.assertEqual(ran["route"], before + 2, (rc, warned))
+                # where what it reads can't be known (no git): simply run
+                with mock.patch.object(checks, "project_reads", return_value=""):
+                    ends.update(rc=policy.INFO, warned=0)
+                    self.assertEqual(pi.main(["--exclude", "StyleGuideTests"], held), policy.INFO)
+                    self.assertEqual(pi.main(["--exclude", "StyleGuideTests"], held), policy.INFO)
+                self.assertFalse(os.path.exists(pi.pass_file()))
 
     def test_a_run_of_a_few_classes_alone(self):
         """callboard tool unittests --only <Class>: those classes of the Python tests alone, by their names (what the
@@ -15728,7 +16010,7 @@ class WardrobeEdgeTests(unittest.TestCase):
             rc, out = _told(style.review, terminal="", open_browser=False, ready=page, log=log, step=True, gone=(0.2, 0.6))
             left = style.pending()
         with self.assertRaises(KeyboardInterrupt):   # (Enter on the board's step: SIGTERM, which ends it as Ctrl-C would)
-            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+            cast(Any, signal.getsignal(signal.SIGTERM))(signal.SIGTERM, None)
         self.assertEqual((rc, seen.get("error")), (0, None), seen)
         self.assertIn("window.REVIEW={token:", seen["page"])
         self.assertEqual((seen["live"], seen["picture"], seen["bad"][0]), ({"v": 0, "making": False}, 200, 400))
@@ -17459,6 +17741,24 @@ class BoardEdgeTests(unittest.TestCase):
                 board.decline("/p", ["install cargo"])
             self.assertEqual(board.declined("/p"), [])
 
+    def test_a_board_that_stands_as_it_is_drawn_is_not_drawn_again(self):
+        """A frame the same as the one on the screen isn't written again (nothing for the board or the terminal to
+        do, four times a second, while a long step says nothing new); what's said beside the board still is."""
+        b, _ = self.board([{"id": "a", "title": "A", "cmd": "true"}])
+        b.frame()
+        b.frame()   # (drawn over the first: from where the board begins)
+        first = self.screen.getvalue()
+        self.assertIn("A", first)
+        b.frame()
+        self.assertEqual(self.screen.getvalue(), first)
+        b.above("\nsomething found\n")
+        b.frame()
+        self.assertIn("something found", self.screen.getvalue()[len(first):])
+        b.by_id["a"].state = "pass"
+        seen = self.screen.getvalue()
+        b.frame()
+        self.assertGreater(len(self.screen.getvalue()), len(seen))   # (and a board that changed is drawn)
+
     def test_the_header_says_the_keys_that_work_and_the_gate_looked_at(self):
         from callboard import board
         b, keys = self.board([{"id": "types", "title": "Code Validation", "cmd": "printf '\\036{\"bar\": \"main\", \"done\": 3, \"total\": 3, \"bad\": 0}\\n'; echo ok", "lights": True, "doing": "validating"},
@@ -18843,7 +19143,7 @@ class WebCheckEdgeTests(unittest.TestCase):
             _write(folder, rel, text)
         return folder
 
-    def web(self, folder: str, *args: str, found: dict[str, list] | None = None, measure: Any = None) -> tuple[int, str]:
+    def web(self, folder: str, *args: str, found: dict[str, list] | None = None, measure: Any = None, standard_reads: bool = False, **env: str) -> tuple[int, str]:
         """``callboard tool webcheck`` run in ``folder``: (its exit code, what it said). ``found``: what each tool
         (webcheck.js's key for it) finds there; ``measure``: what the browsers' measure comes to, or raises."""
         from callboard import browsers, checks, policy, standard, webcheck
@@ -18865,11 +19165,11 @@ class WebCheckEdgeTests(unittest.TestCase):
 
         def load(*where: str) -> dict:
             """My standard as the rules were read with it; asked for again, by the page checks, it can't be read."""
-            if not where:
+            if not where and not standard_reads:
                 raise policy.ConfigError("my standard can't be read")
             return read(*where)
         quiet = {**_QUIET, "CALLBOARD_MYSTANDARDS": "", "CALLBOARD_WEB_TARGETS": "", "CALLBOARD_TRIAL": "", "CALLBOARD_CHROMIUM": "",
-                 "XDG_CACHE_HOME": os.path.join(folder, ".cache"), "CALLBOARD_CACHE": ""}
+                 "XDG_CACHE_HOME": os.path.join(folder, ".cache"), "CALLBOARD_CACHE": "", "CALLBOARD_FRESH": "", **env}
         with _run_in(folder, checks, webcheck, **quiet), mock.patch.object(sys, "argv", ["webcheck", *args]), \
                 mock.patch.object(shutil, "which", lambda name, **kw: "/bin/" + name), mock.patch.object(webcheck, "own_install", lambda *a: (folder, "")), \
                 mock.patch.object(checks, "json_out", node), mock.patch.object(browsers, "measure", measured), \
@@ -18877,6 +19177,44 @@ class WebCheckEdgeTests(unittest.TestCase):
                 mock.patch.object(standard, "load", load), mock.patch.object(measures, "tried", lambda tool, id_, root, values: None):
             self.kept = browsers.measure_file(folder, "dhtml")   # (where this run keeps what it measures of the browsers)
             return _told(webcheck.main)
+
+    def test_a_whole_run_that_found_nothing_is_said_again_until_something_changes(self):
+        """DHTML's whole run — the plan built, every tool, the pages drawn — where it found nothing and nothing it
+        reads has changed since (a file of the project, the tools, what it was asked): said again, with that it wasn't
+        run and what runs it; no plan built, no tool started. It runs once anything changes, with --fresh or callboard
+        --fresh, after a run that found something, and where the project isn't in git (nothing to know it by)."""
+        folder = self.project('[dhtml]\nplan = "' + sys.executable + ' plan.py"\n')
+        _write(folder, "plan.py", "import json\nopen('.ran', 'a').write('x')\nprint(json.dumps({}))\n")
+        _write(folder, ".gitignore", ".cache/\n.ran\n__pycache__/\n")
+        planned = lambda: len(_read(os.path.join(folder, ".ran"), encoding="utf-8")) if os.path.exists(os.path.join(folder, ".ran")) else 0
+        again = "not run again: nothing has changed since it passed"
+        rc, said = self.web(folder, standard_reads=True)
+        self.assertEqual((rc, planned(), again in said), (0, 1, False), said)
+        rc, said = self.web(folder, standard_reads=True)   # (no git: nothing to know it by — run)
+        self.assertEqual((rc, planned(), again in said), (0, 2, False), said)
+        subprocess.run(["git", "init", "-q", folder], check=True, capture_output=True)
+        first = self.web(folder, standard_reads=True)
+        self.assertEqual((first[0], planned(), again in first[1]), (0, 3, False), first)
+        tools = sorted(self.jobs)
+        self.assertTrue(tools, first)
+        rc, said = self.web(folder, standard_reads=True)
+        self.assertEqual((rc, planned(), self.jobs), (0, 3, {}), said)   # (said again: the plan not built, no tool started)
+        self.assertRegex(said.rstrip("\n").split("\n")[-1], r" · not run again: nothing has changed since it passed \d+ s ago \(callboard tool webcheck --fresh runs it\)$")
+        self.assertEqual(said.rstrip("\n").split("\n")[-1].split(" · not run again")[0], first[1].rstrip("\n").split("\n")[-1])   # (the same result, and that)
+        for args, env in ((("--fresh",), {}), ((), {"CALLBOARD_FRESH": "1"}), (("--skip", "eslint"), {})):
+            n = planned()
+            rc, said = self.web(folder, *args, standard_reads=True, CALLBOARD_FRESH=env.get("CALLBOARD_FRESH", ""))
+            self.assertEqual((planned(), again in said), (n + 1, False), (args, env, said))
+        n = planned()
+        self.assertIn(again, self.web(folder, standard_reads=True)[1])   # (the whole run's still stands after one of fewer tools)
+        _write(folder, "web/a.css", ".a { color: blue; }\n")
+        self.assertNotIn(again, self.web(folder, standard_reads=True)[1])
+        self.assertIn(again, self.web(folder, standard_reads=True)[1])
+        self.assertEqual(planned(), n + 1)
+        rc, said = self.web(folder, standard_reads=True, CALLBOARD_FRESH="1", found={tools[0]: [{"path": "web/a.css", "line": 1, "col": 1, "severity": "warning", "message": "no", "code": "c"}]})
+        self.assertEqual((rc == 0, again in said), (False, False), said)   # (a run that found something: nothing kept)
+        self.assertNotIn(again, self.web(folder, standard_reads=True)[1])
+        self.assertIn(again, self.web(folder, standard_reads=True)[1])
 
     def test_a_project_with_no_settings_of_its_own_is_measured(self):
         from callboard import browsers, webcheck
@@ -20406,6 +20744,39 @@ class RunSpeedTests(unittest.TestCase):
                 n += 2
                 self.assertEqual((run()[0], run()[0]), (n - 1, n), says)   # (couldn't run, or names this run's folder: never kept)
 
+    def test_a_kept_pass_stands_for_the_coverage_only_while_what_it_saved_is_as_it_left_it(self):
+        """A run that saves its coverage says a kept clean pass again only where the coverage that pass saved is still
+        there as it left it (its size, when it was written): gone, or written again since, the tests run and save it;
+        a run that saves none doesn't ask. A pass kept by a run that saved none never stands for one that does."""
+        from callboard import checks, coverage, unittests
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        saved = os.path.join(folder, "coverage.json")
+        t = unittests.Tally({})
+        t.begin("python")
+        t.grow(2)
+        t.ran = ["Python 3"]
+        with mock.patch.object(coverage, "SAVED", saved), mock.patch.object(unittests, "ROOT", folder), mock.patch.object(checks, "ROOT", folder), \
+                mock.patch.dict(os.environ, {"XDG_CACHE_HOME": os.path.join(folder, "cache"), "CALLBOARD_CACHE": "", "CALLBOARD_PROGRESS": ""}):
+            self.assertIsNone(unittests._coverage_now())   # (none saved)
+            _write(folder, "coverage.json", "{}")
+            st = os.stat(saved)
+            self.assertEqual(unittests._coverage_now(), [st.st_size, st.st_mtime_ns])
+            unittests.keep_pass(t, "word", True, 1.0)
+            kept = unittests.passed_before("word", True)
+            self.assertEqual((some(kept)["coverage"], some(kept)["total"]), ([st.st_size, st.st_mtime_ns], 2))
+            self.assertIsNotNone(unittests.passed_before("word", False))   # (a run that saves none: the pass, whatever of the coverage)
+            self.assertIsNone(unittests.passed_before("other", True))   # (something it reads changed)
+            _write(folder, "coverage.json", '{"hit": {}}')   # (written again since: another run's)
+            self.assertIsNone(unittests.passed_before("word", True))
+            self.assertIsNotNone(unittests.passed_before("word", False))
+            os.unlink(saved)   # (gone)
+            self.assertIsNone(unittests.passed_before("word", True))
+            unittests.keep_pass(t, "word", False, 1.0)   # (kept by a run that saved none: not one that does)
+            _write(folder, "coverage.json", "{}")
+            self.assertEqual((unittests.passed_before("word", True), some(unittests.passed_before("word", False))["coverage"]), (None, None))
+            unittests.keep_pass(t, "", True, 1.0)   # (a run that wasn't a clean pass: none kept)
+            self.assertIsNone(unittests.passed_before("word", False))
+
     def test_a_subtest_skipped_is_a_part_of_its_test_not_a_test_of_its_own(self):
         """A test whose subtests are skipped is one test, counted once as what it came to: skipped, passed and failed
         make the total. Each part skipped is still told with its reason, by its test's name and its own."""
@@ -20445,7 +20816,7 @@ class RunSpeedTests(unittest.TestCase):
         self.assertEqual(got.returncode, 0, got)
         self.assertTrue(got.stdout.startswith(f"{policy.START}tour 2\n{alone[0].stderr}{policy.START}integrations {alone[1].returncode}\n"), got.stdout)
         front = _read(os.path.join(os.path.dirname(DEVLIB), "bin", "callboard"), encoding="utf-8")
-        self.assertIn('python3 "$POLICY" start --repo "$ROOT" ${TO:+--to "$TO"} "${CTX_ARGS[@]:1}"', front)
+        self.assertIn('python3 "${LAZY[@]}" "$POLICY" start --repo "$ROOT" ${TO:+--to "$TO"} "${CTX_ARGS[@]:1}"', front)
         self.assertIn(f'mark="{policy.START}"', front)
 
     def test_the_tests_that_failed_run_first_and_alone_when_asked(self):

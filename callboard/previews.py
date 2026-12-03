@@ -7,7 +7,13 @@ project's own .venv is touched.
     callboard tool previews              # the suite on the next Python (3.16 beside a 3.15), the named packages at their
                                          # newest pre-release
     callboard tool previews --fresh      # the environment made again, upstream asked again (else kept for the day)
+                                         # (an image's: built and run again, whatever build or clean pass is kept)
     callboard tool previews -k export    # what follows is the runner's own (pytest's -k, -x…)
+    callboard tool previews --stable     # (an image's) built on its pins as they are: what a failure is the next
+                                         # releases' and what is the code's own
+    callboard tool previews --tag 3.16.0a2-slim-trixie <test id>   # (an image's) that python image by name, and only
+                                         # the tests named: a failure run again where it failed
+    callboard tool previews --python 3.17   # (an image's) another Python than the next
     callboard tool previews -- <command>   # the project's own route in place of all this: what follows -- is run as
                                          # it is, its arguments after it; its result is this block's
 

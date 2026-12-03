@@ -156,12 +156,16 @@ def only_of(args: list[str]) -> tuple[tuple[str, ...], list[str]]:
     return tuple(dict.fromkeys(x for x in out if x)), rest
 
 
+OWN_START = "lazy_imports"   # (how bin/callboard starts callboard's own Python, a quicker start: not an option for the project's tests)
+
+
 def own_options() -> tuple[str, ...]:
     """The warnings (-W) and -X options this run's Python was started with, for the Python it runs the tests in: a run
     started with every deprecation an error holds its tests to that, in each of its workers."""
     out = [f"-W{w}" for w in sys.warnoptions]
     for k, v in getattr(sys, "_xoptions", {}).items():
-        out += ["-X", k if v is True else f"{k}={v}"]
+        if k != OWN_START:
+            out += ["-X", k if v is True else f"{k}={v}"]
     return tuple(out)
 
 
@@ -1699,38 +1703,10 @@ SAME_ENV = ("PATH", "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "HOME", "LANG", "
 
 
 def packages() -> list[object] | None:
-    """The packages this Python runs the tests with, as far as a look tells: each folder of them on its path, with
-    what's in it by size and when it was last written (an install, an upgrade or a removal changes one). None where
-    one is installed from a folder outside the project (pip install -e, a .pth naming it): its code can change with
-    nothing here to say so."""
-    import site
-    out: list[object] = []
-    folders = [*site.getsitepackages(), site.getusersitepackages()]
-    for folder in folders:
-        try:
-            names = sorted(os.listdir(folder))
-        except OSError:
-            continue
-        for name in names:
-            path = os.path.join(folder, name)
-            try:
-                st = os.stat(path)
-            except OSError:
-                continue
-            out.append((path, st.st_size, st.st_mtime_ns))
-            if not name.endswith(".pth"):
-                continue
-            try:
-                with open(path, encoding="utf-8", errors="replace") as fh:
-                    lines = [x.strip() for x in fh if x.strip() and not x.startswith(("#", "import ", "import\t"))]
-            except OSError:
-                return None
-            for line in lines:
-                named = os.path.realpath(os.path.join(folder, line))
-                inside = any(named == r or named.startswith(r + os.sep) for r in (os.path.realpath(ROOT), *(os.path.realpath(f) for f in folders)))
-                if os.path.isdir(named) and not inside:
-                    return None
-    return out
+    """The packages this Python runs the tests with (checks.python_packages, the check tools' own); None where one
+    is installed from a folder outside the project: its code can change with nothing here to say so."""
+    from callboard import checks
+    return checks.python_packages(ROOT)
 
 
 def same(flags: list[str], cover: bool) -> str:
@@ -1824,8 +1800,9 @@ def passed_before(word: str, cover: bool, now: float | None = None) -> dict | No
 
 
 def ago(seconds: float) -> str:
-    """How long ago, as a result line says it: "40 s ago", "12 min ago", "3 h ago"."""
-    return f"{seconds:.0f} s ago" if seconds < 90 else f"{seconds / 60:.0f} min ago" if seconds < 5400 else f"{seconds / 3600:.0f} h ago"
+    """How long ago, as a result line says it (checks.ago, the check tools' own): "40 s ago", "12 min ago", "3 h ago"."""
+    from callboard import checks
+    return checks.ago(seconds)
 
 
 def again(kept: dict, held: policy.Rules | None, started: float, feed: bool) -> int:

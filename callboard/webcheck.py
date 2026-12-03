@@ -224,6 +224,39 @@ def tool_reads(key: str, sent: dict, scratch: str) -> str:
     return checks.reads(said, files, [HARNESS, *install])
 
 
+WHOLE_ENV = (*READ_ENV, "CALLBOARD_CHROMIUM", "CALLBOARD_RULES", "CALLBOARD_GATE", "CALLBOARD_DIFF", "CALLBOARD_CAP", "CALLBOARD_TAG", "CALLBOARD_BRANCH",
+             "CALLBOARD_INTEGRATION", "CALLBOARD_ONLY_TOOL", "CALLBOARD_DEFAULTS", "CALLBOARD_CONFIG", "PLAYWRIGHT_BROWSERS_PATH", "PATH", "VIRTUAL_ENV", "PYTHONPATH")
+BROWSERS = ("~/Library/Caches/ms-playwright", "~/.cache/ms-playwright")   # (where Playwright keeps the browsers it fetched)
+
+
+def whole_reads(argv: list[str], folder: str) -> str:
+    """Everything a whole run of this tool reads, as one word (checks.project_reads): every file of the project (its
+    pages, its settings, the plan's own code), this Python and its packages (the plan is the project's code), Node,
+    the tools callboard fetched and the browsers Playwright did (each folder by name and when it was written), the
+    project's own packages for them, the shared page checks as they stand beside their source, what the run was
+    asked and what of the environment it goes by. "" where that can't be known: the tool is simply run."""
+    from callboard import standard, templates
+    node = node_version()
+    if not node:
+        return ""
+    try:
+        pages = json.dumps(templates.state(ROOT, "pagechecks"), sort_keys=True, default=str)
+        mine = bool(standard.mine(ROOT, standard.load())[0])
+    except (ConfigError, OSError, ValueError, KeyError):
+        return ""
+    kept: list[object] = []
+    for where in (checks.CACHE, *(os.path.expanduser(b) for b in ((os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or ""), *BROWSERS) if b)):
+        try:
+            kept.append((where, sorted((n, os.stat(os.path.join(where, n)).st_mtime_ns) for n in os.listdir(where))))
+        except OSError:
+            kept.append((where, None))
+    own = [os.path.join(ROOT, folder, n) for n in ("package-lock.json", os.path.join("node_modules", ".package-lock.json"))] if folder else []
+    cfg = config()
+    local = [p for p in ((cfg.path, getattr(cfg, "local_path", "")) if cfg is not None else ()) if p]
+    said = ["webcheck-whole", list(argv), node, pages, mine, kept, [(k, os.environ.get(k)) for k in WHOLE_ENV]]
+    return checks.project_reads(said, [HARNESS, *own, *local], packages=True)
+
+
 def tool_run(key: str, job: dict, pinned) -> Outcome:
     """One tool run by callboard/webcheck.js on its job, and what it found."""
     name = TOOLS[key][0]
@@ -301,13 +334,30 @@ def main() -> int:
     ap.add_argument("--version", action="version", version=f"callboard webcheck {cli.version()}")
     ap.add_argument("--only", action="append", choices=list(TOOLS), default=[], metavar="TOOL", help="that tool alone, of the ones ticked (may be given again)")
     ap.add_argument("--skip", action="append", choices=list(TOOLS), default=[], metavar="TOOL", help="every ticked tool but that one (may be given again)")
+    ap.add_argument("--fresh", action="store_true", help="run every tool whatever was kept: without it, a run that found nothing isn't made again while nothing it reads "
+                                                         "has changed (the project's files, the tools, the browsers, the settings), within the day")
     args = ap.parse_args()
+    if args.fresh:
+        os.environ[checks.FRESH_VAR] = "1"
     checks.getting_ready("dhtml", "reading the settings", 0, 3)   # (its block's bar at once: the steps before its tools run)
     rules = checks.tool_rules("webcheck")
     folder = package_folder(rules)
     package = package_json(folder)
     files = web_files(checks.listed(rules, "folders"))
     plan_cmd = checks.setting(rules, "plan").strip()
+    # (the whole run, where its last here found nothing in any tool and nothing it reads has changed since — the
+    # project's files, the tools, the browsers, the settings: said again, the plan not built and no page drawn; the
+    # shared code's, checks.clean_before. Only for a project with its own callboard.toml, never while a setting is
+    # tried: there the run measures)
+    cfg0 = config()
+    steady = rules is not None and cfg0 is not None and not (cfg0.defaults or cfg0.local_only) and not toolsettings.trial()
+    asked = [a for a in sys.argv[1:] if a != "--fresh"]
+    whole = whole_reads(asked, folder) if steady else ""
+    import hashlib
+    as_asked = "webcheck" + (f"-{hashlib.sha256(' '.join(asked).encode()).hexdigest()[:8]}" if asked else "")   # (a run of fewer tools: its own, the whole run's kept beside it)
+    before = checks.clean_before(as_asked, whole)
+    if before is not None:
+        return checks.run(checks.clean_again(before, "callboard tool webcheck --fresh"), bar="dhtml", rules=rules)
     with tempfile.TemporaryDirectory(prefix="callboard-web-") as scratch:
         if plan_cmd:
             checks.getting_ready("dhtml", f"building the page plan ({plan_cmd})", 1, 3)
@@ -384,7 +434,8 @@ def main() -> int:
                 ran.append(Check("Page checks", lambda: page_checks(job), lambda: reads("pages")))
         if plan_why:   # (the plan that couldn't say: said as a check that couldn't run, never passed over)
             ran.insert(0, Check("Plan", lambda: Outcome("The plan", "", None, plan_why), lambda: []))
-        done = checks.run(ran, bar="dhtml", rules=rules, facts=None if ran else ["no CSS, script or page to check"])
+        done = checks.run(ran, bar="dhtml", rules=rules, facts=None if ran else ["no CSS, script or page to check"],
+                          clean=(as_asked, whole, lambda: whole_reads(asked, folder)) if whole and ran else None)
         if measuring and rules is not None and not toolsettings.trial() and any(k in ("stylelint", "eslint", "htmlvalidate") and v for k, v in on.items()):
             try:
                 kept = browsers.measure(lacks, browsers.packages(ROOT, folder))

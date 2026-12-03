@@ -852,6 +852,7 @@ class Board:
         self.look(self.focus)
         self.tty = tty
         self.drawn = 0           # lines on the terminal from the last frame
+        self.last = ""           # the last frame, as it was written (the same again isn't written)
         self.queued: list[str] = []   # what's to go above the board at the next frame (above)
         self.widths = (0, 0)     # (the widest capsule fields any bar has had: every bar's drawn to them, so they line up)
         self.aborted = False
@@ -1199,6 +1200,9 @@ class Board:
         # update where the terminal has synchronized output (mode 2026: begun and ended here, ignored where it isn't known).
         out += "".join(f"\r{line}\033[K\n" for line in lines)
         out += "\033[J"
+        if out == self.last and not said:   # (the board as it already stands on the screen: nothing drawn, nothing for the terminal to do)
+            return
+        self.last = out
         sys.stdout.write(f"\033[?2026h{out}\033[?2026l")
         sys.stdout.flush()
         self.drawn = len(lines)

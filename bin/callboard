@@ -122,6 +122,7 @@ self_dir() {   # the folder this script is really in (through any symlink: callb
 # rules, the UI and the check tools every project shares). A project's own tools reach it through CALLBOARD_HOME.
 CALLBOARD_HOME="$(cd "$(self_dir)/.." && pwd -P)"
 LIB="$CALLBOARD_HOME/callboard"
+LAZY=(-X lazy_imports=all)   # (callboard's own Python starts load a module when it is first used, a quicker start: Python 3.15 on, ignored before)
 [ -f "$LIB/policy.py" ] || { printf 'callboard: %s isn'"'"'t there: bin/callboard belongs in a callboard checkout, beside its callboard/ folder\n' "$LIB/policy.py" >&2; exit 1; }
 export CALLBOARD_HOME
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/callboard"   # last test result per app, and the runs' records (the UI reads them)
@@ -188,22 +189,22 @@ if [ "${1:-}" = "ui" ]; then MODE="ui"; shift; UI_ARGS=("$@"); set --; fi
 # (the gates, the hook and the rules: Python's, next to this script; they read callboard.toml)
 case "${1:-}" in
     help) usage 0 ;;
-    gate) shift; exec python3 "$LIB/gate.py" "$@" ;;
-    config) shift; exec python3 "$LIB/policy.py" "${1:-show}" "${@:2}" ;;
-    focus) shift; exec python3 "$LIB/policy.py" focus "$@" ;;   # (the focus here and why; with a gate, pinned for this checkout)
+    gate) shift; exec python3 "${LAZY[@]}" "$LIB/gate.py" "$@" ;;
+    config) shift; exec python3 "${LAZY[@]}" "$LIB/policy.py" "${1:-show}" "${@:2}" ;;
+    focus) shift; exec python3 "${LAZY[@]}" "$LIB/policy.py" focus "$@" ;;   # (the focus here and why; with a gate, pinned for this checkout)
     init|remove)   # callboard in this project, set up (callboard.toml to commit, or --local: this computer's alone) or taken out: callboard/install.py
-        exec python3 "$LIB/install.py" "$@" ;;
+        exec python3 "${LAZY[@]}" "$LIB/install.py" "$@" ;;
     home) printf '%s\n' "$CALLBOARD_HOME"; exit 0 ;;   # (where this install is: a project's own tools ask)
-    install-missing|setup) shift; exec python3 "$LIB/setup.py" "$@" ;;   # what the Environment block says is missing, put here (setup: its older name): callboard/setup.py
+    install-missing|setup) shift; exec python3 "${LAZY[@]}" "$LIB/setup.py" "$@" ;;   # what the Environment block says is missing, put here (setup: its older name): callboard/setup.py
     tool)   # callboard tool <name> [args]: one of the install's tools, in the project you're in (typecheck, buildcheck, coverage…)
         [[ "${2:-}" =~ ^[a-z][a-z0-9_]*$ ]] && [ -f "$LIB/$2.py" ] || {
             printf 'usage: callboard tool <name> [args] — one of:' >&2
             for t in "$LIB"/*.py; do t="$(basename "$t" .py)"; case "$t" in home|__init__) ;; *) printf ' %s' "$t" >&2 ;; esac; done
             printf '\n' >&2; exit 2; }
-        t="$2"; shift 2; exec python3 "$LIB/$t.py" "$@" ;;
+        t="$2"; shift 2; exec python3 "${LAZY[@]}" "$LIB/$t.py" "$@" ;;
     hook)   # callboard hook install|remove: the pre-push hook alone (callboard/install.py's, as callboard init offers it)
         case "${2:-}" in
-            install|remove) exec python3 "$LIB/install.py" hook "$2" ;;
+            install|remove) exec python3 "${LAZY[@]}" "$LIB/install.py" hook "$2" ;;
             *) printf '%s\n' "usage: callboard hook install|remove" >&2; exit 2 ;;
         esac ;;
 esac
@@ -351,9 +352,9 @@ if [ ! -f "$CONFIG_FILE" ] && [ ! -f "$ROOT/callboard.local.toml" ]; then
     DEFAULTS=1
     export CALLBOARD_DEFAULTS=1
     if [ -n "${CALLBOARD_STEP:-}" ]; then
-        CONFIG_FILE="$(cd "$ROOT" && python3 "$LIB/install.py" defaults 2>/dev/null)" || die "callboard's defaults for $ROOT couldn't be written"
+        CONFIG_FILE="$(cd "$ROOT" && python3 "${LAZY[@]}" "$LIB/install.py" defaults 2>/dev/null)" || die "callboard's defaults for $ROOT couldn't be written"
     else
-        CONFIG_FILE="$(cd "$ROOT" && python3 "$LIB/install.py" defaults)" || exit 1
+        CONFIG_FILE="$(cd "$ROOT" && python3 "${LAZY[@]}" "$LIB/install.py" defaults)" || exit 1
     fi
     DEFAULTS_FILE="$CONFIG_FILE"
 elif [ ! -f "$CONFIG_FILE" ]; then
@@ -370,7 +371,7 @@ fi
 # that fails doesn't stop the next (but with --tests-first, where nothing goes anywhere once the checks have failed);
 # the exit code is the worst of them.
 tour_lines() {   # tour_lines <policy.py tour's own arguments>... — the Tour as callboard/policy.py says it, on stdout
-    CALLBOARD_PROJECT="$ROOT" python3 "$POLICY" tour --repo "$ROOT" "$@"
+    CALLBOARD_PROJECT="$ROOT" python3 "${LAZY[@]}" "$POLICY" tour --repo "$ROOT" "$@"
 }
 TOUR_CONF="$(mktemp "${TMPDIR:-/tmp}/callboard-tour.XXXXXX")" || die "couldn't make a temp file"
 if [ -z "${CALLBOARD_STEP:-}" ] && { [ "$TO" = "all" ] || [[ "$TO" == *,* ]]; }; then
@@ -421,7 +422,7 @@ STARTED=0; START_TOUR=""; START_TOUR_RC=0; START_INTS=""; START_INTS_RC=0; START
 start_lines() {
     local out line part="" mark="== callboard start: "
     context_args
-    out="$(CALLBOARD_PROJECT="$ROOT" python3 "$POLICY" start --repo "$ROOT" ${TO:+--to "$TO"} "${CTX_ARGS[@]:1}" 2>/dev/null)" || return 0
+    out="$(CALLBOARD_PROJECT="$ROOT" python3 "${LAZY[@]}" "$POLICY" start --repo "$ROOT" ${TO:+--to "$TO"} "${CTX_ARGS[@]:1}" 2>/dev/null)" || return 0
     while IFS= read -r line; do
         case "$line" in
             "$mark"*)
@@ -591,7 +592,7 @@ cleanup() {
     # (defaults mode, at a terminal, after a run that got going: the commands that set it up, local only or for the
     # project, said and nothing asked)
     if [ "${DEFAULTS:-0}" = 1 ] && [ "$rc" -lt 128 ] && [ -n "${BOARD_DIR:-}" ] && [ -t 1 ]; then
-        (cd "$ROOT" && python3 "$LIB/install.py" offer) || true
+        (cd "$ROOT" && python3 "${LAZY[@]}" "$LIB/install.py" offer) || true
     fi
     [ "$CHECKS_ONLY" = 1 ] || [ "$ACTION" = "status" ] || ssh -o ControlPath="$SSH_CTL" -O exit -p "$TN_PORT" -- "$TN_USER@$TN_HOST" >/dev/null 2>&1 || true
 }
@@ -704,7 +705,7 @@ policy_lines() {   # policy_lines <command> [args] — what callboard/policy.py 
         [ "$START_ENV_RC" = 0 ] || die "$START_ENV"
         printf '%s\n' "$START_ENV"; return 0
     fi
-    out="$(CALLBOARD_PROJECT="$ROOT" python3 "$POLICY" "$@" --repo "$ROOT" 2>&1)" || die "$out"
+    out="$(CALLBOARD_PROJECT="$ROOT" python3 "${LAZY[@]}" "$POLICY" "$@" --repo "$ROOT" 2>&1)" || die "$out"
     printf '%s\n' "$out"
 }
 load_integrations() {
@@ -1293,7 +1294,7 @@ run_board() {   # run_board copy|insync|passed|nothing|unreachable — sets RES 
     # (the plan is the record's first file: what this run is — its mode and kind, for the UI's Run again and Sync, the
     # code's role — and the UI the board's keys open, callboard/devui.py next to this script, in your folder)
     local ids
-    ids="$(CALLBOARD_PROJECT="$ROOT" python3 "$PLAN" "$BOARD_DIR/request.json" "$BOARD_DIR/plan.json")" || die "the board's plan couldn't be made (see above)"
+    ids="$(CALLBOARD_PROJECT="$ROOT" python3 "${LAZY[@]}" "$PLAN" "$BOARD_DIR/request.json" "$BOARD_DIR/plan.json")" || die "the board's plan couldn't be made (see above)"
     read -r -a CHECK_IDS <<< "$ids"
     python3 "$BOARD" "$BOARD_DIR/plan.json" "$RES"
     if [ -n "$UPKEEP_CMD" ]; then UPKEEP_OUT="$(res_get upkeep_log)"; fi

@@ -20,6 +20,7 @@ against the code as it stands — the strictest of each it meets already, kept a
 (callboard/measure.py, from ``run``: the one way every check tool is measured).
 """
 
+import contextlib
 import errno
 import glob
 import hashlib
@@ -1085,7 +1086,8 @@ def changed_base() -> str:
 
 def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None = None, rules: policy.Rules | None = None,
         notes: dict[str, str] | None = None, met: str = "", facts: list[str] | None = None,
-        judge: Callable[[policy.Rules], int] | None = None, others: list[Outcome] | None = None, same_everywhere: bool = False) -> int:
+        judge: Callable[[policy.Rules], int] | None = None, others: list[Outcome] | None = None, same_everywhere: bool = False,
+        clean: tuple[str, str, Callable[[], str]] | None = None) -> int:
     """Every check at once; what each found, in their order, then the result line. The exit code: callboard/policy.py's, from
     the level each finding is held at (``held``: a level the tool set on it, else its severity's rule in the integration's
     config, ``rules`` or levels()) — 0 nothing, 1 a fail, 2 a check couldn't run, 3 only notes, 4 warnings; a finding held
@@ -1101,6 +1103,9 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
     gate holds off that another holds): never shown, never part of this run's result — this gate's is as if it hadn't
     run. ``same_everywhere``: a finding without a rule has a level the tool gave it, the same at every gate (Ghostlight's
     own), so the other gates can be judged from it.
+    ``clean``: the tool's name, the word for all its run reads as it began (``reads``: before its own steps, the
+    plan it builds) and what gives that word again: a run in which every check ran and found nothing, with nothing it
+    reads changed meanwhile, is kept (``keep_clean``) for the next to say again without running (``clean_before``).
     A gate whose settings differ only in tools ticked off there (a tool run here it doesn't run) is judged from what the
     others found, that tool's left out: one run says every gate that runs no more than it did."""
     stream = stream or sys.stdout
@@ -1328,6 +1333,8 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
         _BAR.remove(progress)
         progress.finished = met or " · ".join(f"{o.tool} {o.version}".strip() for o in done)
         progress.clear()
+    if clean is not None:   # (a whole clean run, kept for the next of the same; anything else: none kept)
+        keep_clean(clean[0], clean[1] if clean[1] and len(done) == len(checks) and not others and clean[1] == clean[2]() else "", list(zip(checks, done, strict=False)))
     line = result(*(facts if facts is not None else [fact for o in done for fact in o.said()]))
     stream.write(line + "\n")
     stream.flush()
@@ -1530,6 +1537,139 @@ def json_out(cmd: list[str], streaming: bool = False, kept: tuple[str, Callable[
     if kept and word and isinstance(got.stdout, str) and not couldnt and not (unless and unless in got.stdout) and word == kept[1]():
         answer_kept(kept[0], word, got)
     return said, got
+
+
+CLEAN_DAYS = 1.0   # how long a tool's whole clean run stands for the same code, tools and settings (days): then it runs
+
+
+def python_packages(root: str) -> list[object] | None:
+    """The packages this Python runs a project's own code with, as far as a look tells: each folder of them on its
+    path, with what's in it — a file by its size and when it was last written, an install by its own record (an
+    install, an upgrade or a removal changes one).
+    None where one is installed from a folder outside the project ``root`` (pip install -e, a .pth naming it): its
+    code can change with nothing here to say so."""
+    import site
+    out: list[object] = []
+    folders = [*site.getsitepackages(), site.getusersitepackages()]
+    for folder in folders:
+        try:
+            names = sorted(os.listdir(folder))
+        except OSError:
+            continue
+        for name in names:
+            path = os.path.join(folder, name)
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            if os.path.isdir(path):
+                # (a package's folder: that it's there — when it was written changes as Python keeps what it compiled
+                # of it; an install's own record, in its .dist-info, is what an install, an upgrade or a removal changes)
+                try:
+                    record = os.stat(os.path.join(path, "RECORD")) if name.endswith(".dist-info") else None
+                except OSError:
+                    record = None
+                out.append((path, None, None) if record is None else (path, record.st_size, record.st_mtime_ns))
+                continue
+            out.append((path, st.st_size, st.st_mtime_ns))
+            if not name.endswith(".pth"):
+                continue
+            try:
+                with open(path, encoding="utf-8", errors="replace") as fh:
+                    lines = [x.strip() for x in fh if x.strip() and not x.startswith(("#", "import ", "import\t"))]
+            except OSError:
+                return None
+            for line in lines:
+                named = os.path.realpath(os.path.join(folder, line))
+                inside = any(named == r or named.startswith(r + os.sep) for r in (os.path.realpath(root), *(os.path.realpath(f) for f in folders)))
+                if os.path.isdir(named) and not inside:
+                    return None
+    return out
+
+
+def project_reads(said: list[object], seen: list[str] | None = None, packages: bool = False) -> str:
+    """Everything a run over the whole project reads, as one word (``reads``): every file of the project git doesn't
+    ignore, by what's in it (one that's a link, or gone, by that); callboard's own files where the project isn't
+    callboard; ``said`` and ``seen`` as ``reads`` takes them; with ``packages``, this Python and its packages (a run
+    of the project's own code). "" where that can't be known (no git, a package installed from another folder)."""
+    try:
+        got = subprocess.run(["git", "-C", ROOT, "ls-files", "-z", "-co", "--exclude-standard"], capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if got.returncode != 0:
+        return ""
+    names = sorted(n for n in got.stdout.decode("utf-8", "replace").split("\0") if n)
+    files = [n for n in names if os.path.isfile(os.path.join(ROOT, n)) and not os.path.islink(os.path.join(ROOT, n))]
+    plain = set(files)
+    others = [(n, os.readlink(os.path.join(ROOT, n)) if os.path.islink(os.path.join(ROOT, n)) else os.path.lexists(os.path.join(ROOT, n))) for n in names if n not in plain]
+    with_: list[object] | None = []
+    if packages:
+        with_ = python_packages(ROOT)
+        if with_ is None:
+            return ""
+        with_ = [sys.version, os.path.realpath(sys.executable), *with_]
+    own: list[str] = []
+    install = os.path.dirname(home.LIB)
+    if os.path.realpath(install) != os.path.realpath(ROOT):   # (callboard's own code does the run: a new install is another run)
+        for folder in (home.LIB, os.path.join(install, "bin")):
+            for dirpath, dirs, found_ in os.walk(folder):
+                dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+                own += [os.path.join(dirpath, f) for f in sorted(found_)]
+    return reads([os.path.realpath(ROOT), *said, others, with_], files, [*own, *(seen or [])])
+
+
+def clean_before(tool: str, word: str, now: float | None = None) -> dict | None:
+    """``tool``'s last whole run here where every check ran and found nothing, kept for just what ``word`` says
+    (``project_reads``) and no older than CLEAN_DAYS: {"at": when, "checks": each check as it was}; None — the tool
+    runs — where there's none, with FRESH_VAR set (callboard --fresh), or with no word."""
+    if not word or os.environ.get(FRESH_VAR):
+        return None
+    try:
+        with open(answer_file(f"clean-{tool}"), encoding="utf-8") as fh:
+            kept = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    now = time.time() if now is None else now
+    ok = isinstance(kept, dict) and kept.get("inputs") == word and isinstance(kept.get("at"), (int, float)) and 0 <= now - kept["at"] <= CLEAN_DAYS * 86400 \
+        and isinstance(kept.get("checks"), list) and kept["checks"] and all(isinstance(c, dict) and isinstance(c.get("name"), str) for c in kept["checks"])
+    return kept if ok else None
+
+
+def keep_clean(tool: str, word: str, ran: list[tuple[Check, Outcome]]) -> None:
+    """``tool``'s whole run kept as clean for ``word`` — only where every check ran and found nothing at all, before
+    any rule or change narrowed it; else (or with no word) what was kept is gone: the next run runs."""
+    where = answer_file(f"clean-{tool}")
+    if not word or not ran or any(o.findings is None or o.raw or o.findings or o.fix or o.why for _, o in ran):
+        with contextlib.suppress(OSError):
+            os.remove(where)
+        return
+    kept = {"inputs": word, "at": time.time(),
+            "checks": [{"name": c.name, "tool": o.tool, "version": o.version, "facts": list(o.facts), "by_level": o.by_level} for c, o in ran]}
+    try:
+        os.makedirs(os.path.dirname(where), exist_ok=True)
+        with open(f"{where}.{os.getpid()}.new", "w", encoding="utf-8") as fh:
+            json.dump(kept, fh)
+        os.replace(f"{where}.{os.getpid()}.new", where)
+    except OSError:
+        pass
+
+
+def ago(seconds: float) -> str:
+    """How long ago, as a result line says it: "40 s ago", "12 min ago", "3 h ago"."""
+    return f"{seconds:.0f} s ago" if seconds < 90 else f"{seconds / 60:.0f} min ago" if seconds < 5400 else f"{seconds / 3600:.0f} h ago"
+
+
+def clean_again(kept: dict, runs: str) -> list[Check]:
+    """A kept clean run's checks (``clean_before``), each saying again what it said then — nothing found — and the
+    last that the tool wasn't run again, since when, and the command that runs it (``runs``)."""
+    out = []
+    for c in kept["checks"]:
+        got = Outcome(str(c.get("tool") or c["name"]), str(c.get("version") or ""), [], facts=[str(f) for f in c.get("facts") or []], by_level=bool(c.get("by_level")))
+        out.append(Check(c["name"], lambda got=got: got))
+    last = out[-1].run()
+    note = f"not run again: nothing has changed since it passed {ago(time.time() - kept['at'])} ({runs} runs it)"
+    last.facts = [*(last.facts or ([] if last.by_level else [counted(0, f"{last.tool} finding")])), note]
+    return out
 
 
 def last_line(got: subprocess.CompletedProcess) -> str:
