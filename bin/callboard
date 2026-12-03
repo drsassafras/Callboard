@@ -14,8 +14,10 @@
 #                             checks found here, and the pre-push hook if you want it. --local: this computer's alone
 #                             (callboard.local.toml, never committed, no hook). Nothing is set up unless you run this
 #   callboard remove           take callboard out of this checkout: the hook, and this computer's callboard.local.toml
-#   callboard setup            what the Environment block says is missing, put here: the project's .venv with its
-#                             development packages (pyproject.toml's [dependency-groups] dev), the tools its tests need
+#   callboard install-missing  what the Environment block says is missing, put here: the project's .venv with its
+#                             development packages (pyproject.toml's [dependency-groups] dev), the tools its tests need.
+#                             Nothing else changes: not callboard itself, its settings, nor your code (--dry-run: what
+#                             it would do, with nothing done). callboard setup is the same command, its older name
 #   callboard gate <name>      the checks as git's event meets them (push, merge, release: callboard/gate.py), the same as GitHub runs
 #   callboard hook install     a pre-push hook that runs a push's checks (callboard hook remove takes it out)
 #   callboard config show      every integration's rules as they stand for this code (callboard/policy.py show)
@@ -36,6 +38,8 @@
 #   --tests-first    push nothing until the checks have passed (with push, or p on the board)
 #   --skip-tests     don't run the project's tests and checks at all (nor install the packages they use)
 #   --skip-future    run the unit tests only, not the future ones
+#   --fresh          run the unit tests even where they passed before and nothing has changed since (without it a
+#                    clean pass of the whole suite, within the day, is said again and not run)
 #   --gate <name>    the checks as git's event meets them (push, merge, release: the gate its branch or tag belongs to),
 #                    diff mode where the run says so ([gates.<name>]): only what changed since its base
 #   --diff           diff mode on its own: only what changed since the branch's upstream
@@ -190,7 +194,7 @@ case "${1:-}" in
     init|remove)   # callboard in this project, set up (callboard.toml to commit, or --local: this computer's alone) or taken out: callboard/install.py
         exec python3 "$LIB/install.py" "$@" ;;
     home) printf '%s\n' "$CALLBOARD_HOME"; exit 0 ;;   # (where this install is: a project's own tools ask)
-    setup) shift; exec python3 "$LIB/setup.py" "$@" ;;   # what the Environment block says is missing, put here: callboard/setup.py
+    install-missing|setup) shift; exec python3 "$LIB/setup.py" "$@" ;;   # what the Environment block says is missing, put here (setup: its older name): callboard/setup.py
     tool)   # callboard tool <name> [args]: one of the install's tools, in the project you're in (typecheck, buildcheck, coverage…)
         [[ "${2:-}" =~ ^[a-z][a-z0-9_]*$ ]] && [ -f "$LIB/$2.py" ] || {
             printf 'usage: callboard tool <name> [args] — one of:' >&2
@@ -211,6 +215,7 @@ while [ $# -gt 0 ]; do
             die "$1 is gone: a push always restarts the app (callboard push <code>), and callboard <code> only checks it (p on the board pushes)" ;;
         --skip-tests)    SKIP_TESTS=1 ;;
         --skip-future)   SKIP_FUTURE=1 ;;
+        --fresh)         export CALLBOARD_FRESH=1 ;;
         --tests-first)   TESTS_FIRST=1 ;;
         --release)       die "--release is gone: a release starts with a tag (callboard.toml's [tags]: a beta previews, a release candidate freezes), and the checks hold the code to the release's rules from then on; --gate release runs the release gate" ;;
         --gate)          [ -n "${2:-}" ] || die "--gate takes a git event's run (push, merge, release)"; GATE="$2"; shift ;;
@@ -280,7 +285,7 @@ load_conf() {   # load_conf <file>
     while IFS= read -r line || [ -n "$line" ]; do
         n=$((n + 1))
         line="${line%%#*}"                                   # strip comments
-        line="$(printf '%s' "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+        line="${line#"${line%%[![:space:]]*}"}"; line="${line%"${line##*[![:space:]]}"}"   # (the blanks at its ends, in bash itself: no sed started for each line)
         [ -z "$line" ] && continue
         case "$line" in
             *=*) ;;
@@ -401,7 +406,53 @@ if [ -z "${CALLBOARD_STEP:-}" ] && { [ "$TO" = "all" ] || [[ "$TO" == *,* ]]; };
     TO="${TO_NAMES[0]}"
     TOUR_CONF="$(mktemp "${TMPDIR:-/tmp}/callboard-tour.XXXXXX")" || die "couldn't make a temp file"
 fi
-if ! tour_lines ${TO:+--to "$TO"} > "$TOUR_CONF" 2>"$TOUR_CONF.err"; then
+# What a run asks callboard/policy.py as it begins — the Tour, the integrations on the board and the context — asked in
+# one go (policy.py start: one Python started, not three), each part kept for where it's read below: the Tour's here,
+# the others' in policy_lines. Only for your folder as it is (another code is fetched first, and the context is that
+# code's), and not for a step run on its own or a restart, which ask for less; where it can't be had, each is asked
+# alone as ever.
+context_args() {   # the context's own arguments, as policy.py env takes them: CTX_ARGS
+    CTX_ARGS=(env --code "$MODE")
+    [ -z "$GATE" ] || CTX_ARGS+=(--gate "$GATE")
+    [ -n "$GATE" ] || CTX_ARGS+=(--focus "$FOCUS")   # (a run by hand: its focus worked out there, or the one asked for)
+    [ "$DIFF" != 1 ] || CTX_ARGS+=(--diff)
+}
+STARTED=0; START_TOUR=""; START_TOUR_RC=0; START_INTS=""; START_INTS_RC=0; START_ENV=""; START_ENV_RC=0; START_ENV_ARGS=""
+start_lines() {
+    local out line part="" mark="== callboard start: "
+    context_args
+    out="$(CALLBOARD_PROJECT="$ROOT" python3 "$POLICY" start --repo "$ROOT" ${TO:+--to "$TO"} "${CTX_ARGS[@]:1}" 2>/dev/null)" || return 0
+    while IFS= read -r line; do
+        case "$line" in
+            "$mark"*)
+                part="${line#"$mark"}"
+                case "$part" in
+                    tour\ *) START_TOUR_RC="${part#* }"; part="tour" ;;
+                    integrations\ *) START_INTS_RC="${part#* }"; part="integrations" ;;
+                    env\ *) START_ENV_RC="${part#* }"; part="env" ;;
+                    *) return 0 ;;
+                esac ;;
+            *)
+                case "$part" in
+                    tour) START_TOUR="${START_TOUR:+$START_TOUR
+}$line" ;;
+                    integrations) START_INTS="${START_INTS:+$START_INTS
+}$line" ;;
+                    env) START_ENV="${START_ENV:+$START_ENV
+}$line" ;;
+                    *) return 0 ;;
+                esac ;;
+        esac
+    done <<< "$out"
+    [ "$part" = env ] || return 0   # (every part there: else each is asked alone)
+    START_ENV_ARGS="${CTX_ARGS[*]}"
+    STARTED=1
+}
+[ -n "${CALLBOARD_STEP:-}" ] || [ "$MODE" != "local" ] || [ "$ACTION" = "restart" ] || start_lines
+if [ "$STARTED" = 1 ]; then
+    if [ "$START_TOUR_RC" != 0 ]; then rm -f "$TOUR_CONF"; die "$START_TOUR"; fi
+    printf '%s\n' "$START_TOUR" > "$TOUR_CONF"
+elif ! tour_lines ${TO:+--to "$TO"} > "$TOUR_CONF" 2>"$TOUR_CONF.err"; then
     said="$(cat "$TOUR_CONF.err")"; rm -f "$TOUR_CONF" "$TOUR_CONF.err"; die "$said"
 fi
 load_conf "$TOUR_CONF"
@@ -639,12 +690,20 @@ HAS_TESTS=0   # (an integration whose pass is kept for the code: the tests and c
 FUTURE_CMD=""; UPKEEP_CMD=""
 json_str() {   # json_str <text> — as a JSON string
     local s
-    s="$(printf '%s' "$1" | tr -d '\000-\037')"
+    s="${1//[[:cntrl:]]/}"   # (its control characters taken out, in bash itself: no tr started for each string, dozens a run)
     s="${s//\\/\\\\}"; s="${s//\"/\\\"}"
     printf '"%s"' "$s"
 }
 policy_lines() {   # policy_lines <command> [args] — what callboard/policy.py says, or die with what it said
     local out
+    if [ "$STARTED" = 1 ] && [ "$*" = "integrations" ]; then   # (asked as the run began: start_lines)
+        [ "$START_INTS_RC" = 0 ] || die "$START_INTS"
+        printf '%s\n' "$START_INTS"; return 0
+    fi
+    if [ "$STARTED" = 1 ] && [ "$*" = "$START_ENV_ARGS" ]; then
+        [ "$START_ENV_RC" = 0 ] || die "$START_ENV"
+        printf '%s\n' "$START_ENV"; return 0
+    fi
     out="$(CALLBOARD_PROJECT="$ROOT" python3 "$POLICY" "$@" --repo "$ROOT" 2>&1)" || die "$out"
     printf '%s\n' "$out"
 }
@@ -663,10 +722,8 @@ load_integrations() {
 CONTEXT_ENV=""; CONTEXT_SIG=""   # (the context, as JSON fields for each section's env)
 CONTEXT_HEAD=""  # ("Dev · freeze (v0.17.0-rc.2)")
 load_context() {
-    local line key val args=(env --code "$MODE")
-    [ -z "$GATE" ] || args+=(--gate "$GATE")
-    [ -n "$GATE" ] || args+=(--focus "$FOCUS")   # (a run by hand: its focus worked out there, or the one asked for)
-    [ "$DIFF" != 1 ] || args+=(--diff)
+    local line key val
+    context_args
     while IFS= read -r line; do
         key="${line%%=*}"; val="${line#*=}"
         case "$key" in
@@ -675,7 +732,7 @@ load_context() {
             CALLBOARD_*) CONTEXT_ENV="${CONTEXT_ENV:+$CONTEXT_ENV, }$(json_str "$key"): $(json_str "$val")"
                         case "$key" in CALLBOARD_RULES|CALLBOARD_CAP|CALLBOARD_TAG|CALLBOARD_GATE|CALLBOARD_DIFF) CONTEXT_SIG="${CONTEXT_SIG:+$CONTEXT_SIG }$key=$val" ;; esac ;;
         esac
-    done < <(policy_lines "${args[@]}")
+    done < <(policy_lines "${CTX_ARGS[@]}")
 }
 if [ -z "${CALLBOARD_STEP:-}" ]; then
     load_integrations
@@ -725,7 +782,17 @@ fi
 # One small file per NAS folder, written only when the tests ran on exactly the
 # code that's on the NAS. Read as KEY=value lines, never run.
 STATE_FILE="$STATE_DIR/$(printf '%s' "$TOUR_HOME:$TN_DEST" | tr -c 'A-Za-z0-9._-' '_')"
-state_get() { [ -f "$STATE_FILE" ] && sed -n "s/^$1=//p" "$STATE_FILE" | head -n 1; true; }
+# kv_get <key> <file> — the value of the file's first key=value line for that key, read in bash itself (no sed and head
+# started for each one asked: a dozen a run); nothing where there's no such line, or no file
+kv_get() {
+    local line
+    [ -f "$2" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in "$1="*) printf '%s\n' "${line#"$1="}"; return 0 ;; esac
+    done < "$2"
+    return 0
+}
+state_get() { kv_get "$1" "$STATE_FILE"; }
 state_clear() { rm -f "$STATE_FILE"; }
 # A copy the app hasn't been restarted on since (its restart failed): the app still runs the code it started with — its
 # Python as it was, beside the new pages and scripts, which it reads from disk — so the NAS has these files but doesn't
@@ -738,7 +805,7 @@ paid_restart() { rm -f "$OWED_FILE"; }
 # What callboard last did to the NAS, for the UI's Connected to (callboard status): the last push (when, which code) and the
 # last restart. KEY=value lines, read, never run.
 NAS_FILE="$STATE_FILE.nas"
-nas_get() { [ -f "$NAS_FILE" ] && sed -n "s/^$1=//p" "$NAS_FILE" | head -n 1; true; }
+nas_get() { kv_get "$1" "$NAS_FILE"; }
 nas_note() {   # nas_note pushed|restarted — now, with the code pushed (a push is a restart too)
     local at; at="$(date +%s)"
     local pushed_at pushed_mode pushed_commit
@@ -899,7 +966,7 @@ files_n() { if [ "$1" = 1 ]; then printf '1 file'; else printf '%s files' "$1"; 
 # feed <done> <total> <label> [ticking] — the copy's bar, as callboard/progress.py sends one to the board (CALLBOARD_PROGRESS=feed)
 feed() {
     local label ticking=false
-    label="$(printf '%s' "$3" | tr -d '\000-\037')"
+    label="${3//[[:cntrl:]]/}"
     label="${label//\\/\\\\}"; label="${label//\"/\\\"}"
     [ -z "${4:-}" ] || ticking=true
     printf '\036{"bar":"sync","done":%d,"total":%d,"bad":0,"label":"%s","ticking":%s,"unit":"files","workers":1}\n' "$1" "$2" "$label" "$ticking"
@@ -1090,7 +1157,7 @@ CHECK_ENV="${CONTEXT_ENV:+$CONTEXT_ENV, }\"CALLBOARD_REPO\": $(json_str "$ROOT")
 [ -z "$SRC_SHA" ] || CHECK_ENV="$CHECK_ENV, \"CALLBOARD_COMMIT\": $(json_str "$SRC_SHA")"
 json_bool() { if [ "$1" = 1 ]; then printf true; else printf false; fi; }
 RES=""
-res_get() { sed -n "s/^$1=//p" "$RES" | head -n 1; }
+res_get() { kv_get "$1" "$RES"; }
 # The Sync block when there's nothing to copy, or no NAS to copy to: a section that only tells (info: grey when it's done,
 # its header that; or red, when its command fails). told_sync <header> <exit code> <line>...
 TOLD_SYNC=""

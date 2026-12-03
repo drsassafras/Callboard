@@ -10,10 +10,10 @@ Through callboard/checks.py, as every check says it: what's missing or the wrong
   supports (pyproject.toml's [project] requires-python, else pyrightconfig.json's pythonVersion). Older is an error (the
   code is written for a newer one); a .venv that can't run is an error.
 * Packages: the project's development packages (pyproject.toml's [dependency-groups] dev, PEP 735) in that Python, each at
-  a version its requirement takes. One missing or the wrong version is a warning: ``callboard setup`` installs them into
+  a version its requirement takes. One missing or the wrong version is a warning: ``callboard install-missing`` installs them into
   .venv (making it where there's none).
 * Commands: each integration's ``requires`` (callboard.toml) on the PATH: a warning for each that isn't (a command is the
-  computer's to install: callboard setup can't).
+  computer's to install: callboard install-missing can't).
 * Test needs: what the last whole run of the tests was missing (callboard/needs.py, kept by callboard/unittests.py): a
   warning each, with what installs it.
 
@@ -39,7 +39,8 @@ from callboard.progress import counted  # noqa: E402 — the dev tools' words fo
 
 PYPROJECT = "pyproject.toml"
 PYRIGHT = "pyrightconfig.json"
-FIX = "callboard setup"
+FIX = "callboard install-missing"
+UNTOUCHED = "nothing else changes"   # (what the fix leaves alone, said so a warning's fix is never a fright: callboard, its settings and your code)
 
 
 # ---------------------------------------------------------------- versions and requirements
@@ -249,7 +250,7 @@ def needs_check() -> Outcome:
         what, kind, tests = str(m["what"]), str(m.get("kind") or ""), list(m.get("tests") or [])
         if here_now(what, kind):
             continue   # (put here since: the next run of the tests says so for itself)
-        fix = "install it on this computer" if kind == "command" else f"{FIX} {'fetches' if kind == 'tool' else 'installs'} it"
+        fix = "install it on this computer" if kind == "command" else f"{FIX} {'downloads' if kind == 'tool' else 'installs'} it ({UNTOUCHED})"
         found.append(Finding("Test needs", "", 0, 0, "warning",
                              f"{counted(len(tests), 'test')} didn't run: {'they need' if len(tests) != 1 else 'it needs'} {what} ({kind}): {fix}", kind))
     return Outcome("Test needs", "", found, facts=[counted(len(found), "test need") + " missing" if found else "every test's needs met"])

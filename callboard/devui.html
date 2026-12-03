@@ -578,7 +578,7 @@ function card(b) {
     b.before ? h("div", {class: "before muted"}, "last time: " + (b.before.status || b.before.state || "").toLowerCase()) : null,   // (the result alone: no details)
     h("div", {class: "acts"}, h("button", {class: "btn", onclick: () => go(b.id)}, "Open"), waitsOnYou(b) ? pageBtn(b) : runBtn("Run again", () => api("/api/rerun", {id: b.id}))));   // (looks waiting: only approving them clears it, so Review looks in Run again's place; its page has both)
 }
-// A block that found something this computer is missing: the Environment block (its key, i: callboard setup), or a
+// A block that found something this computer is missing: the Environment block (its key, i: callboard install-missing), or a
 // run of tests with tests not run for want of what they need (its detail's ``missing``). Its page offers the install.
 function missingHere(b) {
   if (b.state !== "warn" && b.state !== "fail") return false;
@@ -801,7 +801,7 @@ const KINDS = {
     if (d.skipped && d.skipped.length) out.push(h("p", {class: "hint"}, "Skipped in diff mode (they hold for the whole codebase): " + d.skipped.join(", ") + "."));
     return out;
   },
-  future(d) {   // dev/future.py: the channels' choices, the build, and the suite's own account from each container
+  future(d) {   // callboard/previewsimage.py: the channels' choices, the build, and the suite's own account from each container
     const out = [];
     const build = d.build || {};
     out.push(h("div", {class: "banner " + (build.ok === false ? "bn-fail" : build.ok ? "bn-ok" : "bn-warn")}, h("span", {class: "light " + (build.ok === false ? "l-fail" : build.ok ? "l-ok" : "l-warn")}),
@@ -862,7 +862,7 @@ const KINDS = {
     const reqs = d.requirements || [], out = KINDS.checks(d), n = (k) => reqs.filter(r => r.type === k).length, many = (c, one) => c + " " + one + (c === 1 ? "" : "s");
     const shared = d.kind === "shared", KIND = {test: "shared test", kit: "theme kit", integration: "integration"};
     const STATE = {here: ["b-pass", "here"], missing: ["b-warn", "missing"], off: ["b-warn", "off here"], current: ["b-pass", "current"], edited: ["b-fail", "edited"],
-      behind: ["b-warn", "behind"], opted_out: ["b-info", "left out"], broken: ["b-fail", "can't be read"]};
+      behind: ["b-warn", "behind"], uncommitted: ["b-info", "from uncommitted source"], opted_out: ["b-info", "left out"], broken: ["b-fail", "can't be read"]};
     const asks = (r) => !r.asks.length ? null : r.type === "test" ? h("details", {}, h("summary", {class: "muted small"}, many(r.asks.length, "check")), ...r.asks.map(a => h("div", {class: "muted small"}, a)))
       : h("div", {}, ...r.asks.map(a => h("div", {class: "muted small mono"}, a)));
     if (reqs.length) out.push(h("div", {class: "card"}, h("div", {class: "head"}, h("h2", {}, shared ? "The shared code this project keeps" : "What my standard holds this project to"),

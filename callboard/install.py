@@ -72,6 +72,7 @@ LOCAL_HEADER = """# callboard.local.toml — this computer's own: never committe
 
 
 @memo.kept
+@memo.asked_once
 def git(args: list[str], cwd: str) -> str:
     """git's word on ``args`` in ``cwd``, stripped; "" when it fails or isn't there."""
     try:
@@ -305,7 +306,7 @@ def detect(root: str) -> list[dict]:
     ev = evidence(root)
     found: list[dict] = []
     # Environment: first, where there's Python (its tests or its checks): whether this computer has what they need, so a
-    # test never skips for want of a package nobody was told about (callboard/envcheck.py; callboard setup installs it)
+    # test never skips for want of a package nobody was told about (callboard/envcheck.py; callboard install-missing installs it)
     if any(x.get("what") == "Python" for x in (ev.get("unit") or []) + (ev.get("types") or [])):
         found.append({"id": "env", "title": "Environment", "kind": "checks", "cmd": "callboard tool envcheck", "requires": [],
                       "rules": "env", "catalog": "env"})

@@ -13,7 +13,7 @@ says nothing. ``clear`` takes the line away, before what's printed next.
 
 Under callboard's board (callboard/board.py, CALLBOARD_PROGRESS=feed) nothing is drawn here: each change goes to the stream as one
 line the board reads (``FEED`` and a JSON record, ``record``), and the board draws the bar, in its section, with this same
-code (``apply``, then ``render``). ``bar`` names it, for a tool with more than one (dev/future.py: the build, the tests).
+code (``apply``, then ``render``). ``bar`` names it, for a tool with more than one (callboard/previewsimage.py: the build, the tests).
 """
 
 import json
@@ -120,7 +120,7 @@ def capsule(done: int, total: int, bad: int, warned: int, bg: str = CAPSULE, wid
     """Every bar's counts: "  3 │  1 │ 13 │ 554 / 571 " (failed, warnings, skipped or not run, passed / total: the
     worst first) on ``bg``, each count in its colour and a 0 grey. What was skipped is done but not passed: never in the passed count. No space kept for numbers not seen: each field as wide as ``widths`` says (the widest seen on
     every bar so far: ``wider``, so the capsules line up and a count growing a digit moves them all once) or its own
-    number, if that's wider. A total not known yet (dev/future.py's image still building) is "-". Its text drawn, and
+    number, if that's wider. A total not known yet (callboard/previewsimage.py's image still building) is "-". Its text drawn, and
     plain (for its width)."""
     # (``passed``: said by a bar whose done isn't its passes and failures alone — requirements looked at, some only missed
     # as a warning or a note: the bar is how far the check has got, the count how many are met)
@@ -306,7 +306,7 @@ def swept(at: float) -> int:
 
 def drawn(stream) -> bool:
     """Whether the bar is drawn on this stream (else a line every 10%): a terminal — or one later, CALLBOARD_PROGRESS=bar
-    (callboard's log of dev/future.py's run, shown on its terminal once the current tests are done)."""
+    (callboard's log of callboard/previewsimage.py's run, shown on its terminal once the current tests are done)."""
     if mode() == "bar":
         return True
     try:
@@ -333,7 +333,7 @@ class Progress:
         self.warned = 0   # (the warnings a run of tests printed)
         self.skipped = 0  # (what of the done was skipped, not run, or only noted: counted, never as passed)
         self.passed: int | None = None   # (how many passed, where that isn't the done less the failed and the skipped: ``capsule``)
-        # (on the board, steps done before it in the same bar: dev/future.py's image build, PLEXCACHE_BAR_BEFORE — its
+        # (on the board, steps done before it in the same bar: callboard/previewsimage.py's image build — its
         # bar one run, the build's steps then the tests)
         self.before = 0
         self.widths = (0, 0)   # (its capsule's widest fields so far: drawn to them, so it doesn't shrink back as it counts)
@@ -341,6 +341,11 @@ class Progress:
         self.label = ""
         self.since: float | None = None   # when the step under way started (ticking)
         self.workers: int | None = None   # (how many run it at once: tests/run.py's; on the board, at its bar's right)
+        # (of its workers, how many are at work now, and how many it has: the rest wait — for room among the computer's
+        # with other runs under way, callboard/budget.py, or for nothing, their work done; None where the tool doesn't say)
+        self.busy: int | None = None
+        self.has: int | None = None
+        self.peak: int | None = None   # (the board's side: the most of its workers at work at once, of all its records said — the row's count once it's done)
         self.finished = ""   # (on the board, its label once done: what it counted and what did it — "dependencies · checked against upstream")
         self.expected: float | None = None   # (how long the step took the last time, in seconds: what a step that counts nothing is filled by)
         # (how much of the work is done, 0 to 1, where that's more than the count says: tools at once over the same files,
@@ -437,6 +442,8 @@ class Progress:
                "age": round(time.time() - self.since, 1) if self.since is not None else 0}
         if self.workers:
             rec["workers"] = self.workers
+        if self.busy is not None and self.has is not None:
+            rec["busy"], rec["has"] = self.busy, self.has
         if self.passed is not None:
             rec["passed"] = self.passed
         if self.share is not None:
@@ -464,6 +471,10 @@ class Progress:
             self.unit = str(rec.get("unit") or self.unit)
             if isinstance(rec.get("workers"), int):
                 self.workers = rec["workers"]
+            busy, has = rec.get("busy"), rec.get("has")
+            self.busy, self.has = (busy, has) if isinstance(busy, int) and isinstance(has, int) else (None, None)
+            if self.busy is not None:
+                self.peak = max(self.peak or 0, self.busy)
 
     def draw(self, name: str, bad: int | None = None, warned: int | None = None, skipped: int | None = None):
         """A step finished: the count moves on, its name shown (and, for a run of tests, the failures and warnings so far)."""
@@ -491,7 +502,7 @@ class Progress:
                     self.next_report += 10
 
     def at(self, done: int, total: int, label: str, ticking: bool = False):
-        """Where a step that counts its own stands (dev/future.py's image build: step 7 of 19), redrawn or sent on."""
+        """Where a step that counts its own stands (callboard/previewsimage.py's image build: step 7 of 19), redrawn or sent on."""
         with self.lock:
             self.done, self.total = done, total
         self.show(label, ticking)
@@ -511,6 +522,21 @@ class Progress:
             if ticking and self.ticker is None:
                 self.ticker = threading.Thread(target=self._tick, name="progress", daemon=True)
                 self.ticker.start()
+
+    def alone(self) -> Progress:
+        """A bar whose work is one thing at a time: one worker, at work — its row's "1/1 worker", as every row at work
+        says how many of its workers work."""
+        self.workers, self.busy, self.has = 1, 1, 1
+        return self
+
+    def working(self, busy: int | None, has: int | None) -> None:
+        """Of its workers, how many are at work and how many the run has now: sent on to the board when it changes."""
+        with self.lock:
+            if (busy, has) == (self.busy, self.has):
+                return
+            self.busy, self.has = busy, has
+            if self.feed:
+                self._feed()
 
     def _tick(self):
         while True:

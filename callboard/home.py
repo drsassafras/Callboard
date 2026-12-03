@@ -20,6 +20,8 @@ import os
 import subprocess
 import sys
 
+from callboard import memo
+
 LIB = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.dirname(LIB)
 SCRIPT = os.path.join(HOME, "bin", "callboard")
@@ -38,7 +40,9 @@ def version() -> str:
     return m.group(1) if m else ""
 
 
-def _top(here: str) -> str:
+@memo.held
+def top_of(here: str) -> str:
+    """The top of the checkout ``here`` is in, as it really is; "" when it's in none (asked once a command: callboard/memo.py)."""
     try:
         got = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=here, capture_output=True, text=True, timeout=20)
     except (OSError, subprocess.TimeoutExpired):
@@ -53,7 +57,7 @@ def project(start: str | None = None) -> str:
     if named and start is None and os.path.isdir(named):
         return os.path.realpath(named)
     here = os.path.realpath(start or os.getcwd())
-    top = _top(here)
+    top = top_of(here)
     d = here
     while True:
         if os.path.isfile(os.path.join(d, FILE)) or os.path.isfile(os.path.join(d, LOCAL)):
@@ -109,8 +113,7 @@ def setting(name: str, root: str | None = None) -> str:
     if not path:
         return ""
     try:
-        with open(path, "rb") as fh:
-            got = tomllib.load(fh).get("config", {}).get(name, "")
+        got = memo.toml(path).get("config", {}).get(name, "")   # (read once a command: asked a hundred times a run)
     except (OSError, tomllib.TOMLDecodeError):
         return ""
     return got if isinstance(got, str) else ""
@@ -129,6 +132,12 @@ def cache(root: str | None = None, own: bool = True) -> str:
     if not name or os.sep in name or name.startswith("."):
         name = "callboard"
     return os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), name)
+
+
+def off_path(path: str) -> str:
+    """``path`` (PYTHONPATH's form) without this install on it: what ``env`` put there, taken off again."""
+    here = os.path.realpath(HOME)
+    return os.pathsep.join(p for p in path.split(os.pathsep) if p and os.path.realpath(p) != here)
 
 
 def env() -> dict[str, str]:

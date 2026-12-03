@@ -109,7 +109,7 @@ langs = ["Python"]
 stop_with = ["unit"]
 slow = true
 network = true
-about = "Runs the project's tests on what comes next: the next Python, and the pre-releases of the packages you name, with every deprecation an error. A project with a route of its own (an image built, say) runs that instead: callboard tool previews -- its command."
+about = "Runs the project's tests on what comes next: the next Python, and the pre-releases of the packages you name, with every deprecation an error. A project whose product is an image names its Dockerfile (image): the image is built on the next Python and its tools' newest pre-releases, and the tests run inside it. A project with a route of its own runs that instead: callboard tool previews -- its command."
 why = "What the next release of Python, or of a library you build on, removes or breaks shows up here first, while there's time to fix it."
 
 [types]
@@ -275,5 +275,5 @@ kind = "checks"
 group = "setup"
 cmd = "callboard tool envcheck"
 langs = ["Python"]
-about = "Whether this computer has what the checks and tests need: the Python the project supports, its development packages in .venv, each integration's commands, and whatever the last test run was missing. callboard setup (i on the board) installs it."
+about = "Whether this computer has what the checks and tests need: the Python the project supports, its development packages in .venv, each integration's commands, and whatever the last test run was missing. callboard install-missing (i on the board) installs it."
 why = "A test that skips because something isn't installed is a test that didn't run: this says so, and what fixes it."

@@ -1,7 +1,7 @@
 """What a test needs from the computer it runs on: a Python package, a pinned check tool, a command. Where it isn't
 there, the test is skipped as missing it, never quietly: callboard/testfeed.py tells the run so, callboard/unittests.py
 holds it to its own rule ([unit] missing: callboard init sets it to warn) and keeps what was missing for the
-Environment block (callboard/envcheck.py) and ``callboard setup`` (callboard/setup.py), which installs it.
+Environment block (callboard/envcheck.py) and ``callboard install-missing`` (callboard/setup.py), which installs it.
 
     from callboard.needs import needs
 
@@ -12,7 +12,7 @@ Environment block (callboard/envcheck.py) and ``callboard setup`` (callboard/set
         needs(tool="stylelint,eslint", cache=…)()  # inside a test: the tools fetched at their pins (callboard/tools.toml)
         needs(command="node")()                    # a command on the PATH
 
-A skip's reason says it ("needs pytest (package), which isn't installed here: callboard setup installs it"), so any
+A skip's reason says it ("needs pytest (package), which isn't installed here: callboard install-missing installs it"), so any
 runner shows it, and ``missing`` reads it back.
 """
 
@@ -31,7 +31,7 @@ _REASON = re.compile(r"^(?:Skipped: )?needs (\S+) \((package|tool|command)\), wh
 
 def reason(what: str, kind: str) -> str:
     """The skip's reason: what's missing, of which kind, and what puts it there."""
-    fix = "callboard setup installs it" if kind != "command" else "install it on this computer"
+    fix = "callboard install-missing installs it (nothing else changes)" if kind != "command" else "install it on this computer"
     return f"needs {what} ({kind}), which isn't {'fetched' if kind == 'tool' else 'installed'} here: {fix}"
 
 

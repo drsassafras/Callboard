@@ -26,6 +26,7 @@ def path(root: str) -> str:
 
 
 @memo.kept
+@memo.asked_once
 def _git(root: str, args: list[str]) -> subprocess.CompletedProcess | None:
     try:
         return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, timeout=60)

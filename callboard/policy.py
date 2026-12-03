@@ -54,7 +54,7 @@ project's file starts):
                           pull request's are, a tag's isn't), base
     [integrations.<id>]   enabled, title, kind, cmd, after (the sections it waits for: not run unless they pass, and
                           it sits under them), follows (the sections it starts after, however they ended: it reads
-                          what they keep, and stays where it is), needs (files it needs), letter,
+                          what they keep, and sits under them too), needs (files it needs), letter,
                           requires (the commands it runs: one not installed here is said, the block not run),
                           branches (names or globs: only for code on those branches; unset, every branch)
     [tour]                the copy to a remote system and its restart, for a project that has one: formula (callboard/tour.py:
@@ -73,6 +73,7 @@ days, a toggle, a text or a list.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -99,7 +100,7 @@ FILE = "callboard.toml"
 # reads it (the pre-push hook, GitHub, callboard gate …): what a gate holds the code to is what's committed, for everyone.
 LOCAL = "callboard.local.toml"
 # An integration's place on the board ([integrations.<id>]): every word it may say there. What it's told is its own table's.
-SPEC_KEYS = ("enabled", "title", "kind", "cmd", "after", "follows", "stop_with", "needs", "letter", "requires", "branches", "doc")
+SPEC_KEYS = ("enabled", "title", "kind", "cmd", "after", "follows", "stop_with", "needs", "letter", "requires", "branches", "doc", "priority", "min_workers")
 OWN_TABLES = ("config", "tags", "github", "gates", "gate", "tour", "templates")   # (callboard.toml's tables that aren't an integration's rules)
 STARTER = os.path.join(home.LIB, "starter.toml")
 
@@ -137,7 +138,7 @@ def kind_file(kind: str) -> tuple[str, str, str]:
     return os.path.join(home.LIB, base), f"callboard/{base}", "callboard." + base[:-3]
 GITHUB_ACTIONS = os.environ.get("GITHUB_ACTIONS") == "true"
 # The board's own keys (bin/callboard: p pushes, a opens the audits page, r the wardrobe, the style review, i installs what
-# the Environment block says is missing: callboard setup, g looks at the board as another gate would hold it): no page
+# the Environment block says is missing: callboard install-missing, g looks at the board as another gate would hold it): no page
 # takes them.
 RESERVED_KEYS = {"p", "a", "r", "i", "g"}
 
@@ -217,6 +218,7 @@ def toggle_default(s: Setting, root: str = "") -> bool:
     return bool(_LANGS[root].get(s.lang))
 
 
+@functools.lru_cache(maxsize=4096)   # (asked of the same few commands tens of thousands of times a run: worked out once each)
 def runs_tool(cmd: str, tool: str) -> bool:
     """Whether an integration's command runs that tool of callboard's (``callboard tool <tool>``, its arguments after it)."""
     return bool(re.search(rf"(?:^|[\s;&|(]){re.escape('callboard tool ' + tool)}(?=$|[\s;&|)])", cmd))
@@ -731,11 +733,10 @@ def defaults_file(root: str) -> str:
 
 
 def _load(path: str) -> dict:
-    with open(path, "rb") as fh:
-        try:
-            return tomllib.load(fh)
-        except tomllib.TOMLDecodeError as e:
-            raise ConfigError(f"{path}: {e}") from None
+    try:
+        return memo.toml(path)   # (read once a command, while the file stays as it was)
+    except tomllib.TOMLDecodeError as e:
+        raise ConfigError(f"{path}: {e}") from None
 
 
 # The Tour (the copy to a remote system, and its restart): a project's choice, its [tour] table in either file. What
@@ -776,8 +777,7 @@ def find_file(start: str | None = None, local: bool | None = None) -> str:
     if named and named.endswith(".toml") and start is None:   # (a folder asked for by name is that folder's)
         return named if os.path.isfile(named) else ""   # (callboard checks the project's is there before a run)
     here = os.path.realpath(start or os.getcwd())
-    top = git(["rev-parse", "--show-toplevel"], here) or here
-    top = os.path.realpath(top)
+    top = home.top_of(here) or here   # (the checkout's top, as it really is: asked once a command, callboard/home.py)
     d = here
     while True:
         p = os.path.join(d, FILE)
@@ -796,6 +796,7 @@ def find_file(start: str | None = None, local: bool | None = None) -> str:
 
 
 @memo.kept
+@memo.asked_once
 def git(args: list[str], cwd: str | None = None) -> str:
     """What git says, stripped; "" when it can't (not a repository, no git)."""
     try:
@@ -983,6 +984,13 @@ class Config:
             only = spec.get("branches") or []
             if not isinstance(only, list) or not all(isinstance(n, str) and n for n in only):
                 raise ConfigError(f"[integrations.{id_}] branches: a list of branch names or globs (\"main\", \"release/*\")")
+            # (its place among the computer's workers, callboard/budget.py: the priority it's given them by — 1 first, the
+            # tests'; 2, the previews'; else the last — and the least it always has)
+            from callboard import budget
+            priority, least = spec.get("priority", budget.PRIORITY.get(kind, budget.LAST)), spec.get("min_workers", 1)
+            for name, n in (("priority", priority), ("min_workers", least)):
+                if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= 99:
+                    raise ConfigError(f"[integrations.{id_}] {name}: a whole number, 1 or more")
             cmd = str(spec.get("cmd") or "")
             enabled = bool(spec.get("enabled", True))
             ready = bool(cmd) and all(os.path.exists(os.path.join(self.root, n)) for n in needs)
@@ -990,6 +998,7 @@ class Config:
                         "after": list(after), "follows": list(follows), "stop_with": list(stop_with), "needs": list(needs), "enabled": enabled, "ready": ready,
                         "letter": str(spec.get("letter") or "")[:1].lower(), "doc": str(spec.get("doc") or ""),
                         "local": self.is_local(id_), "standard": self.from_standard(id_), "requires": list(requires), "branches": list(only), "gates": self.gates_of(id_), "dev": self.at_dev(id_),
+                        "priority": priority, "min_workers": least,
                         "missing": [n for n in requires if shutil.which(n) is None]})
         shown = [i for i in out if i["enabled"] and i["ready"]]
         for i, letter in zip(shown, letters(["Hub", "Sync"] + [i["title"] for i in shown], ["", ""] + [i["letter"] for i in shown])[2:], strict=True):
@@ -1426,7 +1435,10 @@ def phase_tag(root: str, cfg: Config, ref: str) -> str:
     release tag itself when ``ref`` is at one, else ""."""
     current = cfg.version()
     released: set[str] = set()
-    for t in tags_sorted(root):
+    every = tags_sorted(root)
+    if not every:   # (a repository with no tags: none is reachable from ``ref`` either, so git isn't asked twice)
+        return ""
+    for t in every:
         phase, v = cfg.tag_phase(t)
         if phase == "release":
             released.add(v)
@@ -1692,7 +1704,7 @@ NEEDS_INSTALL = {"node": "node", "npx": "node", "npm": "node", "go": "go"}
 
 def fix_for(why: str) -> str:
     """How to fix a check that couldn't run here, from why it couldn't: a command only this computer can install (Node,
-    Go…) said with its install line, else fetching the tool again (a run of the checks does, as callboard setup does)."""
+    Go…) said with its install line, else fetching the tool again (a run of the checks does, as callboard install-missing does)."""
     m = re.search(r"needs (\w+)", why)
     cmd = m.group(1).lower() if m else ""
     if cmd in NEEDS_INSTALL:
@@ -1717,11 +1729,6 @@ def state_of(rc: int) -> str:
 # checkpoint once there's nothing uncommitted (the next thing done with the code is that gate's), the release's in a
 # freeze or a preview. Whatever the focus, the same run says how every other gate holds what it found (``lights``): a
 # check measures once, and the rules judge what it measured as each gate would.
-def dirty(root: str) -> bool:
-    """Whether that checkout has uncommitted changes (a file changed, staged or new)."""
-    return bool(git(["status", "--porcelain"], root))
-
-
 def focus(cfg: Config, asked: str = "", code: str = "local") -> tuple[str, str]:
     """A run by hand's focus, and why: the one asked for (``asked``: --focus), else the one pinned ([gates] focus, this
     computer's), else worked out (auto) — the gate the code belongs to: a version tag's code its kind's, anything else
@@ -2049,6 +2056,29 @@ def _check(self: Config) -> list[str]:
 
 
 
+START = "== callboard start: "   # (what each part of ``start``'s answer begins with: its command, then its exit code)
+
+
+def started(opts: dict[str, str]) -> int:
+    """``start``: what bin/callboard asks as a run begins, in one go and one Python — the Tour (``tour``), the
+    integrations on the board (``integrations``) and the context (``env``): each as that command alone says it, after
+    a line of START, its name and its exit code. The Tour's part is what it printed, or, where it failed, what it
+    said of why; the others' are all they said, as bin/callboard reads them."""
+    import contextlib
+    import io
+    here = ["--repo", opts["repo"]] if opts["repo"] else []
+    env = ["--code", opts["code"]] if opts["code"] else []
+    env += ["--gate", opts["gate"]] if opts["gate"] else ["--focus", opts["focus"]] if opts["focus"] else []
+    env += ["--diff"] if opts["diff"] else []
+    for name, more in (("tour", ["--to", opts["to"]] if opts["to"] else []), ("integrations", []), ("env", env)):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err if name == "tour" else out):
+            rc = main([name, *more, *here])
+        text = out.getvalue() if rc == 0 or name != "tour" else err.getvalue()
+        sys.stdout.write(f"{START}{name} {rc}\n{text}" + ("" if not text or text.endswith("\n") else "\n"))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """``callboard config <command>``: env, focus, integrations, show or check, as the module's docstring says them.
     """
@@ -2071,6 +2101,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(f"policy.py: unknown option {a}", file=sys.stderr)
             return 2
+    if cmd == "start":
+        return started(opts)
     try:
         cfg = Config(find_file(opts["repo"] or None))
         if cmd in ("check", "show", "notes"):
@@ -2110,10 +2142,13 @@ def main(argv: list[str] | None = None) -> int:
             gate, why = focus(cfg, opts["focus"], opts["code"] or "local")
             print(f"{gate} ({why})")
             return 0
-        if opts["focus"] and not opts["gate"]:   # (a run by hand: its focus worked out, and the context that gate's)
-            ctx = focused(cfg, opts["focus"], opts["code"] or "local", True if opts["diff"] else None)
+        if cmd in ("env", "show", "json"):   # (what's said from the context: worked out for those alone — the Tour and the integrations ask git nothing)
+            if opts["focus"] and not opts["gate"]:   # (a run by hand: its focus worked out, and the context that gate's)
+                ctx = focused(cfg, opts["focus"], opts["code"] or "local", True if opts["diff"] else None)
+            else:
+                ctx = context(code=opts["code"], gate=opts["gate"], branch=opts["branch"], diff=True if opts["diff"] else None, cfg=cfg)
         else:
-            ctx = context(code=opts["code"], gate=opts["gate"], branch=opts["branch"], diff=True if opts["diff"] else None, cfg=cfg)
+            ctx = Context()
         if cmd == "env":
             for k, v in ctx.env().items():
                 print(f"{k}={v}")
@@ -2169,5 +2204,5 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     from callboard import cli  # (callboard/cli.py: what every tool's command line does the same)
-    _rc = cli.front(sys.argv[1:], __doc__, "callboard config", options=("--diff", "--names", "--code=", "--gate=", "--branch=", "--repo=", "--focus=", "--to="), commands=("env", "integrations", "show", "check", "notes", "tour", "json", "focus"))
+    _rc = cli.front(sys.argv[1:], __doc__, "callboard config", options=("--diff", "--names", "--code=", "--gate=", "--branch=", "--repo=", "--focus=", "--to="), commands=("env", "integrations", "show", "check", "notes", "tour", "json", "focus", "start"))
     sys.exit(main() if _rc is None else _rc)

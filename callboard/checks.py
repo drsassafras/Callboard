@@ -31,13 +31,9 @@ import re
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import threading
 import time
-import tomllib
-import urllib.request
-import zipfile
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 
@@ -47,7 +43,7 @@ if HOME not in sys.path:
 from callboard import home  # noqa: E402 — where the install is, and the project being checked
 
 ROOT = home.on_path()   # (the project: the folder with the callboard.toml, the code a check reads)
-from callboard import policy, settingcheck, standards, toolsettings  # noqa: E402 — what each finding is held to (callboard.toml), each tool's saved settings held up against it (a setting it doesn't take said, never a crash), and the PEPs the Python is held to (standards.toml)
+from callboard import budget, memo, policy, settingcheck, standards, toolsettings  # noqa: E402 — what each finding is held to (callboard.toml), each tool's saved settings held up against it (a setting it doesn't take said, never a crash), and the PEPs the Python is held to (standards.toml)
 from callboard.progress import Progress, counted, detail, feeding, issue, result, said, status  # noqa: E402 — the dev tools' bar and result line
 
 # The checks (DHTML, Python Validation, Build Validation: callboard/typecheck.py, callboard/buildcheck.py…): what a finding of each
@@ -145,8 +141,7 @@ def beside(pins: dict[str, dict]) -> dict[str, dict]:
 
 def tools() -> dict[str, dict]:
     """dev/tools.toml: each check tool by its key."""
-    with open(TOOLS, "rb") as fh:
-        return beside(tomllib.load(fh))
+    return beside(memo.toml(TOOLS))   # (read once a command)
 
 
 def own_packages(name: str, root: str = ROOT) -> str:
@@ -223,6 +218,7 @@ def getting_ready(bar: str, label: str, done: int = 0, of: int = 0) -> None:
         got = _READY.get(bar)
         if got is None:
             got = _READY[bar] = Progress(0, bar=bar, unit="steps done")
+            got.alone()   # (getting ready is one thing at a time: its row's "1/1 worker", as every row at work says)
     got.at(done, of, label, ticking=True)
 
 
@@ -391,8 +387,8 @@ def gem_command() -> str:
 
 def prerequisite(key: str) -> str:
     """The command tool ``key`` needs before it can be fetched or run that isn't on this computer ("" when there's none
-    missing): node for npx and npm, ruby for a gem (a current one), luarocks, Maven for one fetched from Maven Central
-    (Gradle does too), java to run a JVM tool."""
+    missing): node for npx and npm, ruby for a gem (a current one), luarocks (and the Lua a tool's pinned to: lua@5.4),
+    Maven for one fetched from Maven Central (Gradle does too), java to run a JVM tool."""
     tool = tools().get(key) or {}
     get = tool.get("get") or ""
     if get in ("npx", "npm"):
@@ -400,7 +396,10 @@ def prerequisite(key: str) -> str:
     if get == "gem":
         return "" if gem_command() else "ruby"
     if get == "luarocks":
-        return "" if shutil.which("luarocks") else "luarocks"
+        if not shutil.which("luarocks"):
+            return "luarocks"
+        lua = str(tool.get("lua") or "")
+        return f"lua@{lua}" if lua and not lua_command(lua) else ""
     if get == "maven":
         if not (shutil.which("mvn") or shutil.which("gradle")):
             return "mvn"
@@ -410,7 +409,7 @@ def prerequisite(key: str) -> str:
 
 def fetch_tool(key: str) -> str:
     """Tool ``key`` put on this computer at its pin, as its first run would ("" when it's here, else why not), for
-    callboard setup: one npx runs, into npm's cache; a build tool's plugin (JaCoCo), into Maven's own repository."""
+    callboard install-missing: one npx runs, into npm's cache; a build tool's plugin (JaCoCo), into Maven's own repository."""
     known = tools()
     tool = known.get(key)
     if tool is None:
@@ -467,24 +466,45 @@ def _gem(key: str, tool: dict) -> tuple[list[str] | None, str]:
 
 
 def _rocks_folder(key: str, tool: dict, cache: str) -> tuple[str, str, str]:
-    """A LuaRocks tool's tree in ``cache``, its command there, and the mark its whole install leaves."""
-    folder = os.path.join(cache, f"{key}-{tool['version']}")
+    """A LuaRocks tool's tree in ``cache``, its command there, and the mark its whole install leaves (a tool pinned to a
+    Lua, ``lua``: a tree of that Lua's, as its command names the Lua it runs on)."""
+    lua = str(tool.get("lua") or "")
+    folder = os.path.join(cache, f"{key}-{tool['version']}" + (f"-lua{lua}" if lua else ""))
     return folder, os.path.join(folder, "bin", tool.get("binary") or tool["package"]), os.path.join(folder, ".installed")
+
+
+LUAS = ("/opt/homebrew/opt/lua@{v}/bin", "/usr/local/opt/lua@{v}/bin")   # (Homebrew's older Luas, kept off the PATH: brew install lua@5.4)
+
+
+def lua_command(version: str) -> str:
+    """A Lua of ``version`` (5.4) to run a tool pinned to it on: Homebrew's lua@<version>, else the PATH's lua<version>
+    (Linux's lua5.4); "" when there's none. (Homebrew's luarocks runs on its newest Lua, which a tool may not run on yet.)"""
+    for folder in LUAS:
+        for name in (f"lua{version}", "lua"):
+            if os.access(os.path.join(folder.format(v=version), name), os.X_OK):
+                return os.path.join(folder.format(v=version), name)
+    return shutil.which(f"lua{version}") or shutil.which(f"lua-{version}") or ""
 
 
 def _rocks(key: str, tool: dict) -> tuple[list[str] | None, str]:
     """A Lua tool (get = "luarocks"): installed by luarocks into a tree of its own, in place (its commands name the tree
-    they're in, so it can't be moved there whole: the mark says it's whole, and a tree without one is begun again)."""
+    they're in, so it can't be moved there whole: the mark says it's whole, and a tree without one is begun again). One
+    pinned to a Lua (``lua``: luacheck's 5.4, as Lua 5.5 won't load it) is installed for that Lua, so its command runs on it."""
     folder, exe, mark = _rocks_folder(key, tool, CACHE)
     if os.path.exists(mark):
         return [exe], ""
     if not shutil.which("luarocks"):
         return None, f"{tool['name']} needs luarocks (Lua), which isn't installed"
+    lua = str(tool.get("lua") or "")
+    on = lua_command(lua) if lua else ""
+    if lua and not on:
+        return None, f"{tool['name']} needs Lua {lua}, which isn't installed (brew install lua@{lua})"
     _fetching(tool)
     shutil.rmtree(folder, ignore_errors=True)
     try:
         os.makedirs(folder)
-        subprocess.run(["luarocks", "--tree", folder, "install", tool["package"], tool["version"]], check=True, capture_output=True, text=True, timeout=TIMEOUT)
+        subprocess.run(["luarocks", *(["--lua-dir", os.path.dirname(os.path.dirname(on)), "--lua-version", lua] if lua else []),
+                        "--tree", folder, "install", tool["package"], tool["version"]], check=True, capture_output=True, text=True, timeout=TIMEOUT)
         with open(mark, "w", encoding="utf-8") as fh:
             fh.write(tool["version"] + "\n")
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
@@ -610,6 +630,7 @@ def packages(key: str) -> tuple[str | None, str]:
 
 def fetch(url: str) -> bytes:
     """The bytes at a release URL, fetched within the timeout."""
+    import urllib.request  # (here, not as the module's read: only a tool to fetch asks for it, and every tool's start would pay for it)
     with urllib.request.urlopen(url, timeout=TIMEOUT) as r:   # (dev/tools.toml's own release URLs)
         return r.read()
 
@@ -618,14 +639,19 @@ def unpack(data: bytes, inside: str) -> bytes:
     """The file ``inside`` an archive (.tar.xz, .tar.gz, .zip), or the download itself when ``inside`` is empty."""
     if not inside:
         return data
-    if data[:2] == b"PK":
-        with zipfile.ZipFile(io.BytesIO(data)) as z:
-            return z.read(inside)
-    with tarfile.open(fileobj=io.BytesIO(data)) as t:
-        got = t.extractfile(inside)
-        if got is None:
-            raise OSError(f"no {inside} in the archive")
-        return got.read()
+    import tarfile  # (here, as fetch's: only a tool just fetched is unpacked)
+    import zipfile
+    try:
+        if data[:2] == b"PK":
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                return z.read(inside)
+        with tarfile.open(fileobj=io.BytesIO(data)) as t:
+            got = t.extractfile(inside)
+            if got is None:
+                raise OSError(f"no {inside} in the archive")
+            return got.read()
+    except (tarfile.TarError, zipfile.BadZipFile) as e:   # (an archive that isn't one: said as any file that can't be read is)
+        raise OSError(str(e)) from e
 
 
 def asset_url(tool: dict, plat: str, version: str | None = None) -> str:
@@ -655,7 +681,7 @@ def _release(key: str, tool: dict) -> tuple[list[str] | None, str]:
             fh.write(unpack(data, inside))
         os.chmod(path, 0o700)   # (a command, its owner's: the cache is theirs)
         _whole(tmp, folder, exe)
-    except (OSError, KeyError, tarfile.TarError, zipfile.BadZipFile) as e:
+    except (OSError, KeyError) as e:   # (an archive that won't unpack among them: unpack says it as an OSError)
         return None, f"{tool['name']} {tool['version']} couldn't be fetched: {e}"
     finally:
         if tmp:
@@ -736,9 +762,11 @@ class Patient:
         return self.used >= self.timeout or now - self.start >= self.timeout * BUSY_MOST
 
     def said(self) -> str:
-        """Its timeout in words: the seconds it had, and the clock's where a busy computer made them longer."""
-        clock = time.monotonic() - self.start
-        return f"{self.timeout:g} seconds" + (f" ({clock:.0f} on the clock: the computer was busy)" if clock >= self.timeout * 1.5 else "")
+        """Its timeout in words: the seconds it had, and the clock's where a busy computer made them longer. The clock
+        is the one its time was last counted at (``up``), and it's said only where the computer's load stretched it: a
+        count that came late with every second its own (a tick that overslept, the tool's ending) isn't a busy computer's."""
+        clock = self.last - self.start
+        return f"{self.timeout:g} seconds" + (f" ({clock:.0f} on the clock: the computer was busy)" if clock >= max(self.timeout, self.used) * 1.5 else "")
 
 
 def patient_run(cmd: list[str], timeout: float, check: bool = False, capture_output: bool = False, **kw) -> subprocess.CompletedProcess:
@@ -1097,14 +1125,22 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
         for i, r in enumerate(read):
             for f in r or []:
                 readers.setdefault(f, set()).add(i)
+    # (a tool run as a command, with several checks: its checks among the computer's workers, one pool with the tests'
+    # and every other tool's — callboard/budget.py; a single check, or the code called from another program, as ever)
+    places = budget.Places(len(checks)) if len(checks) > 1 and memo.command() else None
     progress = None
     _READY.pop(bar, None)   # (its bar as it got ready: these checks carry on on it)
     if feeding():
         progress = Progress(len(readers), unit="files checked", bar=bar, stream=stream) if readers else \
             Progress(len(checks), unit="checks done", bar=bar, stream=stream)
-        progress.workers = len(checks)
+        # (its workers: its checks — with a place among the computer's workers, no more than one tool has (budget.each):
+        # the row's "16 workers" for 52 small checks; those at work, of them, as they go — ``moved``)
+        progress.workers = places.asked if places is not None else len(checks)
+        progress.has = progress.workers
+        progress.busy = 0 if places is not None else progress.workers   # (with places, none at work until one takes its place: the row's count once done is the most that were)
         progress.show(", ".join(c.name for c in checks), ticking=True)
         _BAR.append(progress)
+    working: set[int] = set()   # (the checks in a place now)
     outcomes: list[Outcome | None] = [None] * len(checks)
     told = [False] * len(checks)   # (what a check found, said as it came: ``report``)
     lock = threading.Lock()
@@ -1122,6 +1158,12 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
         """The bar as the checks stand (``lock`` held): the files done, and the work done; ``label`` a check that ended."""
         if progress is None:
             return
+        # (the checks at work now, of them all: the row's "2/4 workers" — with a place among the computer's workers,
+        # those in one; the rest wait for room, or are done)
+        if places is not None:
+            progress.busy, progress.has = len(working), min(places.asked, max(1, places.may))
+        else:
+            progress.busy, progress.has = sum(1 for o in outcomes if o is None), len(checks)
         if readers:
             def has(j: int, f: str) -> bool:
                 return outcomes[j] is not None or f in marked[j]
@@ -1226,11 +1268,31 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
                 progress.bad = bad
                 moved(name)
 
-    threads = [threading.Thread(target=one, args=(i, c), name=c.name) for i, c in enumerate(checks)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
+    def placed(i: int, c: Check) -> None:
+        """A check run in a place of the computer's workers (budget.Places): at once where there's room for it, else
+        once another check, here or in another run, is done."""
+        if places is None:
+            return one(i, c)
+        with places:
+            with lock:
+                working.add(i)
+                moved()
+            try:
+                return one(i, c)
+            finally:
+                with lock:   # (its place given back: no longer among those at work — the last to end leaves none)
+                    working.discard(i)
+                    moved()
+
+    threads = [threading.Thread(target=placed, args=(i, c), name=c.name) for i, c in enumerate(checks)]
+    try:
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        if places is not None:
+            places.close()
     done = [o for o in outcomes if o is not None]
     for i, o in enumerate(outcomes):
         if o is not None and not told[i]:
@@ -1364,23 +1426,110 @@ def streamed(cmd: list[str], timeout: float, bar: str = "", **kw) -> subprocess.
         rc = proc.wait()
     finally:
         done.set()
+        for pipe in (proc.stdout, proc.stderr):   # (its pipes closed with it: never left to the collector)
+            if pipe is not None and not killed:
+                pipe.close()
     if killed:
         raise subprocess.TimeoutExpired(cmd, timeout, output=watch.said())
     return subprocess.CompletedProcess(cmd, rc, "".join(out), "".join(err))
 
 
-def json_out(cmd: list[str], streaming: bool = False, **kw) -> tuple[object | None, subprocess.CompletedProcess]:
+FRESH_VAR = "CALLBOARD_FRESH"   # (callboard --fresh: every tool run, whatever answer is kept — callboard/unittests.py's too)
+READS_MOST = 20000   # the most files looked at to know a run would say the same: past it, the tool is simply run
+
+
+def reads(said: list[object], files: list[str], seen: list[str] | None = None) -> str:
+    """Everything a run of a tool reads, as one word (a SHA-256): two runs with the same word say the same. ``said``:
+    what it's told (its command with its version in it, its settings, what of the environment it reads); ``files``:
+    the files it reads, each by what's in it; ``seen``: files it might read (a script another sources), each by its size
+    and when it was last written. Paths from the project's root, or whole. "" where that can't be known — a file of
+    ``files`` that can't be read, more files than are worth it — and the tool is run."""
+    import hashlib
+    if len(files) + len(seen or []) > READS_MOST:
+        return ""
+    h = hashlib.sha256()
+
+    def add(*words: object) -> None:
+        for w in words:
+            h.update(repr(w).encode("utf-8", "replace") + b"\0")
+    add("said", *said)
+    for f in files:
+        try:
+            with open(os.path.join(ROOT, f), "rb") as fh:
+                add("file", f, hashlib.sha256(fh.read()).hexdigest())
+        except OSError:
+            return ""
+    for f in seen or []:
+        try:
+            st = os.stat(os.path.join(ROOT, f))
+            add("seen", f, st.st_size, st.st_mtime_ns)
+        except OSError:
+            add("seen", f, None)
+    return h.hexdigest()
+
+
+def answer_file(tool: str) -> str:
+    """Where ``tool``'s last answer over this project is kept, with the word for what it read (``reads``): the
+    project's cache, one file a tool and a project."""
+    import hashlib
+    return os.path.join(home.cache(ROOT), "answers", f"{tool}-{hashlib.sha256(os.path.realpath(ROOT).encode()).hexdigest()[:12]}.json")
+
+
+def answered(tool: str, word: str, cmd: list[str]) -> subprocess.CompletedProcess | None:
+    """``tool``'s last run here, where it read just what ``word`` says (``reads``): what it said then, as that run's
+    own; None where there's none kept, or it read something else."""
+    try:
+        with open(answer_file(tool), encoding="utf-8") as fh:
+            kept = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not (isinstance(kept, dict) and word and kept.get("inputs") == word and isinstance(kept.get("rc"), int) and isinstance(kept.get("stdout"), str)):
+        return None
+    return subprocess.CompletedProcess(cmd, kept["rc"], kept["stdout"], str(kept.get("stderr") or ""))
+
+
+def answer_kept(tool: str, word: str, got: subprocess.CompletedProcess) -> None:
+    """``tool``'s run kept as its answer for ``word``: written whole, or not at all."""
+    where = answer_file(tool)
+    try:
+        os.makedirs(os.path.dirname(where), exist_ok=True)
+        with open(f"{where}.{os.getpid()}.new", "w", encoding="utf-8") as fh:
+            json.dump({"inputs": word, "rc": got.returncode, "stdout": got.stdout, "stderr": got.stderr or ""}, fh)
+        os.replace(f"{where}.{os.getpid()}.new", where)
+    except OSError:
+        pass
+
+
+def json_out(cmd: list[str], streaming: bool = False, kept: tuple[str, Callable[[], str]] | None = None, unless: str = "",
+             **kw) -> tuple[object | None, subprocess.CompletedProcess]:
     """A tool's JSON output (its findings), or None when it didn't give any (``timeout``: a slow tool's own, in seconds).
-    ``streaming``: its errors read as they come, its progress records moving the bar (``streamed``)."""
+    ``streaming``: its errors read as they come, its progress records moving the bar (``streamed``). ``kept``: the
+    tool's name and what gives the word for all this run reads (``reads``; "" where that can't be known): where its
+    last run here read the same, what that run said is said again, the tool not run; else it's run, and its answer kept
+    for the next — only one it gave as JSON, and only where nothing it read changed while it ran (a fix, an edit); never
+    one that says it couldn't run (an object with an ``error``), nor one that names ``unless`` (a folder of this run
+    alone: the next run's is another). With FRESH_VAR set (callboard --fresh) the tool is run whatever is kept."""
     kw.setdefault("timeout", TIMEOUT)
+    word = kept[1]() if kept else ""
+    if kept and word and not os.environ.get(FRESH_VAR):
+        got = answered(kept[0], word, cmd)
+        if got is not None:
+            try:
+                return json.loads(got.stdout), got
+            except ValueError:
+                pass
     try:
         got = streamed(cmd, cwd=ROOT, **kw) if streaming else call(cmd, cwd=ROOT, capture_output=True, text=True, **kw)
     except subprocess.TimeoutExpired as e:
         return None, subprocess.CompletedProcess(cmd, 124, "", no_answer(e))
     try:
-        return json.loads(got.stdout), got
+        said = json.loads(got.stdout)
     except ValueError:
         return None, got
+    couldnt = isinstance(said, dict) and bool(said.get("error"))
+    if kept and word and isinstance(got.stdout, str) and not couldnt and not (unless and unless in got.stdout) and word == kept[1]():
+        answer_kept(kept[0], word, got)
+    return said, got
 
 
 def last_line(got: subprocess.CompletedProcess) -> str:

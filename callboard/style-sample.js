@@ -18,7 +18,8 @@
 // Needs Playwright (the project's own install, plan.packages; style.py passes NODE_PATH too). It says how it's going on stdout, a line of JSON each, for style.py's progress bar (callboard/progress.py):
 // {"total": n} first, {"page": "<what was looked at>"} after each page, {"partial": {"shots", "done": [id, ...]}} each
 // time more looks have all their pictures (callboard/style.py review shows those while the rest are taken), and last
-// {"shots": {"<id>": [{"label", "before", "after", "same", "diff", "failed"?}, ...]}}: the pictures of each look, two by two.
+// {"shots": {"<id>": [{"label", "before", "after", "same", "diff", "failed"?, "placed"?}, ...]}}: the pictures of each look,
+// two by two (placed: the sides the look isn't on, cropped round the same part of their page: anchor).
 // Node runs this (its globals); what a function given to the page reads is the page's, through globalThis.
 "use strict";
 require("./cli.js").front(process.argv.slice(2), "node callboard/style-sample.js", "The style sample's pictures (callboard/style.py sample runs this; not run by hand).",
@@ -242,20 +243,65 @@ async function rule(p, look, off) {
   }, [look, off]);
 }
 
-// Where the marked element is on the page (page coordinates), or null.
-async function box(p) {
-  return p.evaluate(() => {
-    const el = globalThis.document.querySelector("[data-style-sample]");
+// The nearest thing round the look's element that the other side has too (still.js placed): so a side the element isn't
+// on — a new rule's markup, which the Before doesn't have — is cropped round the same part of its page (the same
+// setting, the same card), not at the same page coordinates, which show something else once the page is laid out
+// again above it. Run in the page: "keys", from the marked element out, each ancestor's id and the words it starts
+// with (each with which of the page's places for those words it is, of how many: a word said all over the page, "on",
+// "GB", is used only where both sides have it as often); "mark", the element a key names, marked (data-style-anchor):
+// whether there was one.
+function ANCHOR([mode, key]) {
+  const doc = globalThis.document;
+  const seen = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const line = (el) => (el.innerText || "").trim().split("\n")[0].trim();
+  const places = (text) => {   // (the innermost elements that start with the words, in the page's order)
+    const hits = [...doc.body.querySelectorAll("*")].filter((el) => (el.textContent || "").includes(text) && seen(el) && line(el) === text);
+    return hits.filter((el) => !hits.some((o) => o !== el && el.contains(o)));
+  };
+  doc.querySelectorAll("[data-style-anchor]").forEach((x) => x.removeAttribute("data-style-anchor"));
+  if (mode === "keys") {
+    const keys = [];
+    for (let el = doc.querySelector("[data-style-sample]"); el && el !== doc.body; el = el.parentElement) {
+      if (el.id && !keys.some((k) => k.id === el.id)) keys.push({ id: el.id });
+      const text = line(el);
+      if (!text || text.length > 120 || keys.some((k) => k.text === text)) continue;
+      const hits = places(text), index = hits.findIndex((h) => el.contains(h));
+      if (index >= 0) keys.push({ text, index, count: hits.length });
+    }
+    return keys;
+  }
+  const el = key.id ? doc.getElementById(key.id) : (places(key.text).length === key.count ? places(key.text)[key.index] : null);
+  if (!el || !seen(el)) return false;
+  el.setAttribute("data-style-anchor", "");
+  return true;
+}
+// A look's element on one side and not the other: the nearest key (ANCHOR) found on both, marked on both; whether one was.
+async function anchor(ss) {
+  const has = SIDES.filter((sd) => ss[sd].box), lack = SIDES.filter((sd) => !ss[sd].box);
+  if (!has.length || !lack.length) return false;
+  for (const key of await ss[has[0]].p.evaluate(ANCHOR, ["keys", null])) {
+    if (!(await ss[lack[0]].p.evaluate(ANCHOR, ["mark", key]))) continue;
+    if (await ss[has[0]].p.evaluate(ANCHOR, ["mark", key])) return true;
+  }
+  for (const sd of SIDES) await ss[sd].p.evaluate(() => globalThis.document.querySelectorAll("[data-style-anchor]").forEach((x) => x.removeAttribute("data-style-anchor")));
+  return false;
+}
+
+// Where the marked element is on the page (page coordinates), or null (``mark``: another mark, data-style-anchor).
+async function box(p, mark) {
+  return p.evaluate((mark) => {
+    const el = globalThis.document.querySelector("[" + mark + "]");
     if (!el) return null;
     const r = el.getBoundingClientRect();
     return r.width && r.height ? { x: r.left + globalThis.scrollX, y: r.top + globalThis.scrollY, w: r.width, h: r.height } : null;
-  });
+  }, mark || "data-style-sample");
 }
 
 // A crop of the same size on every side, round the look's element on each side at the same spot in the picture
 // (still.js crops), wherever the page has it: a page taller above it on one side (a chart drawn without the new rule's
 // styles) doesn't slide the element out of that side's picture. A side the element isn't on is cropped where the other
-// side has it (that spot of the page then, for what was there). Never narrower than MIN_W nor taller than MAX_H (CSS
+// side has it — by the nearest thing round it that both sides have (anchor), else that spot of the page then, for what
+// was there. Never narrower than MIN_W nor taller than MAX_H (CSS
 // pixels), so a tall, thin element (a vine down the page's edge) comes with the page beside it, not stretched into a
 // strip. The element is measured again after the pictures: if it moved (the page laid itself out again while it was
 // photographed), they're taken again where it is now, and if it still won't hold still, or a page's edge kept a crop
@@ -266,7 +312,7 @@ async function shoot(sides, file, shot) {
     const at = {};
     for (const [side, s] of Object.entries(sides)) {
       const size = await s.p.evaluate(() => ({ w: globalThis.document.documentElement.scrollWidth, h: globalThis.document.documentElement.scrollHeight }));
-      at[side] = { box: s.box ? await box(s.p) : null, size };
+      at[side] = { box: s.box ? await box(s.p) : null, anchor: s.anchored ? await box(s.p, "data-style-anchor") : null, size };
     }
     return at;
   };
@@ -276,7 +322,7 @@ async function shoot(sides, file, shot) {
   for (let tries = 0; tries < 2; tries++) {
     const c = crops(at, { minW: MIN_W, maxH: MAX_H, pad: PAD });
     if (!c) return {};
-    out = { clip: null, aligned: c.aligned, clips: c.clips };
+    out = { clip: null, aligned: c.aligned, clips: c.clips, ...(c.placed ? { placed: c.placed } : {}) };
     for (const side of Object.keys(sides)) {
       const clip = c.clips[side];
       out.clip = out.clip || clip;   // (where on the page it is: callboard/style.py puts crops of one spot on one card)
@@ -364,7 +410,7 @@ async function drawFile(browser, file, out) {
 const WORKERS = Math.max(1, Math.min(8, os.cpus().length));
 const tasks = [];
 const idle = [];   // (workers waiting for a task to be queued, or for the last to finish)
-let busy = 0, seq = 0, failed = null;
+let busy = 0, seq = 0, failed = null;   // (busy: the workers on a task now — said with each page done, for the bar's "5/8 workers")
 const wake = () => { while (idle.length) idle.shift()(); };
 function queue(rank, fn) { tasks.push({ rank, seq: seq++, fn }); wake(); }
 async function drained() {
@@ -407,11 +453,12 @@ async function drained() {
     comparing = c.catch(() => {});
     return c;
   };
-  const pair = async (label, before, after, tag, clip, aligned, caught, failed) => {
+  const pair = async (label, before, after, tag, clip, aligned, caught, failed, placed) => {
     // (a side that didn't finish drawing: not compared, and never "the same" — the capture failed, not the look)
     const c = failed ? { same: false } : await compared(before, after, tag + "-diff.png");
     return { label, before, after, same: c.same, diff: c.diff || null, px: c.px || 0, areas: c.areas || 0, clip: clip || null,
-      ...(aligned === false ? { aligned: false } : {}), ...(caught === false ? { caught: false } : {}), ...(failed ? { failed } : {}) };
+      ...(aligned === false ? { aligned: false } : {}), ...(caught === false ? { caught: false } : {}), ...(failed ? { failed } : {}),
+      ...(placed ? { placed } : {}) };
   };
   const done = new Set();
   const drawn = new Array(images.length), shot = [], fixed = [];
@@ -498,6 +545,7 @@ async function drained() {
           if (there && !(await force(p, it.find, true))) caught = false;   // (its states: on where it's drawn)
           ss[side] = { p, box: there ? await box(p) : null };
         }
+        if (!opened && await anchor(ss)) for (const side of SIDES) ss[side].anchored = true;   // (a side it isn't on: cropped round the same part of the page)
         const states = (it.find.states || []).map((t) => t[1].join("+")).join(", ");
         const frames = it.find.frames || [null];
         for (const at of frames) {
@@ -529,9 +577,9 @@ async function drained() {
         if (opened) for (const side of SIDES) await shut(ss[side].p);
       }
       for (const side of SIDES) await open_[side].ctx.close();
-      say({ page: lookName(look) + ": " + pg });
+      say({ page: lookName(look) + ": " + pg, busy: busy });
       for (const x of got) {
-        x.pair = x.g.before || x.g.after ? await pair(lookName(look) + " · /" + pg + x.label, x.g.before || null, x.g.after || null, "look" + x.it.id + "-" + tag + x.part, x.g.clip, x.g.aligned, x.caught, failed) : null;
+        x.pair = x.g.before || x.g.after ? await pair(lookName(look) + " · /" + pg + x.label, x.g.before || null, x.g.after || null, "look" + x.it.id + "-" + tag + x.part, x.g.clip, x.g.aligned, x.caught, failed, x.g.placed) : null;
       }
       shot[n] = { look, got };
       if (!--waiting[pg]) {
@@ -553,7 +601,7 @@ async function drained() {
         if (there && there.opened) await shut(p);
       }
       await ctx.close();
-      say({ page: "finding the looks: " + pg + (side === "before" ? " (before)" : "") });
+      say({ page: "finding the looks: " + pg + (side === "before" ? " (before)" : ""), busy: busy });
       found[at][side] = ids;
       settle();
     }));
@@ -588,7 +636,7 @@ async function drained() {
           const c = bad ? { same: false } : await compared(before, after, file("diff", k));
           pair[key] = { before, same: c.same, diff: c.diff || null, px: c.px || 0, areas: c.areas || 0, ...(bad ? { failed: bad } : {}) };
         }
-        say({ page: lookName(look) + ": " + pg });
+        say({ page: lookName(look) + ": " + pg, busy: busy });
         fixed[n] = { look, pg, after, pair };
       });
     }

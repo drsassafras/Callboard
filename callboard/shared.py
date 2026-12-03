@@ -14,7 +14,8 @@ Its sources, each kept by the code that knows it:
   manifest.json (``callboard tool themekit sync <folder>`` makes one; ``sync`` here brings each back in step).
 
 Its rules (SCHEMA): ``test_missing`` a shared test the project has no copy of, ``test_edited`` a copy edited by hand,
-``test_behind`` a copy its source has moved on from, ``no_reason`` one left out with no reason. Nothing is held that no
+``test_behind`` a copy its source has moved on from, ``test_uncommitted`` a theme kit made from Dionysus work not
+committed yet (it clears itself once Dionysus commits the same), ``no_reason`` one left out with no reason. Nothing is held that no
 file says: with no rule at a gate, nothing is.
 
 Reported through the common code every check tool uses (callboard/checks.py's run): a requirement for each copy, its
@@ -36,14 +37,17 @@ SCHEMA = policy.Schema("shared", "Shared Code", {
     "test_missing": policy.Setting("level", "a shared test or library the project has no copy of", label="A shared copy is missing"),
     "test_edited": policy.Setting("level", "a copy edited by hand: it's no longer what its source keeps", label="A shared copy was edited by hand"),
     "test_behind": policy.Setting("level", "a copy its source (your MyStandards, callboard, Dionysus) has moved on from", label="A shared copy is behind its source"),
+    "test_uncommitted": policy.Setting("level", "a theme kit made from Dionysus work not committed there yet: it clears once Dionysus commits the same",
+                                       label="A shared copy is from its source's uncommitted work"),
     "no_reason": policy.Setting("level", "a shared test, or one of its checks, left out with no reason recorded in callboard.toml", label="A shared copy is left out with no reason"),
 }, "The code copied into the project from one source and kept in step: MyStandards' shared tests and libraries, and Dionysus's theme kits.")
-KINDS = ("test_missing", "test_edited", "test_behind", "no_reason")
+KINDS = ("test_missing", "test_edited", "test_behind", "test_uncommitted", "no_reason")
 BAR = "shared"
 MET = "shared copies current"
 FIX = {"test_missing": "callboard tool shared sync writes it",
        "test_edited": "put it back as its source has it (callboard tool shared sync)",
-       "test_behind": "callboard tool shared sync brings it up to date"}
+       "test_behind": "callboard tool shared sync brings it up to date",
+       "test_uncommitted": "commit that work in Dionysus (nothing to sync again)"}
 
 
 def templates_of(root: str, seen: list[dict] | None = None) -> list[tuple[str, list[tuple[str, str]]]]:
@@ -79,7 +83,8 @@ def kits_of(root: str, src: str, seen: list[dict] | None = None) -> list[tuple[s
         rel = os.path.relpath(folder, root)
         try:
             lines = themekit.lines(folder, src, rel)
-            state = "edited" if any(k == "test_edited" for _, k in lines) else "behind" if lines else "current"
+            kinds = {k for _, k in lines}
+            state = "edited" if "test_edited" in kinds else "behind" if "test_behind" in kinds else "uncommitted" if kinds else "current"
         except themekit.KitError as e:
             lines, state = [(f"{rel}: {e}", "test_edited")], "broken"
         if seen is not None:
@@ -131,20 +136,33 @@ def check() -> int:
         got = [Finding("Shared Code", "", 0, 0, "warning", line, level=level[kind], rule=kind) for line, kind in lines]
         return Check(name, lambda: Outcome("Shared Code", "", got))
 
-    off = [n for n, lines in reqs if lines]
+    off = [n for n, lines in reqs if any(k != "test_uncommitted" for _, k in lines)]
+    loose = [n for n, lines in reqs if lines and n not in off]
+    def named(names: list[str], most: int = 3) -> str:
+        """The copies by name, the first few: which ones, on the line under the bar, with no page to open for it."""
+        return ", ".join(names[:most]) + (f" and {len(names) - most} more" if len(names) > most else "")
+    # (the line under the bar: the copies that need something first, by name — its last facts are the first left off
+    # where the board has no room; one made from work not committed yet is said on its own, never as current too)
+    facts = []
     if off:
-        facts = [counted(len(off), "shared copy", "shared copies") + " not as " + ("its source keeps it" if len(off) == 1 else "their sources keep them"),
-                 "callboard tool shared sync writes them; leave a shared test out only in callboard.toml, with the reason"]
+        facts.append(counted(len(off), "shared copy", "shared copies") + " not as " + ("its source keeps it" if len(off) == 1 else "their sources keep them") + ": " + named(off))
+    if loose:
+        facts.append("waiting for a commit in Dionysus: " + named(loose))
+    if off:
+        facts.append("callboard tool shared sync writes them; leave a shared test out only in callboard.toml, with the reason")
     else:
-        facts = [counted(len(reqs), "shared copy", "shared copies") + " current" if reqs else "no shared code here to keep in step"]
+        facts.append(counted(len(reqs) - len(loose), "shared copy", "shared copies") + " current" if reqs else "no shared code here to keep in step")
     return checks.run([unit(n, lines) for n, lines in reqs], bar=BAR, rules=rules, met=MET, facts=facts,
-                      notes=dict.fromkeys(policy.LEVELS, "shared copy out of step"), more=page(root, seen))
+                      # (beside its title: out of step only where a copy isn't as its source keeps it; one made from its source's work not
+                      # committed yet is as that work has it, and only waits for the commit there)
+                      notes=dict.fromkeys(("fail", "warn", "info"), "shared copy out of step" if off else "waiting for a commit in Dionysus"), more=page(root, seen))
 
 
 def sync(root: str) -> int:
     """``callboard tool shared sync``: every shared test written into the project as its template has it (made, or
     brought back in step), but the ones callboard.toml leaves out with a reason; and every theme kit already in it made
-    again from Dionysus's committed themes, as it was made (its theme, mode and decorations). Nothing is committed."""
+    again from Dionysus's themes as they are in its checkout (committed or not, its uncommitted looks held to its style
+    guide first: callboard/themekit.py's build), as it was made (its theme, mode and decorations). Nothing is committed."""
     from callboard import templates, themekit
     from callboard.progress import counted, result
     wrote, kept = [], []
@@ -171,11 +189,11 @@ def sync(root: str) -> int:
             kept.append(f"Theme kit ({rel}): no Dionysus checkout to make it from (set CALLBOARD_THEMES_FROM)")
             continue
         try:
-            if not themekit.lines(folder, src, rel):
+            if themekit.as_checkout(folder, src):   # (as Dionysus's checkout has it, committed or not: nothing to write)
                 continue
             m = themekit.manifest(folder)
             d = m.get("default") or themekit.DEFAULT
-            changed = themekit.sync(folder, src, "HEAD", d.get("theme", themekit.DEFAULT["theme"]), d.get("mode", themekit.DEFAULT["mode"]), m.get("decorations", True) is not False)
+            changed = themekit.sync(folder, src, themekit.WORKTREE, d.get("theme", themekit.DEFAULT["theme"]), d.get("mode", themekit.DEFAULT["mode"]), m.get("decorations", True) is not False)
         except themekit.KitError as e:
             print(result(f"{rel}: {e}"))
             return policy.BROKEN

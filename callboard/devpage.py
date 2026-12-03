@@ -3,7 +3,7 @@ page): their colours, light and dark, and their tab icon (callboard's stage: ico
 servers answer: to the browser that opened the address they printed only (Session), with the same headers (send): the
 shared standard's (callboard/secureheaders.py: MyStandards' library, callboard's own copy)."""
 
-from callboard import routes, safewrites, secureheaders
+from callboard import memo, routes, safewrites, secureheaders
 
 # The Trusted Types policy a dev page's script makes, the one way it hands the page HTML (devui.html, style.py's review
 # page: each makes it once, by this name)
@@ -415,6 +415,7 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
             self._json(routes_post[where], dict(self.asked.body or {}))
 
     safewrites.install()   # (every write made while a GET is answered is seen from here on)
+    memo.serving()   # (pages served from here on: each request asks git itself, nothing kept for the process's life)
     try:
         server = http.server.ThreadingHTTPServer(("127.0.0.1", kept["port"] if kept else port), Handler)
     except OSError:   # (its old port's taken now: a new address, and a new tab)

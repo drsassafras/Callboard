@@ -11,6 +11,7 @@
  "writers": {
   "callboard/audit.py": "runs Ghostlight to read the security audit's state",
   "callboard/board.py": "runs the board's steps, and keeps each run's record in the cache",
+  "callboard/budget.py": "keeps which runs of tests and checks are under way on this computer (a file each, in the user's cache), to share its workers between them",
   "callboard/browsers.py": "runs browserslist in a scratch folder to read the target browsers",
   "callboard/buildcheck.py": "scratch files for the build tools it runs (ShellCheck, actionlint)",
   "callboard/checks.py": "fetches each check tool at its version into the cache, and runs it",
@@ -24,6 +25,7 @@
   "callboard/everywhere.py": "a scratch project for each project it checks (links to its code, the templates and its rules copied), made and removed; keeps each project's last verdict in the cache",
   "callboard/gate.py": "a gate's run: runs its checks, and keeps the run's record",
   "callboard/home.py": "asks git where the project is",
+  "callboard/human.py": "runs ps to read who started it, and asks at the terminal (/dev/tty), throwing away what was typed before the question",
   "callboard/i18n.py": "writes the translation catalogs, and runs the tools that read them",
   "callboard/install.py": "sets callboard up in a project, and takes it out: its files and git hooks",
   "callboard/measure.py": "keeps what each check tool's settings measured against the code",
@@ -32,6 +34,7 @@
   "callboard/plan.py": "keeps the board's plan as read, in the cache",
   "callboard/policy.py": "callboard.toml itself: the one place a project's rules are saved",
   "callboard/previews.py": "runs the project's tests on what comes next, in scratch environments",
+  "callboard/previewsimage.py": "builds the project's image for the previews and runs its tests in containers of it, its choices kept in the cache",
   "callboard/progress.py": "keeps how long each step took, for the progress bar",
   "callboard/release.py": "runs the release checks, and writes the release's own notes",
   "callboard/setup.py": "installs what the Environment block says is missing, only when asked",

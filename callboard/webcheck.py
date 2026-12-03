@@ -34,6 +34,7 @@ Playwright's own. Exit 0 clean, 1 something found, 2 a tool couldn't run.
 """
 
 import argparse
+import functools
 import json
 import os
 import shlex
@@ -177,6 +178,52 @@ def findings(tool: str, got: list) -> list[Finding]:
             for f in got if isinstance(f, dict)]
 
 
+KEPT = ("stylelint", "eslint", "typescript", "htmlvalidate")   # (the tools that only read files: their answer kept; the others draw pages in a browser)
+READ_ENV = ("NODE_OPTIONS", "NODE_PATH", "BROWSERSLIST_ENV", "BROWSERSLIST_CONFIG", "BROWSERSLIST_STATS", "CALLBOARD_WEB_TARGETS")
+
+
+@functools.cache
+def node_version() -> str:
+    """The Node on this computer, as it says ("v22.11.0"); "" where it can't."""
+    try:
+        return subprocess.run(["node", "--version"], capture_output=True, text=True, timeout=30).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def tool_reads(key: str, sent: dict, scratch: str) -> str:
+    """Everything a run of tool ``key`` on the job ``sent`` reads, as one word (checks.reads, the check tools' own):
+    the job (a file the plan made by what's in it, not by this run's folder for it), Node, callboard's harness, every
+    file of the project git doesn't ignore (the tools' own settings, what a script imports), and the tool's install.
+    "" where that can't be known (no git, no Node, a made file gone): the tool is simply run."""
+    import hashlib
+    try:
+        got = subprocess.run(["git", "-C", ROOT, "ls-files", "-z", "-co", "--exclude-standard"], capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    node = node_version()
+    if got.returncode != 0 or not node:
+        return ""
+    names = sorted(n for n in got.stdout.decode("utf-8", "replace").split("\0") if n)
+    files = [n for n in names if os.path.isfile(os.path.join(ROOT, n))]
+    made = []
+    for f in sent.get("files") or []:
+        if f.get("made"):
+            try:
+                with open(f["path"], "rb") as fh:
+                    made.append((f.get("as"), hashlib.sha256(fh.read()).hexdigest()))
+            except OSError:
+                return ""
+    where = str(sent.get("packages") or "")
+    name = TOOLS[key][1]
+    install = [os.path.join(where, x) for x in ("package.json", "package-lock.json", os.path.join("node_modules", ".package-lock.json"),
+                                                os.path.join("node_modules", *name.split("/"), "package.json"))]
+    job = json.dumps({k: v for k, v in sent.items() if k != "files"} | {"files": [f for f in sent.get("files") or [] if not f.get("made")]},
+                     sort_keys=True, default=str).replace(scratch, "<scratch>")
+    said = ["webcheck", key, os.path.realpath(ROOT), node, job, made, [n for n in names if n not in set(files)], [(k, os.environ.get(k)) for k in READ_ENV]]
+    return checks.reads(said, files, [HARNESS, *install])
+
+
 def tool_run(key: str, job: dict, pinned) -> Outcome:
     """One tool run by callboard/webcheck.js on its job, and what it found."""
     name = TOOLS[key][0]
@@ -186,9 +233,13 @@ def tool_run(key: str, job: dict, pinned) -> Outcome:
     if not where:
         return Outcome(name, "", None, why)
     path = os.path.join(job["scratch"], f"{key}.json")
+    sent = {k: v for k, v in job.items() if k not in ("package", "folder", "scratch", "lacks")} | {"packages": where}
     with open(path, "w", encoding="utf-8") as fh:
-        json.dump({k: v for k, v in job.items() if k not in ("package", "folder", "scratch", "lacks")} | {"packages": where}, fh)
-    got, run = checks.json_out(["node", HARNESS, key, path], timeout=TOOL_TIMEOUT, streaming=True)   # (what it's done with, as it goes: the bar)
+        json.dump(sent, fh)
+    # (what it's done with, as it goes: the bar; a tool that only reads files, with nothing it reads changed since its
+    # last run here, says that run's answer again and isn't run — the shared code's, checks.json_out)
+    got, run = checks.json_out(["node", HARNESS, key, path], timeout=TOOL_TIMEOUT, streaming=True, unless=job["scratch"],
+                               kept=(f"webcheck-{key}", lambda: tool_reads(key, sent, job["scratch"])) if key in KEPT else None)
     if not isinstance(got, dict):
         return Outcome(name, "", None, f"{name} didn't run: {checks.last_line(run)}")
     if got.get("error"):

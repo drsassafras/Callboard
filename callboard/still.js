@@ -23,7 +23,8 @@
 //   crops(sides)    where to crop one element on each side of a comparison: the same size everywhere, and each side's
 //                   crop round that side's own element at the same spot in the picture, so a page that's taller or
 //                   shorter above it on one side doesn't slide the element out of that side's picture (Before and After
-//                   would then show two different parts of the page, and the whole crop reads as changed)
+//                   would then show two different parts of the page, and the whole crop reads as changed); a side
+//                   the element isn't on, round the same part of its page (placed: by an anchor both sides have)
 //
 // Needs Playwright, as the tools that use it do (npm ci --prefix dev && npx --prefix dev playwright install chromium).
 // Node runs this (its globals); what a function given to the page reads is the page's, through globalThis.
@@ -108,16 +109,17 @@ async function unfinished(page, words) {
   }, words || []);
 }
 
-// sides: {name: {box: {x, y, w, h} (page coordinates) or null, size: {w, h} (the page's)}}; opts: {minW, maxH, pad}.
-// Returns null when no side has the element, else {clips: {name: {x, y, width, height}}, aligned}: one size for every
+// sides: {name: {box: {x, y, w, h} (page coordinates) or null, anchor: the same or null, size: {w, h} (the page's)}};
+// opts: {minW, maxH, pad}. Returns null when no side has the element, else {clips: {name: {x, y, width, height}},
+// aligned, placed?: [the sides the element isn't on, cropped by their anchor]}: one size for every
 // side (never narrower than minW nor taller than maxH, nor bigger than the smallest page), the element at the same
 // offset in each side's crop (centred across, pad below the crop's top) wherever the element is on that side's page. A
-// side without the element is cropped where the first side that has it has it (that spot of the page, for what was
-// there). aligned is false when a page's edge kept a crop from being put round its element at that same offset: the
+// side without the element is cropped where it would be by its anchor (placed); with no anchor, where the first side
+// that has it has it (that spot of the page, for what was there). aligned is false when a page's edge kept a crop from being put round its element at that same offset: the
 // pictures then don't show the element at the same spot, and the tool says so rather than comparing them as if they did.
 function crops(sides, opts) {
   const { minW = 640, maxH = 440, pad = 24 } = opts || {};
-  const all = Object.entries(sides);
+  const all = Object.entries(placed(sides));
   const found = all.filter(([, s]) => s.box);
   if (!found.length) return null;
   const bw = Math.max(...found.map(([, s]) => s.box.w)), bh = Math.max(...found.map(([, s]) => s.box.h));
@@ -141,7 +143,21 @@ function crops(sides, opts) {
     if (s.box && (Math.abs(b.x - x - ox.o) > 0.5 || Math.abs(b.y - y - oy.o) > 0.5)) aligned = false;
     clips[name] = { x, y, width, height };
   }
-  return { clips, aligned };
+  const stood = all.filter(([, s]) => s.placed).map(([name]) => name);
+  return { clips, aligned, ...(stood.length ? { placed: stood } : {}) };
+}
+// A side the element isn't on (a new rule's markup, not in the Before) that has an anchor — the nearest thing round the
+// element that both sides have (callboard/style-sample.js anchor: an id, or the same words) — given the box the element
+// would have there: as far from that side's anchor as it is from the anchor on a side that has it. So its crop is of the
+// same part of the page (the same setting, the same card), not of the same page coordinates, which a page laid out
+// again above it puts somewhere else entirely. A side with no anchor keeps no box (cropped where the other side has it).
+function placed(sides) {
+  const from = Object.values(sides).find((s) => s.box && s.anchor);
+  if (!from) return sides;
+  return Object.fromEntries(Object.entries(sides).map(([name, s]) => [name, s.box || !s.anchor ? s : {
+    ...s, placed: true,
+    box: { x: s.anchor.x + from.box.x - from.anchor.x, y: s.anchor.y + from.box.y - from.anchor.y, w: from.box.w, h: from.box.h },
+  }]));
 }
 
-module.exports = { SHOT, isData, dataAt, frozen, fontsFirst, settle, watch, unfinished, crops };
+module.exports = { SHOT, isData, dataAt, frozen, fontsFirst, settle, watch, unfinished, crops, placed };

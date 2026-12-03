@@ -900,6 +900,7 @@ def lookup(fresh: bool = False, saved: bool = False, progress=None, extra: int =
     if not fresh and whole and time.time() - cache.get("at", 0) < A_DAY:
         if progress is not None:   # (its bar all the same: every one known, from the day's answers, by this process alone)
             progress.workers = 1 + bool(extra)
+            progress.busy, progress.has = int(bool(extra)), progress.workers   # (the day's answers read: the CVEs' look alone still at work, where there is one)
             progress.finished = "dependencies · the day's answers from upstream"
             progress.at(len(DEPS), len(DEPS) + extra, progress.finished)
         ready.set()
@@ -929,6 +930,8 @@ def lookup(fresh: bool = False, saved: bool = False, progress=None, extra: int =
         if progress is not None:
             waiting = [n for n in pending]
             at = sorted({WHERE[n] for n in waiting if WHERE.get(n)})
+            # (those still asking, of the threads started: the row's "3/9 workers"; the CVEs' one, where there is one, counted at work until the end)
+            progress.busy, progress.has = min(len(waiting) + bool(extra), progress.workers or 1), progress.workers or 1
             progress.show(f"waiting on {len(waiting)}: {', '.join(waiting)}" + (f" ({', '.join(at)})" if at and len(at) <= 2 else ""), ticking=True)
         try:
             d, got, why = answers.get(timeout=max(0.1, started + DEADLINE - time.time()))
@@ -946,6 +949,8 @@ def lookup(fresh: bool = False, saved: bool = False, progress=None, extra: int =
             failed.append(why)
         if progress is not None:
             progress.draw(f"{d.name}: " + (f"{got[1]} upstream" if got is not None else "not reached"), warned=len(failed))
+    if progress is not None:   # (every one answered, or left: of its workers the CVEs' look alone still at work, where there is one)
+        progress.busy, progress.has = int(bool(extra)), progress.workers or 1
     failed.sort(key=lambda f: [d.name for d in DEPS].index(f.split(":")[0]))  # (in DEPS' order, however they came back)
     if failed:
         old = cache.get("found") or {}
@@ -1048,7 +1053,7 @@ def check(apply: bool = True, fresh: bool = False, saved: bool = False, progress
     steps = len([p for p in moving if not p[0].package]) + len(groups)
     if progress is not None and steps:
         progress.more(steps, "done")   # (on the look's count: one bar, the dependencies then the moves)
-        progress.workers = 1   # (one at a time)
+        progress.alone()   # (one at a time)
         progress.finished = f"pins · moved on {where or 'this branch'}"
     failed: dict[str, str] = {}  # dependency -> why it wasn't moved
     olds = {d.name: have for d, have, _, _, _ in moving}

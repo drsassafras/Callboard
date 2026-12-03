@@ -120,6 +120,7 @@ def owners(std: dict) -> list[str]:
 
 
 @memo.kept
+@memo.held
 def remotes(root: str) -> list[str]:
     """The project's git remotes, each as "<host>/<owner>/<repository>" in lower case."""
     try:
@@ -165,13 +166,13 @@ def claimed(root: str, std: dict) -> tuple[bool, str]:
     if isinstance(marked, dict) and _key(root) in marked:
         return bool(marked[_key(root)]), "you marked it " + ("yours" if marked[_key(root)] else "not yours")
     who = owners(std)
-    for r in remotes(root):
+    if not who:   # (no owner to hold a remote up against: git isn't asked for them)
+        return False, "no owners are set in your standard yet"
+    got = remotes(root)
+    for r in got:
         for o in who:
             if r.startswith(o + "/"):
                 return True, "its remote is " + r
-    if not who:
-        return False, "no owners are set in your standard yet"
-    got = remotes(root)
     return False, ("its remote is " + got[0] if got else "it has no git remote") + ", not under " + ", ".join(o.removeprefix("github.com/") for o in who)
 
 

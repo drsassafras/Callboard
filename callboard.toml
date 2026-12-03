@@ -63,7 +63,7 @@ cmd = "callboard tool shared"
 title = "Web Security"
 kind = "websecurity"
 cmd = "callboard tool websecurity"
-follows = ["unit"]   # (it reads what the tests' page checks drew: run with them, it starts once they've ended)
+follows = ["unit"]
 
 [integrations.dhtml]
 title = "DHTML"
@@ -112,25 +112,28 @@ information = {level = "info", git = false}
 fresh_days = 14
 
 [coverage.dev]
-fresh = "warn"
-settled = {warn = 98}
+fresh = "fail"
+changed = {warn = 30}
 not_measured = "warn"
-changed = {warn = 90}
 
 [coverage.release]
 every_line = {fail = 98}
 each_file = {fail = 90}
-changed = "off"
+
+[coverage.stable]
+settled = {fail = 98}
 
 [shared.dev]
 test_missing = "warn"
 test_edited = "fail"
 test_behind = "warn"
+test_uncommitted = "info"
 no_reason = "fail"
 
 [shared.release]
 test_missing = "fail"
 test_behind = "fail"
+test_uncommitted = "warn"
 
 [websecurity.dev]
 not_held = "fail"

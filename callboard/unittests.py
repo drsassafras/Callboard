@@ -10,9 +10,25 @@ go, node, jvm… = true or false: the Integrations page's checkboxes).
 
     callboard tool unittests              # the suite, as callboard init sets it up for a Python project
     callboard tool unittests -k export    # what follows is the runner's own (pytest's -k, -x…; unittest's start folder)
+    callboard tool unittests test_a.Class.test_it   # that test alone, by the name its failure gave (pytest's:
+                                          # tests/test_a.py::test_it): the failure's fix on the board is this command
+    callboard tool unittests --failed     # the Python tests that failed the last time they ran, alone (a whole run
+                                          # takes them first, too)
+    callboard tool unittests --fresh      # the tests run whatever passed before: without it, a whole Python suite that
+                                          # passed clean within the day isn't run again while nothing it reads has
+                                          # changed (the project's files, this Python and its packages, callboard) —
+                                          # its result line says so, and since when
     callboard tool unittests --coverage   # and what of the package the Python tests ran, saved for callboard/coverage.py
     callboard tool unittests --workers 4  # four processes at once (auto: two per CPU core); else callboard.toml's
                                           # [unit] workers, else one — safe wherever tests share files or ports
+    callboard tool unittests --only OptimizerTests     # that class of the Python tests alone, by its name (as often as
+                                                       # there are)
+    callboard tool unittests --exclude WebCheckTests   # all but that class of the Python tests (as often as there are
+                                          # classes to leave out: what another block runs, or what this run can't);
+                                          # its coverage is saved only with --coverage
+
+The Python the tests run in is started with the warnings and -X options this run's own was (``python -W
+error::DeprecationWarning <the install>/callboard/unittests.py``: every deprecation an error, in each worker).
 
 The whole Python suite saves its coverage (callboard/coverage.py's ``measured``) whenever callboard.toml has a Coverage
 block, so the block after this one reads it as it is; a part of the suite (-k …) saves it only with --coverage.
@@ -25,7 +41,7 @@ a skipped test are held as is the integration's rules in callboard.toml ([unit] 
 code is callboard/policy.py's from them. A test skipped because something it needs isn't on this computer
 (callboard/needs.py) isn't a skip of its own: it's held to [unit] missing (callboard init sets it to warn), and a
 whole run keeps what was missing (the project's own record in its cache: callboard/needs.py's saved_path) for the
-Environment block and callboard setup. Exit 2 when the runner couldn't run at all (pytest not installed, the tests not
+Environment block and callboard install-missing. Exit 2 when the runner couldn't run at all (pytest not installed, the tests not
 found), or there are no tests to run; in guest mode (a project with no callboard.toml: nothing of its own asks for tests)
 no tests is a warning instead (exit 4), never a failure.
 """
@@ -50,7 +66,7 @@ if HOME not in sys.path:
 from callboard import home  # noqa: E402 — where the install is, and the project being checked
 
 ROOT = home.on_path()   # (the project: the folder with the callboard.toml, the tests it runs)
-from callboard import install, policy, schemas, settingcheck, toolsettings  # noqa: E402 — how a project's tests are found; what each outcome is held as; its settings; the runners' own, layer by layer
+from callboard import budget, install, policy, schemas, settingcheck, toolsettings  # noqa: E402 — how a project's tests are found; what each outcome is held as; its settings; the runners' own, layer by layer
 from callboard.progress import Progress, counted, detail, feeding, issue, result, said, status, tell, tested, timed  # noqa: E402 — the bar the dev tools share
 
 SCHEMA = schemas.TESTS   # (one schema for the tests: the levels, and a toggle per language's runner)
@@ -69,7 +85,7 @@ def runner(root: str, cover: bool = False, part: str = "") -> list[str]:
     else:
         start = "tests" if os.path.isdir(os.path.join(root, "tests")) else "test" if os.path.isdir(os.path.join(root, "test")) else "."
         feed += "import importlib; "   # (testfeed imported as the run starts: under the tracer, when there's one)
-        go = f"lambda: importlib.import_module('callboard.testfeed').run_unittest(sys.argv[1] if len(sys.argv) > 1 else {start!r})"
+        go = f"lambda: importlib.import_module('callboard.testfeed').run_unittest({start!r}, sys.argv[1:])"   # (what's named: a folder to start in, or tests by name)
     if not cover:
         return ["-c", feed + f"sys.exit(({go})())"]
     # (coverage.py puts the install first on the path as it's imported: the path put back as it was)
@@ -92,8 +108,78 @@ def workers(held: policy.Rules | None, args: list[str]) -> tuple[int, list[str]]
     if not asked and held is not None and "workers" in held.schema.settings:
         asked = held.text("workers")
     asked = asked.strip().lower()
-    n = 2 * (os.cpu_count() or 1) if asked == "auto" else int(asked) if asked.isdigit() else 1
+    n = budget.each(budget.folder()) if asked == "auto" else int(asked) if asked.isdigit() else 1
     return max(1, n), rest
+
+
+PACE = 1.0   # how often a run of several workers asks what its share of the computer's is now (seconds)
+
+
+def shared(queued: str, n: int) -> None:
+    """A run's workers told how many of them work now (testfeed.Queue.has): ``n``, written whole to the queue's folder
+    (a worker never reads half of it)."""
+    try:
+        with open(os.path.join(queued, budget.SHARE + ".new"), "w", encoding="utf-8") as fh:
+            fh.write(str(n))
+        os.replace(os.path.join(queued, budget.SHARE + ".new"), os.path.join(queued, budget.SHARE))
+    except OSError:   # (the folder gone: the run's over)
+        pass
+
+
+def left_out(args: list[str]) -> tuple[tuple[str, ...], list[str]]:
+    """The classes of the Python tests the run leaves out (--exclude <Class>, as often as there are: by the class's
+    name alone, as Dionysus's tests/run.py took them), and the runner's arguments without callboard's --exclude."""
+    out, rest = [], []
+    it = iter(args)
+    for a in it:
+        if a == "--exclude":
+            out.append(next(it, ""))
+        elif a.startswith("--exclude="):
+            out.append(a.split("=", 1)[1])
+        else:
+            rest.append(a)
+    return tuple(dict.fromkeys(x for x in out if x)), rest
+
+
+def only_of(args: list[str]) -> tuple[tuple[str, ...], list[str]]:
+    """The classes of the Python tests the run is of alone (--only <Class>, as often as there are: by the class's name
+    alone, as --exclude takes those it leaves out), and the runner's arguments without callboard's --only."""
+    out, rest = [], []
+    it = iter(args)
+    for a in it:
+        if a == "--only":
+            out.append(next(it, ""))
+        elif a.startswith("--only="):
+            out.append(a.split("=", 1)[1])
+        else:
+            rest.append(a)
+    return tuple(dict.fromkeys(x for x in out if x)), rest
+
+
+def own_options() -> tuple[str, ...]:
+    """The warnings (-W) and -X options this run's Python was started with, for the Python it runs the tests in: a run
+    started with every deprecation an error holds its tests to that, in each of its workers."""
+    out = [f"-W{w}" for w in sys.warnoptions]
+    for k, v in getattr(sys, "_xoptions", {}).items():
+        out += ["-X", k if v is True else f"{k}={v}"]
+    return tuple(out)
+
+
+AGAIN = "callboard tool unittests "   # (what runs tests by name: a failure's fix is this and its name)
+
+
+def again_for(test: str) -> str:
+    """The command that runs one Python test again alone, by its name as the runner says it (unittest's
+    test_a.Class.test_it, pytest's tests/test_a.py::test_it): a failure's fix, to paste as it is."""
+    return AGAIN + shlex.quote(test)
+
+
+def one_test(name: str) -> bool:
+    """Whether a run's argument names one test alone (not a class, a file, a folder or an option of the runner's)."""
+    if name.startswith("-") or os.path.exists(os.path.join(ROOT, name)):
+        return False
+    last = name.rsplit("::", 1)[-1].split("[", 1)[0] if "::" in name else name.rsplit(".", 1)[-1] if name.count(".") >= 2 else ""
+    return last.startswith("test")
 
 
 def measuring(args: list[str]) -> bool:
@@ -113,8 +199,10 @@ def measuring(args: list[str]) -> bool:
 
 
 def rules() -> policy.Rules | None:
-    """The rules the run is held to: its block's integration (CALLBOARD_INTEGRATION), else, run by hand, the first one
-    that runs this tool, else the first of the tests kind. None without a callboard.toml (a failure fails it, as ever)."""
+    """The rules the run is held to: its block's integration (CALLBOARD_INTEGRATION: a tests one, or a previews one
+    whose own route runs this tool — the suite in the image a project builds on what comes next, held to that block's
+    rules), else, run by hand, the first one that runs this tool, else the first of the tests kind. None without a
+    callboard.toml (a failure fails it, as ever)."""
     path = policy.find_file()
     if not path:
         return None
@@ -122,7 +210,7 @@ def rules() -> policy.Rules | None:
         cfg = policy.Config(path)
         every = cfg.integrations(all_=True)
         id_ = os.environ.get("CALLBOARD_INTEGRATION", "")
-        if not any(i["id"] == id_ and i["kind"] == "tests" for i in every):
+        if not any(i["id"] == id_ and i["kind"] in ("tests", "previews") for i in every):
             id_ = next((i["id"] for i in every if policy.runs_tool(i["cmd"], "unittests")), "") \
                 or next((i["id"] for i in every if i["kind"] == "tests"), "")
         return policy.rules(id_, cfg=cfg) if id_ else None
@@ -212,6 +300,9 @@ class Tally:
         self.known: set[str] = set()   # (runners done, or that said their own total: just what they said)
         self.workers = 1   # (how many processes run the Python tests: at the bar's right on the board)
         self.failed = self.skipped = self.warned = 0
+        # (of what's skipped or missing what it needs, those that are a part of a test — a subtest: told, each with
+        # its reason, and held as the rest are, but not counted as a test of its own; the test is, as what it came to)
+        self.parts = 0
         self.warn_level = "warning"   # (what a warning the run prints is among the board's issues, as [unit] warnings holds it: main sets it; "" off)
         self.missing: dict[str, list[str]] = {}   # (what a test needed and didn't have, "pytest (package)": the tests)
         self.skips: list[dict] = []   # (each test skipped, not as missing what it needs: {"test", "why"} — why, as it said)
@@ -221,6 +312,10 @@ class Tally:
         self.lit: tuple = ()   # (what the run had found when the gates were last lit: lit again only when that changes)
         self.ran: list[str] = []
         self.broken: list[str] = []
+        # (the Python tests this run ran and those of them that failed, by the names their runner gives them: what the
+        # next run takes first, and ``--failed`` runs alone — keep_failed)
+        self.ids_run: set[str] = set()
+        self.ids_failed: set[str] = set()
 
     def total(self) -> int:
         """The run's tests as expected now: each runner's as said, or as last run while it's under way or still to come."""
@@ -244,9 +339,16 @@ class Tally:
         if self.progress is None:
             self.progress = Progress(self.total(), bar=BAR, tests=True, unit="tests")
             self.progress.workers = self.workers
+            if self.workers == 1:   # (one process runs them: at work — the row's "1/1 worker"; several say theirs as they go, run_python)
+                self.progress.busy = self.progress.has = 1
             self.progress.show("running the tests", ticking=True)
         else:
             self.progress.total = self.total()
+
+    def whole_skipped(self) -> int:
+        """The tests skipped, whole (missing what they need, or not): what the bar and the result line count beside
+        those passed and failed — the three make the total; a part of a test skipped isn't one of them."""
+        return max(0, self.skipped + sum(len(v) for v in self.missing.values()) - self.parts)
 
     def warn(self, n: int, text: str = "") -> None:
         """``n`` more warnings, said on the bar; and what it is (``text``, as the runner said it) one of the board's
@@ -271,11 +373,14 @@ class Tally:
         policy.lit(self.held.id, judged(self.held, f, w, s, m), verdict(self.held, f, w, s, m)[0], self.held, early=True)
 
     def end(self, name: str, failed: bool = False, skipped: bool = False, text: str = "", counted: bool = True, missing: str = "",
-            why: str = "", fix: str = "") -> None:
+            why: str = "", fix: str = "", part: bool = False) -> None:
         """A test ended (``counted``: it moves the bar; a teardown that fails after it doesn't again; ``missing``: skipped
         as missing what it needs, not a skip of its own; ``why``: a skip's reason, as the test said it; ``fix``: the
         command that runs it again alone, where there's one). A failure is one of the board's Issues, by its name: never
         the run's last line standing in for it."""
+        if part and skipped and not failed:   # (a part of a test, skipped: told and held, its test counted when it ends)
+            self.parts += 1
+            counted = False
         self.failed += 1 if failed else 0
         self.skipped += 1 if skipped and not missing else 0
         if skipped and not missing:
@@ -294,21 +399,39 @@ class Tally:
                 self.causes.add(why)
         self.early()
         if counted and self.progress:   # (every test skipped, missing what it needs or not, in the bar's skipped count: never as passed)
-            self.progress.draw(name, self.failed, self.warned, self.skipped + sum(len(v) for v in self.missing.values()))
+            self.progress.draw(name, self.failed, self.warned, self.whole_skipped())
 
 
-def run_python(t: Tally, args: list[str], cover: bool = False, n: int = 1, python: str = "", flags: tuple[str, ...] = (), on: str = "") -> None:
+def tests_env() -> dict[str, str]:
+    """The environment the tests run in: this one, with none of callboard's settings (CALLBOARD_*, but where the install
+    is) and without the install on Python's path, as the board gives its blocks it (home.env) — every program a test
+    started would find callboard there, never running the lines a tool has for finding it by hand, and what the tests
+    reached would depend on where they ran. The runner puts the install on its own path, last (``runner``)."""
+    env = {k: v for k, v in os.environ.items() if not (k.startswith("CALLBOARD_") and k != "CALLBOARD_HOME")}
+    if "PYTHONPATH" in env:
+        env["PYTHONPATH"] = home.off_path(env["PYTHONPATH"])
+        if not env["PYTHONPATH"]:
+            del env["PYTHONPATH"]
+    return env
+
+
+def run_python(t: Tally, args: list[str], cover: bool = False, n: int = 1, python: str = "", flags: tuple[str, ...] = (), on: str = "",
+               exclude: tuple[str, ...] = (), only: tuple[str, ...] = ()) -> None:
     """The Python suite (pytest's, or unittest's), callboard/testfeed.py inside it saying each test as it ends (``cover``:
     what it reached saved, runner()). ``n``: that many processes at once, taking the classes from one queue (testfeed's
     Queue), their events read as they come into the one bar and their coverage merged. ``python``: another interpreter
     than the one running this (callboard/previews.py's: the next Python), ``flags`` its own options (-W error…) and
-    ``on`` what to say it ran on ("Python 3.16.0a2")."""
+    ``on`` what to say it ran on ("Python 3.16.0a2"). ``exclude``: the test classes left out (--exclude: testfeed's); ``only``: the classes it's of alone (--only)."""
     exe = python or sys.executable
     # (each runner's own output kept, not shown as it comes: its failures are told one by one from the feed, and the
     # rest is said at the end only when the run couldn't go at all)
     # (and the tests see nothing of the board's: no bar, no page, no context — a tool a test runs reads its own rules as it
     # would by hand, so the suite comes out the same wherever it's run; the install's whereabouts stay)
-    env = {k: v for k, v in os.environ.items() if not (k.startswith("CALLBOARD_") and k != "CALLBOARD_HOME")}
+    env = tests_env()
+    if exclude:
+        env["CALLBOARD_TESTS_EXCLUDE"] = ",".join(exclude)
+    if only:
+        env["CALLBOARD_TESTS_ONLY"] = ",".join(only)
     if cover:   # (the tests run with none of callboard's settings: the package the tracer counts, told on its own)
         from callboard import coverage
         env["CALLBOARD_COVERAGE_PACKAGE"] = coverage.PKG_NAME
@@ -322,13 +445,23 @@ def run_python(t: Tally, args: list[str], cover: bool = False, n: int = 1, pytho
     # (several workers: one queue of the suite's classes, each worker taking the next as it's done with its last,
     # the longest the last run took first: testfeed's Queue)
     queued = tempfile.mkdtemp(prefix="callboard-queue-") if n > 1 else ""
+    among: budget.Among | budget.Lent | None = None
+    has = [n]   # (how many of the run's workers may work now)
     with contextlib.ExitStack() as files:   # (each worker's output, kept until the run's said what it needs of them)
         if queued:
             files.callback(lambda: (keep_times(queued), shutil.rmtree(queued, ignore_errors=True)))
+            # (its workers, of the computer's: all it asked for alone, its share with other runs under way — said to
+            # its workers before the first starts, and again as the others start and end: ``paced``)
+            among = budget.among(n, priority=budget.PRIORITY["tests"])   # (the tests: the first priority, unless its board told it another; in a container, the place its starter lent it)
+            files.callback(among.close)
+            has[0] = among.allowed()
+            # (about to be at work, every one it may, and all of them wanted: said at once, so a run that starts beside it counts them)
+            among.tell(has[0], n)
+            shared(queued, has[0])
         for k in range(n):
             read_fd, write_fd = os.pipe()
             e = dict(env, CALLBOARD_TESTS_FD=str(write_fd), **({"CALLBOARD_TESTS_QUEUE": queued, "CALLBOARD_TESTS_WORKER": str(k),
-                                                                 "CALLBOARD_TESTS_TOOK": times_path()} if queued else {}))
+                                                                 "CALLBOARD_TESTS_TOOK": times_path(), "CALLBOARD_TESTS_FAILED": failed_path()} if queued else {}))
             out = files.enter_context(tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace"))
             try:
                 proc = subprocess.Popen([exe, *flags, *runner(ROOT, cover, os.path.join(parts, f"{k}.json") if cover else ""), *args], cwd=ROOT,
@@ -343,6 +476,14 @@ def run_python(t: Tally, args: list[str], cover: bool = False, n: int = 1, pytho
 
         running: dict[int, tuple[str, float]] = {}   # (each worker's test under way, and since when: the bar names the newest)
         held: dict[int, str] = {}   # (each worker's group taken from the queue and not yet done)
+        idle: set[int] = set()   # (the workers waiting their turn, done with the queue, or ended: the rest are at work)
+        parked: set[int] = set()   # (those of them waiting their turn, with tests still to take: at work as soon as there's room)
+
+        def working() -> None:
+            """The bar told how many of its workers are at work, of all it has (a run of several): the rest wait for
+            room among the computer's, or have no test left to take."""
+            if queued and t.progress is not None:
+                t.progress.working(max(0, len(procs) - len(idle)), max(len(procs), 1))
 
         def take(ev: dict, k: int = 0) -> None:
             if "start" in ev:
@@ -351,6 +492,13 @@ def run_python(t: Tally, args: list[str], cover: bool = False, n: int = 1, pytho
                     t.progress.show(str(ev["start"]), ticking=True)
             elif "group" in ev:
                 held[k] = str(ev["group"])
+                idle.discard(k)
+                parked.discard(k)
+                working()
+            elif "idle" in ev:
+                idle.add(k)
+                parked.add(k) if ev.get("parked") else parked.discard(k)
+                working()
             elif "runner" in ev:
                 seen["runner"] = str(ev["runner"])
             elif "total" in ev:
@@ -364,11 +512,17 @@ def run_python(t: Tally, args: list[str], cover: bool = False, n: int = 1, pytho
             elif "done" in ev or "failed_after" in ev:
                 name = str(ev.get("id") or ev.get("done") or ev.get("failed_after"))
                 text = str(ev.get("text") or "")
+                # (a failure's fix: that test alone, run again as this run ran it — not for another Python's, which this command doesn't run)
+                again = again_for(str(ev["id"])) if ev.get("id") and not python else ""
+                if ev.get("id") and not python:
+                    t.ids_run.add(str(ev["id"]))
+                    if "failed_after" in ev or ev.get("failed"):
+                        t.ids_failed.add(str(ev["id"]))
                 if "failed_after" in ev:
-                    t.end(name, True, False, text, counted=False)
+                    t.end(name, True, False, text, counted=False, fix=again)
                 else:
                     t.end(str(ev["done"]) if not (ev.get("failed") and text) else name, bool(ev.get("failed")), bool(ev.get("skipped")), text,
-                          missing=str(ev.get("missing") or ""), why=str(ev.get("why") or ""))
+                          missing=str(ev.get("missing") or ""), why=str(ev.get("why") or ""), fix=again if ev.get("failed") else "", part=bool(ev.get("part")))
                     running.pop(k, None)
                     if running and t.progress is not None:   # (another still under way: named again, its seconds from when it started)
                         label, since = max(running.values(), key=lambda r: r[1])
@@ -383,11 +537,40 @@ def run_python(t: Tally, args: list[str], cover: bool = False, n: int = 1, pytho
                         continue
                     with lock:   # (one bar, one tally: each worker's events one at a time)
                         take(ev, k)
+            with lock:   # (its worker ended: at work no longer)
+                idle.add(k)
+                parked.discard(k)
+                working()
+
+        over = threading.Event()
+
+        def paced() -> None:
+            """How many of the run's workers may work now, of the computer's (its part, and what the other runs aren't
+            using of theirs), worked out again every PACE seconds while it runs: said to its workers (``shared``) when
+            it changes, the other runs told how many of its own are at work."""
+            while among is not None and not over.wait(PACE):
+                with lock:
+                    busy = max(0, len(procs) - len(idle))
+                    wanted = busy + len(parked)
+                among.tell(busy, wanted)
+                now = among.allowed()
+                with lock:
+                    if now != has[0]:
+                        has[0] = now
+                        shared(queued, now)
+                    working()
+        if queued:
+            threading.Thread(target=paced, name="paced", daemon=True).start()
+            files.callback(over.set)
         readers = [threading.Thread(target=read, args=(fd, k), daemon=True) for k, (_, fd, _) in enumerate(procs)]
         for r in readers:
             r.start()
         for r in readers:
             r.join()
+        if queued and t.progress is not None:   # (the Python workers are done: what runs next on this bar — another language's tests — isn't theirs to count)
+            with lock:
+                over.set()
+                t.progress.working(None, None)
         rcs, output = [], ""
         for k, (proc, _, out) in enumerate(procs):
             rcs.append(proc.wait())
@@ -1436,14 +1619,30 @@ def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     held = rules()
     n, args = workers(held, args)
-    cover = measuring(args)
+    excluded, args = left_out(args)   # (classes left out: still the whole suite, as this run has it)
+    only, args = only_of(args)   # (or of a few classes alone: a part of it)
+    if FAILED in args:   # (the tests that failed the last time they ran, alone: by their names, as a run of them by hand)
+        before = failed_before()
+        if not before:
+            print(result("no test failed the last time it ran: nothing to run again"))
+            said(result("no test failed the last time it ran"))
+            return 0
+        args = [a for a in args if a != FAILED] + before
+    fresh = FRESH in args or bool(os.environ.get(FRESH_VAR))   # (run them whatever passed before: never a kept pass)
+    args = [a for a in args if a != FRESH]
+    by_name = bool(args) and all(one_test(a) for a in args)
+    if by_name:   # (a few tests by name: no more processes than there are tests to run)
+        n = min(n, len(args))
+    cover = measuring(args) and ("--coverage" in args or not (excluded or only))   # (with classes left out, only when asked: not every such run is the Coverage block's)
     global COVERING
     COVERING = cover and not [a for a in args if a != "--coverage"]   # (the whole suite: every language's coverage saved)
     args = [a for a in args if a != "--coverage"]   # (callboard's, not the runner's)
     feed = feeding()
     started = time.monotonic()
     on = [lang for lang in install.UNIT_RUNNERS if wanted(held, lang)]
-    t = Tally(expect(on) if not args else {})   # (a part of the suite, -k …: no guess from the whole's)
+    if by_name and "python" in on:   # (Python tests by name: theirs alone, not every other language's whole suite beside them)
+        on = ["python"]
+    t = Tally(expect(on) if not args and not only else {})   # (a part of the suite, -k …: no guess from the whole's)
     t.warn_level = SKIP_ISSUE.get(held.level("warnings") if held else "warn", "")
     t.held = held
     if not on and held is not None and held.guest:   # (guest mode: nothing of the project's asks for tests — a warning, never a failure)
@@ -1470,16 +1669,221 @@ def main(argv: list[str] | None = None) -> int:
         print(p.left_out())
     if left:
         t.ran.append(counted(len(left), "setting") + " left out")
+    # (the whole Python suite, nothing left out, where it passed clean the last time and nothing it reads has changed
+    # since: that pass said again, the tests not run — ``same``; --fresh runs them whatever)
+    whole = on == ["python"] and not args and not excluded and not only and not left
+    word = same(own["python"], cover) if whole else ""
+    kept = passed_before(word, cover) if word and not fresh else None
+    if kept is not None:
+        return again(kept, held, started, feed)
     with linked_tmp():   # (every runner's temp folders reached through a symlink, as a Mac's are)
         for lang in on:   # (one after another, into the one bar: the run's arguments are the Python runner's own)
             t.begin(lang)
             before = len(t.broken)
-            run_python(t, args + own["python"], cover, n) if lang == "python" else run_go(t, n, tuple(own["go"]), cover) if lang == "go" else run_node(t) if lang == "node" else OTHERS[lang](t)
+            run_python(t, args + own["python"], cover, n, flags=own_options(), exclude=excluded, only=only) if lang == "python" else run_go(t, n, tuple(own["go"]), cover) if lang == "go" else run_node(t) if lang == "node" else OTHERS[lang](t)
             t.broken[before:] = [settingcheck.said_for(lang, why, held_up) for why in t.broken[before:]]
             t.settle(lang)
-    if not args:   # (a whole run: each runner's count, what the next run expects)
+    if not args and not only:   # (a whole run: each runner's count, what the next run expects)
         keep_counts(t.grown)
-    return conclude(t, held, started, feed, whole=not args)
+    keep_failed(t.ids_run, t.ids_failed, whole=not args and not excluded and not only)
+    code = conclude(t, held, started, feed, whole=not args and not only)
+    if whole:   # (a clean pass, and nothing changed as it ran: kept, for the next run of the same; anything else, none kept)
+        keep_pass(t, word if clean(t) and word == same(own["python"], cover) else "", cover, time.monotonic() - started)
+    return code
+
+
+FRESH = "--fresh"   # callboard tool unittests --fresh: the tests run, whatever passed before (callboard --fresh: every block's)
+FRESH_VAR = "CALLBOARD_FRESH"   # (checks.FRESH_VAR: the check tools' kept answers go by it too)
+PASS_DAYS = 1.0   # how long a clean pass stands for the same code, the same Python and the same packages (days): then the tests run
+SAME_ENV = ("PATH", "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR", "CALLBOARD_HOME")
+
+
+def packages() -> list[object] | None:
+    """The packages this Python runs the tests with, as far as a look tells: each folder of them on its path, with
+    what's in it by size and when it was last written (an install, an upgrade or a removal changes one). None where
+    one is installed from a folder outside the project (pip install -e, a .pth naming it): its code can change with
+    nothing here to say so."""
+    import site
+    out: list[object] = []
+    folders = [*site.getsitepackages(), site.getusersitepackages()]
+    for folder in folders:
+        try:
+            names = sorted(os.listdir(folder))
+        except OSError:
+            continue
+        for name in names:
+            path = os.path.join(folder, name)
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            out.append((path, st.st_size, st.st_mtime_ns))
+            if not name.endswith(".pth"):
+                continue
+            try:
+                with open(path, encoding="utf-8", errors="replace") as fh:
+                    lines = [x.strip() for x in fh if x.strip() and not x.startswith(("#", "import ", "import\t"))]
+            except OSError:
+                return None
+            for line in lines:
+                named = os.path.realpath(os.path.join(folder, line))
+                inside = any(named == r or named.startswith(r + os.sep) for r in (os.path.realpath(ROOT), *(os.path.realpath(f) for f in folders)))
+                if os.path.isdir(named) and not inside:
+                    return None
+    return out
+
+
+def same(flags: list[str], cover: bool) -> str:
+    """Everything a run of the whole Python suite reads, as one word (checks.reads, the check tools' own): every file
+    of the project git doesn't ignore, by what's in it; callboard's own files where the project isn't callboard; this
+    Python and its packages; what of the environment the tests go by; the runner's settings. "" where that can't be
+    known (no git, a package installed from another folder, a file that can't be read): the tests are simply run."""
+    from callboard import checks
+    try:
+        got = subprocess.run(["git", "-C", ROOT, "ls-files", "-z", "-co", "--exclude-standard"], capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if got.returncode != 0:
+        return ""
+    names = sorted(n for n in got.stdout.decode("utf-8", "replace").split("\0") if n)
+    files = [n for n in names if os.path.isfile(os.path.join(ROOT, n)) and not os.path.islink(os.path.join(ROOT, n))]
+    others = [(n, os.readlink(os.path.join(ROOT, n)) if os.path.islink(os.path.join(ROOT, n)) else os.path.lexists(os.path.join(ROOT, n)))
+              for n in names if n not in set(files)]   # (a link by where it leads; a file gone, or a folder of another repository: that it is)
+    with_ = packages()
+    if with_ is None:
+        return ""
+    own: list[str] = []
+    if os.path.realpath(HOME) != os.path.realpath(ROOT):   # (callboard's own code runs the tests: a new install is another run)
+        for folder in (os.path.join(HOME, "callboard"), os.path.join(HOME, "bin")):
+            for dirpath, dirs, found in os.walk(folder):
+                dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+                own += [os.path.join(dirpath, f) for f in sorted(found)]
+    said = ["unittests", os.path.realpath(ROOT), sys.version, os.path.realpath(sys.executable), platform.platform(), cover,
+            list(flags), list(own_options()), [(k, os.environ.get(k)) for k in SAME_ENV], others, with_]
+    return checks.reads(said, files, own)
+
+
+def clean(t: Tally) -> bool:
+    """Whether a run passed with nothing to say against it: no test failed, none warned, none missed what it needs, and
+    every runner ran. (A test skipped by its own choice is the same skip the next time.)"""
+    p = t.progress
+    return p is not None and p.done > 0 and p.done == p.total and not (t.failed or t.warned or t.missing or t.broken)
+
+
+def pass_path() -> str:
+    """Where this project's last clean pass of its whole suite is kept: with the check tools' answers (checks.answer_file)."""
+    from callboard import checks
+    return checks.answer_file("unittests")
+
+
+def _coverage_now() -> list[int] | None:
+    """The saved coverage as it is now (its size, when it was written): what a kept pass saved, still there."""
+    from callboard import coverage
+    try:
+        st = os.stat(coverage.SAVED)
+    except OSError:
+        return None
+    return [st.st_size, st.st_mtime_ns]
+
+
+def keep_pass(t: Tally, word: str, cover: bool, took: float) -> None:
+    """A clean pass of the whole suite kept, with the word for what it read (``same``); with no word, the one kept
+    before gone: what ran last didn't pass clean, or can't be known to say the same again."""
+    path = pass_path()
+    if not word or t.progress is None:
+        with contextlib.suppress(OSError):
+            os.remove(path)
+        return
+    kept = {"inputs": word, "at": time.time(), "total": t.progress.total, "skips": t.skips, "parts": t.parts, "ran": t.ran, "took": round(took, 1),
+            "workers": t.workers, "coverage": _coverage_now() if cover else None}
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(f"{path}.{os.getpid()}.new", "w", encoding="utf-8") as fh:
+            json.dump(kept, fh)
+        os.replace(f"{path}.{os.getpid()}.new", path)
+    except OSError:
+        pass
+
+
+def passed_before(word: str, cover: bool, now: float | None = None) -> dict | None:
+    """The clean pass kept for just what ``word`` says, where it still stands: no older than PASS_DAYS, and — where
+    this run saves its coverage — the coverage that pass saved still as it left it. None: the tests run."""
+    try:
+        with open(pass_path(), encoding="utf-8") as fh:
+            kept = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    now = time.time() if now is None else now
+    if not (isinstance(kept, dict) and word and kept.get("inputs") == word and isinstance(kept.get("at"), (int, float))
+            and isinstance(kept.get("total"), int) and kept["total"] > 0 and isinstance(kept.get("skips"), list)
+            and isinstance(kept.get("ran"), list) and 0 <= now - kept["at"] <= PASS_DAYS * 86400):
+        return None
+    if cover and (kept.get("coverage") is None or kept.get("coverage") != _coverage_now()):
+        return None
+    return kept
+
+
+def ago(seconds: float) -> str:
+    """How long ago, as a result line says it: "40 s ago", "12 min ago", "3 h ago"."""
+    return f"{seconds:.0f} s ago" if seconds < 90 else f"{seconds / 60:.0f} min ago" if seconds < 5400 else f"{seconds / 3600:.0f} h ago"
+
+
+def again(kept: dict, held: policy.Rules | None, started: float, feed: bool) -> int:
+    """A kept clean pass said again as this run's (``passed_before``): its bar full, its skips, what it ran on, and
+    that the tests weren't run again, since when, and what runs them — held to the rules as they are now."""
+    t = Tally({})
+    t.held = held
+    t.warn_level = ""
+    t.workers = 0   # (nothing ran: no workers on its row, none at work)
+    t.begin("python")
+    t.grow(kept["total"])
+    t.settle("python")
+    t.skips = [{"test": str(x.get("test", "")), "why": str(x.get("why", ""))} for x in kept["skips"] if isinstance(x, dict)]
+    t.skipped = len(t.skips)
+    t.parts = int(kept.get("parts") or 0)
+    t.ran = [str(x) for x in kept["ran"]] + [f"not run again: nothing has changed since they passed {ago(time.time() - kept['at'])} ({AGAIN}{FRESH} runs them)"]
+    if t.progress is not None:
+        t.progress.skipped = t.whole_skipped()
+        t.progress.at(kept["total"], kept["total"], "passed before: not run again")
+    t.early()
+    return conclude(t, held, started, feed, reused=kept["at"])
+
+
+FAILED = "--failed"   # callboard tool unittests --failed: the tests that failed the last time they ran, alone
+
+
+def failed_path() -> str:
+    """Where the tests that failed the last time they ran are kept (Python's, by the names their runner gives them):
+    the project's cache."""
+    return os.path.join(home.cache(ROOT), "test-failed.json")
+
+
+def failed_before() -> list[str]:
+    """The tests that failed the last time they ran, in order of their names; none where none is kept."""
+    try:
+        with open(failed_path(), encoding="utf-8") as fh:
+            kept = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    return sorted(str(x) for x in kept) if isinstance(kept, list) else []
+
+
+def keep_failed(ran: set[str], failed: set[str], whole: bool) -> None:
+    """The tests that failed, kept for the next run (taken first: testfeed.order) and for ``--failed``: after a whole
+    run just those that failed in it; after a part of the suite, those kept before that this run didn't run, and those
+    that failed in it — one that passed now is no longer among them. Nothing written where nothing changes."""
+    before = failed_before()
+    now = sorted(failed if whole else (set(before) - ran) | failed)
+    if now == before:
+        return
+    path = failed_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(f"{path}.{os.getpid()}.new", "w", encoding="utf-8") as fh:
+            json.dump(now, fh)
+        os.replace(f"{path}.{os.getpid()}.new", path)
+    except OSError:
+        pass
 
 
 def times_path() -> str:
@@ -1519,6 +1923,18 @@ def keep_times(queued: str) -> None:
         os.replace(new, path)
     except OSError:
         pass
+
+
+def slowest(most: int = 25) -> list[tuple[str, float]]:
+    """The groups of the suite that took longest when last timed (``keep_times``: a run of several workers), the
+    longest first: the run's page says them."""
+    try:
+        with open(times_path(), encoding="utf-8") as fh:
+            kept = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    took = [(str(g), float(x)) for g, x in kept.items() if isinstance(x, (int, float))] if isinstance(kept, dict) else []
+    return sorted(took, key=lambda kv: -kv[1])[:most]
 
 
 def counts_path() -> str:
@@ -1583,10 +1999,11 @@ def keep_counts(grown: dict[str, int]) -> None:
 SKIP_ISSUE = {"fail": "error", "warn": "warning", "info": "notice"}   # (a skip's level in the board's Issues, as [unit] skipped holds it; off: not there)
 
 
-def conclude(t: Tally, held: policy.Rules | None, started: float, feed: bool, whole: bool = False) -> int:
+def conclude(t: Tally, held: policy.Rules | None, started: float, feed: bool, whole: bool = False, reused: float | None = None) -> int:
     """A run of tests, said: the bar cleared, the result line every run of tests has, each failure and what was missing,
     the page's detail, and the exit code its rules give it (``whole``: every test was asked for, so what they were
-    missing is kept). What callboard/previews.py's run ends with too."""
+    missing is kept; ``reused``: the tests weren't run — a kept clean pass, of that time, said again). What
+    callboard/previews.py's run ends with too."""
     progress = t.progress
     if progress:
         progress.clear()
@@ -1598,7 +2015,7 @@ def conclude(t: Tally, held: policy.Rules | None, started: float, feed: bool, wh
         return policy.BROKEN
     done, failed, warned, skipped = progress.done, t.failed, t.warned, t.skipped
     missing = sum(len(v) for v in t.missing.values())
-    if whole:   # (a whole run: what its tests were missing, kept for the Environment block and callboard setup)
+    if whole:   # (a whole run: what its tests were missing, kept for the Environment block and callboard install-missing)
         keep_missing(t.missing)
     if not feed and t.failures:
         for f in t.failures:
@@ -1610,13 +2027,13 @@ def conclude(t: Tally, held: policy.Rules | None, started: float, feed: bool, wh
         for s in t.skips:
             issue(skip_level, f"skipped: {s['test']}" + (f" ({s['why']})" if s["why"] else ""))
     for what, names in t.missing.items():   # (on the board one of its issues, as [unit] missing holds it; by hand, printed)
-        line = f"{counted(len(names), 'test')} not run: {what.split(' ')[0].replace(',', ', ')} not on this computer (callboard setup puts it here)"
+        line = f"{counted(len(names), 'test')} not run: {what.split(' ')[0].replace(',', ', ')} not on this computer (callboard install-missing puts it here)"
         if feed:
             issue(SKIP_ISSUE.get(held.level("missing") if held else "warn", "") or "notice", line, log=line)
         else:
             print(line)
     gaps = [f"{counted(len(names), 'test')} {'needs' if len(names) == 1 else 'need'} {what.split(' ')[0].replace(',', ', ')}" for what, names in t.missing.items()]
-    line = result(tested(done, failed, warned, progress.total, feed=feed, skipped=skipped + missing), *t.ran, *gaps, *t.broken)
+    line = result(tested(done, failed, warned, progress.total, feed=feed, skipped=t.whole_skipped()), *t.ran, *gaps, *t.broken)
     print(line + timed(f"{took:.0f} s", *([counted(t.workers, "worker")] if t.workers > 1 else []), feed=feed))
     said(line)
     code, note = verdict(held, failed, warned, skipped, missing)
@@ -1626,13 +2043,14 @@ def conclude(t: Tally, held: policy.Rules | None, started: float, feed: bool, wh
         status(note)
     if held is not None:   # (how every gate holds this same run: the letters on its block, the dots on its page)
         policy.lit(held.id, judged(held, failed, warned, skipped, missing, bool(t.broken)), code, held)
-    detail({"kind": "tests", "passed": done - failed - skipped - missing, "failed": failed, "warnings": warned, "skipped": skipped, "total": progress.total,
+    detail({"kind": "tests", "passed": done - failed - t.whole_skipped(), "failed": failed, "warnings": warned, "skipped": skipped, "total": progress.total,
             "not_run": max(0, progress.total - done), "missing": missing, "took": round(took, 1), "workers": t.workers, "stopped": False, "ran_on": t.ran,
-            "failures": [{"kind": "FAIL", "test": f["test"], "text": f["text"]} for f in t.failures], "skips": t.skips, "times": []})
+            "failures": [{"kind": "FAIL", "test": f["test"], "text": f["text"]} for f in t.failures], "skips": t.skips,
+            "times": slowest() if t.workers > 1 or reused is not None else [], **({"reused": reused} if reused is not None else {})})
     return code
 
 
 if __name__ == "__main__":
     from callboard import cli  # (callboard/cli.py: what every tool's command line does the same)
-    _rc = cli.front(sys.argv[1:], __doc__, "callboard tool unittests", options=("--coverage", "--workers="), runner=True)
+    _rc = cli.front(sys.argv[1:], __doc__, "callboard tool unittests", options=("--coverage", "--workers=", "--exclude=", "--only=", "--failed", "--fresh"), runner=True)
     sys.exit(main([a for i, a in enumerate(sys.argv[1:]) if not (a == "--" and "--" not in sys.argv[1:][:i])]) if _rc is None else _rc)

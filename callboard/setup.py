@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""``callboard setup``: what the Environment block (callboard/envcheck.py) says is missing, put here — only when asked
+"""``callboard install-missing``: what the Environment block (callboard/envcheck.py) says is missing, put here — only when asked
 (by hand, or i on the board), never by a run of the checks on its own: it asks the internet and installs packages.
+Only what's missing: callboard itself, its settings (callboard.toml) and the project's code are never touched.
+``callboard setup`` is the same command, by its older name.
 
-    callboard setup             # the project's .venv made (or made again), its development packages and what the tests were missing installed
-    callboard setup --dry-run   # what it would do, and what it can't, said with nothing changed (exit 3: nothing missing; 4: only what you install)
-    callboard setup --retry     # each step that didn't work before tried again, though nothing it depends on has changed
+    callboard install-missing             # the project's .venv made (or made again), its development packages and what the tests were missing installed
+    callboard install-missing --dry-run   # what it would do, and what it can't, said with nothing changed (exit 3: nothing missing; 4: only what you install)
+    callboard install-missing --retry     # each step that didn't work before tried again, though nothing it depends on has changed
 
 Everything it would do is worked out first (plan_here), so a dry run (and the board's question after a run) says
 exactly what a real one then does, and what it can't do, which is the person's to install.
@@ -62,7 +64,7 @@ def tilde(path: str) -> str:
 
 
 class Plan:
-    """What callboard setup would do here, worked out before anything is done, so a dry run (and the board's question)
+    """What callboard install-missing would do here, worked out before anything is done, so a dry run (and the board's question)
     says exactly what answering y does: ``steps``, each said and then done (its ``do`` gives "" when it worked, else why
     not); ``yours``, what it can't do (the person's to install); ``notes``, worth knowing but nothing to do here."""
 
@@ -85,10 +87,11 @@ def tried_path() -> str:
 
 def fingerprint() -> str:
     """What a step that didn't work depends on, as it stands here: the PATH, where each command it could use is, and the
-    Ruby a gem is installed with. A change to any of them is a reason to try it again."""
+    Ruby a gem is installed with, and each Lua a tool's pinned to. A change to any of them is a reason to try it again."""
     import hashlib
     import shutil
-    said = [os.environ.get("PATH", ""), *(f"{c}={shutil.which(c) or ''}" for c in WATCHED), f"gem={checks.gem_command()}"]
+    said = [os.environ.get("PATH", ""), *(f"{c}={shutil.which(c) or ''}" for c in WATCHED), f"gem={checks.gem_command()}",
+            *(f"lua{v}={checks.lua_command(v)}" for v in sorted({str(t["lua"]) for t in checks.tools().values() if t.get("lua")}))]
     return hashlib.sha1("\n".join(said).encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
 
 
@@ -147,7 +150,7 @@ def fetch_tool(what: str) -> Callable[[], str]:
     def do() -> str:
         known = checks.tools()
         if what not in known:
-            return f"{what} has no pin in {checks.rel(checks.TOOLS)}: add its [{what}] there (as callboard/tools.toml has it), then run callboard setup again"
+            return f"{what} has no pin in {checks.rel(checks.TOOLS)}: add its [{what}] there (as callboard/tools.toml has it), then run callboard install-missing again"
         return checks.fetch_tool(what)
     return do
 
@@ -160,15 +163,16 @@ def tool_home(what: str) -> str:
 
 BREW = {"docker": ["colima", "docker", "docker-compose"],   # (a command Homebrew installs as more than its own name, or by another's: Docker with Colima to run it, and Compose;
         "cargo": ["rust"], "mvn": ["maven"], "java": ["openjdk"], "npx": ["node"], "npm": ["node"]}   # cargo with Rust; Maven; Node's npm and npx)
+# (lua@5.4, a Lua a tool's pinned to: Homebrew's own name; Linux's, with its headers for luarocks to build against)
 
 
 # Each Linux package manager's names for them, where they differ from the command's (what the person runs: it needs sudo)
 LINUX = {"apt-get": {"docker": ["docker.io", "docker-compose"], "cargo": ["cargo"], "mvn": ["maven"], "java": ["default-jdk"], "npx": ["nodejs", "npm"],
-                     "npm": ["nodejs", "npm"], "node": ["nodejs", "npm"], "ruby": ["ruby-full"], "luarocks": ["luarocks"]},
+                     "npm": ["nodejs", "npm"], "node": ["nodejs", "npm"], "ruby": ["ruby-full"], "luarocks": ["luarocks"], "lua@5.4": ["lua5.4", "liblua5.4-dev"]},
          "dnf": {"docker": ["moby-engine", "docker-compose"], "cargo": ["cargo"], "mvn": ["maven"], "java": ["java-latest-openjdk"], "npx": ["nodejs", "npm"],
-                 "npm": ["nodejs", "npm"], "node": ["nodejs", "npm"], "ruby": ["ruby"], "luarocks": ["luarocks"]},
+                 "npm": ["nodejs", "npm"], "node": ["nodejs", "npm"], "ruby": ["ruby"], "luarocks": ["luarocks"], "lua@5.4": ["lua", "lua-devel"]},
          "pacman": {"docker": ["docker", "docker-compose"], "cargo": ["rust"], "mvn": ["maven"], "java": ["jdk-openjdk"], "npx": ["nodejs", "npm"],
-                    "npm": ["nodejs", "npm"], "node": ["nodejs", "npm"], "ruby": ["ruby"], "luarocks": ["luarocks"]}}
+                    "npm": ["nodejs", "npm"], "node": ["nodejs", "npm"], "ruby": ["ruby"], "luarocks": ["luarocks"], "lua@5.4": ["lua54"]}}
 BREW["node"] = ["node"]
 
 
@@ -233,14 +237,14 @@ def wanted_packages() -> tuple[list[str], list[str]]:
 
 
 def plan_here(retry: bool = False) -> Plan:
-    """Everything callboard setup would do in this project, and what it can't, worked out without changing anything; a
+    """Everything callboard install-missing would do in this project, and what it can't, worked out without changing anything; a
     step that didn't work before, with nothing changed since, held back (``retry``: tried again all the same)."""
     p = Plan()
     spec, src, _ = envcheck.supported()
     here = ".".join(map(str, sys.version_info[:3]))
     if spec and not envcheck.satisfies(here, spec):   # (the computer's to install: nothing else is worth doing with this one)
         p.yours.append(f"install a newer Python: the project supports {spec} ({src}), and this is Python {here} ({tilde(sys.executable)}). "
-                       f"On a Mac: brew install python@{spec.lstrip('>=~').split(',')[0].strip()}, then run callboard setup with it")
+                       f"On a Mac: brew install python@{spec.lstrip('>=~').split(',')[0].strip()}, then run callboard install-missing with it")
         return p
     reqs, extra = wanted_packages()
     where = plan.venv(ROOT)
@@ -263,7 +267,7 @@ def plan_here(retry: bool = False) -> Plan:
         if kind == "tool" and not envcheck.here_now(what, kind):
             first = checks.prerequisite(what)   # (what it needs first: installed before it, by Homebrew where it can be)
             if first and brew_install(first) is None:
-                p.yours.append(f"install {first}, which {what} needs (for the tests): {install_hint(first)}; callboard setup then fetches {what}")
+                p.yours.append(f"install {first}, which {what} needs (for the tests): {install_hint(first)}; callboard install-missing then fetches {what}")
                 continue
             if first:
                 commands.setdefault(first, []).append(what)
@@ -299,7 +303,7 @@ def show(p: Plan, done: bool = False) -> None:
         why = "" if envcheck.dev_requirements() else f": {os.path.basename(ROOT)} lists no Python development packages, so it needs no .venv"
         print(f"Nothing for it to install here{why}.")
     if p.held:
-        print("Tried before and didn't work, and nothing it needs has changed since (callboard setup --retry tries again):")
+        print("Tried before and didn't work, and nothing it needs has changed since (callboard install-missing --retry tries again):")
         for text, why in p.held:
             step(f"- {text}")
             step(f"  {why}")
@@ -314,7 +318,7 @@ def show(p: Plan, done: bool = False) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """``callboard setup``: what it would do worked out, then each step done (or, in a dry run, only said), what it can't
+    """``callboard install-missing``: what it would do worked out, then each step done (or, in a dry run, only said), what it can't
     do said, then the Environment check."""
     args = list(sys.argv[1:] if argv is None else argv)
     dry = "--dry-run" in args or "-n" in args

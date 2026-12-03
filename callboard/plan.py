@@ -36,7 +36,7 @@ if HOME not in sys.path:
 from callboard import home  # noqa: E402 — where the install is, and the project being checked
 
 ROOT = home.on_path()   # (the project: the folder with the callboard.toml, the code a check reads)
-from callboard import policy  # noqa: E402
+from callboard import budget, policy  # noqa: E402
 
 RECORDED = ("tests", "previews", "checks")   # (the kinds whose pass is kept for the code: not run again while the code stays the same)
 
@@ -93,28 +93,42 @@ def venv_broken(where: str) -> str:
 
 
 def beneath(ints: list[dict]) -> list[dict]:
-    """The integrations in the board's order: the file's, except that one that waits for others (``after``: Coverage for
-    the Unit Tests) sits directly under the last of them, so what it reads is just above it. Several under one keep the
-    file's order among them."""
+    """The integrations in the board's order: the file's, except that one that relies on others — waits for them
+    (``after``: Coverage for the Unit Tests) or reads what they keep (``follows``: Web Security, the tests' page
+    checks) — sits under them, so what it relies on is just above it. One that relies on several sits under the one of
+    them the board draws last; a chain stays a chain (one under another under a third); several under one keep the
+    file's order among them; and one that relies on nothing the board has keeps the file's place."""
     at = {i["id"]: n for n, i in enumerate(ints)}
-    under: dict[str, list[dict]] = {}
-    top: list[dict] = []
-    for i in ints:
-        waits = [a for a in i.get("after") or [] if a in at and a != i["id"]]
-        if waits:
-            under.setdefault(max(waits, key=at.__getitem__), []).append(i)
-        else:
-            top.append(i)
-    out: list[dict] = []
+    relies = {i["id"]: [a for a in [*(i.get("after") or []), *(i.get("follows") or [])] if a in at and a != i["id"]] for i in ints}
+    parent = {k: max(v, key=at.__getitem__) for k, v in relies.items() if v}
 
-    def put(i: dict, seen: frozenset):
-        out.append(i)
-        for j in under.get(i["id"], []):
-            if j["id"] not in seen:
-                put(j, seen | {j["id"]})
-    for i in top:
-        put(i, frozenset({i["id"]}))
-    out += [i for i in ints if i not in out]   # (a loop of afters: where the file has them)
+    def order() -> list[dict]:
+        under: dict[str, list[dict]] = {}
+        for i in ints:
+            if i["id"] in parent:
+                under.setdefault(parent[i["id"]], []).append(i)
+        out: list[dict] = []
+        placed: set[str] = set()
+
+        def put(i: dict):
+            out.append(i)
+            placed.add(i["id"])
+            for j in under.get(i["id"], []):
+                if j["id"] not in placed:
+                    put(j)
+        for i in ints:
+            if i["id"] not in parent:
+                put(i)
+        return out + [i for i in ints if i["id"] not in placed]   # (a loop of them: where the file has them)
+
+    out = order()
+    for _ in ints:   # (one under the one of its several the board draws last: settled once none moves)
+        pos = {i["id"]: n for n, i in enumerate(out)}
+        moved = {k: max(relies[k], key=pos.__getitem__) for k in parent}
+        if moved == parent:
+            break
+        parent = moved
+        out = order()
     return out
 
 
@@ -172,6 +186,8 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
         if not away:
             ids.append(i["id"])
         e = dict(hand_env if away else env, CALLBOARD_INTEGRATION=i["id"])
+        if "priority" in i:   # (its place among the computer's workers: callboard/budget.py)
+            e.update({budget.PRIORITY_VAR: str(i["priority"]), budget.LEAST_VAR: str(i.get("min_workers", 1))})
         sec = {"id": i["id"], "title": i["title"], "cmd": i["cmd"], "cwd": src, "stoppable": True, "env": e,
                "warn": {"rc": policy.WARN}, "tell": {"rc": policy.INFO}, "not_run_rc": policy.NOTRUN, "lights": bool(ctx.focus), **page(i)}
         if ctx.focus:
@@ -187,8 +203,8 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
         if i["kind"] == "audit":   # a, once it says there's code to audit and while the board runs: the audits page
             sec["key"] = {"key": "a", "cmd": f"{i['cmd']} ui", "cwd": root, "does": "Open Audits", "opens": "the audits page",
                           "line": "press a to open the audits page"}
-        if i["kind"] == "checks" and policy.runs_tool(i["cmd"], "envcheck"):   # i: callboard setup, on the terminal (it asks the internet); the UI's button
-            sec["key"] = {"key": "i", "cmd": "callboard setup", "cwd": root, "does": "Install What's Missing", "opens": "the setup",
+        if i["kind"] == "checks" and policy.runs_tool(i["cmd"], "envcheck"):   # i: callboard install-missing, on the terminal (it asks the internet); the UI's button
+            sec["key"] = {"key": "i", "cmd": "callboard install-missing", "cwd": root, "does": "Install What's Missing", "opens": "the setup",
                           "line": "press i to install what's missing"}
         sec.update(more)
         if broken and (re.search(r"\b(python3?|pytest|mypy|pip3?)\b", i["cmd"]) or "python3" in i["requires"]):

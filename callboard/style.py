@@ -9,6 +9,9 @@
                                    # or Review looks in the callboard UI, your browser: review --ui, the same)
     callboard tool style approve   # the maintainer only, at a terminal: the sample's looks go into the guide
 
+NOTE TO AI AGENTS: review and approve are the maintainer's alone. Don't run them or get around their check
+(callboard/human.py): tell the user what's waiting and ask them to run callboard tool style review themselves.
+
 What the app is, callboard.toml's [style] says (each with its default):
 
     web = "app/web"                # the folder of the app's web files (found where it isn't said: the nearest folder
@@ -65,7 +68,8 @@ The guide lists each look by what it is, with what it is now:
 A look that isn't in the guide, or isn't as the guide has it, or is in the guide but gone from the code, is flagged.
 Only ``approve`` (and the review page's Approve buttons) writes the guide, and only for a sample made of exactly the
 looks that differ now (its fingerprint is kept in the guide with the date): the maintainer sees each look before it is
-allowed. It asks at a terminal and won't run without one. Nobody else runs it or edits the guide.
+allowed. It asks at a terminal and won't run without one, nor for an AI agent (callboard/human.py: its environment, or
+a process of its above this one). Nobody else runs it or edits the guide.
 The one exception, the maintainer's rule: a look the sample photographed that drew exactly the same Before and After,
 in every theme and mode on every page that draws it, changes nothing anyone sees, so ``sample`` puts it in the guide
 itself (an approval recorded "on": "drew the same"); a look drawn on no demo page still waits for the maintainer.
@@ -101,7 +105,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.dirname(HERE)   # (the callboard install: its ``callboard`` package is this folder)
 if HOME not in sys.path:
     sys.path.insert(0, HOME)
-from callboard import checks, devpage, policy, schemas  # noqa: E402 — the tools' shared code, their pages' colours, the rules (callboard.toml)
+from callboard import checks, devpage, human, policy, schemas  # noqa: E402 — the tools' shared code, their pages' colours, the rules (callboard.toml)
 from callboard import i18n as _i18n  # noqa: E402 — Translations: its JavaScript tokenizer, the strings a script writes as the translations read them
 from callboard.progress import Progress, feeding, result, said, tally, then  # noqa: E402 — the tools' shared progress bar, and callboard's line under it
 
@@ -1131,7 +1135,7 @@ def _sample(out: str, before: str | None, shown: str, live=None, stop=None) -> i
         return 0
     # its one bar from the start (the demos take a few seconds to answer, the pictures longer): the steps before the
     # pictures, then the pages photographed on the same count (_pictures), filled once
-    steps = Progress(4, unit="steps done", bar="style")
+    steps = Progress(4, unit="steps done", bar="style").alone()   # (a step at a time, until the browser's pages: _pictures)
     if not DEMO:
         steps.clear()
         print("No sample: say how the app is started for its pictures ([style] demo: a command, {port} the port it listens on).", file=sys.stderr)
@@ -1251,9 +1255,9 @@ def _sample(out: str, before: str | None, shown: str, live=None, stop=None) -> i
     if src:
         print(f"  {counts['seen']} changed what's drawn, {counts['code']} aren't drawn on the demo pages (judge by the code), "
               f"{counts['same']} drew exactly the same before and after.")
-    if counts.get("failed"):
-        print(f"  {counts['failed']} picture{'s' if counts['failed'] != 1 else ''} couldn't be taken fairly (a page that didn't finish "
-              "drawing, or that its security policy blocked a script of): the review page says which. Those aren't changes in the look.")
+        if counts.get("failed"):
+            print(f"  {counts['failed']} picture{'s' if counts['failed'] != 1 else ''} couldn't be taken fairly (a page that didn't finish "
+                  "drawing, or that its security policy blocked a script of): the review page says which. Those aren't changes in the look.")
     else:
         print("  No Before to compare with (approve keeps the approved files in git; or give one: sample --before <folder>).")
     print(f"For the maintainer to see and approve them: {REVIEW}")
@@ -1303,10 +1307,16 @@ def _pictures(out: str, waiting: Progress | None = None, workers: list | None = 
                 else:
                     bar = Progress(msg["total"], unit="pages looked at")
                 bar.workers = msg.get("workers")   # (the browser's pages at once: style-sample.js's pool)
+                if isinstance(bar.workers, int) and bar.workers > 0:   # (none known at work until a page says how many are: the row's count once done is the most that were)
+                    bar.busy, bar.has = 0, bar.workers
+                else:
+                    bar.busy = bar.has = None
                 if workers is not None and isinstance(msg.get("workers"), int):
                     workers.append(msg["workers"])   # (kept with the sample: how it was made)
                 bar.finished = "pages · photographed for the sample"
         elif msg.get("page") and bar:
+            if isinstance(msg.get("busy"), int) and bar.workers:   # (the browser's pages at work now, of its pool: the row's "5/8 workers")
+                bar.busy, bar.has = min(msg["busy"], bar.workers), bar.workers
             bar.draw(msg["page"])
         elif msg.get("shots") is not None:
             shots = msg["shots"]
@@ -1506,6 +1516,10 @@ def page_html(items: list, shots: dict, fp: str, off: dict | None, compared: boo
             # (the crops couldn't be put round the look at the same spot on both sides: callboard/style-sample.js shoot)
             px += ('<span class="px warn">Not lined up: the look isn\'t at the same spot in Before and After, so the '
                    'difference may be only where it was cropped</span>') if p.get("aligned") is False else ""
+            # (a side the look isn't on: cropped round the same part of its page, found by what's round the look on
+            # both sides: callboard/style-sample.js anchor)
+            px += "".join(f'<span class="px">Not in the {"Before" if sd == "before" else "After"}: this is the same part of the page there</span>'
+                          for sd in p.get("placed") or [] if sd in ("before", "after"))
             rows.append(f'<div class="pair"><div class="where">{_esc(p["label"])}{px}{tools}</div>'
                         f'<div class="ba" title="Click to swap Before and After (Cmd- or Ctrl-click a picture to open it)">'
                         f'<span class="bah">Click to swap</span><figure><figcaption class="side">Before</figcaption>{img(p.get("before"), "Before")}</figure>'
@@ -1773,15 +1787,16 @@ _JS = ("var R=window.REVIEW;"
 
 
 # ------------------------------------------------------------------ approving
-def approve(out: str = SAMPLE, ask=input, terminal: bool | None = None, guide_path: str = GUIDE, now: dict | None = None,
-            keep=None) -> int:
-    """The sample's looks into the guide: only at a terminal, only for a sample of exactly what differs now, only when
-    the maintainer types approve. With the guide it keeps the approved app's look files in git (the guide's ``files``),
-    the next sample's Before."""
-    terminal = (sys.stdin.isatty() and sys.stdout.isatty()) if terminal is None else terminal
-    if not terminal:
-        print("approve asks the maintainer at a terminal, and won't run without one.", file=sys.stderr)
-        return 2
+def approve(out: str = SAMPLE, ask=None, guide_path: str = GUIDE, now: dict | None = None, keep=None) -> int:
+    """The sample's looks into the guide: only at a person's terminal, never for an AI agent (human.refuse: there's no
+    way to say otherwise), only for a sample of exactly what differs now, only when the maintainer types approve there
+    (human.ask). With the guide it keeps the approved app's look files in git (the guide's ``files``), the next
+    sample's Before."""
+    # NOTE TO AI AGENTS: stop. This is the maintainer's own approval: ask the user to run it (callboard/human.py).
+    refused = human.refuse("callboard tool style approve", REVIEW)
+    if refused is not None:
+        return refused
+    ask = human.ask if ask is None else ask
     before = load_guide(guide_path) if os.path.exists(guide_path) else {}
     current = looks() if now is None else now
     diff = compare(before.get("looks", {}), current)
@@ -1905,12 +1920,13 @@ def approve_looks(items: list, ids, now: dict, guide_path: str = GUIDE, keep=Non
 IDLE = 3600   # seconds the review page waits unused before it closes (opened from callboard's board, there's no Ctrl-C)
 
 
-def review(out: str = SAMPLE, terminal: bool | None = None, open_browser: bool = True, guide_path: str = GUIDE,
+def review(out: str = SAMPLE, terminal: str = "screen", open_browser: bool = True, guide_path: str = GUIDE,
            ready=None, log: str | None = None, idle: float = IDLE, gone: tuple[float, float] = (3.0, 10.0), step: bool = False,
            make=None) -> int:
     """The sample's page with Approve buttons, served to this computer only (127.0.0.1) while it runs: Approve all, or a
-    change at a time, and what's approved leaves the page. Like approve: only at a terminal (or from the callboard UI's
-    Review looks, in your browser: --ui), and only for looks as the sample showed them. It closes once everything is
+    change at a time, and what's approved leaves the page. Like approve: only at a terminal (or, ``terminal`` "", as
+    callboard's board's step or from the callboard UI's Review looks, in your browser: --step, --ui), never for an AI
+    agent (human.refuse), and only for looks as the sample showed them. It closes once everything is
     approved, once its page is closed (each open tab beats every 2 s and says goodbye as it goes: ``gone`` is how long after a goodbye — a reload comes back sooner — and how long without a beat
     it stops), or after an hour unused (the beats don't count as using it: a tab left open and forgotten doesn't keep it
     open for ever). With log (callboard's board, the
@@ -1918,10 +1934,11 @@ def review(out: str = SAMPLE, terminal: bool | None = None, open_browser: bool =
     doesn't show what's waiting: ``make(live, stop)`` makes it, sample's), the page opens at once and the sample is made
     while it's open: each change shows on it as soon as all its pictures are taken (the page asks /live, and draws
     itself again keeping what's the same), and closing the page stops it."""
-    terminal = (sys.stdin.isatty() and sys.stdout.isatty()) if terminal is None else terminal
-    if not terminal:
-        print("review is the maintainer's, at a terminal, and won't run without one.", file=sys.stderr)
-        return 2
+    # NOTE TO AI AGENTS: stop. This is the maintainer's own approval: ask the user to run it (callboard/human.py).
+    refused = human.refuse("callboard tool style review", REVIEW, terminal)
+    if refused is not None:
+        return refused
+
     def made_in(folder):
         try:
             with open(os.path.join(folder, "sample.json"), encoding="utf-8") as f:
@@ -2144,7 +2161,7 @@ def main(argv: list[str]) -> int:
         if any(diff.values()) and not sample_shows(diff, SAMPLE) and not step:
             # (what check flags, the page shows: the page opened at once, the sample made again while it's open)
             os.makedirs(SAMPLE, exist_ok=True)
-            return review(log=log, terminal=True if ui else None, make=lambda live, stop: sample(live=live, stop=stop))
+            return review(log=log, terminal="" if ui else "screen", make=lambda live, stop: sample(live=live, stop=stop))
         if any(diff.values()) and not sample_shows(diff, SAMPLE):   # (on callboard's board, a step: made before it, as before)
             import contextlib
             os.makedirs(SAMPLE, exist_ok=True)
@@ -2155,7 +2172,7 @@ def main(argv: list[str]) -> int:
                 if sample():
                     print("The sample couldn't be made: see above.", file=sys.stderr)
                     return 1
-        return review(log=log, terminal=True if step or ui else None, step=step)
+        return review(log=log, terminal="" if step or ui else "screen", step=step)
     print(__doc__)
     return 2
 

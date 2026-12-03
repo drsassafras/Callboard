@@ -18,7 +18,7 @@ import os
 import shutil
 import tomllib
 
-from callboard import home, policy
+from callboard import home, memo, policy
 
 CATALOG = os.path.join(home.LIB, "catalog.toml")
 # (the page's groups, by what each checks, in its order: "own", the project's own commands, last)
@@ -28,8 +28,7 @@ FIELDS = ("title", "letter", "kind", "cmd", "requires", "after", "follows", "sto
 
 def catalog() -> dict[str, dict]:
     """The catalogue, by id, in its file's order."""
-    with open(CATALOG, "rb") as fh:
-        got = tomllib.load(fh)
+    got = memo.toml(CATALOG)   # (read once a command)
     for id_, e in got.items():
         if e.get("kind") not in policy.KIND_FILES or e.get("group") not in GROUPS[:-1] or not e.get("cmd") or not e.get("title"):
             raise policy.ConfigError(f"{CATALOG}: [{id_}] needs a title, a kind ({', '.join(policy.KIND_FILES)}), a group and a cmd")
@@ -180,7 +179,7 @@ def entries(cfg: policy.Config, root: str) -> list[dict]:
     # another (Release checks, after the Unit Tests) stays in its own group, by what it checks: its tag says what it waits for
     from callboard import plan
     part = [bool(e["catalog"]) and cat[e["catalog"]].get("found_with") in e["after"] for e in listed]
-    board = plan.beneath([dict(e, after=e["after"] if part[n] else [], at=n) for n, e in enumerate(listed)])
+    board = plan.beneath([dict(e, after=e["after"] if part[n] else [], follows=[], at=n) for n, e in enumerate(listed)])
     for n, x in enumerate(board):
         if n and part[x["at"]] and any(a in {y["id"] for y in board[:n]} for a in x["after"]):
             listed[x["at"]]["group"] = listed[board[n - 1]["at"]]["group"]

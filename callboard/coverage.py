@@ -39,7 +39,6 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # (the callboard install: its ``callboard`` package is this folder)
@@ -614,6 +613,7 @@ def measure(hit: dict[str, list[int]], now: float | None = None, fresh_days: flo
         when = blame(f.rel, where)
         f.fresh = {n for n in f.code if when.get(n, now) is None or now - (when.get(n) or now) < fresh_days * DAY}
     try:
+        from concurrent.futures import ThreadPoolExecutor  # (here: only this asks for it, and every start of the tool would pay for it)
         with ThreadPoolExecutor(8) as pool:
             list(pool.map(one, files))
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -922,7 +922,7 @@ def main(argv: list[str] | None = None) -> int:
     from callboard.progress import Progress, feeding
     # (on the board, its bar from here, as every block has one: what it's doing until its checks count — the shared bar,
     # empty with its total "-" while there's nothing to count yet)
-    waiting = Progress(0, bar="coverage", tests=True, unit="not measured") if feeding() else None
+    waiting = Progress(0, bar="coverage", tests=True, unit="not measured").alone() if feeding() else None
     if waiting:
         waiting.show("reading the coverage the tests saved", ticking=True)
     saved, why = load()
@@ -961,7 +961,7 @@ def main(argv: list[str] | None = None) -> int:
             for commit in dict.fromkeys(c for c in (unedited_base(base), head) if c):
                 print(f"  (no coverage kept of the code before the edits: its tests run once on a copy of {commit[:7]})", flush=True)
                 if feeding():
-                    Progress(0, bar="coverage", tests=True, unit="tests").show(f"copying {commit[:7]} to run its tests", ticking=True)
+                    Progress(0, bar="coverage", tests=True, unit="tests").alone().show(f"copying {commit[:7]} to run its tests", ticking=True)
                 got = measure_unedited(commit)
                 if got:
                     keep_measured(commit, got)

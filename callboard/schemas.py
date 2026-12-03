@@ -16,7 +16,7 @@ TESTS = Schema("tests", "Tests", {
     "failures": Setting("level", "a test that failed (or errored)", label="A test fails"),
     "warnings": Setting("level", "a warning the run printed", label="The run prints a warning"),
     "skipped": Setting("level", "a test skipped", label="A test is skipped"),
-    "missing": Setting("level", "a test not run because something it needs isn't on this computer (callboard setup installs it; the Environment block says so too)",
+    "missing": Setting("level", "a test not run because something it needs isn't on this computer (callboard install-missing installs it; the Environment block says so too)",
                        label="A test is missing what it needs"),
     # the runners, one per language the tests are in (callboard/unittests.py): each on where the project has tests in
     # it, unless the file says; a project's own tests/run.py has none of them

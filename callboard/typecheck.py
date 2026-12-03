@@ -108,9 +108,86 @@ def pyright_over(over: dict) -> str:
     return path
 
 
+PYRIGHT_MOST = 20000   # (the most files read to know a run would say the same: past it, pyright is simply run)
+
+
+def _python_files(top: str) -> list[str] | None:
+    """Every Python file (.py, .pyi) and type marker (py.typed) under ``top`` that pyright could read, git's or not
+    (none in a folder pyright never looks in: one whose name starts with a dot, node_modules, __pycache__); None past
+    PYRIGHT_MOST of them."""
+    out: list[str] = []
+    for dirpath, dirs, names in os.walk(top):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in ("node_modules", "__pycache__"))
+        out += [os.path.join(dirpath, n) for n in sorted(names) if n.endswith((".py", ".pyi")) or n == "py.typed"]
+        if len(out) > PYRIGHT_MOST:
+            return None
+    return out
+
+
+def pyright_inputs(cmd: list[str], over: dict | None, path: str) -> str:
+    """Everything a run of pyright reads, as one word (a SHA-256): its command (its version in it), the settings laid
+    over, the project's own settings for it, every Python file of the project and of the folders on its path (the
+    install's), the Python it's told and each package that Python has (their names and when each was last installed).
+    Two runs with the same word say the same. "" where that can't be known from here, and pyright is run: the
+    project's settings name a Python or folders of their own, a package is installed from a folder elsewhere (a .pth
+    file's, an editable install), or there are more files than are worth reading for it."""
+    import hashlib
+    import site
+    config = pyright_config()
+    if any(k in config for k in ("venv", "venvPath", "pythonPath", "extraPaths", "stubPath", "typeshedPath", "executionEnvironments", "extends")):
+        return ""
+    named = [str(x) for k in ("include", "exclude", "ignore", "strict") for x in (config.get(k) or []) if isinstance(config.get(k), list)]
+    if any(os.path.isabs(x) or x.replace("\\", "/").split("/")[0] == ".." for x in named):   # (files outside the project: not read here)
+        return ""
+    h = hashlib.sha256()
+
+    def add(*words: object) -> None:
+        for w in words:
+            h.update(repr(w).encode("utf-8", "replace") + b"\0")
+    add(cmd, json.dumps(over or {}, sort_keys=True, default=str), sys.version, sys.executable, os.path.realpath(sys.executable))
+    tops = [ROOT, *[p for p in path.split(os.pathsep) if p and os.path.realpath(p) != os.path.realpath(ROOT)]]
+    for top in tops:
+        files = _python_files(top)
+        if files is None:
+            return ""
+        add("folder", top)
+        for f in files:
+            try:
+                with open(f, "rb") as fh:
+                    add(os.path.relpath(f, top), hashlib.sha256(fh.read()).hexdigest())
+            except OSError:
+                return ""
+    for name in ("pyrightconfig.json", "pyproject.toml", "setup.cfg"):
+        try:
+            with open(os.path.join(ROOT, name), "rb") as fh:
+                add(name, hashlib.sha256(fh.read()).hexdigest())
+        except OSError:
+            add(name, None)
+    try:
+        packages = [*site.getsitepackages(), site.getusersitepackages()]
+    except AttributeError:   # (a Python with no site: nothing known of its packages)
+        return ""
+    for folder in packages:
+        try:
+            entries = sorted(os.scandir(folder), key=lambda e: e.name)
+        except OSError:
+            add(folder, None)
+            continue
+        for e in entries:
+            if e.name.endswith((".pth", ".egg-link")) and e.name != "distutils-precedence.pth":
+                return ""   # (code read from a folder elsewhere: what it holds isn't known from here)
+            try:
+                add(e.name, e.stat().st_mtime_ns)
+            except OSError:
+                return ""
+    return h.hexdigest()
+
+
 def pyright(over: dict | None = None) -> Outcome:
     """pyright run over the project, told the Python it imports from; ``over``: its settings callboard's layers set
-    (mine, my standard's), laid over the project's own for this run."""
+    (mine, my standard's), laid over the project's own for this run. Where nothing it reads has changed since its last
+    run here (``pyright_inputs``: the code, the settings, the packages, its own version), what that run said is said
+    again, not worked out again."""
     version = checks.version("pyright")
     cmd, why = checks.command("pyright")
     if not cmd:
@@ -124,7 +201,10 @@ def pyright(over: dict | None = None) -> Outcome:
     python = [] if config.get("venv") or config.get("pythonPath") else ["--pythonpath", sys.executable]
     laid = pyright_over(over) if over else ""
     try:
-        got, run = checks.json_out([*cmd, "--warnings", "--outputjson", *python, *(["--project", laid] if laid else [])], env=dict(os.environ, PYTHONPATH=path))
+        # (kept: the same read as its last run here — the code, the settings, the packages, its own version — and that
+        # run's own answer is said again: the shared code's, checks.json_out)
+        got, run = checks.json_out([*cmd, "--warnings", "--outputjson", *python, *(["--project", laid] if laid else [])], env=dict(os.environ, PYTHONPATH=path),
+                                   kept=("pyright", lambda: pyright_inputs([*cmd, "--warnings", "--outputjson", *python], over, path)))
     finally:
         if laid:
             os.unlink(laid)

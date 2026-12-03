@@ -1,0 +1,442 @@
+"""The computer's workers, shared by the runs of tests under way on it.
+
+A run of several workers (callboard/unittests.py) asks for as many as its project names; alone on the computer it has
+them all. With other runs under way (another project's board, a second terminal) each has its share of what the computer
+gives at once (``most``: three a CPU core), never more than it asked for and never fewer than one — so three boards
+at once are twenty-four workers between them on eight cores, not forty-eight and their checks besides. A run's share is
+worked out again as the others start and end: it grows as they finish.
+
+A run's part is kept for it, and what it isn't using of it (its queue down to one long test) the others may use
+until it has tests for them again (``allowed``). Every tool that works with several at once is a run here: the tests'
+workers (callboard/unittests.py), a check tool's checks (callboard/checks.py's run: ``Places``), and the Previews'
+image build and the tests in its containers (callboard/previewsimage.py: ``Lender``, a place kept here for a run that
+can't see the others) — one pool of workers for all of them. Which runs are
+under way is callboard/unittests.py's to keep (``Among``: a file a run, locked while it lives).
+"""
+
+import os
+import threading
+import time
+from collections.abc import Sequence
+
+try:
+    import fcntl
+except ImportError:   # (Windows: no flock; every run has what it asked for — Among)
+    fcntl = None
+
+SHARE = "share"   # the file in a run's queue folder that tells its workers how many of them work now (testfeed.Queue.has reads it)
+
+
+PER_CORE = 3      # the workers the computer gives at once, a CPU core: a first guess, most of them waiting on a tool or the disk more than they compute — set another for a computer in the file MOST
+MOST = "most"     # the file among the runs under way (``folder``) that says how many workers the computer gives, where the user set it
+
+
+def most(where: str = "") -> int:
+    """The workers the computer gives at once, between every run: what the user set for this computer (a number in
+    the file ``MOST`` of ``where``, the folder its runs under way are kept in — one number for every project, to try
+    how many it does best with), else PER_CORE a CPU core."""
+    if where:
+        try:
+            with open(os.path.join(where, MOST), encoding="utf-8") as fh:
+                set_ = int(fh.read().strip())
+            if 1 <= set_ <= 1024:
+                return set_
+        except (OSError, ValueError):
+            pass
+    return PER_CORE * (os.cpu_count() or 1)
+
+
+PER_TOOL = 2      # the workers one tool has at most where nothing names how many, a CPU core: 16 of an 8-core computer's 24
+
+
+def each(where: str = "") -> int:
+    """The most workers one tool asks for where nothing names how many (PER_TOOL a core), never more than the
+    computer gives at once (``most``): what a check tool's checks run in, and the tests' ``workers = "auto"``."""
+    return min(PER_TOOL * (os.cpu_count() or 1), most(where))
+
+
+LAST = 3          # the priority of a run that names none: after the tests' (1) and the previews' (2)
+PRIORITY = {"tests": 1, "previews": 2}   # each kind of integration's priority, where its own settings name none ([integrations.<id>] priority)
+PRIORITY_VAR, LEAST_VAR = "CALLBOARD_PRIORITY", "CALLBOARD_MIN_WORKERS"   # (what callboard's board tells each integration's command: callboard/plan.py)
+
+
+def shares(asked: list[int], most: int, priority: Sequence[int] | None = None, least: Sequence[int] | None = None) -> list[int]:
+    """What each run has of ``most`` workers, given what each asked for (in the order they started). First each its
+    least (``least``: one, where none is given; never more than it asked for), so every run gets on. Then what's left
+    goes by priority (``priority``: 1 first; the same for all where none is given): to the runs of the first priority
+    all they asked for, an even part each where there isn't enough, then to those of the next, and so on down — so the
+    tests' workers are found before a check's, and a check has its least while they run. Among runs of one priority,
+    what one doesn't need of its part is dealt to those that asked for more, the first to start first."""
+    priority = list(priority) if priority is not None else [LAST] * len(asked)
+    least = list(least) if least is not None else [1] * len(asked)
+    got = [max(1, min(low, a)) for low, a in zip(least, asked, strict=True)]
+    left = most - sum(got)
+    for p in sorted(set(priority)):
+        while left > 0:
+            wanting = [i for i, a in enumerate(asked) if priority[i] == p and got[i] < a]
+            if not wanting:
+                break
+            each = max(1, left // len(wanting))
+            for i in wanting:
+                give = min(each, asked[i] - got[i], left)
+                got[i] += give
+                left -= give
+                if left <= 0:
+                    break
+    return got
+
+
+def allowed(runs: Sequence[tuple[int, int | None]], mine: int, most: int, priority: Sequence[int] | None = None, least: Sequence[int] | None = None,
+            wanted: Sequence[int | None] | None = None) -> int:
+    """How many of its workers run ``mine`` may have at work now. ``runs``: every run under way, the first to start
+    first — the workers each asked for, and how many of them are at work (None: not said yet). Its own part of
+    ``most`` (``shares``: kept for it whatever the others do), and with it what the other runs aren't using of theirs
+    (a run down to its last long test, one whose workers wait on something else): that goes first to the runs of a
+    higher priority that are using all their part and asked for more, then between those of its own priority that are
+    — so the computer's workers are at work wherever there are tests to run, the first priority's first, and given
+    back as soon as their own run has work for them. Never more than it asked for; and never more than the computer
+    has free of the others' workers at work now (one that started alone, with every worker on a long test, is over its
+    part until each of them is done: the part of this run it's still using isn't this run's to start on yet), but
+    always its least, so it gets on. ``wanted``: how many of its workers each run would have at work if it might
+    (those at work, and those waiting for room; None: as many as are at work) — only the part a run doesn't want is
+    another's to use, so one held under its part for a moment isn't taken for one that needs no more."""
+    asked = [a for a, _ in runs]
+    priority = list(priority) if priority is not None else [LAST] * len(runs)
+    part = shares(asked, most, priority, least)
+    wants = [None if busy is None else max(busy, (wanted[j] if wanted is not None else None) or 0) for j, (_, busy) in enumerate(runs)]
+    spare = sum(max(0, part[j] - w) for j, w in enumerate(wants) if j != mine and w is not None)
+    hungry = [j for j, w in enumerate(wants) if j != mine and w is not None and w >= part[j] and asked[j] > part[j]]
+    before = sum(asked[j] - part[j] for j in hungry if priority[j] < priority[mine])
+    peers = sum(1 for j in hungry if priority[j] == priority[mine])
+    may = min(asked[mine], part[mine] + max(0, spare - before) // (peers + 1))
+    # (what the others are really using — one that hasn't said: its part — leaves this much of the computer's)
+    free = most - sum(part[j] if busy is None else busy for j, (_, busy) in enumerate(runs) if j != mine)
+    low = max(1, min((list(least) if least is not None else [1] * len(runs))[mine], asked[mine]))
+    return max(low, min(may, free))
+
+
+YOUNG = 5   # how long a run's file is taken as a living run's without asking its lock (seconds): the moment it's made in
+
+
+def folder() -> str:
+    """Where the runs under way are kept: one folder for every project of the user's, whatever cache each names
+    ($CALLBOARD_CACHE's own where that's set: a run kept apart, as its cache is)."""
+    named = os.environ.get("CALLBOARD_CACHE", "")
+    if named:
+        return os.path.join(named, "runs")
+    return os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "callboard-runs")
+
+
+class Among:
+    """A run of ``asked`` workers under way: among the computer's runs while it lives (``share``: the workers it has
+    now — the sum above), out of them once closed or its process ended. Each run is a file in one folder
+    of the user's (``folder``), locked while its run lives (flock: the system lets go of it when the process ends,
+    however it ends), so a run that was killed counts for nothing."""
+
+    def __init__(self, asked: int, where: str | None = None, limit: int | None = None, priority: int = LAST, least: int = 1) -> None:
+        """Among the runs in ``where`` (``folder()`` when not given), asking for ``asked`` workers of ``limit``
+        (``most()``); alone, and with all it asked for, where the folder can't be written or there's no flock.
+        ``priority`` and ``least``: where callboard's board didn't tell this command its own (PRIORITY_VAR, LEAST_VAR:
+        its integration's, callboard/plan.py) — a tool run by hand."""
+        self.asked, self.where, self.limit = max(1, asked), where or folder(), limit
+        self.priority, self.least = _told(PRIORITY_VAR, priority), _told(LEAST_VAR, least)
+        self.path, self.fd = "", -1
+        self.wanted: dict[str, int | None] = {}   # (each run's workers wanted, as its file last said: ``others`` reads them)
+        if fcntl is None:
+            return
+        try:
+            os.makedirs(self.where, exist_ok=True)
+            # (its name: when it started, then one no other run has — the first to start dealt to first)
+            self.path = os.path.join(self.where, f"{_now():020d}-{os.urandom(8).hex()}.{self.priority}.{self.least}.{self.asked}")
+            self.fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            self.close()
+
+    def tell(self, busy: int, wanted: int | None = None) -> None:
+        """How many of its workers are at work now, written to its file for the other runs to read (what it doesn't
+        want of its part, they may: budget.allowed); ``wanted``: how many would be if they might — those at work and
+        those waiting for room — after it on the line, where the run knows."""
+        if self.fd < 0:
+            return
+        said = f"{busy}\n" if wanted is None else f"{busy} {max(busy, wanted)}\n"
+        try:
+            os.pwrite(self.fd, said.encode(), 0)
+            os.ftruncate(self.fd, len(said))
+        except OSError:
+            pass
+
+    def others(self) -> list[tuple[str, int, int | None]]:
+        """Every run under way, this one among them: its file's name, the workers it asked for and how many of them it
+        says are at work (None where it hasn't said), the first to start first. One whose process has ended (its lock
+        let go) is taken out."""
+        found = []
+        try:
+            names = sorted(os.listdir(self.where))
+        except OSError:
+            return []
+        for name in names:
+            path = os.path.join(self.where, name)
+            try:
+                asked = int(name.rsplit(".", 1)[1])
+            except (IndexError, ValueError):
+                continue
+            if path != self.path and not _alive(path):
+                continue
+            busy: int | None = None
+            wanted: int | None = None
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    words = fh.read().split()
+                busy = max(0, int(words[0]))
+                wanted = max(busy, int(words[1])) if len(words) > 1 else None
+            except (OSError, ValueError, IndexError):
+                busy = None
+            found.append((name, max(1, asked), busy))
+            self.wanted[name] = wanted
+        return found
+
+    def ranks(self, runs: list[tuple[str, int, int | None]]) -> tuple[list[int], list[int]]:
+        """Each of ``runs``' priority and its least, as its file's name says them (one named the older way: the last
+        priority, and one)."""
+        priority, least = [], []
+        for name, _, _ in runs:
+            words = name.split(".")
+            try:
+                p, low = (max(1, int(words[-3])), max(1, int(words[-2]))) if len(words) >= 4 else (LAST, 1)
+            except ValueError:
+                p, low = LAST, 1
+            priority.append(p)
+            least.append(low)
+        return priority, least
+
+    def share(self) -> int:
+        """The workers this run has now: all it asked for alone, its part of the computer's with others under way."""
+        if self.fd < 0:
+            return self.asked
+        runs = self.others()
+        mine = os.path.basename(self.path)
+        if mine not in [name for name, _, _ in runs]:
+            return self.asked
+        got = shares([asked for _, asked, _ in runs], self.limit or most(self.where), *self.ranks(runs))
+        return min(self.asked, got[[name for name, _, _ in runs].index(mine)])
+
+    def allowed(self) -> int:
+        """How many of its workers may be at work now: its part (``share``), and what the other runs aren't using of
+        theirs (``allowed``)."""
+        if self.fd < 0:
+            return self.asked
+        runs = self.others()
+        mine = os.path.basename(self.path)
+        if mine not in [name for name, _, _ in runs]:
+            return self.asked
+        return allowed([(asked, busy) for _, asked, busy in runs], [name for name, _, _ in runs].index(mine), self.limit or most(self.where), *self.ranks(runs),
+                       wanted=[self.wanted.get(name) for name, _, _ in runs])
+
+    def close(self) -> None:
+        """Out of the runs under way: its lock let go, its file gone."""
+        if self.fd >= 0:
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
+            self.fd = -1
+        if self.path:
+            try:
+                os.unlink(self.path)
+            except OSError:
+                pass
+            self.path = ""
+
+
+def _told(var: str, otherwise: int) -> int:
+    """What callboard's board told this command in ``var`` (a whole number, one or more), else ``otherwise``."""
+    said = os.environ.get(var, "")
+    return max(1, int(said)) if said.isdigit() and int(said) >= 1 else max(1, otherwise)
+
+
+def _now() -> int:
+    """The time now, in nanoseconds: what a run's file is named by, so they sort as they started."""
+    return time.time_ns()
+
+
+def _alive(path: str) -> bool:
+    """Whether the run a file stands for still lives: its lock held. One let go (its process ended) is deleted."""
+    if fcntl is None:
+        return True
+    try:
+        fd = os.open(path, os.O_WRONLY)
+        young = _now() - os.fstat(fd).st_mtime_ns < YOUNG * 10**9
+    except OSError:
+        return False
+    if young:   # (just made: its run may not have locked it yet)
+        os.close(fd)
+        return True
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        try:   # (nobody holds it: a run that ended without closing)
+            os.unlink(path)
+        except OSError:
+            pass
+        return False
+    finally:
+        os.close(fd)
+
+
+WAIT = 0.25    # how often a worker waiting for a place looks again (seconds)
+FRESH = 0.5    # how long what a run may use is taken as still so, before the other runs are asked again (seconds)
+
+
+class Places:
+    """The places a tool's workers work in, inside one process (a check tool's checks, each a thread): ``asked`` of
+    them at most, and of those as many as the computer has for this run now (``Among.allowed``: its part, and what
+    the others aren't using). ``with places:`` waits for one, holds it, and gives it back. ``busy``: those held now."""
+
+    def __init__(self, asked: int, where: str | None = None, limit: int | None = None, priority: int = LAST, least: int = 1) -> None:
+        """A run of ``asked`` workers, among the computer's (``Among``): never more than one tool has (``each``; of
+        ``limit`` workers, that many) — a tool of 52 small checks is a run of 16 workers on 8 cores, not of 52."""
+        asked = min(max(1, asked), limit or each(where or folder()))
+        self.among = Among(asked, where, limit, priority, least)
+        self.asked, self.busy, self.waiting = asked, 0, 0
+        self.free = threading.Condition()
+        self.may, self.at = self.among.allowed(), time.monotonic()
+
+    def allowed(self) -> int:
+        """How many may be held now (``free`` held): asked of the other runs again once it's FRESH seconds old."""
+        if time.monotonic() - self.at >= FRESH:
+            self.may, self.at = self.among.allowed(), time.monotonic()
+        return self.may
+
+    def __enter__(self) -> Places:
+        """A place held, once there's one (never fewer than one a run: it always gets on)."""
+        with self.free:
+            self.waiting += 1
+            try:
+                while self.busy >= max(1, self.allowed()):   # (never fewer than one: a run always gets on)
+                    self.among.tell(self.busy, self.busy + self.waiting)   # (those waiting for room wanted too: its part isn't another's)
+                    self.free.wait(WAIT)
+            finally:
+                self.waiting -= 1
+            self.busy += 1
+            self.among.tell(self.busy, self.busy + self.waiting)
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        """The place given back, and those waiting told."""
+        with self.free:
+            self.busy -= 1
+            self.among.tell(self.busy, self.busy + self.waiting)
+            self.free.notify_all()
+
+    def close(self) -> None:
+        """Out of the runs under way."""
+        self.among.close()
+
+
+LENT_VAR = "CALLBOARD_LENT"   # the folder a run in a container is lent its workers through (``Lent``; the lender's: ``Lender``)
+MAY, BUSY = "may", "busy"     # its two files: how many of the run's workers may work now (the lender's to write), and how many do (the run's)
+
+
+def _number(path: str) -> int | None:
+    """The whole number a file holds, None where there's none to read."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return max(0, int(fh.read().strip()))
+    except (OSError, ValueError):
+        return None
+
+
+def _numbers(path: str) -> list[int]:
+    """The whole numbers a file holds, in its order: none where there's none to read."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return [max(0, int(word)) for word in fh.read().split()]
+    except (OSError, ValueError):
+        return []
+
+
+def _put(path: str, *n: int) -> None:
+    """A number (or a few, in order) written whole to a file (never read half written)."""
+    try:
+        with open(path + ".new", "w", encoding="utf-8") as fh:
+            fh.write(" ".join(map(str, n)))
+        os.replace(path + ".new", path)
+    except OSError:   # (the folder gone: the run's over)
+        pass
+
+
+class Lent:
+    """A run of ``asked`` workers where the computer's runs can't be seen (in a container: another system's files and
+    locks): its place among them is kept for it outside, by the ``Lender`` that started it, and told through a folder
+    both reach (LENT_VAR) — how many of its workers may work now read from it, how many do written to it. As ``Among``
+    is used: ``allowed``, ``tell``, ``close``."""
+
+    def __init__(self, asked: int, where: str) -> None:
+        """A run of ``asked`` workers, lent its place through the folder ``where``."""
+        self.asked, self.where = max(1, asked), where
+
+    def allowed(self) -> int:
+        """How many of its workers may be at work now, as the lender last said: all it asked for until it has."""
+        may = _number(os.path.join(self.where, MAY))
+        return self.asked if may is None else max(1, min(self.asked, may))
+
+    def tell(self, busy: int, wanted: int | None = None) -> None:
+        """How many of its workers are at work now, for the lender to tell the computer's other runs; ``wanted``: how
+        many would be if they might (those waiting for room too, as ``Among.tell``'s: their part isn't lent to another)."""
+        _put(os.path.join(self.where, BUSY), busy, *(() if wanted is None else (max(busy, wanted),)))
+
+    def close(self) -> None:
+        """The run over: none of its workers at work."""
+        _put(os.path.join(self.where, BUSY), 0)
+
+
+def among(asked: int, priority: int = LAST, least: int = 1) -> Among | Lent:
+    """A run of ``asked`` workers' place among the computer's: its own (``Among``), or, where it was started with one
+    lent it (LENT_VAR: in a container), that one (``Lent``)."""
+    lent = os.environ.get(LENT_VAR, "")
+    return Lent(asked, lent) if lent and os.path.isdir(lent) else Among(asked, priority=priority, least=least)
+
+
+LEND = 1.0   # how often a lender passes on what its run may use, and what it's using (seconds)
+
+
+class Lender:
+    """The place among the computer's workers of a run that can't keep its own (the tests in a container, which
+    callboard/previewsimage.py starts): an ``Among`` held here for it, and a folder the run reaches too (mounted into
+    its container, named to it in LENT_VAR), through which it's told how many of its workers may work now and says how
+    many do, and how many would (``Lent``) — passed on every LEND seconds while it runs. ``busy`` and ``may``: as last passed on."""
+
+    def __init__(self, asked: int, folder: str, priority: int = LAST, least: int = 1, where: str | None = None, limit: int | None = None) -> None:
+        """A run of ``asked`` workers lent its place through ``folder`` (made here), among the runs in ``where``."""
+        self.folder = folder
+        os.makedirs(folder, exist_ok=True)
+        self.among = Among(asked, where, limit, priority, least)
+        self.asked, self.busy, self.may = self.among.asked, 0, self.among.allowed()
+        _put(os.path.join(folder, MAY), self.may)
+        self.over = threading.Event()
+        self.thread = threading.Thread(target=self._lend, name="lender", daemon=True)
+        self.thread.start()
+
+    def pass_on(self) -> None:
+        """What the run says it's using told to the other runs, and what it may use now told to it."""
+        said = _numbers(os.path.join(self.folder, BUSY))   # (at work, and wanted where the run says so)
+        if said:
+            self.busy = min(said[0], self.asked)
+            self.among.tell(self.busy, min(max(said[:2]), self.asked) if len(said) > 1 else None)
+        self.may = self.among.allowed()
+        _put(os.path.join(self.folder, MAY), self.may)
+
+    def _lend(self) -> None:
+        while not self.over.wait(LEND):
+            self.pass_on()
+
+    def close(self) -> None:
+        """The run over: out of the runs under way, its folder gone."""
+        self.over.set()
+        self.thread.join(timeout=LEND * 5)
+        self.among.close()
+        import shutil
+        shutil.rmtree(self.folder, ignore_errors=True)

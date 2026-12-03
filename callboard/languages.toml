@@ -10,7 +10,7 @@
 #   functions    the line a function starts on, as a regular expression (its first group that matched: the name): the
 #                units a fresh line needs a test to reach (Python's and Go's are read from their own syntax)
 #   validation   the tools that read its code without running it: types and lint (Code Validation, DHTML, Build Validation)
-#   environment  the command it needs on this computer (the Environment block checks it; callboard setup says how)
+#   environment  the command it needs on this computer (the Environment block checks it; callboard install-missing says how)
 
 [python]
 name = "Python"

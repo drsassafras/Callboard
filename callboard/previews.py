@@ -8,9 +8,12 @@ project's own .venv is touched.
                                          # newest pre-release
     callboard tool previews --fresh      # the environment made again, upstream asked again (else kept for the day)
     callboard tool previews -k export    # what follows is the runner's own (pytest's -k, -x…)
-    callboard tool previews -- python3 dev/future.py   # the project's own route in place of all this: what follows --
-                                         # is run as it is (a project whose previews are an image built, say), its
-                                         # arguments after it; its result is this block's
+    callboard tool previews -- <command>   # the project's own route in place of all this: what follows -- is run as
+                                         # it is, its arguments after it; its result is this block's
+
+A project whose product is an image names its Dockerfile ([<id>] image): its previews are then that image built on the
+next Python and its tools' newest pre-releases, the tests run inside it (callboard/previewsimage.py, which says the
+rest of its settings and its own options: --stable, --tag, --python, --verbose).
 
 Its settings (callboard.toml's [<id>], the integration that runs it):
 
@@ -60,6 +63,17 @@ SCHEMA = Schema("previews", "Previews", {
     "interpreter": Setting("text", "the Python the tests run on: next (the minor after the project's: the default), current, or a version (3.16)", tool="previews"),
     "prereleases": Setting("list", "the packages taken at their newest pre-release, over the project's requirements", tool="previews"),
     "strict": Setting("toggle", "deprecation warnings are errors", tool="previews", on=True),
+    # (a project whose product is an image: its previews are that image built on what comes next — callboard/previewsimage.py)
+    "image": Setting("text", "the Dockerfile the previews build the project's image from, on the next Python and each tool's newest pre-release, to run the tests in (not set: an environment on this computer)", tool="previews"),
+    "python_arg": Setting("text", "the Dockerfile's ARG that holds the Python image's tag (not set: PYTHON_TAG)", tool="previews"),
+    "node_arg": Setting("text", "the Dockerfile's ARG that pins Node, where the tests need node: its newest pre-release is fetched for the run", tool="previews"),
+    "web_packages": Setting("text", "the folder whose package.json's packages the tests use, each taken at npm's newest pre-release", tool="previews"),
+    "image_tests": Setting("list", "the test classes that need what the image builds: the rest run on the plain Python image while it builds", tool="previews"),
+    "host_tests": Setting("list", "the test classes run on this computer after the image's", tool="previews"),
+    "image_imports": Setting("list", "the modules the image's Python must have", tool="previews"),
+    "image_packages": Setting("list", "the Debian packages a container is given for the tests", tool="previews"),
+    "image_env": Setting("list", "what the tests are told beside, NAME=value each", tool="previews"),
+    "snapshots": Setting("list", "a tool built from its source's snapshot in place of its release: \"<name>: ARG <NAME> from <url>; stamp=<ARG>\"", tool="previews"),
 }, "The project's tests on what comes next: the next Python, and the pre-releases it names.")
 BAR = "future"
 # Every deprecation an error: what the next release removes fails here first (-X dev: the interpreter's own checks on).
@@ -222,11 +236,15 @@ def main(argv: list[str] | None = None) -> int:
             return subprocess.call(own, cwd=ROOT)
         except OSError as e:
             return not_run(f"{own[0]} couldn't be run: {e}")
+    held = rules()
+    if held is not None and "image" in held.schema.settings and held.text("image").strip():
+        # (the project's image built on what comes next, the tests run in it: callboard/previewsimage.py)
+        from callboard import previewsimage
+        return previewsimage.main(args, held)
     from callboard import unittests
     unittests.BAR = BAR   # (the tests' bar this block's own, after its environment's steps)
     fresh = "--fresh" in args
     args = [a for a in args if a != "--fresh"]
-    held = rules()
     setting = lambda name: held is not None and name in held.schema.settings   # noqa: E731
     n, args = unittests.workers(None, args)
     feed = feeding()
@@ -237,6 +255,7 @@ def main(argv: list[str] | None = None) -> int:
     pre = held.items("prereleases") if held is not None and setting("prereleases") else []
     strict = held.on("strict") if held is not None and setting("strict") else True
     progress = Progress(1, bar=BAR, unit="steps")
+    progress.alone()   # (its environment made a step at a time: the row's "1/1 worker" until the tests' own)
     python, said_pre, why = environment(exe, version, pre, fresh, progress)
     progress.clear()
     if why:
@@ -250,5 +269,5 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     from callboard import cli  # (callboard/cli.py: what every tool's command line does the same)
-    _rc = cli.front(sys.argv[1:], __doc__, "callboard tool previews", options=("--fresh", "--workers="), runner=True)
+    _rc = cli.front(sys.argv[1:], __doc__, "callboard tool previews", options=("--fresh", "--workers=", "--stable", "--verbose", "--tag=", "--python=", "--exclude="), runner=True)
     sys.exit(main() if _rc is None else _rc)

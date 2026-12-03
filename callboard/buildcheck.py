@@ -56,6 +56,44 @@ def shellcheck_findings(got: dict) -> list[Finding]:
             for c in got.get("comments") or []]
 
 
+ELSEWHERE = re.compile(rb"""^\s*(?:(?:source|\.)\s+["']?|\#\s*shellcheck\s[^\n]*\bsource(?:-path)?=["']?)(?!/dev/null\b)(?:/|~|\.\./|\.\.["'\s])""", re.M)   # (source=/dev/null: no file at all, ShellCheck's own way to say don't look)
+RC_NAMES = (".shellcheckrc", "shellcheckrc")
+
+
+def shellcheck_reads(cmd: list[str], laid: list[str]) -> str:
+    """Everything a run of ShellCheck over the project's scripts reads, as one word (checks.reads): its command (its
+    version in it), the flags laid over (a settings file of the run's by what's in it, not its name), SHELLCHECK_OPTS,
+    each script by what's in it, every other file of the project a script might source and each .shellcheckrc it
+    could find (the scripts' folders and those above them, the user's own) by size and time. "" where a script names
+    a file outside the project to source or to look in (a path from the root, the home folder, or the folder above;
+    not /dev/null, which is none): what's there isn't known from here, and ShellCheck is run."""
+    import hashlib
+    said: list[object] = [cmd, "--format=json1", "--external-sources", os.environ.get("SHELLCHECK_OPTS", "")]
+    for flag in laid:   # (a file of the run's own, named anew each run: what it holds)
+        name = flag.partition("=")[2]
+        try:
+            with open(os.path.join(ROOT, name), "rb") as fh:
+                said.append((flag.partition("=")[0], hashlib.sha256(fh.read()).hexdigest()) if name else flag)
+        except OSError:
+            said.append(flag)
+    for f in SCRIPTS:
+        try:
+            with open(os.path.join(ROOT, f), "rb") as fh:
+                if ELSEWHERE.search(fh.read()):
+                    return ""
+        except OSError:
+            return ""
+    folders = {os.path.dirname(os.path.join(os.path.realpath(ROOT), f)) for f in SCRIPTS}
+    above: set[str] = set()
+    for folder in folders:
+        while folder not in above:
+            above.add(folder)
+            folder = os.path.dirname(folder)
+    config = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    rcs = [os.path.join(d, n) for d in sorted(above) for n in RC_NAMES] + [os.path.expanduser("~/.shellcheckrc"), os.path.join(config, "shellcheckrc")]
+    return checks.reads(said, list(SCRIPTS), [f for f in checks.project_files("*") if f not in SCRIPTS and not os.path.basename(f).startswith(".callboard-")] + rcs)   # (not a settings file of a run's own: toolsettings.laid_file)
+
+
 def shellcheck(laid: list[str] | None = None) -> Outcome:
     """ShellCheck run over the project's shell scripts; ``laid``: what callboard's layers change of its settings, as
     its own flags (a .shellcheckrc of the run's, the project's with the layers laid over it; its severity)."""
@@ -63,7 +101,8 @@ def shellcheck(laid: list[str] | None = None) -> Outcome:
     cmd, why = checks.command("shellcheck")
     if not cmd:
         return Outcome("ShellCheck", version, None, why)
-    got, run = checks.json_out([*cmd, "--format=json1", "--external-sources", *(laid or []), *SCRIPTS])
+    got, run = checks.json_out([*cmd, "--format=json1", "--external-sources", *(laid or []), *SCRIPTS],
+                               kept=("shellcheck", lambda: shellcheck_reads(cmd, laid or [])))
     if not isinstance(got, dict) or run.returncode not in (0, 1):
         return Outcome("ShellCheck", version, None, f"ShellCheck didn't run: {checks.last_line(run)}")
     return Outcome("ShellCheck", version, shellcheck_findings(got))

@@ -41,7 +41,7 @@ from dataclasses import dataclass, field
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # (the callboard install: its ``callboard`` package is this folder)
 if HOME not in sys.path:
     sys.path.insert(0, HOME)
-from callboard import checks, notes, policy  # noqa: E402 — the check tools' shared code, the notes and ticks, the rules (callboard.toml)
+from callboard import checks, memo, notes, policy  # noqa: E402 — the check tools' shared code, the notes and ticks, the rules (callboard.toml)
 from callboard.checks import Check, Finding, Outcome  # noqa: E402
 from callboard.schemas import RELEASE as SCHEMA  # noqa: E402, F401 — this kind's rules: what callboard.toml's [release] may say
 
@@ -438,6 +438,7 @@ def step(cmd: str, args: list[str]) -> int:
         tag = next_tag(cfg, phase, version)
         msg = f"{version} {'preview' if phase == 'preview' else 'release candidate'}"
         got = subprocess.run(["git", "-C", ROOT, "tag", "-a", tag, "-m", msg], capture_output=True, text=True)
+        memo.changed()   # (a tag made: what git said of the tags before is dropped)
         if got.returncode != 0:
             print(got.stderr.strip() or f"git tag {tag} failed")
             return 1
@@ -452,6 +453,7 @@ def step(cmd: str, args: list[str]) -> int:
         name = f"hotfix/{args[0]}"
         got = subprocess.run(["git", "-C", ROOT, "checkout", "-b", name, f"origin/{base}" if _git("rev-parse", "--verify", f"origin/{base}") else base],
                              capture_output=True, text=True)
+        memo.changed()   # (another branch checked out: what git said of this one is dropped)
         if got.returncode != 0:
             print(got.stderr.strip() or f"git checkout -b {name} failed")
             return 1

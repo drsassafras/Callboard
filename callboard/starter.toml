@@ -252,11 +252,13 @@ missing = {level = "warn", git = false}
 test_missing = "warn"
 test_edited = "fail"
 test_behind = "warn"
+test_uncommitted = "info"
 no_reason = "fail"
 
 [shared.release]
 test_missing = "fail"
 test_behind = "fail"
+test_uncommitted = "warn"
 
 [websecurity.dev]
 not_held = "fail"

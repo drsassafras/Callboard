@@ -411,7 +411,7 @@ class Data:
         return self.start(["restart"], "the restart", "remote")
 
     def setup(self, q: dict) -> dict:
-        """Install what's missing: what the Environment block found, put here (callboard setup), from its page."""
+        """Install what's missing: what the Environment block found, put here (callboard install-missing), from its page."""
         return self.start(["setup"], "installing what's missing")
 
     def status(self, q: dict) -> dict:
