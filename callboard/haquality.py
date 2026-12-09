@@ -1018,14 +1018,18 @@ def check() -> int:
     whole = review(root, pkg, TIERS[-1])   # (the whole scale, for its page: the tier it's held to is the part the bar counts)
     reqs = [(r, lines) for r, lines in whole if not r["tier"] or TIERS.index(r["tier"]) <= TIERS.index(tier)]
     said, _ = read_status(_text(os.path.join(root, pkg, STATUS_FILE)))
-    asked = [r for r, _ in reqs if r["tier"]]
     off = [r["id"] for r, lines in reqs if lines]
-    facts = [held, counted(sum(1 for r in asked if said.get(r["id"], {}).get("status") == "done"), "rule") + " done",
-             counted(sum(1 for r in asked if said.get(r["id"], {}).get("status") == "exempt"), "rule") + " exempt",
-             counted(sum(1 for r in asked if read(r) and said.get(r["id"], {}).get("status") == "done"), "rule") + " checked in the code, the docs and the tests"]
-    # (nothing to look at: it meets the tier it's held to at least, and the highest it meets is said)
-    facts.append(counted(len(off), "rule") + " to look at: " + ", ".join(off[:3]) + (f" and {len(off) - 3} more" if len(off) > 3 else "") if off
-                 else f"meets {_top(whole).capitalize()}")
+    met = [r for r, lines in reqs if r["tier"] and not lines]   # (the rules the bar counts as met: done or exempt, and nothing found against it)
+
+    def stands(status: str, checked: bool = False) -> int:
+        """How many of the rules met the file says are that (``checked``: only those read from the code, the docs or the tests)."""
+        return sum(1 for r in met if said.get(r["id"], {}).get("status") == status and (read(r) or not checked))
+    # (the line under the bar: what needs looking at first, by name — its last facts are the first left off where the
+    # board has no room; then the tier, and the rules met by how they're met, so they add up to the bar's count)
+    facts = [counted(len(off), "rule") + " to look at: " + ", ".join(off[:3]) + (f" and {len(off) - 3} more" if len(off) > 3 else "")] if off else []
+    facts += [held] + ([] if off else [f"meets {_top(whole).capitalize()}"])   # (nothing to look at: the highest tier it meets is said)
+    facts += [counted(stands("done"), "rule") + " done", counted(stands("exempt"), "rule") + " exempt",
+              counted(stands("done", True), "rule") + " checked in the code, the docs and the tests"]
     return checks.run([unit(r["id"], lines) for r, lines in reqs], bar=BAR, rules=rules, met=MET, facts=facts,
                       notes=dict.fromkeys(("fail", "warn", "info"), "quality scale rules to look at"), more=page(pkg, tier, whole, said))
 

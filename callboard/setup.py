@@ -2,7 +2,6 @@
 """``callboard install-missing``: what the Environment block (callboard/envcheck.py) says is missing, put here — only when asked
 (by hand, or i on the board), never by a run of the checks on its own: it asks the internet and installs packages.
 Only what's missing: callboard itself, its settings (callboard.toml) and the project's code are never touched.
-``callboard setup`` is the same command, by its older name.
 
     callboard install-missing             # the project's .venv made (or made again), its development packages and what the tests were missing installed
     callboard install-missing --dry-run   # what it would do, and what it can't, said with nothing changed (exit 3: nothing missing; 4: only what you install)

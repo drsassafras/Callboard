@@ -412,7 +412,7 @@ class Data:
 
     def setup(self, q: dict) -> dict:
         """Install what's missing: what the Environment block found, put here (callboard install-missing), from its page."""
-        return self.start(["setup"], "installing what's missing")
+        return self.start(["install-missing"], "installing what's missing")
 
     def status(self, q: dict) -> dict:
         """Connected to: how the NAS stands beside the code picked (callboard status <code> --json), and the Dionysus that answers

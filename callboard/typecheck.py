@@ -214,8 +214,7 @@ def pyright(over: dict | None = None) -> Outcome:
             os.unlink(laid)
     if not isinstance(got, dict):   # (it didn't run: npx or node missing, no network for the download…)
         return Outcome("pyright", version, None, f"pyright didn't run: {checks.last_line(run)}")
-    return Outcome("pyright", str(got.get("version") or version), pyright_findings(got), by_level=True,
-                   failed=run.returncode != 0)
+    return Outcome("pyright", str(got.get("version") or version), pyright_findings(got), by_level=True)
 
 
 def ruff_findings(found: list[dict]) -> list[Finding]:

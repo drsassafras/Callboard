@@ -1,0 +1,72 @@
+name: Gates
+
+# callboard's gates, run by GitHub as checks: a push, a pull request (the code judged as the branch it's going into) or
+# a version tag, each held to the rules of the gate its branch or tag belongs to (dev, stable, release; a beta is held
+# to the Release rules as warnings). What runs is callboard.toml's: [github] enabled = true, and the gate lists the git
+# event ([gate.<name>] github); an integration may leave an event out ([integrations.<id>] skip). A warning shows on
+# the run and the pull request and never blocks; a failure fails the check. An event its gate doesn't list is skipped,
+# so it blocks nothing. To make a failure block a merge, mark the gate's check as required in the branch rules.
+#
+# Written by callboard (the Gates page's Set up, or by hand from callboard/gates.yml): add the steps your checks need
+# (a language's setup, the project's packages) before "Run the gate".
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  config:
+    # what callboard.toml says for this event: whether GitHub runs the gates, which gate it is, whether it runs (callboard gate --outputs)
+    runs-on: ubuntu-latest
+    outputs:
+      enabled: ${{ steps.cfg.outputs.enabled }}
+      gate: ${{ steps.cfg.outputs.gate }}
+      run: ${{ steps.cfg.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: callboard
+        env:
+          CALLBOARD_REF: main
+        run: |
+          git clone --quiet --depth 1 --branch "$CALLBOARD_REF" https://github.com/drsassafras/Callboard "$RUNNER_TEMP/callboard"
+          echo "CALLBOARD_HOME=$RUNNER_TEMP/callboard" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/callboard/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - id: cfg
+        run: callboard gate --outputs | tee -a "$GITHUB_OUTPUT"
+
+  gate:
+    needs: config
+    if: needs.config.outputs.run == 'true'
+    # (a fixed name: GitHub leaves any expression in a skipped job's name unevaluated, so a skipped gate showed the raw
+    # expression; the run's own log and summary say which gate it was. The check to require in the branch rules: "gate")
+    name: gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          fetch-depth: 0   # (the whole history: a gate compares with its base, a release gate reads the tags)
+      - name: callboard   # (as the first job has it)
+        env:
+          CALLBOARD_REF: main
+        run: |
+          git clone --quiet --depth 1 --branch "$CALLBOARD_REF" https://github.com/drsassafras/Callboard "$RUNNER_TEMP/callboard"
+          echo "CALLBOARD_HOME=$RUNNER_TEMP/callboard" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/callboard/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      # the gate: the integrations at the gate the event belongs to, as the board runs them, a line per block and
+      # what each found above it; the exit code the verdict, each warning and failure an annotation on the run
+      - name: Run the gate
+        env:
+          GATE: ${{ needs.config.outputs.gate }}
+        run: callboard gate "$GATE" --ci

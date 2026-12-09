@@ -12,7 +12,7 @@ preview = "v{version}-beta.{n}"
 alpha = "v{version}-alpha.{n}"
 
 [github]
-enabled = false
+enabled = true
 
 [gate.dev]
 tags = ["alpha"]
@@ -160,10 +160,7 @@ warnings = "fail"
 information = "info"
 
 [upkeep]
-# (the Home Assistant release HA Quality Scale's rules were read at: moved only while Home Assistant's own list of rules is the same as callboard/haquality.toml's)
-also = [
-  'HA Quality Scale: callboard/haquality.toml /scale = "([^"]+)"/ from pypi:homeassistant; major=0; check=callboard tool haquality scale {version}',
-]
+also = ["HA Quality Scale: callboard/haquality.toml /scale = \"([^\"]+)\"/ from pypi:homeassistant; major=0; check=callboard tool haquality scale {version}"]
 stale_days = 90
 dormant_days = 365
 debian_grace_days = 8

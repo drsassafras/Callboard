@@ -196,7 +196,9 @@ review_days = 182
 move = "all"
 
 [upkeep.dev]
-behind = "warn"
+major = "warn"
+minor = "warn"
+patch = "warn"
 cves = "warn"
 
 [upkeep.stable]

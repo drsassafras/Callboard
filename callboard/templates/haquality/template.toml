@@ -11,13 +11,12 @@ about = "What every Home Assistant integration should do, tried in a real Home A
 folder = "tests/callboard_haquality"             # (where the copy goes in a project)
 files = ["test_quality_scale.py", "template.toml"]
 empty = ["__init__.py"]                          # (made empty in the copy: it's a Python package)
-settings = "tests/quality_scale.json"            # (the project's own: a config entry that sets up; never in the copy)
-settings_start = '{"title": "", "unique_id": "", "data": {}, "options": {}}'
 fits = "haquality"                               # (only a project with that kind of integration)
 
 # Each check is a test of its own in the project's suite (test_<check>), run in Home Assistant's own test harness
-# (pytest-homeassistant-custom-component) on an entry made from tests/quality_scale.json. A check can be left out on
-# its own, with a reason (its test skipped, with it).
+# (pytest-homeassistant-custom-component) on the config entry the project's own tests already make, found by
+# looking: nothing is asked of the project (it can write one out in tests/quality_scale.json where it would
+# sooner). A check can be left out on its own, with a reason (its test skipped, with it).
 [checks]
 sets_up_and_unloads = "The entry sets up, and unloads again, with no restart (config-entry-unloading)."
 reloads = "The entry reloads and is set up again (config-entry-unloading)."

@@ -535,39 +535,6 @@ def handed_on(sch: Schema | None, under: dict, own: dict) -> dict:
     return out
 
 
-# A rule a kind of integration has split in parts: read as those parts wherever a file still says it, so a file written
-# before the split holds what it held. The file keeps its words until it's saved (the UI writes the parts).
-RENAMED: dict[str, dict[str, tuple[str, ...]]] = {
-    "upkeep": {"behind": ("major", "minor", "patch")},   # (New versions upstream: one rule for every release, then one a part)
-}
-
-
-def renamed(data: dict, project: dict | None = None) -> dict:
-    """``data`` with each rule RENAMED names said as its parts, at each gate where the file says it (a part the gate
-    says itself stands); ``data`` itself when nothing is (the file as read is never changed: memo.toml keeps it).
-    ``project``: the file whose integrations say each table's kind, where it isn't ``data`` (callboard.local.toml)."""
-    ints = {**(got if isinstance(got := (project or {}).get("integrations"), dict) else {}),
-            **(got if isinstance(got := data.get("integrations"), dict) else {})}
-    out = data
-    for id_, table in rule_tables(data):
-        kind = str((ints.get(id_) or {}).get("kind") or "") if isinstance(ints.get(id_), dict) else ""
-        names = RENAMED.get(kind)
-        if not names:
-            continue
-        for g, own in table.items():
-            if not isinstance(own, dict) or not any(k in own for k in names):
-                continue
-            new = {k: v for k, v in own.items() if k not in names}
-            for old, parts in names.items():
-                if old in own:
-                    for p in parts:
-                        new.setdefault(p, own[old])
-            if out is data:
-                out = dict(data)
-            out[id_] = {**out[id_], g: new}
-    return out
-
-
 def _schema_of(spec: Any) -> Schema | None:
     if not isinstance(spec, dict):
         return None
@@ -949,8 +916,7 @@ class Config:
             data = _load(path)
             beside = os.path.join(os.path.dirname(path), LOCAL)
             if os.path.basename(path) != LOCAL and os.path.isfile(beside) and (use_local() if local is None else local):
-                self.local, self.local_path = renamed(_load(beside), data), beside
-        data = renamed(data)   # (a rule since split in parts: read as its parts)
+                self.local, self.local_path = _load(beside), beside
         self.own: dict = data
         self.notes: list[str] = []   # (what of the local file and my standard was left out: they may only add to the project's)
         self.data: dict = flat(data)   # (the gates spelled out, each table whole: what everything below reads)

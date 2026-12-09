@@ -910,7 +910,6 @@ class Outcome:
     findings: list[Finding] | None = None   # None: it couldn't say (``why``)
     why: str = ""
     facts: list[str] = field(default_factory=list)   # its part of the result line; empty: "N <tool> findings"
-    failed: bool | None = None   # (no longer read: what fails is each finding's level, callboard.toml's; kept for callers)
     # its part of the result line counted from its findings as each is held, and so as each is printed ("error:" for one
     # held as fail): "2 errors · 1 warning" — never its tool's own count by severity, which says "0 errors · 11 warnings"
     # over eleven lines that each say error when the rules fail a warning. ``facts`` follow it.

@@ -17,7 +17,7 @@
 #   callboard install-missing  what the Environment block says is missing, put here: the project's .venv with its
 #                             development packages (pyproject.toml's [dependency-groups] dev), the tools its tests need.
 #                             Nothing else changes: not callboard itself, its settings, nor your code (--dry-run: what
-#                             it would do, with nothing done). callboard setup is the same command, its older name
+#                             it would do, with nothing done)
 #   callboard gate <name>      the checks as git's event meets them (push, merge, release: callboard/gate.py), the same as GitHub runs
 #   callboard hook install     a pre-push hook that runs a push's checks (callboard hook remove takes it out)
 #   callboard config show      every integration's rules as they stand for this code (callboard/policy.py show)
@@ -217,7 +217,7 @@ case "${1:-}" in
     init|remove)   # callboard in this project, set up (callboard.toml to commit, or --local: this computer's alone) or taken out: callboard/install.py
         exec python3 "${LAZY[@]}" "$LIB/install.py" "$@" ;;
     home) printf '%s\n' "$CALLBOARD_HOME"; exit 0 ;;   # (where this install is: a project's own tools ask)
-    install-missing|setup) shift; exec python3 "${LAZY[@]}" "$LIB/setup.py" "$@" ;;   # what the Environment block says is missing, put here (setup: its older name): callboard/setup.py
+    install-missing) shift; exec python3 "${LAZY[@]}" "$LIB/setup.py" "$@" ;;   # what the Environment block says is missing, put here: callboard/setup.py
     tool)   # callboard tool <name> [args]: one of the install's tools, in the project you're in (typecheck, buildcheck, coverage…)
         [[ "${2:-}" =~ ^[a-z][a-z0-9_]*$ ]] && [ -f "$LIB/$2.py" ] || {
             printf 'usage: callboard tool <name> [args] — one of:' >&2
