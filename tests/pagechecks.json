@@ -105,6 +105,12 @@
    "path": "/#mqttspec",
    "label": "mqttspec",
    "scheme": "light"
+  },
+  {
+   "server": "ui",
+   "path": "/#release",
+   "label": "release",
+   "scheme": "light"
   }
  ],
  "wait_for": "#main",
