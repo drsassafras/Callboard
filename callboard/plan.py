@@ -117,7 +117,7 @@ def venv_broken(where: str) -> str:
         pass
     name = os.path.basename(where)
     return (f"{name} can't run: the Python it was made from ({home or 'its pyvenv.cfg home'}) isn't there any more. "
-            f"Make it again: python3 -m venv --clear {name}, then install the project's packages into it")
+            f"Make it again: 'python3 -m venv --clear {name}', then install the project's packages into it")
 
 
 def beneath(ints: list[dict]) -> list[dict]:

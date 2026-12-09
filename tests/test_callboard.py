@@ -480,8 +480,10 @@ class BoardTests(unittest.TestCase):
         kept, old, asked = (os.path.join(folder, n) for n in ("kept", "old", "asked"))
         _write(folder, "old", "of the code as it stands\n")
         stamp = f"date +%s.%N > {folder}/$0.at"
-        plan = [{"id": "tests", "title": "Tests", "cmd": f"sleep 1; echo drawn > {kept}; sleep 3; {stamp.replace('$0', 'tests')}; echo 3 tests passed"},
-                {"id": "mid", "title": "Mid", "cmd": f"{stamp.replace('$0', 'mid')}; cat {kept}; echo 0 findings", "follows": ["tests"],
+        # (the tests go on till Mid has started — 30 s at most — so it starting first is what's checked, however slow the machine)
+        plan = [{"id": "tests", "title": "Tests", "cmd": f"sleep 1; echo drawn > {kept}; for i in $(seq 600); do [ -e {folder}/mid.started ] && break; sleep 0.05; done; "
+                                                         f"{stamp.replace('$0', 'tests')}; echo 3 tests passed"},
+                {"id": "mid", "title": "Mid", "cmd": f"{stamp.replace('$0', 'mid')}; touch {folder}/mid.started; cat {kept}; echo 0 findings", "follows": ["tests"],
                  "sooner": {"file": kept, "cmd": f"echo x >> {asked}; grep -q drawn {kept}"}},
                 {"id": "early", "title": "Early", "cmd": f"{stamp.replace('$0', 'early')}; echo 0 findings", "follows": ["tests"], "sooner": {"file": old, "cmd": f"echo x >> {asked}.old; true"}},
                 {"id": "never", "title": "Never", "cmd": f"{stamp.replace('$0', 'never')}; echo 0 findings", "follows": ["tests"], "sooner": {"file": kept, "cmd": "false"}},
@@ -495,7 +497,7 @@ class BoardTests(unittest.TestCase):
         res = dict(line.split("=", 1) for line in _read(results, encoding="utf-8").splitlines())
         self.assertEqual({k: res[k] for k in ("tests", "mid", "early", "never", "nofile")}, dict.fromkeys(("tests", "mid", "early", "never", "nofile"), "pass"), got.stdout + got.stderr)
         at = {k: float(_read(os.path.join(folder, f"{k}.at"), encoding="utf-8")) for k in ("tests", "mid", "early", "never", "nofile")}
-        self.assertTrue(began + 1 <= at["mid"] < at["tests"] - 1, (began, at))   # (as soon as this run kept it: the tests still running)
+        self.assertTrue(began + 1 <= at["mid"] < at["tests"], (began, at))   # (as soon as this run kept it: the tests still running)
         self.assertEqual(_read(res["mid_log"], encoding="utf-8"), "drawn\n0 findings\n")
         self.assertGreaterEqual(min(at["early"], at["never"], at["nofile"]), at["tests"])   # (kept by an earlier run, or never said so: once the tests ended)
         self.assertFalse(os.path.exists(asked + ".old"))   # (what an earlier run kept: not even asked about)
@@ -508,8 +510,10 @@ class BoardTests(unittest.TestCase):
         import subprocess
         folder = tempfile.mkdtemp(dir=TMP)
         feed = r"""printf '\036{"bar": "tests", "done": 1, "total": 3, "bad": 1}\n'"""   # (its bar: 1 of 3 done, 1 failed)
-        plan = [{"id": "current", "title": "Current Tests", "cmd": f"{feed}; sleep 2; echo the last failure; echo 1/3 tests failed; exit 1"},
-                {"id": "future", "title": "Future Tests", "cmd": "sleep 30", "stop_with": ["current"]},
+        stopped = os.path.join(folder, "stopped")   # (the future tests' TERM seen: the suite runs on till then, 30 s at most)
+        plan = [{"id": "current", "title": "Current Tests", "cmd": f"{feed}; for i in $(seq 600); do [ -e {stopped} ] && break; sleep 0.05; done; "
+                                                                  "echo the last failure; echo 1/3 tests failed; exit 1"},
+                {"id": "future", "title": "Future Tests", "cmd": f"trap 'touch {stopped}; exit 143' TERM; sleep 30 & wait", "stop_with": ["current"]},
                 {"id": "sync", "title": "Sync", "cmd": "echo copied", "after": ["current"]}]
         with open(os.path.join(folder, "plan.json"), "w", encoding="utf-8") as fh:
             json.dump(plan, fh)
@@ -547,6 +551,39 @@ class BoardTests(unittest.TestCase):
         self.assertEqual([short_version(v) for v in ("28.0.0-nightly202611022758c59105", "3.16.0a1", "24.0.0-rc.1", "1.2-dev-20261102-abc123",
                                                      "1.0+git.abc", "N-121234-g1a2b3c4d", "103.0")],
                          ["28.0.0-nightly", "3.16.0a1", "24.0.0-rc.1", "1.2-dev", "1.0", "snapshot", "103.0"])
+
+    def test_a_command_in_a_sentence_is_in_quotes(self):
+        """A command of callboard's that a sentence says (an issue's text or fix, a hint on the board, a page of its UI) is
+        in single quotes, so where it starts and ends is plain; one that is the whole fix stays bare, so it pastes as it
+        is (callboard/progress.py's unquoted). Every text callboard's code says, its Python's and its pages', is held to it."""
+        import ast
+
+        from callboard.progress import unquoted
+        self.assertEqual(unquoted("your MyStandards has moved on: callboard tool shared sync brings it up to date"), ["callboard tool shared"])
+        self.assertEqual(unquoted("callboard tool shared sync brings it up to date"), ["callboard tool shared"])
+        self.assertEqual(unquoted("callboard install-missing installs it (nothing else changes)"), ["callboard install-missing"])
+        self.assertEqual(unquoted("your MyStandards has moved on: 'callboard tool shared sync' brings it up to date"), [])
+        self.assertEqual([unquoted(t) for t in ("callboard tool unittests test_x.Y.test_z", "callboard install-missing --retry",
+                                                "callboard tool previews -- <the project's own command>", "usage: callboard tool shared [check | sync]")],
+                         [[], [], [], []])
+        found = []
+        for dirpath, dirs, names in os.walk(os.path.join(ROOT, "callboard")):
+            dirs[:] = sorted(d for d in dirs if d not in ("__pycache__", "templates", "node_modules"))   # (the templates: MyStandards' words)
+            for name in sorted(names):
+                path = os.path.join(dirpath, name)
+                texts: list[tuple[int, str]] = []
+                if name.endswith(".py"):
+                    tree = ast.parse(_read(path, encoding="utf-8"))
+                    docs = {id(n.body[0].value) for n in ast.walk(tree) if isinstance(n, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                            and n.body and isinstance(n.body[0], ast.Expr) and isinstance(n.body[0].value, ast.Constant)}
+                    texts = [(n.lineno, n.value) for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs]
+                elif name.endswith((".js", ".html")):
+                    for at, line in enumerate(_read(path, encoding="utf-8").splitlines(), 1):
+                        if not line.lstrip().startswith("//"):
+                            texts += [(at, m.group(1) if m.group(1) is not None else m.group(2))
+                                      for m in re.finditer(r'"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`', line)]
+                found += [f"{os.path.relpath(path, ROOT)}:{at}: {text[:120]!r}" for at, text in texts if unquoted(text)]
+        self.assertEqual(found, [])
 
     def test_a_two_step_section_waits_between_its_steps_and_ends_when_the_second_has_nothing_to_do(self):
         """A section of two steps ("then": the dependencies' look, then their pins moved once the checks pass): between
@@ -1734,9 +1771,10 @@ class UITests(unittest.TestCase):
         folder = tempfile.mkdtemp(dir=TMP)
         logs = os.path.join(folder, "logs")
         os.makedirs(logs)
-        pushed = os.path.join(folder, "pushed")
+        pushed, gate = os.path.join(folder, "pushed"), os.path.join(folder, "gate")
+        # (the tests held at their first line till the test lets them on: never a sleep raced against a loaded machine)
         plan = {"sections": [
-            {"id": "current", "title": "Current Tests", "cmd": "echo test_one ok; sleep 0.5; echo 3 tests passed"},
+            {"id": "current", "title": "Current Tests", "cmd": f"echo test_one ok; for i in $(seq 600); do [ -e {shlex.quote(gate)} ] && break; sleep 0.05; done; echo 3 tests passed"},
             {"id": "sync", "title": "Sync to nas", "cmd": "echo 1 file to push", "info": "out of sync",
              "go": {"key": "p", "does": "Tour Push", "title": "Tour Push: nas", "doing": "pushing", "cmd": f"echo $WHAT >> {pushed}; echo Copied 1 file · restarted myapp",
                     "env": {"WHAT": "local"}, "after": []}}]}
@@ -1758,11 +1796,16 @@ class UITests(unittest.TestCase):
             # a section's output is in its log as it comes (the callboard UI reads it while the block runs; a run stopped
             # short keeps what was printed), not once it ends
             current = b.by_id["current"]
+            while not _read(current.log, encoding="utf-8") and time.time() < end:   # (its first line read in, however slow the machine)
+                b.step()
+                b.read(0.05)
             self.assertFalse(current.done)
             self.assertEqual(_read(current.log, encoding="utf-8"), "test_one ok\n")
+            _write(folder, "gate", "")
             b.keys("p")
             self.assertEqual((sync.state, sync.goes), ("waiting", False))
             b.keys("p")   # (once)
+            end = time.time() + 10
             while not all(x.done for x in b.sections) and time.time() < end:
                 b.step()
                 b.read(0.05)
@@ -1842,7 +1885,7 @@ class UITests(unittest.TestCase):
         done = {"header": ["Local Copy"], "commit": "aaa", "started": 1.0, "ended": 9.0, "done": True, "aborted": False}
         self.record(runs, "20260101-100000-1", {"kind": "checks", "mode": "local", "header": ["Local Copy"], "sections": []},
                     dict(done, sections=[self.section("unit", "Unit Tests", "pass", "1 test passed", "u"),
-                                         self.section("style", "Wardrobe", "warn", "1 look needs your approval: callboard tool style review")]))
+                                         self.section("style", "Wardrobe", "warn", "1 look needs your approval: 'callboard tool style review'")]))
         data = devui.Data(runs=runs, root=project)
         blocks = {b["id"]: b for b in data.view()["blocks"]}
         self.assertNotIn("opens", blocks["unit"])
@@ -2192,7 +2235,7 @@ class PolicyTests(unittest.TestCase):
         self.assertFalse([x for x in cfg.rules("build", ctx).said() if x.startswith("mypy")])
         self.assertFalse(checks.ticked(cfg.rules("build", ctx), "mypy"))
         self.assertEqual(cfg.check(), cfg.check())   # (read clean)
-        with self.assertRaisesRegex(policy.ConfigError, r"\[build\] mypy: an option of callboard tool typecheck, which \[integrations.build\] doesn't run"):
+        with self.assertRaisesRegex(policy.ConfigError, r"\[build\] mypy: an option of 'callboard tool typecheck', which \[integrations.build\] doesn't run"):
             self.starter(build={"mypy": True}).check()
         with self.assertRaises(policy.ConfigError):
             self.starter(types={"mypy": "yes please"}).check()
@@ -2512,7 +2555,7 @@ class PolicyTests(unittest.TestCase):
         got = subprocess.run(["sh", "-c", secs["unit"]["cmd"]], capture_output=True, text=True, timeout=20)
         self.assertEqual(got.returncode, policy.BROKEN)
         self.assertEqual(got.stdout.strip(), ".venv can't run: the Python it was made from (/opt/homebrew/opt/python@3.13/bin) isn't there any more. "
-                                             "Make it again: python3 -m venv --clear .venv, then install the project's packages into it")
+                                             "Make it again: 'python3 -m venv --clear .venv', then install the project's packages into it")
         self.assertEqual(secs["build"]["cmd"], "echo 0 findings")   # (what isn't Python runs as it is)
         # and on the board itself: the block's PATH laid over the install's (never two of one name)
         subprocess.run(["git", "init", "-q", folder], check=True)
@@ -2660,6 +2703,27 @@ def _hit(m: re.Match[str] | None) -> re.Match[str]:
     """A match that has to be there (the test fails where it isn't)."""
     assert m is not None
     return m
+
+
+class PolicyGitEdgeTests(unittest.TestCase):
+    """What callboard.toml's rules read of git and the project's files (callboard/policy.py) where they say little: a
+    tag that's no version's, a version file that isn't there, a default branch only the remote has."""
+
+    def test_what_the_tags_the_version_file_and_the_remote_say_where_they_say_little(self):
+        from callboard import policy
+        repo = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        g = lambda *a: subprocess.run(["git", "-C", repo, *a], check=True, capture_output=True, text=True)
+        g("init", "-q", "-b", "topic")
+        g("-c", "user.name=t", "-c", "user.email=t@x", "commit", "-q", "--allow-empty", "-m", "one")
+        cfg = policy.Config(os.path.join(repo, "callboard.toml"), {**PolicyTests.sample(cast(Any, self)).data, "config": {"version": 2, "version_file": "pkg/__init__.py"}})
+        self.assertEqual(cfg.version(), "")   # (the file it names isn't there: no version)
+        g("tag", "notes")   # (a tag that's no version's: no phase)
+        self.assertEqual(policy.phase_tag(repo, cfg, "HEAD"), "")
+        self.assertEqual(policy.default_branch(repo), "HEAD")   # (no main, no master, no remote)
+        g("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.assertEqual(policy.default_branch(repo), "origin/main")   # (the remote's, where it has one)
+        # (a value with no rule to say what it means: the same only where it's equal)
+        self.assertEqual((policy.same_rule(None, "warn", "warn"), policy.same_rule(None, "warn", "fail")), (True, False))
 
 
 class FailedTestIssueTests(unittest.TestCase):
@@ -3544,12 +3608,15 @@ class ModeTests(unittest.TestCase):
                 mock.patch("builtins.input", side_effect=AssertionError("asked")), mock.patch("sys.stdin") as stdin, \
                 mock.patch.object(install, "init", side_effect=AssertionError("set up")), contextlib.redirect_stdout(io.StringIO()) as said:
             stdin.read.side_effect = AssertionError("waited for a key")
-            self.assertEqual(install.offer(project), 0)
+            which = shutil.which
+            with mock.patch.object(shutil, "which", lambda n, *a, **k: None if n == "ghostlight" else which(n, *a, **k)):   # (the Security Audit: only where Ghostlight is)
+                self.assertEqual(install.offer(project), 0)
             self.assertEqual(said.getvalue(), "\nThis project has no callboard.toml: that run used the defaults callboard found here. To set it up:\n"
                              "  1. Local only:           callboard init --local\n"
                              "     callboard.local.toml, never committed, to add your own checks\n"
                              "  2. Project integration:  callboard init\n"
-                             "     callboard.toml, to commit, with its gates\n")
+                             "     callboard.toml, to commit, with its gates\n"
+                             "  also fits this project: Previews, Release checks (yours to tick on the Integrations page: 'callboard ui')\n")
             # a project whose offer was declined here before: nothing said
             os.makedirs(os.path.dirname(install.declined_file()), exist_ok=True)
             with open(install.declined_file(), "a", encoding="utf-8") as fh:
@@ -3877,7 +3944,7 @@ class TemplateTests(unittest.TestCase):
         root = tempfile.mkdtemp(dir=TMP)
         with mock.patch.dict(os.environ, {"CALLBOARD_MYSTANDARDS": mine}):
             got = templates.registry()
-            self.assertEqual(sorted(got), ["broken", "pagechecks", "tmplink"])
+            self.assertEqual(sorted(got), ["broken", "haquality", "pagechecks", "tmplink"])
             self.assertEqual((got["tmplink"]["from"], got["pagechecks"]["from"]), ("MyStandards", "callboard"))
             self.assertIn("a folder in the project", got["broken"]["error"])
             self.assertEqual(templates.state(root, "tmplink")["state"], "missing")
@@ -4263,7 +4330,16 @@ class WebSecurityTests(unittest.TestCase):
         _write(folder, "callboard.toml", _read(os.path.join(folder, "callboard.toml"), encoding="utf-8") + "\n# changed\n")
         self.assertEqual(self._run(folder, "current").returncode, 1)   # (drawn from other code than there is now)
         self.assertEqual(self._run(tempfile.mkdtemp(dir=TMP), "current").returncode, 1)   # (no project here)
-        self.assertIn('sec["sooner"] = {"file": websecurity.record_file(src), "cmd": "callboard tool websecurity current"}', _read(plan.__file__, encoding="utf-8"))
+        from callboard import policy
+        path = os.path.join(folder, "callboard.toml")
+        req = {"want": "check", "code": "local", "src": folder, "root": folder, "config": path, "self": "/x/callboard", "orig_args": ["local"],
+               "env": _policy_env(CALLBOARD_CONFIG=path), "tty": True, "label": "Local Copy", "commit": "", "action": "check", "sync": None}
+        with mock.patch.dict(os.environ, {"CALLBOARD_CACHE": os.path.join(folder, ".cache")}):
+            got, _ = plan.build(req, policy.Config(path))
+            sec = {s["id"]: s for s in got["sections"]}
+            self.assertEqual((sec["websecurity"]["follows"], sec["websecurity"]["sooner"]),
+                             (["unit"], {"file": websecurity.record_file(folder), "cmd": "callboard tool websecurity current"}))
+            self.assertNotIn("sooner", sec["unit"])
 
     def test_the_result_line_names_the_checks_not_held_the_first_few_and_how_many_more(self):
         """The result line says which checks aren't held, by name (the bar already counts them): the first few, then
@@ -6294,7 +6370,7 @@ class CheckToolTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}):
                 return checks.run(cs, stream=out)
         with mock.patch("callboard.progress.Progress._feed", lambda self: sent.append((self.done, self.total, self.unit))):
-            threading.Timer(0.3, gate.set).start()
+            threading.Thread(target=lambda: (wait_for(lambda: (1, 3, "files checked") in sent, 10, 0.01), gate.set()), daemon=True).start()   # (B let go once A's file is counted)
             self.assertEqual(run([a, b]), 0)
             self.assertEqual(sent[0], (0, 3, "files checked"))
             self.assertIn((1, 3, "files checked"), sent)    # (A done: x.py; y.py waits for B too)
@@ -6330,7 +6406,8 @@ class CheckToolTests(unittest.TestCase):
         sent = []
         with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}), \
                 mock.patch("callboard.progress.Progress._feed", lambda self: sent.append((self.done, self.total, self.share))):
-            threading.Timer(1.0, go.set).start()
+            # (the slow tool let go once the bar has said what's asked of it — never after a second's guess at a loaded machine)
+            threading.Thread(target=lambda: (wait_for(lambda: (2, 4, 4 / 6) in sent and any(d < t and s and d / t < s < 1 for d, t, s in sent), 10, 0.01), go.set()), daemon=True).start()
             self.assertEqual(checks.run([a, b], stream=io.StringIO()), 0)
         self.assertIn((2, 4, 4 / 6), sent)   # (A ended, B read x.py and y.py: those two counted; 4 of 6 file reads done)
         self.assertTrue(any(d < t and s and d / t < s < 1 for d, t, s in sent))   # (the bar further on than the count)
@@ -6339,7 +6416,7 @@ class CheckToolTests(unittest.TestCase):
         go.clear()
         with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}), \
                 mock.patch("callboard.progress.Progress._feed", lambda self: sent.append((self.done, self.total, self.share))):
-            threading.Timer(1.0, go.set).start()
+            threading.Thread(target=lambda: (wait_for(lambda: (1, 2, (1 + 0.25) / 2) in sent, 10, 0.01), go.set()), daemon=True).start()
             self.assertEqual(checks.run([Check("A", lambda: Outcome("A", "1.0", [])), Check("C", stepper)], stream=io.StringIO()), 0)
         self.assertIn((1, 2, (1 + 0.25) / 2), sent)   # (checks counted: A done, C a quarter through its own steps)
         self.assertEqual(sent[-1][:2], (2, 2))
@@ -6675,7 +6752,7 @@ class CoverageTests(unittest.TestCase):
         with mock.patch.object(coverage, "SAVED", os.path.join(folder, "none.json")), contextlib.redirect_stdout(out), \
                 mock.patch.dict(os.environ, _policy_env(CALLBOARD_PROGRESS="feed")):
             self.assertEqual(coverage.main(["--callboard"]), 4)   # (nothing saved: "not measured", a warning ([coverage] not_measured), not a test to add)
-        self.assertIn("Coverage not measured · no coverage saved yet: the unit tests save it as they run (callboard tool unittests): run them once",
+        self.assertIn("Coverage not measured · no coverage saved yet: the unit tests save it as they run ('callboard tool unittests'): run them once",
                       out.getvalue())
         self.assertIn({"status": "not measured"}, [r for r in map(record, out.getvalue().split("\n")) if r])   # (the note beside its title)
         # (its bar from the start, as every block's, the shared one: what it's doing, then stopped once it's said why)
@@ -6774,6 +6851,7 @@ class UnitTestsToolTests(unittest.TestCase):
         env = bare_env() | ({"CALLBOARD_CONFIG": config} if config else {})   # (``config``: the file it runs on, where it isn't the folder's)
         env.update({"CALLBOARD_PROGRESS": "feed"} if feed else {})
         env["XDG_CACHE_HOME"] = os.path.join(folder, "cache")   # (what a whole run keeps, its own: never the cache of the run these tests are in)
+        env.pop("CB_RUNS_APART", None)   # (its runs under way too: a test of how runs share the computer's workers has its own)
         got = subprocess.run([sys.executable, os.path.join(DEVLIB, "unittests.py")], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
         return got.returncode, got.stdout.rstrip("\n").split("\n")   # (never splitlines: the board's mark, \x1e, is a line break to it)
 
@@ -6888,7 +6966,7 @@ class UnitTestsToolTests(unittest.TestCase):
             fh.write('missing = "warn"\n')   # (as callboard init writes it)
         got = subprocess.run([sys.executable, os.path.join(DEVLIB, "unittests.py")], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
         self.assertEqual(got.returncode, 4, got.stdout + got.stderr)
-        self.assertIn("1 test not run: no_such_package_here not on this computer (callboard install-missing puts it here)", got.stdout)
+        self.assertIn("1 test not run: no_such_package_here not on this computer ('callboard install-missing' puts it here)", got.stdout)
         self.assertRegex(got.stdout.rstrip().splitlines()[-1], r"^2 skipped · 1 passed · 0 failed · 0 warnings · 3 total · Python \S+ · 1 test needs no_such_package_here")   # (a skip ends as run, counted as skipped: never as passed)
         from callboard.needs import saved_name
         with open(os.path.join(cache, "callboard", "needs", saved_name(folder)), encoding="utf-8") as fh:   # (the project's own record)
@@ -7648,7 +7726,7 @@ class WebCheckTests(unittest.TestCase):
             self.assertEqual((webcheck.targets({}), webcheck.targets({"browserslist": "defaults"})), (["defaults"], ["defaults"]))
             self.assertEqual(webcheck.tsconfig("dev"), os.path.join(folder, "dev", "jsconfig.json"))
             pinned = mock.Mock(return_value=("/cache/eslint", ""))
-            self.assertEqual(webcheck.own_install("stylelint", package, "dev", pinned), (None, "stylelint isn't installed: npm ci --prefix dev"))
+            self.assertEqual(webcheck.own_install("stylelint", package, "dev", pinned), (None, "stylelint isn't installed: 'npm ci --prefix dev'"))
             os.makedirs(os.path.join(folder, "dev", "node_modules", "stylelint"))
             with open(os.path.join(folder, "dev", "node_modules", "stylelint", "package.json"), "w", encoding="utf-8") as fh:
                 fh.write("{}")
@@ -7911,7 +7989,7 @@ class EnvironmentTests(unittest.TestCase):
                 mock.patch.object(envcheck, "here_now", return_value=False):
             got = envcheck.needs_check()
         self.assertEqual([f.message for f in some(got.findings)],
-                         ["3 tests didn't run: they need pages (tool): callboard install-missing downloads it (nothing else changes)"])
+                         ["3 tests didn't run: they need pages (tool): 'callboard install-missing' downloads it (nothing else changes)"])
 
     def test_install_missing_and_its_older_name_setup_run_the_same_command(self):
         """bin/callboard's install-missing runs callboard/setup.py, and setup, its older name, still does."""
@@ -7944,10 +8022,10 @@ class EnvironmentTests(unittest.TestCase):
         folder, env = self.project('[dependency-groups]\ndev = ["no-such-dist-here>=1", {include-group = "more"}]\nmore = ["pip>=1"]\n')
         got = subprocess.run([sys.executable, os.path.join(DEVLIB, "envcheck.py")], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
         self.assertEqual(got.returncode, 4, got.stdout + got.stderr)
-        self.assertIn("pyproject.toml:2:0 - warning: no-such-dist-here isn't installed in this Python: callboard install-missing installs it into a .venv of the project's", got.stdout)
+        self.assertIn("pyproject.toml:2:0 - warning: no-such-dist-here isn't installed in this Python: 'callboard install-missing' installs it into a .venv of the project's", got.stdout)
         self.assertNotIn("pip isn't", got.stdout)   # (in the included group, and here)
         self.assertIn("callboard.toml:9:0 - warning: Web needs no-such-command-here, which isn't installed on this computer (Commands requires)", got.stdout)
-        self.assertIn("warning: 2 tests didn't run: they need no_such_package_here (package): callboard install-missing installs it (nothing else changes)", got.stdout)
+        self.assertIn("warning: 2 tests didn't run: they need no_such_package_here (package): 'callboard install-missing' installs it (nothing else changes)", got.stdout)
         self.assertNotIn("need json", got.stdout)   # (here since: the next run of the tests says so for itself)
         self.assertIn("1 of 2 development packages here · 0 of 1 command here · 1 test need missing", got.stdout)
         # a Python older than the project supports: an error, held as fail
@@ -7955,7 +8033,7 @@ class EnvironmentTests(unittest.TestCase):
             fh.write('\n[project]\nname = "x"\nrequires-python = ">=99"\n')
         got = subprocess.run([sys.executable, os.path.join(DEVLIB, "envcheck.py")], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
         self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
-        self.assertRegex(got.stdout, r"pyproject\.toml:7:0 - error: Python \S+ runs the project here .*but it supports >=99: install a Python that does, then callboard install-missing")
+        self.assertRegex(got.stdout, r"pyproject\.toml:7:0 - error: Python \S+ runs the project here .*but it supports >=99: install a Python that does, then 'callboard install-missing'")
 
     def test_setup_says_what_it_will_put_here(self):
         """A dry run says, in plain words, each thing it would do and where it puts it, what it can't do (the person's to
@@ -8121,7 +8199,7 @@ class EnvironmentTests(unittest.TestCase):
         got = subprocess.run([*run, "--dry-run"], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
         self.assertEqual(got.returncode, 4, got.stdout + got.stderr)   # (nothing to ask: the board says it and asks nothing)
         self.assertNotIn("What it would do:", got.stdout)
-        self.assertIn("Tried before and didn't work, and nothing it needs has changed since (callboard install-missing --retry tries again):\n"
+        self.assertIn("Tried before and didn't work, and nothing it needs has changed since ('callboard install-missing --retry' tries again):\n"
                       "  - install luarocks with Homebrew (brew install luarocks): luacheck needs it\n"
                       "    brew couldn't install it: Error: no bottle for this here\n", got.stdout)
         got = subprocess.run([*run, "--dry-run", "--retry"], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
@@ -8176,7 +8254,7 @@ class EnvironmentTests(unittest.TestCase):
                 mock.patch.dict(os.environ, quiet), contextlib.redirect_stdout(out):
             board.offer_setup(cast(Any, fake))
         self.assertEqual(asked.call_count, 0)
-        self.assertIn("callboard install-missing can install 1 thing the tests need, which you said no to before", out.getvalue())
+        self.assertIn("'callboard install-missing' can install 1 thing the tests need, which you said no to before", out.getvalue())
         more = plan + "  - install ruby with Homebrew (brew install ruby): rubocop needs it\n"
         with mock.patch.object(board.subprocess, "run", side_effect=dry(0, more)), mock.patch("builtins.input", return_value="") as asked, \
                 mock.patch.dict(os.environ, quiet), contextlib.redirect_stdout(io.StringIO()):
@@ -8468,9 +8546,10 @@ class CatalogTests(unittest.TestCase):
         # every tool is callboard's own: none needs a script of the project's (Wardrobe's is callboard/style.py)
         self.assertEqual((got["catalog:style"]["needs"], got["catalog:style"]["can"]), ("", True))
         self.assertTrue(all(e["kind"] == "tests" or f.startswith("callboard/") for e in got.values() for f in [policy.KIND_FILES.get(e["kind"], "callboard/")]))
-        # the Security Audit runs Ghostlight, which isn't on every computer: where it isn't, not listed at all
+        # the Security Audit runs Ghostlight, which isn't on every computer: where it isn't, put away with the ones that don't apply
         with mock.patch.object(shutil, "which", lambda n: None if n == "ghostlight" else "/bin/" + n):
-            self.assertNotIn("catalog:audit", {e["key"] for e in catalog.entries(cfg, repo)})
+            away = {e["key"]: e for e in catalog.entries(cfg, repo)}["catalog:audit"]
+        self.assertEqual((away["tucked"], away["tucked_why"]), ("missing", "needs ghostlight, which isn't installed on this computer"))
         with mock.patch.object(shutil, "which", lambda n: "/bin/" + n):
             audit = {e["key"]: e for e in catalog.entries(cfg, repo)}["catalog:audit"]
         self.assertEqual((audit["cmd"], audit["can"], audit["needs"], audit["group"]), ("callboard tool audit", True, "", "security"))
@@ -8485,6 +8564,100 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual([(t["id"], t["option"], t["default"], t["missing"]) for t in unit["tools"]],
                          [("python", "python", True, ""), ("go", "go", False, "go"), ("node", "node", False, ""),
                           *[(t, t, False, "") for t in ("jvm", "dotnet", "ruby", "php", "rust", "swift", "c", "perl", "lua", "shell")]])   # (each Ghostlight language's)
+
+    def test_what_doesnt_apply_to_the_project_is_put_away(self):
+        """Each entry says whether it applies here (callboard/catalog.py's verdict): found (callboard init's to add),
+        fits (what it would work on is here: the person's to tick), always, or no. One that doesn't apply and isn't in
+        the project's file is put away (``tucked``), with what was looked for; one the file has never is, on or off."""
+        from callboard import catalog, install, policy
+        cat = catalog.catalog()
+        for cid, e in cat.items():   # (every entry says how it's told, and what's looked for where that's by what's found)
+            self.assertIn(e.get("applies", "found"), ("found", "fits", "always"), cid)
+            self.assertTrue(e.get("looks_for") or e.get("applies") == "always", cid)
+        off = self.BASE + '\n[integrations.dhtml]\ntitle = "DHTML"\nkind = "checks"\ncmd = "callboard tool webcheck"\nenabled = false\n'
+        repo = self.project(off, **{"tests__test_a.py": "", "requirements.txt": "x==1\n"})
+        cfg = policy.Config(os.path.join(repo, "callboard.toml"), local=False)
+        with mock.patch.object(shutil, "which", lambda n: "/bin/" + n):
+            got = {e["catalog"] or e["key"]: e for e in catalog.entries(cfg, repo)}
+        self.assertEqual({k: e["applies"] for k, e in got.items()},
+                         {"env": "fits", "unit": "found", "coverage": "found", "future": "fits", "types": "found", "dhtml": "no", "haquality": "no",
+                          "everywhere": "no", "build": "no", "audit": "always", "upkeep": "fits", "websecurity": "no", "i18n": "no", "release": "always",
+                          "style": "no", "mystandard": "no", "shared": "no", "tour": "no", "lint": "own"})
+        self.assertEqual({k for k, e in got.items() if e["tucked"]}, {"haquality", "everywhere", "build", "websecurity", "i18n", "style", "mystandard", "shared", "tour"})
+        self.assertEqual((got["dhtml"]["tucked"], got["dhtml"]["in_file"], got["dhtml"]["enabled"]), ("", True, False))   # (in the file, off: never put away)
+        self.assertEqual((got["build"]["tucked"], got["build"]["tucked_why"]), ("no", "looked for shell scripts, GitHub workflows or a Dockerfile: this project has none"))
+        self.assertEqual((got["upkeep"]["fits"], got["future"]["fits"], got["unit"]["fits"]),
+                         ([{"what": "1 file with pins", "from": "requirements.txt"}], [{"what": "Python tests", "from": "1 test file"}], []))
+        # what each of the others would work on, where it's here: catalogs, pages, a web folder, the shared copies
+        web = self.project(self.BASE, **{"app__web__index.html": "", "app__web__app.css": "", "app__web__i18n__de.json": "{}", "Dockerfile": "FROM x\n",
+                                         "tests__callboard_routes__manifest.json": "{}"})
+        fit = install.fits(web)
+        self.assertEqual({k: [(x["what"], x["from"]) for x in v] for k, v in fit.items()},
+                         {"i18n": [("1 catalog folder", "app/web/i18n")], "upkeep": [("1 file with pins", "Dockerfile")], "websecurity": [("1 page", "app/web/index.html")],
+                          "style": [("a web UI", "app/web")], "shared": [("1 shared copy", "tests/callboard_routes")]})
+        got = {e["catalog"] or e["key"]: e for e in catalog.entries(policy.Config(os.path.join(web, "callboard.toml"), local=False), web)}
+        self.assertEqual({k for k, e in got.items() if e["tucked"] == "no"}, {"env", "future", "coverage", "haquality", "everywhere", "mystandard", "tour"})
+        # my standard, where there's one; In every project, in the MyStandards checkout alone
+        with mock.patch.dict(os.environ, {"CALLBOARD_STANDARD": os.path.join(web, "callboard.toml"), "CALLBOARD_MYSTANDARDS": web}):
+            fit = install.fits(web)
+            self.assertEqual((fit["mystandard"][0]["what"], fit["everywhere"]), ("your standard", [{"what": "your MyStandards", "from": "this checkout"}]))
+            self.assertNotIn("everywhere", install.fits(repo))
+        # one that couldn't be looked for is said to fit, with why: nothing is put away for a mistake
+        from callboard import themekit
+        with mock.patch.object(themekit, "kits", side_effect=OSError("unreadable")):
+            self.assertEqual(install.fits(repo)["shared"], [{"what": "couldn't be looked for", "from": "unreadable"}])
+
+    def test_an_entry_is_put_away_in_a_project_by_its_file_and_brought_back(self):
+        """[catalog] hide (callboard/catalog.py's hide, the page's Hide here): an entry put away in this project whatever
+        was found for it, either file's list together; ticking it takes it off the list. The file says only that."""
+        from callboard import catalog, policy
+        repo = self.project(self.BASE, **{"tests__test_a.py": "", "requirements.txt": "x==1\n"})
+        path = os.path.join(repo, "callboard.toml")
+        cfg = policy.Config(path, local=False)
+        data = catalog.hide(cfg.own, "upkeep", True)
+        self.assertEqual(data["catalog"], {"hide": ["upkeep"]})
+        self.assertEqual(catalog.hide(data, "upkeep", True)["catalog"], {"hide": ["upkeep"]})   # (once)
+        self.assertNotIn("catalog", catalog.hide(data, "upkeep", False))   # (the table gone with its last one)
+        with self.assertRaises(policy.ConfigError):
+            catalog.hide(cfg.own, "nonesuch", True)
+        policy.save(cfg, catalog.hide(data, "tour", True))
+        with open(path, encoding="utf-8") as fh:
+            self.assertIn('[catalog]\nhide = ["upkeep", "tour"]', fh.read())
+        with open(os.path.join(repo, "callboard.local.toml"), "w", encoding="utf-8") as fh:
+            fh.write('[catalog]\nhide = ["future", "upkeep"]\n')
+        cfg = policy.Config(path)
+        self.assertEqual((cfg.check(), catalog.hidden(cfg.data)), ([], ["upkeep", "tour", "future"]))
+        got = {e["catalog"] or e["key"]: e for e in catalog.entries(cfg, repo)}
+        self.assertEqual([(got[k]["tucked"], got[k]["applies"]) for k in ("upkeep", "future", "tour", "unit")], [("you", "fits"), ("you", "fits"), ("you", "no"), ("", "found")])
+        self.assertEqual(got["upkeep"]["tucked_why"], "put away in this project's settings ([catalog] hide)")
+        # ticked: on the board, and no longer on the list
+        on = catalog.switch(cfg, policy.Config(path, local=False).own, "catalog:upkeep", True)
+        self.assertEqual((on["catalog"], on["integrations"]["upkeep"]["cmd"]), ({"hide": ["tour"]}, "callboard tool upkeep --callboard"))
+        # the table as written: hide, a list of ids, and nothing else
+        for bad in ('[catalog]\nhide = "upkeep"\n', '[catalog]\nhide = [1]\n', '[catalog]\nshow = ["upkeep"]\n'):
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(self.BASE + bad)
+            with self.assertRaises(policy.ConfigError, msg=bad):
+                policy.Config(path, local=False).check()
+
+    def test_callboard_init_says_what_else_fits(self):
+        """After what it found, callboard init names the integrations that fit the project and are the person's to add
+        (callboard/catalog.py's also_fits): never one it added, one that doesn't apply, or one whose command isn't here."""
+        import contextlib
+        import io
+
+        from callboard import catalog, install
+        repo = self.project(**{"tests__test_a.py": "", "requirements.txt": "x==1\n"})
+        os.remove(os.path.join(repo, "callboard.toml"))
+        found = install.detect(repo)
+        with mock.patch.object(shutil, "which", lambda n: None if n == "ghostlight" else "/bin/" + n):
+            self.assertEqual(catalog.also_fits(repo, {d["catalog"] for d in found}), ["Previews", "Release checks", "Dependencies"])
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                install.said_found(found, repo)
+        self.assertIn("  also fits this project: Previews, Release checks, Dependencies (yours to tick on the Integrations page: 'callboard ui')\n", out.getvalue())
+        with mock.patch.object(shutil, "which", lambda n: "/bin/" + n):
+            self.assertIn("Security Audit", catalog.also_fits(repo, set()))
 
     def test_the_integrations_list_reads_down_in_the_boards_order(self):
         """The Integrations page lists what callboard sets up in the order the board draws it (callboard/plan.py's
@@ -11559,6 +11732,31 @@ class CVETests(unittest.TestCase):
             self.assertEqual(cves.made_of(os.path.join(src, "nonesuch")), "")   # (no Dockerfile to read: nothing stands for it)
 
 
+class ImageMadeOfTests(unittest.TestCase):
+    """What the copy's image is made of, as one word (callboard/cves.py made_of): its Dockerfile and the files that
+    name its packages, as they are now — "" where git can't list the copy's files; a listed file that's gone is left out."""
+
+    def test_the_word_follows_the_package_files_and_is_empty_where_git_cant_say(self):
+        from callboard import cves
+        src = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        docker = _write(src, "Dockerfile", "FROM python:3.15-slim\n")
+        _write(src, "requirements.txt", "flask==3.1.0\n")
+        _write(src, "app.py", "x = 1\n")
+        with mock.patch.dict(os.environ, {"CALLBOARD_COPY": src}):
+            self.assertEqual(cves.made_of(docker), "")   # (not a checkout: git lists nothing)
+            _git_in(src, "init", "-q")
+            _git_in(src, "add", "-A")
+            word = cves.made_of(docker)
+            self.assertTrue(word)
+            _write(src, "app.py", "x = 2\n")   # (the copy's own code: no package of the image's)
+            self.assertEqual(cves.made_of(docker), word)
+            os.remove(os.path.join(src, "requirements.txt"))   # (listed by git, gone from the folder: left out)
+            gone = cves.made_of(docker)
+            self.assertNotIn(gone, ("", word))
+            with mock.patch.object(cves.subprocess, "run", mock.Mock(side_effect=OSError("no git"))):
+                self.assertEqual(cves.made_of(docker), "")
+
+
 class PreviewsTests(unittest.TestCase):
     """Previews (callboard/previews.py): the project's tests on what comes next — the next Python, the pre-releases it
     names — in an environment of its own, run by the Unit Tests' runner, held to its integration's rules."""
@@ -11790,6 +11988,18 @@ class PreviewsImageTests(unittest.TestCase):
         ran = [cmd for cmd in ran if "build" in cmd[:3]]   # (the builds: not what Docker was asked of the image they made)
         self.assertIn("BASE=3.16.0a1-slim-trixie", ran[1])
         self.assertEqual(ran[1][-3:], ["-f", os.path.join(folder, "docker", "Dockerfile"), folder])
+        # a Dockerfile that pins its tools' Debian, digest and all: kept where the Python is on that Debian (a refresh of
+        # the floating tag upstream doesn't build the tools again), given the Python's where it's on another
+        for pin, given in (("trixie-slim@sha256:0c", False), ("bookworm-slim@sha256:0d", True)):
+            ran.clear()
+            with self.image() as (pi, folder), mock.patch.object(pi, "has_buildkit", return_value=True), \
+                    mock.patch.object(pi.subprocess, "run", side_effect=lambda cmd, **kw: ran.append(cmd) or mock.Mock(returncode=0)):
+                _write(folder, "Dockerfile", f"ARG DEBIAN_TAG={pin}\n" + self.DOCKERFILE)
+                self.assertEqual(pi.pinned_debian(), pin)
+                pi.build_image("3.16.0a1-slim-trixie", [], verbose=True)
+            build = next(cmd for cmd in ran if "build" in cmd[:3])
+            self.assertEqual("DEBIAN_TAG=trixie-slim" in build, given, pin)
+            self.assertFalse(any(a.startswith("DEBIAN_TAG=") and a != "DEBIAN_TAG=trixie-slim" for a in build), build)
         # Docker's cores: half the machine's asked for when it has fewer (how, said), nothing when it has them
         self.assertIn("colima start --cpu 8", pi.cores_hint(2, 16))
         self.assertEqual((pi.cores_hint(8, 16), pi.cores_hint(0, 16), pi.cores_hint(2, 0)), ("", "", ""))
@@ -11846,8 +12056,8 @@ class PreviewsImageTests(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(future.image_route("3.16", None, [], False, False, False), policy.NOTRUN)
         build.assert_not_called()
-        self.assertIn("Not run: this Docker has no BuildKit (docker buildx)", out.getvalue())
-        self.assertIn("brew install docker-buildx", out.getvalue())
+        self.assertIn("Not run: this Docker has no BuildKit ('docker buildx')", out.getvalue())
+        self.assertIn("'brew install docker-buildx'", out.getvalue())
         # what answers and what starts: docker info's exit code (no docker, or one that hangs: no); on a Mac the app found
         # first (in /Applications or ~/Applications), opened in the background, then colima
         with mock.patch.object(future.subprocess, "run", return_value=mock.Mock(returncode=0)):
@@ -11871,7 +12081,7 @@ class PreviewsImageTests(unittest.TestCase):
             self.assertTrue(future.reachable())
             self.assertEqual(os.environ["DOCKER_HOST"], f"unix://{home}/.colima/default/docker.sock")
         self.assertEqual(asked, ["", f"unix://{home}/.colima/default/docker.sock"])
-        self.assertIn("not where docker looks: using it for this run (docker context use colima makes it docker's default).", out.getvalue())
+        self.assertIn("not where docker looks: using it for this run ('docker context use colima' makes it docker's default).", out.getvalue())
         with mock.patch.object(future, "sockets", return_value=[]), mock.patch.object(future, "engine_answers", return_value=False):
             self.assertFalse(future.reachable())
         with mock.patch.object(future.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
@@ -12851,11 +13061,11 @@ class PreviewsImageTests(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(kept, "node-v29-linux-arm64.tar.xz")))
             self.assertTrue(os.path.exists(path))   # (the one it had: still there for the next run)
 
-    def test_an_image_built_from_just_this_isnt_built_again(self):
-        """The image isn't built again while the last good build stands: built from just what this one would read (its
-        Dockerfile, the project's files it copies in, the Python's tag, the build's arguments), within the day, and
-        Docker still has the image it made. Anything of those changed, the image gone, a day past, a build that failed,
-        or --fresh (callboard --fresh): it's built."""
+    def test_the_days_image_isnt_built_again_until_tomorrow(self):
+        """The image is built once a day: not again while today's good build stands — built from the same Dockerfile and
+        .dockerignore, Python's tag and build arguments, and Docker still has the image it made. The project's code
+        changed since waits for tomorrow's (the suites run the checkout's, mounted in). Any of those changed, the image
+        gone, the next day, a build that failed, or --fresh (callboard --fresh): it's built."""
         from callboard import checks
         builds, has = [], ["sha256:made"]
 
@@ -12867,10 +13077,8 @@ class PreviewsImageTests(unittest.TestCase):
         with self.image() as (pi, folder), mock.patch.object(pi, "has_buildkit", return_value=True), mock.patch.object(pi.subprocess, "run", side_effect=docker), \
                 mock.patch.object(pi, "FRESH", [False]), mock.patch.dict(os.environ, {checks.FRESH_VAR: ""}), contextlib.redirect_stdout(io.StringIO()) as out:
             _write(folder, "app/main.py", "print('one')\n")
-            _write(folder, "app/__pycache__/main.pyc", "compiled")
-            _write(folder, "tests/test_app.py", "")
             with open(os.path.join(folder, "Dockerfile"), "a", encoding="utf-8") as fh:
-                fh.write("COPY --from=tools /usr/bin/tool /usr/bin/tool\nCOPY app /app\nADD https://example.org/x.tar /x.tar\n")
+                fh.write("COPY app /app\n")
 
             def build(tag="3.16.0a1-slim-trixie", args=()):
                 return pi.build_image(tag, list(args), verbose=True)
@@ -12878,14 +13086,13 @@ class PreviewsImageTests(unittest.TestCase):
             self.assertEqual(len(builds), 1)
             self.assertTrue(build())   # (nothing changed: the image Docker has is that one)
             self.assertEqual(len(builds), 1)
-            self.assertIn("not built again, nothing it's built from has changed (callboard tool previews --fresh builds it)", out.getvalue())
-            _write(folder, "tests/test_app.py", "# a test changed: not in the image\n")
-            _write(folder, "app/__pycache__/main.pyc", "compiled again")
+            self.assertIn("today's image on python:3.16.0a1-slim-trixie, built ", out.getvalue())
+            self.assertIn("built again tomorrow ('callboard tool previews --fresh' builds it now)", out.getvalue())
+            _write(folder, "app/main.py", "print('two')\n")   # (the project's code: in tomorrow's image)
+            _write(folder, "app/more.py", "")
             self.assertTrue(build())
             self.assertEqual(len(builds), 1)
-            for n, change in enumerate((lambda: _write(folder, "app/main.py", "print('two')\n"),          # a file it copies in
-                                        lambda: _write(folder, "app/more.py", ""),                          # one more of them
-                                        lambda: _write(folder, ".dockerignore", "tests\n"),
+            for n, change in enumerate((lambda: _write(folder, ".dockerignore", "tests\n"),
                                         lambda: _write(folder, "Dockerfile", _read(os.path.join(folder, "Dockerfile")) + "RUN true\n")), start=2):
                 change()
                 self.assertTrue(build())
@@ -12894,33 +13101,121 @@ class PreviewsImageTests(unittest.TestCase):
                 self.assertEqual(len(builds), n, n)
             self.assertTrue(build(args=("--build-arg", "OXIPNG=11.0.0")))   # (another argument; another Python)
             self.assertTrue(build(tag="3.16.0a2-slim-trixie"))
-            self.assertEqual(len(builds), 7)
+            self.assertEqual(len(builds), 5)
             self.assertTrue(build(tag="3.16.0a2-slim-trixie"))
-            self.assertEqual(len(builds), 7)
+            self.assertEqual(len(builds), 5)
             has[0] = "sha256:another"   # (the image made again by something else, or gone)
             self.assertTrue(build(tag="3.16.0a2-slim-trixie"))
-            self.assertEqual(len(builds), 8)
+            self.assertEqual(len(builds), 6)
             with mock.patch.object(pi, "FRESH", [True]):
                 self.assertTrue(build(tag="3.16.0a2-slim-trixie"))
             with mock.patch.dict(os.environ, {checks.FRESH_VAR: "1"}):
                 self.assertTrue(build(tag="3.16.0a2-slim-trixie"))
-            self.assertEqual(len(builds), 10)
+            self.assertEqual(len(builds), 8)
             word = pi.build_reads("3.16.0a2-slim-trixie", ["--build-arg", "DEBIAN_TAG=trixie-slim"])
             self.assertIsNotNone(pi.built_before(word))
-            self.assertIsNone(pi.built_before(word, now=time.time() + 2 * 86400))   # (a day past: the Python's tag pulled again)
+            with open(pi.built_file(), encoding="utf-8") as fh:
+                at = json.load(fh)["at"]
+            midnight = time.mktime(time.localtime(at)[:3] + (0, 0, 0, 0, 0, -1)) + 86400   # (the next day's start, this computer's)
+            self.assertIsNotNone(pi.built_before(word, now=midnight - 1))
+            self.assertIsNone(pi.built_before(word, now=midnight + 1))   # (the next day, however soon: built again)
+            self.assertIsNone(pi.built_before(word, now=at - 60))
             self.assertIsNone(pi.built_before(""))
             # a build that fails: nothing kept of the one before
             with mock.patch.object(pi.subprocess, "run", side_effect=lambda cmd, **kw: mock.Mock(returncode=1, stdout="")):
                 self.assertFalse(pi.build_image("3.16.0a2-slim-trixie", ["--build-arg", "X=1"], verbose=True))
             self.assertFalse(os.path.exists(pi.built_file()))
-            # what can't be known is built: a line copying what isn't there, or written another way
-            for line in ("COPY nothing-here /x\n", 'COPY ["app", "/app"]\n', "COPY 'app /app\n"):
-                _write(folder, "Dockerfile", self.DOCKERFILE + line)
-                self.assertEqual(pi.build_reads("3.16.0a2-slim-trixie", []), "", line)
-            os.remove(os.path.join(folder, "Dockerfile"))
+            os.remove(os.path.join(folder, "Dockerfile"))   # (no Dockerfile to read: built, and nothing kept)
             self.assertEqual(pi.build_reads("3.16.0a2-slim-trixie", []), "")
             with mock.patch.object(pi.subprocess, "run", side_effect=FileNotFoundError("docker")):
                 self.assertEqual(pi.image_id(), "")
+
+    def test_each_containers_setup_is_done_once_a_day_in_a_ready_image(self):
+        """A container's setup (node unpacked, Debian's packages, Chromium's libraries) is done once a day for each image
+        the suite runs on, in a container kept as a ready image, named for the day and for all the setup goes by: the
+        image's id, the setup, the node fetched, the web's packages. It's made where there's none yet (or --fresh), and
+        only when the setup is all there; otherwise, or where Docker has no such image, the suite runs on the image
+        itself, set up in each container as before. The days before's are taken away."""
+        from callboard import checks
+        calls, has = [], {"python:3.16.0a1-slim-trixie": "sha256:py"}
+
+        def docker(cmd, **kw):
+            calls.append(cmd)
+            if cmd[:3] == ["docker", "image", "inspect"]:
+                return mock.Mock(returncode=0 if cmd[-1] in has else 1, stdout=has.get(cmd[-1], "") + "\n")
+            if cmd[:2] == ["docker", "commit"]:
+                has[cmd[-1]] = "sha256:ready"
+            if cmd[:3] == ["docker", "image", "ls"]:
+                return mock.Mock(returncode=0, stdout=f"previews\n{pi.READY}-20000101-abc\n{today}abc\n")
+            return mock.Mock(returncode=0, stdout="")
+        with self.image(node_arg="NODE_TAG", web="dev", packages=("rsync", "git")) as (pi, folder), mock.patch.object(pi.subprocess, "run", side_effect=docker), \
+                mock.patch.object(pi, "FRESH", [False]), mock.patch.dict(os.environ, {checks.FRESH_VAR: ""}), contextlib.redirect_stdout(io.StringIO()) as out:
+            today = f"{pi.READY}-{time.strftime('%Y%m%d')}-"
+            base, want, mount = "python:3.16.0a1-slim-trixie", {"typescript": "7.1.0-dev.1"}, ["-v", "/n/node-v29.tar.xz:/node.tar.xz:ro"]
+            tag = pi.ready_tag(base, want, "/n/node-v29.tar.xz")
+            self.assertTrue(tag.startswith(f"{pi.NAME}:{today}"), tag)
+            # its key: another node, other web packages, another image (a new Python, the day's image made again): another
+            self.assertNotEqual(tag, pi.ready_tag(base, want, "/n/node-v30.tar.xz"))
+            self.assertNotEqual(tag, pi.ready_tag(base, {}, "/n/node-v29.tar.xz"))
+            has["other"] = "sha256:other"
+            self.assertNotEqual(tag, pi.ready_tag("other", want, "/n/node-v29.tar.xz"))
+            self.assertEqual(pi.ready_tag("gone", want, None), "")   # (Docker has no such image)
+            self.assertEqual(pi.ready_image(base, want, "/n/node-v29.tar.xz", mount, "ready-plain", make=False), base)   # (none yet, none made)
+            calls.clear()
+            self.assertEqual(pi.ready_image(base, want, "/n/node-v29.tar.xz", mount, "ready-plain"), tag)
+            run = next(c for c in calls if c[:2] == ["docker", "run"])
+            name = f"{pi.NAME}-previews-{os.getpid()}-ready-plain"
+            self.assertNotIn("--rm", run)   # (kept, to be committed; taken away after)
+            self.assertIn(name, run)
+            self.assertIn("/n/node-v29.tar.xz:/node.tar.xz:ro", run)
+            script = run[-1]
+            self.assertIn("playwright install-deps chromium", script)
+            self.assertTrue(script.endswith(f"node -v >/dev/null 2>&1 && dpkg -s rsync git >/dev/null 2>&1 && {{ [ ! -d /src/dev/node_modules/playwright ] || [ -f {pi.BROWSER_DEPS} ]; }}"), script)
+            self.assertEqual(subprocess.run(["sh", "-n", "-c", script]).returncode, 0)
+            self.assertIn(["docker", "commit", name, tag], calls)
+            self.assertIn(["docker", "rm", "-f", name], calls)
+            self.assertIn(["docker", "image", "rm", f"{pi.NAME}:{pi.READY}-20000101-abc"], calls)   # (a day before's: today's stay)
+            self.assertNotIn(name, pi.UP)
+            calls.clear()   # (made: the next run's containers run on it, nothing made again)
+            self.assertEqual(pi.ready_image(base, want, "/n/node-v29.tar.xz", mount, "ready-plain"), tag)
+            self.assertEqual(pi.ready_image(base, want, "/n/node-v29.tar.xz", mount, "ready-plain", make=False), tag)
+            self.assertFalse(any(c[:2] in (["docker", "run"], ["docker", "commit"]) for c in calls))
+            with mock.patch.object(pi, "FRESH", [True]):   # (--fresh: made again)
+                pi.ready_image(base, want, "/n/node-v29.tar.xz", mount, "ready-plain")
+            self.assertTrue(any(c[:2] == ["docker", "commit"] for c in calls))
+            # the setup not all there (its checks fail), or Docker failing: the image itself, set up in each container
+            del has[tag]
+            for failing in (lambda cmd, **kw: mock.Mock(returncode=1, stdout="") if cmd[:2] == ["docker", "run"] else docker(cmd, **kw),
+                            lambda cmd, **kw: (_ for _ in ()).throw(subprocess.TimeoutExpired(cmd, 1)) if cmd[:2] == ["docker", "run"] else docker(cmd, **kw)):
+                calls.clear()
+                with mock.patch.object(pi.subprocess, "run", side_effect=failing):
+                    self.assertEqual(pi.ready_image(base, want, None, [], "ready-plain"), base)
+                self.assertFalse(any(c[:2] == ["docker", "commit"] for c in calls))
+                self.assertIn(["docker", "rm", "-f", name], calls)
+            self.assertIn("setup not kept as a ready image: each container sets itself up", out.getvalue())
+        with self.image() as (pi, folder):   # (nothing for a container to set up: no ready image, Docker not asked)
+            self.assertEqual(pi.ready_tag("python:3.16.0a1-slim-trixie", {}, None), "")
+
+    def test_a_ready_images_setup_is_passed_over(self):
+        """In a ready image's container the setup finds itself done: node isn't unpacked again (it's there, from the
+        same tarball: the ready image's key), Chromium's libraries aren't asked for again (marked there when added)."""
+        with self.image(node_arg="NODE_TAG", web="dev") as (pi, folder):
+            setup, browsers = pi.setup_there(), pi.browser_setup()
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "log")
+            for tool, body in (("python", f'echo unpacked >> {log}'), ("npx", f'echo deps >> {log}')):
+                with open(os.path.join(d, tool), "w", encoding="utf-8") as fh:
+                    fh.write(f"#!/bin/sh\n{body}\n")
+                os.chmod(os.path.join(d, tool), 0o755)
+            mark = os.path.join(d, "mark")
+            browsers = browsers.replace(pi.BROWSER_DEPS, mark).replace("/src/dev", d)
+            os.makedirs(os.path.join(d, "node_modules", "playwright"))
+            env = dict(os.environ, PATH=f"{d}:/usr/bin:/bin")
+            subprocess.run(["sh", "-c", browsers], env=env, timeout=30)
+            subprocess.run(["sh", "-c", browsers], env=env, timeout=30)   # (marked by the first: not asked again)
+            self.assertEqual(_read(log, encoding="utf-8").split(), ["deps"])
+            self.assertTrue(os.path.exists(mark))
+        self.assertIn('{ [ -x "$(echo /opt/node-*/bin/node)" ] || python -c', setup)   # (a node there already: not unpacked again)
 
     def test_a_clean_pass_of_the_whole_previews_is_said_again_until_something_changes(self):
         """A clean pass of the whole previews (nothing failed, nothing warned) is kept for all it read — the project's
@@ -12969,7 +13264,7 @@ class PreviewsImageTests(unittest.TestCase):
                 bar = [r for r in recs if r.get("bar") == "tests"][-1]
                 self.assertEqual((bar["done"], bar["total"], bar["skipped"], bar["label"]), (14, 14, 2, "passed before: not run again"))
                 (line,) = [r["said"] for r in recs if "said" in r]
-                self.assertRegex(line, r"^Python 3\.16\.0a2 · Node 28\.0\.0-nightly · not run again: nothing has changed since they passed \d+ s ago \(callboard tool previews --fresh runs them\)$")
+                self.assertRegex(line, r"^Python 3\.16\.0a2 · Node 28\.0\.0-nightly · not run again: nothing has changed since they passed \d+ s ago \('callboard tool previews --fresh' runs them\)$")
                 # what else is asked for isn't this: other classes left out, tests by name, --fresh (callboard --fresh), -v
                 self.assertEqual(pi.main([], held), policy.INFO)
                 self.assertEqual(ran["route"], 2)
@@ -12997,7 +13292,7 @@ class PreviewsImageTests(unittest.TestCase):
                 self.assertIsNone(pi.passed_before(pi.WORD[0]))
                 with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": ""}), contextlib.redirect_stdout(io.StringIO()) as plain:
                     self.assertEqual(pi.again(cast(dict, pi.passed_before(pi.WORD[0]))), policy.INFO)
-                self.assertRegex(plain.getvalue(), r"^\nNot run again: nothing has changed since they passed \d+ s ago \(callboard tool previews --fresh runs them\)\n$")
+                self.assertRegex(plain.getvalue(), r"^\nNot run again: nothing has changed since they passed \d+ s ago \('callboard tool previews --fresh' runs them\)\n$")
                 _write(os.path.dirname(pi.pass_file()), os.path.basename(pi.pass_file()), json.dumps(whole))
                 self.assertIsNone(pi.passed_before(pi.WORD[0], now=time.time() + (checks.CLEAN_DAYS + 1) * 86400))
                 # a pass with warnings, and a failure, aren't kept: the next run runs
@@ -15644,7 +15939,7 @@ class ReleaseEdgeTests(unittest.TestCase):
             rc, out = _told(release.main, ["start"])
             self.assertEqual(rc, 0, out)
             self.assertIn("tagged v0.3.0-beta.1 (0.3.0 preview)", out)
-            self.assertIn("git push origin v0.3.0-beta.1", out)
+            self.assertIn("'git push origin v0.3.0-beta.1'", out)
             self.assertIn("tagged v0.3.0-beta.2", _told(release.main, ["start"])[1])   # (the next one after the highest tagged)
             rc, out = _told(release.main, ["candidate"])
             self.assertIn("tagged v0.3.0-rc.1 (0.3.0 release candidate)", out, rc)
@@ -15915,8 +16210,10 @@ class ShippedPageChecksTests(unittest.TestCase):
                 got = mod._launch()
                 self.assertEqual(got["pages"](0), {"fail": "the page checks ended with this page not checked"})
                 got["stop"]()
-            until = time.monotonic() + 10   # (given back as its reading ends, once the run has: a moment after its last line)
-            while not lent[-1][1].closed and time.monotonic() < until:
+            # (given back as its reading ends, once the run has: a moment after its last line — its pages first, then its
+            # file, so both are waited for, never the one taken for the other)
+            until = time.monotonic() + 10
+            while not (lent[-1][1].closed and not os.path.exists(envs[-1]["PAGECHECKS_PAGES_FILE"])) and time.monotonic() < until:
                 time.sleep(0.01)
             self.assertEqual((lent[-1][0], envs[-1]["PAGECHECKS_WORKERS"], now[-1], lent[-1][1].closed), (asked, str(asked), "2", True))
             self.assertFalse(os.path.exists(envs[-1]["PAGECHECKS_PAGES_FILE"]))   # (its file gone with it)
@@ -16147,7 +16444,7 @@ class TranslationsEdgeTests(unittest.TestCase):
         _write(folder, "app/web/i18n/xx-bad.json", "{}")
         rc, out = self.tool(folder, env, "--callboard")
         self.assertEqual(rc, 1, out)
-        self.assertIn("every text must be translated before this goes: callboard tool i18n sync", out)
+        self.assertIn("every text must be translated before this goes: 'callboard tool i18n sync'", out)
         for said in ("80.0% translated, under its target of 100% (1 of 5 texts to do)", "no longer used: 'Old'", "1 plural short of their CLDR forms",
                      "1 translation to look at: spaces at its ends differ: 'Save'", "'xx-bad' isn't a well-formed BCP 47 tag"):
             self.assertIn(said, out)
@@ -17060,6 +17357,33 @@ class WardrobeEdgeTests(unittest.TestCase):
             with _person(style):
                 self.assertIn("nothing to approve", _told(style.approve, ask=lambda q: "approve")[1])
 
+    def test_the_maintainer_keeps_the_changed_look_files_by_approving_them(self):
+        """approve, with no look waiting but a look file changed after it was approved: the files as they are now kept
+        with the guide once the maintainer types approve, recorded as kept again; git that can't be asked, or no look
+        file approved, is no commit the files are as approved in."""
+        folder, style = self.app()
+        with self.at(folder, style):
+            style.write_guide(style.looks(), {"date": "2026-01-01", "on": "test"})
+            style.keep_approved()
+        with open(os.path.join(folder, "app/web/app.js"), "a", encoding="utf-8") as fh:
+            fh.write("// a note, after the approval\n")
+        _git_in(folder, "add", "-A")
+        _git_in(folder, "commit", "-q", "-m", "approved, and a note")
+        with self.at(folder, style):
+            self.assertEqual(len(style.problems()), 1)
+            with _person(style):
+                rc, out = _told(style.approve, ask=lambda q: "approve")
+            self.assertEqual(rc, 0, out)
+            self.assertIn(f"Kept: {style.GUIDE_REL} has the look files as they are now. Commit it with them.", out)
+            self.assertIn("  " + style.GUIDE_REL + "'s files has app/web/app.js as", out)
+            guide = style.load_guide()
+            self.assertEqual({k: guide["approvals"][-1][k] for k in ("files", "looks")}, {"files": "kept again", "looks": 0})
+            self.assertEqual(style.problems(), [])
+            self.assertIsNone(style.approved_commit({}, folder))   # (no look file approved: no commit to look for)
+            with mock.patch.object(style.subprocess, "run", mock.Mock(side_effect=OSError("no git"))):
+                self.assertIsNone(style._git_out(folder, "rev-parse", "HEAD"))
+                self.assertIsNone(style.approved_commit(guide["files"], folder))
+
     def test_kept_files_are_kept_by_check_only_when_no_look_waits(self):
         """check keeps changed look files itself only when every look is as the guide has it and nothing else is wrong
         with the guide: a look waiting, or a guide not sealed as approve wrote it, keeps nothing."""
@@ -17251,7 +17575,7 @@ class WardrobeEdgeTests(unittest.TestCase):
                          ({"theme": "classic", "mode": "dark", "name": "Classic dark"}, "classic/light", ["index.html"], ".info[data-info]", True))
         for line in ("1 look drew exactly the same before and after: into the style guide, no approval needed.", "The sample of 6 looks: style-sample/index.html",
                      "2 changed what's drawn, 3 aren't drawn on the demo pages (judge by the code), 1 drew exactly the same before and after.",
-                     "For the maintainer to see and approve them: callboard tool style review"):
+                     "For the maintainer to see and approve them: 'callboard tool style review'"):
             self.assertIn(line, out)
         made = _read(os.path.join(folder, "style-sample", "sample.json"), encoding="utf-8")
         self.assertEqual((json.loads(made)["workers"], json.loads(made)["looks"]), (2, 6))
@@ -17298,6 +17622,27 @@ class WardrobeEdgeTests(unittest.TestCase):
             self.assertEqual((style.problems(), "css .btn" in guide["looks"], "app/web/logo-dark.svg" in guide["files"]), ([], False, True))
             with mock.patch.object(style, "feeding", lambda: True):
                 self.assertEqual(_told(style.main, ["style", "check"])[0], 0)
+
+    def test_a_guide_to_put_right_with_no_look_waiting_is_said_as_it_is(self):
+        """No look waits, but the guide itself is wrong (a seal approve didn't write): check says what to put right, not
+        a count of looks to review — and a kept file changed since it was approved is said by its path."""
+        folder, style = self.app()
+        self.approved(folder, style)
+        with self.at(folder, style):
+            with open(style.GUIDE, encoding="utf-8") as fh:
+                guide = json.load(fh)
+            _write(folder, os.path.relpath(style.GUIDE, folder), json.dumps({**guide, "seal": "not approve's"}))
+            rc, out = _told(style.main, ["style", "check"])
+            self.assertEqual(rc, 4, out)
+            self.assertIn("No look waits, but the style guide needs putting right (1 problem above).", out)
+            self.assertIn("wasn't written by callboard/style.py approve", out)
+            found = style.guide_problems()
+            self.assertTrue(style.guide_line(found).startswith("no look waits; the style guide needs putting right: style-guide.json wasn't"), found)
+            self.assertLessEqual(len(style.guide_line(["x" * 300])), len("no look waits; the style guide needs putting right: ") + 120)
+            stale = f"{style.GUIDE_REL}'s files has app/web/app.css as 0123456789ab{style.STALE_FILE}"
+            self.assertEqual(style.guide_line([stale, "another"]),
+                             "no look waits; the style guide's kept app/web/app.css isn't as committed: put the rest right, and check keeps it again")
+            self.assertEqual(style.guide_line([]), "no look waits; the style guide needs putting right: ")
 
     def test_a_page_that_didnt_finish_drawing_is_a_failed_capture_never_a_change(self):
         """A picture of a page that hadn't finished drawing — a script its security policy blocked, its "Loading…" still
@@ -17437,9 +17782,17 @@ class WardrobeEdgeTests(unittest.TestCase):
         os.makedirs(sample)
         with open(os.path.join(sample, ".sampling"), "w", encoding="utf-8") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
-            threading.Timer(0.3, lambda: fcntl.flock(held, fcntl.LOCK_UN)).start()
-            with self.at(folder, style):
-                rc, out = _told(style.sample)   # (the other's done: nothing waits, so none is made)
+
+            class Said(io.StringIO):   # (the other's lock let go once this one says it waits for it: never 0.3 s on, raced)
+                def write(self, text: str) -> int:
+                    n = super().write(text)
+                    if "waiting for it" in text:
+                        fcntl.flock(held, fcntl.LOCK_UN)
+                    return n
+            said = Said()
+            with self.at(folder, style), contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+                rc = style.sample()   # (the other's done: nothing waits, so none is made)
+            out = said.getvalue()
         self.assertEqual((rc, out), (0, "A sample is already being made (callboard's Wardrobe, say): waiting for it.\n"))
 
     def test_the_pictures_are_playwrights_and_stop_when_the_page_is_closed(self):
@@ -17592,9 +17945,9 @@ class WardrobeEdgeTests(unittest.TestCase):
             raise RuntimeError("the browser went away")
         seen, out = reviewed(partly, lambda b, seen: until(b, seen, lambda live: not live["making"]))
         self.assertIn("The sample couldn't be made: RuntimeError('the browser went away')", out)
-        self.assertIn("The sample couldn't be made (what callboard tool style review said has why). 1 of 1 are here to approve", seen["page"])
+        self.assertIn("The sample couldn't be made (what 'callboard tool style review' said has why). 1 of 1 are here to approve", seen["page"])
         seen, out = reviewed(lambda live, stop: 1, lambda b, seen: until(b, seen, lambda live: not live["making"]))
-        self.assertIn("Close this page and run callboard tool style review again.", seen["page"])
+        self.assertIn("Close this page and run 'callboard tool style review' again.", seen["page"])
 
         # (the page closed before the sample was made: it stops)
         waited: list = []
@@ -17721,7 +18074,7 @@ console.log(JSON.stringify([["GET", "/data/state"], ["POST", "/data/tools/merge"
         quiet = runs[(5, "yes")]   # (the sample quiet: given up on it)
         self.assertTrue(quiet["stuck"])
         self.assertEqual(quiet["text"], "Stopped waiting: nothing came for 2 s from the sample, which has said nothing for 5 s (it was starting the demos). "
-                                        "What the page saw is in the terminal where callboard tool style review runs.")
+                                        "What the page saw is in the terminal where 'callboard tool style review' runs.")
         self.assertEqual(quiet["said"][-1], "gave up: the sample, which has said nothing for 5 s (it was starting the demos) · tok")
         refused = runs[(0, "no")]   # (the sample moving, what's new not drawn: given up on the page's drawing, the error kept)
         self.assertTrue(refused["stuck"])
@@ -17756,7 +18109,7 @@ console.log(JSON.stringify([["GET", "/data/state"], ["POST", "/data/tools/merge"
                 self.assertEqual(_told(style.main, ["style", "review", "--step"])[0], 1)
             with mock.patch.object(style, "approve", lambda: 7):
                 self.assertEqual(style.main(["style", "approve"]), 7)
-            self.assertEqual(style.review_line(1), "1 look needs your approval: callboard tool style review")
+            self.assertEqual(style.review_line(1), "1 look needs your approval: 'callboard tool style review'")
 
 
 class OnlyAPersonTests(unittest.TestCase):
@@ -18010,11 +18363,11 @@ class UIEdgeTests(unittest.TestCase):
         with answers(subprocess.TimeoutExpired("callboard", 60)):
             self.assertEqual((data.status({})["slow"], data.status({"mode": "main"})["mode"]), (True, "main"))
         with answers(OSError("no script")):
-            self.assertEqual(data.status({}), {"error": "callboard status couldn't be run: no script", "mode": "local"})
+            self.assertEqual(data.status({}), {"error": "'callboard status' couldn't be run: no script", "mode": "local"})
         with answers((2, "", "No Tour here\n")):
             self.assertEqual(data.status({})["error"], "No Tour here")
         with answers((3, "", "")):
-            self.assertEqual(data.status({})["error"], "callboard status said nothing (exit 3)")
+            self.assertEqual(data.status({})["error"], "'callboard status' said nothing (exit 3)")
         with answers((0, '{"formula": "ssh-folder", "host": "nas"}', "")):
             self.assertEqual(data.status({}), {"formula": "ssh-folder", "host": "nas"})
         with answers((0, '{"host": "nas.local", "web_port": 8080}', "")), mock.patch.object(devui, "hello", lambda host, port: {"url": f"http://{host}:{port}"}):
@@ -18274,6 +18627,9 @@ class PageServerTests(unittest.TestCase):
         session = devpage.Session("tests")
         self.assertEqual(session.cookie(80), "tests-80")
         self.assertFalse(session.ok(mock.Mock(headers={"Host": "x"}), 80))
+        session.at = "127.0.0.1:80"
+        self.assertTrue(session.ok(mock.Mock(headers={"Host": session.at, "Cookie": f"tests-80={session.secret}"}), 80))
+        self.assertFalse(session.ok(mock.Mock(headers={"Host": session.at, "Cookie": f"tests-80={session.secret}; ,=2"}), 80))   # (a cookie that can't be read: not let in)
 
     def test_a_page_comes_back_on_the_address_it_had(self):
         from callboard import devpage
@@ -18324,6 +18680,24 @@ class PageServerTests(unittest.TestCase):
         self.assertFalse(os.path.exists(path))
         with mock.patch("builtins.open", mock.Mock(side_effect=OSError("gone"))):
             self.assertEqual((devpage.icons(), devpage.wardrobe_logo()[:29]), ("", '<h1 class="wlogo" aria-label='))
+
+
+class StuckReportTests(unittest.TestCase):
+    """What a page that gave up waiting sends (callboard/devpage.py stuck_report): only a JSON object is one, and
+    where its log can't be written it's still said, with why it wasn't kept."""
+
+    def test_a_report_that_isnt_an_object_is_refused_and_one_that_cant_be_kept_is_still_said(self):
+        from callboard import devpage
+        cache = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        for bad in (b"not json", b"[1]", b"\xff"):
+            with self.assertRaisesRegex(ValueError, "a JSON object"):
+                devpage.stuck_report("review", "review", bad)
+        _write(cache, "page-reports", "a file where the folder would be")
+        with mock.patch.dict(os.environ, {"CALLBOARD_CACHE": cache}):
+            got = devpage.stuck_report("review", "review", json.dumps({"waiting": "x\ny", "events": "not a list", "errors": ["boom"]}).encode())
+        self.assertEqual(got.splitlines()[:4], ["review: the page stopped waiting for x y (on /). What its browser saw:", "  last steps: none",
+                                                "  requests that failed or were refused: none", "  script errors:"])
+        self.assertIn(f"  (couldn't keep it in {os.path.join(cache, 'page-reports', 'review.log')}: ", got)
 
 
 class DependenciesEdgeTests(unittest.TestCase):
@@ -18466,11 +18840,14 @@ class DependenciesEdgeTests(unittest.TestCase):
                                  [("notice", "moved stylelint 18.1.0 → 18.2.0"), ("warning", "flask 3.0.0 → 4.0.0 (major)"), ("notice", "requests 2.31.0 → 2.32.5")])
                 self.assertEqual((upkeep.state_of(r), upkeep.verdict(r)), ("behind", policy.exit_code(["warn"])))
                 self.assertTrue(upkeep.summary(r).startswith("1 warning · 2 notices"), upkeep.summary(r))
-                bar = progress.Progress(len(upkeep.DEPS), tty=False, feed=False)
-                bar.done = len(upkeep.DEPS)
-                upkeep.judge_bar(bar, r)
-                named = sum(1 for d in upkeep.DEPS if d.name in ("flask", "requests"))   # (left-pad's patch is off: nothing said of it)
-                self.assertEqual((bar.bad, bar.warned, bar.skipped, bar.passed), (0, 1, 2, len(upkeep.DEPS) - named))
+                # (the bar's passed: the dependencies no issue names — "flask …", "moved stylelint …" — left-pad's patch
+                # is off, nothing said of it, so it passed with the one nothing was found of)
+                deps = [upkeep.Dep(n, lambda: "", lambda: "", "") for n in ("flask", "requests", "stylelint", "left-pad", "pytest")]
+                with mock.patch.object(upkeep, "DEPS", deps):
+                    bar = progress.Progress(len(deps), tty=False, feed=False)
+                    bar.done = len(deps)
+                    upkeep.judge_bar(bar, r)
+                self.assertEqual((bar.bad, bar.warned, bar.skipped, bar.passed), (0, 1, 2, 2))
             with held_at(major="off", minor="info", patch="info", held="off"):   # (a major ignored: notices only, grey)
                 self.assertEqual((upkeep.state_of(r), upkeep.verdict(r)), ("moved", policy.exit_code(["info"])))
                 self.assertIn(("notice", "left-pad 1.3.0 → 1.3.1: moves by itself", ""), upkeep.found(r))
@@ -19194,10 +19571,15 @@ class RulesEdgeTests(unittest.TestCase):
             for bad in ({"x": ""}, {"x": False}, {"x": 3}, ["x"]):   # (an answer that says neither)
                 with self.assertRaisesRegex(policy.ConfigError, r"\[mine.answers\]: each key = true, or the words that say why"):
                     policy.rules("mine", cfg=policy.Config(os.path.join(folder, "callboard.toml"), dict(data, mine={"answers": bad}))).entries("answers")
+                # (said as the page and config show say it: left out of the run, not a reason to stop saying the rest)
+                said = policy.rules("mine", cfg=policy.Config(os.path.join(folder, "callboard.toml"), dict(data, mine={"answers": bad}))).said()
+                self.assertIn("answers: not a table, left out", said)
             # (only a script of the project's own, that's there: none outside it, none gone, none of callboard's tools)
             self.assertEqual([policy.own_settings(c) for c in ("python3 ../mine.py", "python3 /tmp/mine.py", "python3 dev/gone.py", "callboard tool typecheck")], [{}, {}, {}, {}])
+            with mock.patch.object(policy.os.path, "getmtime", mock.Mock(side_effect=OSError("gone as it was read"))):
+                self.assertEqual(policy.own_settings(mine["cmd"]), {})
             # (a SETTINGS that isn't one, or names a setting every integration of its kind has already)
-            for i, (body, said) in enumerate((("SETTINGS = make()\n", "SETTINGS is"), ("SETTINGS = {'x': policy.Setting(kind)}\n", "SETTINGS is"),
+            for i, (body, said) in enumerate((("SETTINGS = make()\n", "SETTINGS is"), ("SETTINGS = {'x': policy.Setting(kind)}\n", "SETTINGS is"), ("SETTINGS = {'x': 3}\n", "SETTINGS is"),
                                               ("SETTINGS = {'errors': policy.Setting('level', 'mine')}\n", "SETTINGS errors: a setting of every checks integration already"),
                                               ("SETTINGS = {'x': policy.Setting('nokind', 'd')}\n", "'nokind' isn't a kind of setting"),
                                               ("def (:\n", "can't be read for its SETTINGS"))):
@@ -19211,7 +19593,7 @@ class RulesEdgeTests(unittest.TestCase):
             self.assertEqual(tomllib.loads(policy.dumps(data))["mine"]["answers"], data["mine"]["answers"])
 
     def test_browser_news_is_callboards_own_and_no_other_projects(self):
-        """Browser News (dev/browsernews.py) is on Callboard's own board alone: its callboard.toml runs it, from Callboard's
+        """Web Platform Updates (dev/browsernews.py) is on Callboard's own board alone: its callboard.toml runs it, from Callboard's
         repository, not the library every project's board runs from (no callboard tool browsernews); nothing a project
         is given (the starter, the catalog, the standards, the settings) names it, and a project's board without it
         in its own file has no such block."""
@@ -19479,7 +19861,8 @@ class BoardEdgeTests(unittest.TestCase):
         from callboard import board
         style = {**self.STYLE, "finale": {"cmd": "echo reviewed", "check": "echo 'looks: all approved'", "doing": "review open", "checking": "checking again",
                                            "label": "Review", "pass_note": "all approved", "enter": "Skip the review"}}
-        b, keys = self.board([{"id": "slow", "title": "Slow", "cmd": "sleep 1.2; printf 'no newline'"}, style])
+        gate = os.path.join(os.path.realpath(tempfile.mkdtemp(dir=TMP)), "gate")   # (the other section held till its key is done: no sleep raced)
+        b, keys = self.board([{"id": "slow", "title": "Slow", "cmd": f"for i in $(seq 600); do [ -e {shlex.quote(gate)} ] && break; sleep 0.05; done; printf 'no newline'"}, style])
         s = b.by_id["style"]
         self.turn(b, lambda: s.state == "warn")
         self.assertIn("press r", board.ANSI.sub("", s.lines(100)[2]))   # (warned, its key working: the key, not the command)
@@ -19489,6 +19872,8 @@ class BoardEdgeTests(unittest.TestCase):
         self.assertEqual((s.opened, s.key_said, s.shown, s.state), ("didn't open", "cannot open the page", "fail", "warn"))
         self.assertIn("LOOKS WAITING: THE REVIEW PAGE DIDN'T OPEN", board.ANSI.sub("", s.lines(100)[0]))
         s.key_said = ""
+        self.assertFalse(b.by_id["slow"].done)
+        _write(os.path.dirname(gate), "gate", "")
         # (every other section done and none failed: its last step, then its check again, which gives its end state)
         self.turn(b, lambda: s.final_phase == 1)
         self.assertIn("REVIEW OPEN", board.ANSI.sub("", s.lines(100)[0]))
@@ -19583,7 +19968,7 @@ class BoardEdgeTests(unittest.TestCase):
             return lambda *a, **k: types.SimpleNamespace(returncode=rc, stdout=out, stderr=err)
         with mock.patch.object(board.subprocess, "run", side_effect=dry(7, "Setting up p\nhalf said\n", "no brew\n")), mock.patch("builtins.input") as asked, mock.patch.dict(os.environ, quiet):
             _none, out = _told(board.offer_setup, fake)
-        self.assertEqual((out, asked.call_count), ("\ncallboard install-missing couldn't work out what's missing:\nhalf said\nno brew\n", 0))
+        self.assertEqual((out, asked.call_count), ("\n'callboard install-missing' couldn't work out what's missing:\nhalf said\nno brew\n", 0))
         # (no answer to give — the terminal closed: nothing installed, nothing kept as said no to)
         with mock.patch.object(board.subprocess, "run", side_effect=dry(0, plan)) as run, mock.patch("builtins.input", side_effect=EOFError), mock.patch.dict(os.environ, quiet):
             _none, out = _told(board.offer_setup, fake)
@@ -19627,6 +20012,26 @@ class BoardEdgeTests(unittest.TestCase):
         gone = subprocess.Popen(["true"])   # (one waited for already: its code as ever, no seconds said)
         gone.wait()
         self.assertEqual(board.reaped(gone), (0, None))
+        lost = subprocess.Popen(["true"])   # (one the system won't say of: its code as ever, no seconds said)
+        with mock.patch.object(board.os, "wait4", mock.Mock(side_effect=ChildProcessError("not ours"))):
+            self.assertEqual(board.reaped(lost), (0, None))
+
+    def test_a_sooner_question_that_cant_be_asked_is_no(self):
+        """A section's "sooner" command that can't be started, or takes too long, says no: it waits for what it follows."""
+        from callboard import board
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        kept = os.path.join(folder, "kept")
+        b, _ = self.board([{"id": "tests", "title": "Tests", "cmd": "true"},
+                           {"id": "web", "title": "Web", "cmd": "true", "follows": ["tests"], "sooner": {"file": kept, "cmd": "true"}}])
+        web = b.by_id["web"]
+        self.assertFalse(b.kept_already(web))   # (no file yet: not asked)
+        _write(folder, "kept", "drawn\n")
+        for fails in (OSError("no bash"), subprocess.TimeoutExpired("bash", 1)):
+            web.sooner_seen = None
+            with mock.patch.object(board.subprocess, "run", mock.Mock(side_effect=fails)):
+                self.assertFalse(b.kept_already(web), fails)
+        web.sooner_seen = None
+        self.assertTrue(b.kept_already(web))   # (asked, and it says yes)
 
     def test_the_header_says_the_keys_that_work_and_the_gate_looked_at(self):
         from callboard import board
@@ -20059,7 +20464,7 @@ class CVELookEdgeTests(unittest.TestCase):
             self.assertEqual(self.ran[0][self.ran[0].index("--image-src") + 1], "remote")
             cves.scan("my-app:cves", local=True)
             self.assertEqual(self.ran[1][self.ran[1].index("--image-src") + 1], "docker")
-            for err, why in (("FATAL\nGET https://ghcr.io/v2/: DENIED: no\n\n", "ghcr.io/x/app:dev: the registry wants a sign-in (docker login)"), ("", "ghcr.io/x/app:dev: exit 1"),
+            for err, why in (("FATAL\nGET https://ghcr.io/v2/: DENIED: no\n\n", "ghcr.io/x/app:dev: the registry wants a sign-in ('docker login')"), ("", "ghcr.io/x/app:dev: exit 1"),
                              ("FATAL: no such image\n", "ghcr.io/x/app:dev: FATAL: no such image")):
                 said[0] = subprocess.CompletedProcess([], 1, "", err)
                 with self.assertRaisesRegex(OSError, re.escape(why)):
@@ -20091,7 +20496,7 @@ class CVELookEdgeTests(unittest.TestCase):
         # (the last look's answers alone, where there are none yet: said, nothing asked)
         self.kept = os.path.realpath(tempfile.mkdtemp(dir=TMP))
         steps = []
-        self.assertEqual(cves.look(inv, scan_images=["a", "b"], saved=True, step=steps.append), ([], {}, ["CVEs not looked up yet (callboard tool upkeep does it)"]))
+        self.assertEqual(cves.look(inv, scan_images=["a", "b"], saved=True, step=steps.append), ([], {}, ["CVEs not looked up yet ('callboard tool upkeep' does it)"]))
         self.assertEqual(steps[-2:], ["CVEs in the image: the day's answers"] * 2)
 
     def test_when_upstream_last_released_and_the_answers_that_arent_there(self):
@@ -20971,7 +21376,7 @@ class EnvCheckEdgeTests(unittest.TestCase):
             with mock.patch.object(envcheck, "installed", return_value={"thing": "1.0", "other": "5"}):
                 got = envcheck.packages_check()
             self.assertEqual([(f.path, f.line, f.message) for f in got.findings or []],
-                             [("pyproject.toml", 2, "thing 1.0 is installed, but the project wants thing>=2: callboard install-missing installs it")])
+                             [("pyproject.toml", 2, "thing 1.0 is installed, but the project wants thing>=2: 'callboard install-missing' installs it")])
             self.assertEqual(envcheck.commands_check().facts, ["no callboard.toml"])
             _write(folder, "callboard.toml", "[config\n")
             self.assertTrue(some(envcheck.commands_check().why).startswith("callboard.toml: "))
@@ -20993,7 +21398,7 @@ class EnvCheckEdgeTests(unittest.TestCase):
             got = envcheck.python_check()
             self.assertEqual((got.facts, [(f.path, f.severity) for f in got.findings or []]), ([".venv can't run"], [(os.path.join(".venv", "pyvenv.cfg"), "error")]))
             self.assertIn("(/opt/python3.13/bin) isn't there any more", some(got.findings)[0].message)
-            self.assertIn("(callboard install-missing makes it again)", some(got.findings)[0].message)
+            self.assertIn("('callboard install-missing' makes it again)", some(got.findings)[0].message)
             self.assertEqual(envcheck.packages_check().why, "the project's .venv can't run: see Python")
             self.assertFalse(envcheck.here_now("json", "package"))
 
@@ -21047,6 +21452,61 @@ class WebCheckEdgeTests(unittest.TestCase):
             self.kept = browsers.measure_file(folder, "dhtml")   # (where this run keeps what it measures of the browsers)
             return _told(webcheck.main)
 
+    def test_a_run_waiting_its_turn_shows_the_other_runs_bar_as_it_goes(self):
+        """The turn's bar (checks.under_way's ``bar``): the run holding the turn shares its bar's changes beside it
+        (progress.share_bar), the one waiting behind it is given them as they come (``follow``), and once the turn is over
+        nothing is left shared. On the board, the run that follows says so in its header (progress.doing)."""
+        import glob
+
+        from callboard import board, checks, progress
+        d = tempfile.mkdtemp(dir=TMP)
+        kept = os.path.join(d, "answers", "x.json")
+        holding, followed = threading.Event(), threading.Event()
+
+        def first() -> None:
+            with checks.under_way(kept, "the code", bar="unit") as waited:
+                self.assertFalse(waited)
+                bar = progress.Progress(3, stream=io.StringIO(), feed=False, tty=False, bar="unit", tests=True)
+                bar.draw("T.test_a")
+                other = progress.Progress(5, stream=io.StringIO(), feed=False, tty=False, bar="else")
+                other.draw("not the turn's bar")   # (another bar of the run: not shared)
+                holding.set()
+                followed.wait(10)
+        one = threading.Thread(target=first)
+        one.start()
+        self.assertTrue(holding.wait(10))
+        seen: list[tuple] = []
+
+        def follow(rec: dict) -> None:
+            seen.append((rec["bar"], rec["label"], rec["done"], rec["total"]))
+            followed.set()
+        with checks.under_way(kept, "the code", follow=follow) as waited:
+            self.assertTrue(waited)
+        one.join()
+        self.assertEqual(seen, [("unit", "T.test_a", 1, 3)])
+        self.assertEqual(glob.glob(os.path.join(d, "answers", "*.bar*")), [])   # (its turn over: nothing left shared)
+        self.assertEqual(progress._SHARED["path"], "")
+
+        logs = tempfile.mkdtemp(dir=TMP)
+        b = board.Board([{"id": "unit", "title": "Unit Tests", "cmd": "true"}], logs, False)
+        s = b.sections[0]
+        self.addCleanup(s.out.close)
+        s.state, s.started = "running", time.time()
+        said = io.StringIO()
+        with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}):
+            progress.doing("following another run", stream=said)
+        bar = progress.Progress(918, stream=said, feed=True, bar="unit", tests=True)
+        bar.follow({"bar": "unit", "done": 40, "total": 918, "label": "T.test_b", "tests": True, "ticking": True, "age": 3})
+        for line in said.getvalue().split("\n"):
+            if line:
+                s.line(line)
+        shown = [re.sub(r"\033\[[0-9;]*m", "", x) for x in s.lines(110)]
+        self.assertIn("FOLLOWING ANOTHER RUN", shown[0])
+        self.assertIn("T.test_b", shown[1])
+        self.assertIn("40 / 918", shown[1])
+        s.line(progress.FEED + json.dumps({"doing": ""}))   # (its own again: the other's run over, with nothing to take)
+        self.assertIn("RUNNING", s.lines(110)[0])
+
     def test_a_run_waits_its_turn_behind_the_very_same_run_and_no_other(self):
         """The check tools' turn (checks.under_way): a run of just the same, started while one is under way, waits for
         it and is told it waited (what the first kept is then its to say again); a run of anything else, or one told to
@@ -21071,8 +21531,8 @@ class WebCheckEdgeTests(unittest.TestCase):
             self.assertFalse(waited)
         with checks.under_way(kept, "the code as it is", wait=False) as waited:   # (told to run: beside the other)
             self.assertFalse(waited)
-        threading.Timer(0.3, done.set).start()
-        with checks.under_way(kept, "the code as it is", waiting=lambda: said.append("waiting")) as waited:
+        # (the first run let go once the second has started waiting for it: never a 0.3 s guess at a loaded machine)
+        with checks.under_way(kept, "the code as it is", waiting=lambda: (said.append("waiting"), done.set())) as waited:
             order.append(f"second {waited}")
         one.join()
         self.assertEqual((order, said), (["first False", "first ends", "second True"], ["waiting"]))
@@ -21090,6 +21550,75 @@ class WebCheckEdgeTests(unittest.TestCase):
             self.assertFalse(waited)
         with mock.patch.dict(sys.modules, {"fcntl": None}), checks.under_way(kept, "w") as waited:   # (no such lock here)
             self.assertFalse(waited)
+
+    def test_a_run_that_waited_for_the_same_run_says_what_that_run_kept(self):
+        """Two runs of DHTML on one folder: the one that waited its turn behind the other (checks.under_way) says what
+        the other kept once it ends — no plan built, no tool started — whether it's the whole run, or a run of some of
+        the tools waiting for the whole run beside it."""
+        import glob
+
+        from callboard import checks
+        folder = self.project('[dhtml]\nplan = "' + sys.executable + ' plan.py"\n')
+        _write(folder, "plan.py", "import json\nopen('.ran', 'a').write('x')\nprint(json.dumps({}))\n")
+        _write(folder, ".gitignore", ".cache/\n.ran\n__pycache__/\n")
+        subprocess.run(["git", "init", "-q", folder], check=True, capture_output=True)
+        planned = lambda: len(_read(os.path.join(folder, ".ran"), encoding="utf-8")) if os.path.exists(os.path.join(folder, ".ran")) else 0
+        again = "not run again: nothing has changed since it passed"
+        rc, said = self.web(folder, standard_reads=True)
+        self.assertEqual((rc, planned(), again in said), (0, 1, False), said)
+        tools = sorted(self.jobs)
+        answers = os.path.join(folder, ".cache", "*", "answers")
+        every, = glob.glob(os.path.join(answers, "clean-webcheck-all-*.json"))
+        whole, = set(glob.glob(os.path.join(answers, "clean-webcheck-*.json"))) - {every}
+        real, waits = checks.under_way, []
+
+        def other_run_ends(path: str):
+            """The turn at ``path`` held by another run: waited for, and as it ends, what it kept is there."""
+            @contextlib.contextmanager
+            def turn(kept: str, word: str, wait: bool = True, waiting: Any = None, days: float = 1.0, shared: bool = False):
+                if kept != path:
+                    with real(kept, word, wait, waiting, days, shared) as waited:
+                        yield waited
+                    return
+                waits.append(os.path.basename(kept))
+                if waiting is not None:
+                    waiting()
+                shutil.copy(kept + ".theirs", kept)
+                yield True
+            os.replace(path, path + ".theirs")
+            return mock.patch.object(checks, "under_way", turn)
+        with other_run_ends(whole):   # (the whole run, behind the whole run)
+            rc, said = self.web(folder, standard_reads=True)
+        self.assertEqual((rc, planned(), self.jobs, waits), (0, 1, {}, [os.path.basename(whole)]), said)
+        self.assertIn(again, said.rstrip("\n").split("\n")[-1])
+        del waits[:]
+        with other_run_ends(every):   # (one of the tools, behind the whole run)
+            rc, said = self.web(folder, "--only", tools[-1], standard_reads=True)
+        self.assertEqual((rc, planned(), self.jobs, waits), (0, 1, {}, [os.path.basename(every)]), said)
+        self.assertIn(again, said.rstrip("\n").split("\n")[-1])
+
+    def test_what_a_tool_reads_is_unknown_without_node_git_or_a_file_the_plan_made(self):
+        """A tool's run, and the whole run, are simply run where what they read can't be known: no Node, no git, or a
+        file the plan made that's gone."""
+        from callboard import checks, webcheck
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        _write(folder, "web/a.css", "a{}\n")
+        subprocess.run(["git", "init", "-q", folder], check=True, capture_output=True)
+        job = {"files": [{"path": os.path.join(folder, "web/a.css"), "as": "web/a.css"}]}
+        with mock.patch.object(webcheck, "ROOT", folder), mock.patch.object(checks, "ROOT", folder):
+            webcheck.node_version.cache_clear()
+            try:
+                with mock.patch.object(webcheck.subprocess, "run", mock.Mock(side_effect=OSError("no node"))):
+                    self.assertEqual(webcheck.node_version(), "")
+                self.assertEqual((webcheck.tool_reads("stylelint", job, ""), webcheck.whole_reads([], folder)), ("", ""))
+            finally:
+                webcheck.node_version.cache_clear()
+            with mock.patch.object(webcheck, "node_version", lambda: "v22.0.0"):
+                self.assertTrue(webcheck.tool_reads("stylelint", job, ""))
+                gone = dict(job, files=[*job["files"], {"path": os.path.join(folder, "gone.css"), "as": "made/x.css", "made": True}])
+                self.assertEqual(webcheck.tool_reads("stylelint", gone, ""), "")
+                with mock.patch.object(webcheck.subprocess, "run", mock.Mock(side_effect=OSError("no git"))):
+                    self.assertEqual(webcheck.tool_reads("stylelint", job, ""), "")
 
     def test_a_browsers_checks_draw_the_pages_they_borrow(self):
         """axe-core and the page checks (run here, for a project with no copy) draw as many pages at once as they
@@ -21151,9 +21680,8 @@ class WebCheckEdgeTests(unittest.TestCase):
         done.set()
         one.join()
         self.assertEqual(said, [])
-        one = hold(shared=False)   # (the whole run under way)
-        threading.Timer(0.3, done.set).start()
-        with checks.under_way(kept, "the code as it is", shared=True, waiting=lambda: said.append("waiting")) as waited:   # (some of the tools: waited for it)
+        one = hold(shared=False)   # (the whole run under way: let go once the other is waiting for it)
+        with checks.under_way(kept, "the code as it is", shared=True, waiting=lambda: (said.append("waiting"), done.set())) as waited:   # (some of the tools: waited for it)
             self.assertTrue(waited)
         one.join()
         self.assertEqual(said, ["waiting"])
@@ -21179,7 +21707,7 @@ class WebCheckEdgeTests(unittest.TestCase):
         self.assertTrue(tools, first)
         rc, said = self.web(folder, standard_reads=True)
         self.assertEqual((rc, planned(), self.jobs), (0, 3, {}), said)   # (said again: the plan not built, no tool started)
-        self.assertRegex(said.rstrip("\n").split("\n")[-1], r" · not run again: nothing has changed since it passed \d+ s ago \(callboard tool webcheck --fresh runs it\)$")
+        self.assertRegex(said.rstrip("\n").split("\n")[-1], r" · not run again: nothing has changed since it passed \d+ s ago \('callboard tool webcheck --fresh' runs it\)$")
         self.assertEqual(said.rstrip("\n").split("\n")[-1].split(" · not run again")[0], first[1].rstrip("\n").split("\n")[-1])   # (the same result, and that)
         for args, env in ((("--fresh",), {}), ((), {"CALLBOARD_FRESH": "1"}), (("--skip", tools[0], "--fresh"), {})):
             n = planned()
@@ -21677,7 +22205,7 @@ class SetupEdgeTests(unittest.TestCase):
             p = setup.plan_here()
             self.assertEqual((p.steps, len(p.yours)), ([], 1))
             self.assertIn("install a newer Python: the project supports >=99.1 (pyproject.toml), and this is Python ", p.yours[0])
-            self.assertIn("brew install python@99.1, then run callboard install-missing with it", p.yours[0])
+            self.assertIn("'brew install python@99.1', then run 'callboard install-missing' with it", p.yours[0])
             os.remove(os.path.join(folder, "pyproject.toml"))
             # (a test's tool that needs a command Homebrew can't put here, a command the tests need, a file that can't be read)
             _write(folder, "callboard.toml", "[config\n")
@@ -21686,7 +22214,7 @@ class SetupEdgeTests(unittest.TestCase):
                 p = setup.plan_here(retry=True)
             self.assertEqual(p.steps, [])
             self.assertIn("install node, which sometool needs (for the tests): ", p.yours[0])
-            self.assertIn("; callboard install-missing then fetches sometool", p.yours[0])
+            self.assertIn("; 'callboard install-missing' then fetches sometool", p.yours[0])
             self.assertTrue(p.yours[1].startswith("fix callboard.toml: "))
             self.assertTrue(p.yours[2].startswith("install somecommand (the tests need it): "))
 
@@ -21755,7 +22283,7 @@ class SetupEdgeTests(unittest.TestCase):
             self.assertIn("Doing:\n", said)
             self.assertIn("- install b", said)
             self.assertIn("didn't work: no network", said)
-            self.assertIn("Tried before and didn't work, and nothing it needs has changed since (callboard install-missing --retry tries again):", said)
+            self.assertIn("Tried before and didn't work, and nothing it needs has changed since ('callboard install-missing --retry' tries again):", said)
             self.assertIn("no space", said)
             self.assertNotIn("What it would do:", said)   # (each step said as it ran)
             # (every step worked and the Environment check is happy: 0)
@@ -21997,6 +22525,45 @@ class PlanCatalogEdgeTests(unittest.TestCase):
         # (an integration whose rules can't be read is still on the page)
         with mock.patch.object(policy.Config, "rules", side_effect=policy.ConfigError("[unit.dev] workers: not a rule")):
             self.assertLessEqual({"unit", "types"}, {x["id"] for x in catalog.entries(cfg, folder)})
+
+
+class PlanEdgeTests(unittest.TestCase):
+    """The board's plan (callboard/plan.py) off the usual road: a run with a later gate as its focus and the commit it's
+    on, and a tool run by hand that's stopped or killed."""
+
+    def test_a_focused_run_keeps_the_commit_for_the_checks_aside_and_says_it_once(self):
+        """A run by hand at the Stable gate: the checks Stable doesn't hold are run aside by hand's rules, told the commit
+        the run is on; the header says the changes aren't committed, so the commit line doesn't say it again."""
+        from callboard import plan, policy
+        folder = tempfile.mkdtemp(dir=TMP)
+        path = _toml(folder, unit="echo 3 tests passed", types="echo 0 errors", coverage="echo covered")
+        with open(path, "rb") as fh:
+            data = tomllib.load(fh)
+        data["coverage"] = {"fresh_days": 14, "release": {"not_measured": "warn"}}   # (only the release gate's: aside at Stable)
+        _write(folder, "callboard.toml", policy.dumps(data))
+        cfg = policy.Config(path)
+        env = _policy_env("stable", CALLBOARD_CONFIG=path, CALLBOARD_FOCUS="stable", CALLBOARD_FOCUS_WHY="chosen · uncommitted changes",
+                          CALLBOARD_COMMIT="abc1234")
+        req = {"want": "check", "code": "local", "src": folder, "root": folder, "config": path, "self": "/x/callboard", "orig_args": ["local"],
+               "env": env, "tty": True, "label": "Local Copy", "commit": "abc1234 + uncommitted", "action": "check", "sync": None, "checks_only": True}
+        got, ids = plan.build(req, cfg)
+        self.assertEqual(got["commit"], "abc1234")
+        aside = [s for s in got["sections"] if s.get("aside")]
+        self.assertEqual([s["id"] for s in aside], ["coverage"])
+        self.assertTrue(all(s["env"]["CALLBOARD_COMMIT"] == "abc1234" and s["env"]["CALLBOARD_FOCUS"] == "stable" for s in aside), aside)
+        got, _ = plan.build(req | {"env": {**env, "CALLBOARD_FOCUS_WHY": "chosen", "CALLBOARD_COMMIT": ""}}, cfg)
+        self.assertEqual(got["commit"], "abc1234 + uncommitted")   # (said nowhere else: kept)
+        self.assertEqual([s["env"].get("CALLBOARD_COMMIT", "") for s in got["sections"] if s.get("aside")], [""])   # (no commit to tell)
+
+    def test_a_tool_run_by_hand_says_how_it_ended(self):
+        """callboard tool <name>: its own exit code, a signal's the shell's way (128 and its number), Ctrl-C 130."""
+        from callboard import plan
+        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 3)):
+            self.assertEqual(plan.run_tool(["x.py"]), 3)
+        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], -9)):
+            self.assertEqual(plan.run_tool(["x.py"]), 137)
+        with mock.patch("subprocess.run", side_effect=KeyboardInterrupt):
+            self.assertEqual(plan.run_tool(["x.py"]), 130)
 
 
 class MyStandardEdgeTests(unittest.TestCase):
@@ -22378,17 +22945,13 @@ class RunSpeedTests(unittest.TestCase):
         from callboard import checks
         from callboard.progress import FEED, record
         out = io.StringIO()
-        gate = threading.Event()
 
-        def slow() -> checks.Outcome:
-            gate.wait(10)
+        def slow() -> checks.Outcome:   # (on till the row has said one of two at work: never 0.2 s after the other, raced)
+            wait_for(lambda: any(r and r.get("bar") == "trial" and r.get("busy") == 1 for r in (record(x) for x in out.getvalue().split("\n") if x.startswith(FEED))), 10, 0.01)
             return checks.Outcome("Slow", "1.0", [])
 
         def quick() -> checks.Outcome:
-            try:
-                return checks.Outcome("Quick", "1.0", [])
-            finally:
-                threading.Timer(0.2, gate.set).start()
+            return checks.Outcome("Quick", "1.0", [])
         with mock.patch.object(checks, "feeding", lambda: True), mock.patch.object(checks, "ROOT", os.path.realpath(tempfile.mkdtemp(dir=TMP))), \
                 mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}), contextlib.redirect_stdout(io.StringIO()):
             checks.run([checks.Check("Slow", slow), checks.Check("Quick", quick)], bar="trial", stream=out)
@@ -22575,6 +23138,7 @@ class RunSpeedTests(unittest.TestCase):
     def run_tool(self, folder: str, *args: str, feed: bool = False, more: dict[str, str] | None = None) -> tuple[int, list[str]]:
         env = bare_env() | ({"CALLBOARD_PROGRESS": "feed"} if feed else {}) | (more or {})
         env["XDG_CACHE_HOME"] = os.path.join(folder, "cache")
+        env.pop("CB_RUNS_APART", None)   # (its runs under way too, in that cache: how a run shares the computer's workers is what these test)
         got = subprocess.run([sys.executable, os.path.join(DEVLIB, "unittests.py"), *args], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
         return got.returncode, (got.stdout + got.stderr).rstrip("\n").split("\n")
 
@@ -22647,6 +23211,8 @@ class RunSpeedTests(unittest.TestCase):
             self.assertIn(home.top_seen(here), (None, git_says(here)), here)
         with mock.patch.dict(os.environ, {"GIT_DIR": os.path.join(repo, ".git")}):
             self.assertIsNone(home.top_seen(repo))
+        _write(repo, "a/file.txt", "")
+        self.assertIsNone(home.top_seen(os.path.join(repo, "a", "file.txt")))   # (a file, not a folder: git's to say)
         other = os.getuid() + 1
         with mock.patch.object(home.os, "getuid", lambda: other):   # (another's folder: git decides whether it's trusted)
             self.assertIsNone(home.top_seen(repo))
@@ -22705,17 +23271,31 @@ class RunSpeedTests(unittest.TestCase):
         from callboard import budget, webcheck
         folder = self.project("import os\nimport unittest\n\nclass T(unittest.TestCase):\n    def test_a(self):\n"
                               "        with open(os.path.join(os.path.dirname(__file__), '..', 'said'), 'w') as fh:\n"
-                              "            fh.write(os.environ.get('PAGECHECKS_WORKERS', 'unset') + ' ' + str(bool(os.environ.get('CALLBOARD_TESTS_RUNS'))))\n\n"
+                              "            feed = __import__('sys').modules['callboard.testfeed']\n"
+                              "            fh.write(os.environ.get('PAGECHECKS_WORKERS', 'unset') + ' ' + str(bool(feed._RUNS)) + ' '\n"
+                              "                     + str(os.path.isdir(os.environ.get('CB_RUNS_APART', '')) and os.environ.get('CB_RUNS_APART') != feed._RUNS\n"
+                              "                           and 'CALLBOARD_TESTS_RUNS' not in os.environ and feed.RUNS == ''))\n\n"
                               "    def test_b(self):\n        pass\n")
         said = lambda: _read(os.path.join(folder, "said"), encoding="utf-8")
         cores = os.process_cpu_count() or 1
         # (and a run of several is told the folder of runs it's among, for its page checks to borrow their pages from)
-        for args, more, want in ((("--workers", "2"), {}, f"{min(2, cores)} True"), (("--workers", str(cores + 3)), {}, f"{cores} True"),   # (more workers than cores: a page a core)
-                                 (("--workers", "3"), {"PAGECHECKS_WORKERS": "2"}, "2 True"), (("--workers", "1"), {}, "unset False")):
+        # (and its tests' own tools are among a folder of the run's, never the computer's runs: a test's work is its
+        # worker's — budget.APART_VAR; and the folder its page checks borrow from is the worker's alone, never in the
+        # environment a tool a test starts inherits — the accessibility check's pages, three of them at once, had a board
+        # alone down to 2 of its 12 workers)
+        for args, more, want in ((("--workers", "2"), {}, f"{min(2, cores)} True True"), (("--workers", str(cores + 3)), {}, f"{cores} True True"),   # (more workers than cores: a page a core)
+                                 (("--workers", "3"), {"PAGECHECKS_WORKERS": "2"}, "2 True True"), (("--workers", "1"), {}, "unset False True")):
             with mock.patch.dict(os.environ):
                 os.environ.pop("PAGECHECKS_WORKERS", None)   # (this suite's own run has said it: not what the run inside is told)
                 self.assertEqual(self.run_tool(folder, "--fresh", *args, more=more)[0], 0)
             self.assertEqual(said(), want, args)
+        self.assertEqual([p for p in os.listdir(TMP) if p.startswith("callboard-runs-")], [])   # (gone with the run)
+        # (named so a suite that takes callboard's settings out of its environment as it starts — this one does — keeps it)
+        self.assertFalse(budget.APART_VAR.startswith("CALLBOARD_"))
+        with mock.patch.dict(os.environ, {budget.APART_VAR: os.path.join(TMP, "apart"), "CALLBOARD_CACHE": ""}):
+            self.assertEqual(budget.folder(), os.path.join(TMP, "apart"))
+        with mock.patch.dict(os.environ, {budget.APART_VAR: "", "CALLBOARD_CACHE": ""}):
+            self.assertNotEqual(budget.folder(), os.path.join(TMP, "apart"))
         self.assertIn('"workers": budget.pages(budget.each(budget.folder()))', _read(webcheck.__file__, encoding="utf-8"))
         js = _read(webcheck.HARNESS, encoding="utf-8")
         self.assertIn("Math.max(1, Math.floor(Number(JOB.workers)) || 4)", js)
@@ -22729,7 +23309,7 @@ class RunSpeedTests(unittest.TestCase):
         them, that run may have only what's left, so pages, by their weight, and workers together are never more than the
         computer gives. Never fewer than one page. Given back, the run has its own again; and a run of tests tells its
         workers where to borrow them (RUNS_VAR)."""
-        from callboard import budget
+        from callboard import budget, testfeed
         where = os.path.join(os.path.realpath(tempfile.mkdtemp(dir=TMP)), "runs")
         _write(where, budget.MOST, "8")
         with mock.patch.object(os, "process_cpu_count", lambda: 8), mock.patch.dict(os.environ):
@@ -22763,6 +23343,16 @@ class RunSpeedTests(unittest.TestCase):
             run.tell(6, 6)
             with budget.Borrowed(12) as told:
                 self.assertEqual(told.count, 1)
+            os.environ.pop(budget.RUNS_VAR)
+            with mock.patch.object(testfeed, "RUNS", where), budget.Borrowed(12) as told:   # (as its worker took it: the same)
+                self.assertEqual((told.count, told.among.where if told.among else ""), (1, where))
+            # (and the worker says it only while it runs a group that says own_worker, the project's page checks: a test
+            # of another group drawing pages — of the template's own code — is that test's work, its worker's)
+            with mock.patch.object(testfeed, "_RUNS", where), mock.patch.object(testfeed, "RUNS", ""):
+                testfeed._borrowing(type("PageChecks", (), {"own_worker": "minutes"}))
+                self.assertEqual(budget._runs_here(), where)
+                testfeed._borrowing(type("TemplateTests", (), {}))
+                self.assertEqual(budget._runs_here(), "")
             held.close()   # (twice: nothing more)
 
     def test_the_pages_drawn_at_once_are_never_more_than_the_cores(self):
@@ -22813,24 +23403,28 @@ class RunSpeedTests(unittest.TestCase):
     def test_the_same_suite_under_way_in_another_run_is_waited_for_not_run_twice(self):
         """Two runs of the whole suite of the same code at once (two boards on one folder): the second waits for the
         first, and its clean pass is the second's too: the tests run once. A run that is told to run them (--fresh)
-        waits for none, and a first run that didn't pass clean leaves the second to run its own."""
+        waits for none, and a first run that didn't pass clean leaves the second to run its own. On the board, the one
+        waiting says so on its bar, with the count of tests it expects from the start (Tally.waiting)."""
+        from callboard import unittests
+        from callboard.progress import FEED, record
         folder = self.project("import os\nimport time\nimport unittest\n\nclass T(unittest.TestCase):\n    def test_a(self):\n"
                               "        with open(os.path.join(os.path.dirname(__file__), '..', 'cache', 'ran'), 'a') as fh:\n            fh.write('x')\n"
-                              "        time.sleep(0.8)\n        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(__file__), '..', 'cache', 'fail')))\n")
+                              "        time.sleep(4 if os.path.exists(os.path.join(os.path.dirname(__file__), '..', 'cache', 'slow')) else 0.8)\n"
+                              "        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(__file__), '..', 'cache', 'fail')))\n")
         _write(folder, ".gitignore", "cache/\n__pycache__/\n")
         subprocess.run(["git", "init", "-q", folder], check=True, capture_output=True)
         os.makedirs(os.path.join(folder, "cache"))
         ran = lambda: len(_read(os.path.join(folder, "cache", "ran"), encoding="utf-8"))
         again = "not run again: nothing has changed since they passed"
 
-        def both(*second: str, first: tuple[str, ...] = ()) -> list[tuple[int, list[str]]]:
+        def both(*second: str, first: tuple[str, ...] = (), feed: bool = False) -> list[tuple[int, list[str]]]:
             got: list[Any] = [None, None]
             one = threading.Thread(target=lambda: got.__setitem__(0, self.run_tool(folder, *first)))
             one.start()
             deadline = time.time() + 30
             while not os.path.exists(os.path.join(folder, "cache", "ran")) and time.time() < deadline:
                 time.sleep(0.02)   # (the first is at its test: the second starts beside it)
-            got[1] = self.run_tool(folder, *second)
+            got[1] = self.run_tool(folder, *second, feed=feed)
             one.join()
             return got
         first, second = both()
@@ -22844,6 +23438,18 @@ class RunSpeedTests(unittest.TestCase):
         first, second = both(first=("--fresh",))
         self.assertEqual((first[0], second[0], ran(), again in second[1][-1]), (0, 0, 1, True), (first, second))   # (a fresh run's pass is waited for as any is)
         os.remove(os.path.join(folder, "cache", "ran"))
+        _write(folder, "tests/test_x.py", _read(os.path.join(folder, "tests", "test_x.py"), encoding="utf-8") + "\n")   # (no pass kept for the code now)
+        _write(folder, "cache/slow", "")   # (the first's test long enough for the second to follow it)
+        first, second = both(feed=True)   # (on the board: the one waiting says so, then shows the first's tests as they go)
+        recs = [r for r in (record(x) for x in second[1] if x.startswith(FEED)) if r]
+        bars = [r for r in recs if r.get("bar") == unittests.BAR]
+        self.assertEqual((first[0], second[0], ran()), (0, 0, 1), (first, second))
+        self.assertEqual([(r["label"], r["done"], r["total"]) for r in bars[:1]], [(unittests.WAITING, 0, 1)], second)
+        self.assertTrue([r for r in bars if "test_a" in r["label"] and (r["done"], r["total"]) == (0, 1)], second)   # (the first's test under way)
+        self.assertIn({"doing": unittests.FOLLOWING}, recs, second)
+        self.assertEqual((bars[-1]["done"], bars[-1]["total"]), (1, 1), second)
+        os.remove(os.path.join(folder, "cache", "ran"))
+        os.remove(os.path.join(folder, "cache", "slow"))
         _write(folder, "cache/fail", "")
         _write(folder, "tests/test_x.py", _read(os.path.join(folder, "tests", "test_x.py"), encoding="utf-8") + "\n")   # (the code changed: no pass stands for it)
         first, second = both()
@@ -22869,7 +23475,7 @@ class RunSpeedTests(unittest.TestCase):
         rc2, lines2 = self.run_tool(folder)
         self.assertEqual((rc2, ran()), (rc, 1), lines2)   # (the same pass, the same verdict: the tests not run)
         self.assertRegex(lines2[-1], r"^1 skipped · 1 passed · 0 failed · 0 warnings · 2 total · Python \d[\d.]+ · not run again: nothing has changed since "
-                                     r"they passed \d+ s ago \(callboard tool unittests --fresh runs them\) \(\d s\)$")   # (said in a moment, however busy the computer: the tests aren't run — ``ran`` above)
+                                     r"they passed \d+ s ago \('callboard tool unittests --fresh' runs them\) \(\d s\)$")   # (said in a moment, however busy the computer: the tests aren't run — ``ran`` above)
         self.assertEqual([x for x in lines2 if x.startswith("skipped: ")], ["skipped: T.test_b (not today)"])   # (its skip said as the run said it)
         self.assertEqual([x for x in lines if x.startswith("skipped: ")], [x for x in lines2 if x.startswith("skipped: ")])
         rc, lines = self.run_tool(folder, feed=True)   # (on the board: its bar full, the same said under it)
@@ -23245,12 +23851,20 @@ class RunSpeedTests(unittest.TestCase):
             self.assertEqual(budget.shares(asked, most, prio, least), got, (asked, prio))
         # what a run isn't using goes to the first priority that wants more, before the rest
         self.assertEqual([budget.allowed([(16, 1), (8, 6), (5, 1)], j, 24, [1, 2, 3]) for j in range(3)], [16, 8, 5])
-        # (the tests at 2 of their 16, the previews at 1 of their 7: what neither is using, the check may — and while it
-        # has 16 at work the others have what the computer has left, 7 and 6, until its checks are done)
-        self.assertEqual([budget.allowed([(16, 16), (16, 2), (16, 1)], j, 24, [3, 1, 2]) for j in range(3)], [16, 7, 6])
+        # (the tests at 2 of their 16, the previews at 1 of their 7: what neither is using, the check may — but what it
+        # has at work over its part of one was only lent it: the tests and the previews, both before it, may start on
+        # all they asked for at once, and the check gives way as each of its checks is done)
+        self.assertEqual([budget.allowed([(16, 16), (16, 2), (16, 1)], j, 24, [3, 1, 2]) for j in range(3)], [16, 16, 16])
         # (the previews using all their part, and wanting 9 more: what the tests leave is theirs first, the rest the
-        # check's — down to 6; the tests, until the check's 16 at work are done, the one left)
-        self.assertEqual([budget.allowed([(16, 16), (16, 2), (16, 7)], j, 24, [3, 1, 2]) for j in range(3)], [6, 1, 6])
+        # check's — down to 6; the tests, the check's 16 at work over its part never theirs to wait for, all 16)
+        self.assertEqual([budget.allowed([(16, 16), (16, 2), (16, 7)], j, 24, [3, 1, 2]) for j in range(3)], [6, 16, 16])
+        # the tests back with tests to run while the previews' containers are still on what they took while the tests
+        # had none (5 at work, of a part of 4 — or of one beside a second board's tests): the tests have all their part
+        # at once, never waiting for the previews' workers to be done, and the previews are down to their part
+        self.assertEqual([budget.allowed([(12, 6), (10, 5)], j, 16, [1, 2], wanted=[12, 5]) for j in range(2)], [12, 4])
+        self.assertEqual([budget.allowed([(12, 4), (10, 5), (12, 4)], j, 16, [1, 2, 1], wanted=[12, 5, 12]) for j in range(3)], [8, 1, 7])
+        # (but a run of the same priority over its part is still waited for: the part of it it's using isn't another's yet)
+        self.assertEqual([budget.allowed([(12, 12), (12, 0)], j, 16, [1, 1], wanted=[12, 12]) for j in range(2)], [8, 4])
         # never more at work than the computer gives, whoever started first: a run alone with all 16 on long tests is
         # down to its part for the next it takes, and the one that starts beside it has what's left until then
         self.assertEqual([budget.allowed([(16, 16), (16, 0)], j, 24, [1, 1], wanted=[16, 16]) for j in range(2)], [12, 8])
@@ -23271,7 +23885,8 @@ class RunSpeedTests(unittest.TestCase):
         self.assertEqual((beside.allowed(), beside.wanted[os.path.basename(told.path)]), (16, None))
         self.assertEqual([budget.allowed([(16, 2), (16, 7), (5, 1)], j, 24, [1, 2, 3]) for j in range(3)], [16, 16, 5])
         ranked = budget.Among(16, where, 16, priority=1)
-        low = budget.Among(5, where, 16, least=2)
+        with mock.patch.dict(os.environ, {budget.TASK_VAR: "low"}):   # (a task of its own: its least its own, not one of this process's runs')
+            low = budget.Among(5, where, 16, least=2)
         self.assertEqual((ranked.priority, ranked.least, low.priority, low.least), (1, 1, 3, 2))
         runs = ranked.others()
         self.assertEqual(ranked.ranks(runs), ([3] * (len(runs) - 2) + [1, 3], [1] * (len(runs) - 1) + [2]))   # (the others, with none named: the last priority, and one)
@@ -23282,12 +23897,36 @@ class RunSpeedTests(unittest.TestCase):
         low.close()
         with mock.patch.dict(os.environ, {budget.PRIORITY_VAR: "2", budget.LEAST_VAR: "4"}):   # (what its board told it: its integration's)
             told = budget.Among(8, where, 16, priority=1)
-            self.assertEqual((told.priority, told.least, os.path.basename(told.path).split(".")[1:]), (2, 4, ["2", "4", "8"]))
+            self.assertEqual((told.priority, told.least, os.path.basename(told.path).split(".")[1:]), (2, 4, [str(os.getpid()), "2", "4", "8"]))
             told.close()
         with mock.patch.dict(os.environ, {budget.PRIORITY_VAR: "soon", budget.LEAST_VAR: "0"}):
             told = budget.Among(8, where, 16, priority=1)
             self.assertEqual((told.priority, told.least), (1, 1))
             told.close()
+        # a task's least is its own once: the Previews' image build and its containers (one process's runs, or one
+        # task's as its board named it) have it between them, the first to start, the others one each so they get on
+        grouped = os.path.join(where, "grouped")
+        with mock.patch.dict(os.environ, {budget.TASK_VAR: "previews", budget.PRIORITY_VAR: "2", budget.LEAST_VAR: "4"}):
+            build, plain, image = (budget.Among(8, grouped, 24) for _ in range(3))
+        with mock.patch.dict(os.environ, {budget.TASK_VAR: "unit", budget.PRIORITY_VAR: "1", budget.LEAST_VAR: "4"}):
+            unit = budget.Among(16, grouped, 24)
+        with mock.patch.dict(os.environ, {budget.TASK_VAR: "previews-b", budget.PRIORITY_VAR: "2", budget.LEAST_VAR: "4"}):
+            other = budget.Among(8, grouped, 24)   # (another board's Previews: a task of its own, its own least)
+        for run in (build, plain, image, unit, other):
+            self.addCleanup(run.close)
+        self.assertEqual(build.ranks(build.others()), ([2, 2, 2, 1, 2], [4, 1, 1, 4, 4]))
+        self.assertEqual(budget.shares([8, 8, 8, 16, 8], 24, [2, 2, 2, 1, 2], [4, 1, 1, 4, 4]), [4, 1, 1, 14, 4])   # (not 4 each: the tests' 14, not 8)
+        # the page checks' pages always have PAGES_LEAST of them, at the tests' priority, whatever least the board told
+        # the command they're drawn in: the suite's longest group, and what Web Security starts after
+        crowd = os.path.join(where, "crowd")
+        with mock.patch.dict(os.environ, {budget.TASK_VAR: "tests", budget.PRIORITY_VAR: "1"}):
+            busy = budget.Among(16, crowd, 16)
+        self.addCleanup(busy.close)
+        busy.tell(16, 16)
+        with mock.patch.dict(os.environ, {budget.LEAST_VAR: "1"}), mock.patch.object(os, "process_cpu_count", return_value=8):
+            pages = budget.Borrowed(8, crowd, 16)
+        self.addCleanup(pages.close)
+        self.assertEqual((pages.among.least if pages.among else 0, pages.count), (budget.PAGES_LEAST * budget.PAGE_WEIGHT, budget.PAGES_LEAST))
         # how many the computer gives: the user's own number for it, kept among its runs; else two a core
         _write(where, budget.MOST, "24\n")
         self.assertEqual(budget.most(where), 24)
@@ -23313,9 +23952,9 @@ class RunSpeedTests(unittest.TestCase):
         with mock.patch.object(budget, "fcntl", None):   # (no flock here: what it asked for)
             alone = budget.Among(16, where, 16)
             self.assertEqual((alone.share(), alone.path), (16, ""))
-        with mock.patch.dict(os.environ, {"CALLBOARD_CACHE": "/x/cache"}):
+        with mock.patch.dict(os.environ, {"CALLBOARD_CACHE": "/x/cache", budget.APART_VAR: ""}):
             self.assertEqual(budget.folder(), os.path.join("/x/cache", "runs"))
-        with mock.patch.dict(os.environ, {"CALLBOARD_CACHE": "", "XDG_CACHE_HOME": "/x"}):
+        with mock.patch.dict(os.environ, {"CALLBOARD_CACHE": "", "XDG_CACHE_HOME": "/x", budget.APART_VAR: ""}):
             self.assertEqual(budget.folder(), os.path.join("/x", "callboard-runs"))
         # a worker's turn: the first of the run's share work, the rest wait until it grows or nothing's left
         folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
@@ -23430,6 +24069,125 @@ class RunSpeedTests(unittest.TestCase):
         self.assertEqual({(r["workers"], r["busy"], r["has"]) for r in (record(x) for x in lines if x.startswith(FEED)) if r and "done" in r and r.get("label")}, {(1, 1, 1)})
         self.assertEqual(os.listdir(runs), [budget.MOST])
 
+
+
+class RunReadsEdgeTests(unittest.TestCase):
+    """What a run reads, for the check tools' kept answers (callboard/checks.py): this Python's packages, the project's
+    files, a turn at a run, and the clean runs kept — each where the computer won't do what's asked of it: a file gone
+    mid-look, a lock that can't be had, a folder that can't be written. Nothing kept is ever said again wrongly."""
+
+    def site(self) -> str:
+        """A folder of packages: a module, a package, an install with its record, one without, and a link to nothing."""
+        sp = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        _write(sp, "six.py", "x = 1\n")
+        _write(sp, "pkg/__init__.py", "")
+        _write(sp, "pkg-1.0.dist-info/RECORD", "pkg/__init__.py,,\n")
+        _write(sp, "bare-1.0.dist-info/METADATA", "Name: bare\n")
+        os.symlink(os.path.join(sp, "gone"), os.path.join(sp, "dangling.py"))
+        return sp
+
+    def test_this_pythons_packages_are_known_unless_one_is_installed_from_elsewhere(self):
+        from callboard import checks
+        sp, root = self.site(), os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        nowhere = os.path.join(sp, "no-such-folder")
+
+        def packages():
+            with mock.patch("site.getsitepackages", return_value=[sp]), mock.patch("site.getusersitepackages", return_value=nowhere):
+                return checks.python_packages(root)
+        got = packages()
+        assert got is not None
+        by = {os.path.basename(e[0]): e for e in cast(list[tuple], got)}
+        self.assertNotIn("dangling.py", by)   # (a link to nothing: not a file of it)
+        self.assertEqual((by["pkg"][1:], by["bare-1.0.dist-info"][1:]), ((None, None), (None, None)))   # (a folder: that it's there)
+        record = os.stat(os.path.join(sp, "pkg-1.0.dist-info", "RECORD"))
+        self.assertEqual(by["pkg-1.0.dist-info"][1:], (record.st_size, record.st_mtime_ns))   # (an install: by its record)
+        # (a .pth naming folders of the packages' own, or of the project: still known; comments and imports aren't folders)
+        _write(sp, "own.pth", f"# a note\nimport os\npkg\n{root}\n\n")
+        self.assertIsNotNone(packages())
+        # (one naming a folder outside both, as pip install -e writes: the packages can change with nothing here to say so)
+        outside = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        _write(sp, "editable.pth", outside + "\n")
+        self.assertIsNone(packages())
+        os.remove(os.path.join(sp, "editable.pth"))
+        with mock.patch.object(checks, "open", mock.Mock(side_effect=OSError("unreadable")), create=True):
+            self.assertIsNone(packages())   # (a .pth that can't be read: what it names can't be known)
+
+    def test_what_a_run_reads_is_unknown_where_git_or_the_packages_cant_say(self):
+        from callboard import checks
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        _write(folder, "app.py", "x = 1\n")
+        _git_in(folder, "init", "-q")
+        with mock.patch.object(checks, "ROOT", folder):
+            self.assertTrue(checks.project_reads([]))
+            with mock.patch.object(checks, "python_packages", return_value=None):   # (a package from elsewhere)
+                self.assertEqual(checks.project_reads([], packages=True), "")
+            with mock.patch.object(checks, "python_packages", return_value=[]):
+                self.assertNotEqual(checks.project_reads([], packages=True), checks.project_reads([]))   # (this Python's in it)
+            with mock.patch.object(checks.subprocess, "run", mock.Mock(side_effect=OSError("no git"))):
+                self.assertEqual(checks.project_reads([]), "")
+        with mock.patch.object(checks, "ROOT", os.path.realpath(tempfile.mkdtemp(dir=TMP))):   # (not a checkout: git says no)
+            self.assertEqual(checks.project_reads([]), "")
+
+    def test_a_turn_that_cant_be_waited_for_runs_the_run(self):
+        """Another run holds the turn, and the wait for it fails too: this run runs, told nobody's answer is its."""
+        import fcntl
+
+        from callboard import checks
+        kept = os.path.join(os.path.realpath(tempfile.mkdtemp(dir=TMP)), "kept.json")
+        said: list = []
+        with mock.patch.object(fcntl, "flock", mock.Mock(side_effect=OSError("no lock"))), \
+                checks.under_way(kept, "the code", waiting=lambda: said.append("waiting")) as waited:
+            self.assertEqual((waited, said), (False, ["waiting"]))
+
+    def test_a_clean_run_that_cant_be_written_keeps_nothing(self):
+        from callboard import checks
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        ran = [(checks.Check("ruff", lambda: checks.Outcome("ruff", "1")), checks.Outcome("ruff", "1", findings=[]))]
+        blocked = os.path.join(folder, "a-file")
+        _write(folder, "a-file", "")
+        good = lambda tool: os.path.join(folder, "answers", f"{tool}.json")
+        with mock.patch.object(checks, "answer_file", lambda tool: os.path.join(blocked, f"{tool}.json")):
+            checks.keep_clean("lint", "word", ran)   # (its folder is a file: nothing kept, nothing raised)
+            self.assertIsNone(checks.clean_before("lint", "word"))
+        with mock.patch.object(checks, "answer_file", good):
+            checks.keep_clean("lint", "word", ran)
+            self.assertIsNotNone(checks.clean_before("lint", "word"))
+        # (kept under a second word too, where that can be written: not here, and nothing raised)
+        with mock.patch.object(checks, "answer_file", lambda tool: good(tool) if tool == "clean-lint" else os.path.join(blocked, f"{tool}.json")):
+            checks.clean_also("lint", "word", "lint-part", "part word", lambda: "part word")
+        with mock.patch.object(checks, "answer_file", good):
+            self.assertIsNone(checks.clean_before("lint-part", "part word"))
+            checks.clean_also("lint", "word", "lint-part", "part word", lambda: "part word")
+            self.assertIsNotNone(checks.clean_before("lint-part", "part word"))
+
+
+class CheckRunEdgeTests(unittest.TestCase):
+    """A check tool's run (callboard/checks.py) where a part of it falls over: a check that raises is said as that, the
+    others still report; a callboard.toml that can't be read stops the tool saying why; a context that can't be worked
+    out again is the one its rules were read in."""
+
+    def test_a_check_that_falls_over_is_said_and_the_others_still_report(self):
+        from callboard import checks
+
+        def boom() -> Any:
+            raise RuntimeError("its output wasn't JSON")
+        fine = checks.Outcome("Fine", "1.0", [])
+        with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "", "CALLBOARD_INTEGRATION": "", "CALLBOARD_CONFIG": ""}):
+            rc, out = _told(checks.run, [checks.Check("Boom", boom), checks.Check("Fine", lambda: fine)])
+        self.assertIn("Boom fell over: RuntimeError(\"its output wasn't JSON\")", out)
+        self.assertIn("Fine", out)
+        self.assertNotEqual(rc, 0, out)
+
+    def test_a_callboard_toml_that_cant_be_read_stops_the_tool_and_a_lost_context_is_the_rules_own(self):
+        from callboard import checks, policy
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        path = _write(folder, "callboard.toml", "[config\n")
+        with mock.patch.dict(os.environ, {"CALLBOARD_CONFIG": path}), self.assertRaisesRegex(SystemExit, "^callboard.toml: "):
+            checks.tool_rules("ruff")
+        rules = cast(Any, types.SimpleNamespace(ctx=types.SimpleNamespace(rules="dev", gate="")))
+        with mock.patch.object(policy, "context", mock.Mock(side_effect=policy.ConfigError("CALLBOARD_RULES='x': not a gate"))):
+            self.assertEqual(checks._context(rules), {"rules": "dev", "gate": ""})
+        self.assertEqual(checks._context(None), {})
 
 
 class DetectTests(unittest.TestCase):
@@ -23569,9 +24327,51 @@ class DetectTests(unittest.TestCase):
             got = self.finds(folder)
         self.assertEqual((got["image_tests"]["found"], got["image_tests"]["says"]), ([], "couldn't be looked for: unreadable"))
 
+    def test_the_folders_and_files_found_for_the_translations_the_looks_and_the_release(self):
+        """The catalogs' folder, the web folder and Playwright's folders are offered as found, the first unset; where
+        there's none, each says so. version_also: the files besides the version file that say its version — never the
+        version file itself, a lock file, a callboard file or one too big to be a setting's — and with no version, nothing."""
+        from callboard import detect
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        for find in (detect.found_catalogs, detect.found_web, detect.found_playwright):
+            self.assertEqual((find(folder, {}).found, find(folder, {}).unset), ([], []), find.__name__)
+        self.assertEqual(detect.found_catalogs(folder, {}).says, "no folder named i18n or locales with catalogs")
+        self.assertEqual(detect.found_web(folder, {}).says, "no folder with a stylesheet and a page")
+        self.assertEqual(detect.found_playwright(folder, {}).says, "0 folders with Playwright installed")
+        for rel in ("app/locales/en.json", "web/i18n/en.json", "web/i18n/fr.json", "docs/i18n/notes.txt"):
+            _write(folder, rel, "{}")
+        cat = detect.found_catalogs(folder, {})
+        self.assertEqual((sorted(f.value for f in cat.found), cat.unset, cat.says), (["app/locales", "web/i18n"], ["app/locales"], "found: app/locales"))
+        for rel in ("site/app.css", "site/index.html", "web/static/app.css", "web/static/index.html", "web/only.css"):
+            _write(folder, rel, "a{}")
+        web = detect.found_web(folder, {})
+        self.assertEqual((sorted(web.known or []), web.unset, web.says), (["site", "web/static"], ["site"], "found: site"))
+        for rel in ("node_modules/playwright/package.json", "dev/node_modules/playwright/package.json", "a/b/c/node_modules/playwright/package.json"):
+            _write(folder, rel, "{}")
+        pw = detect.found_playwright(folder, {})
+        self.assertEqual((pw.known, pw.unset, pw.says), ([".", "dev"], ["."], "2 folders with Playwright installed"))
+        # (version_also: [config] version_file's version, looked for in the other files)
+        _write(folder, "callboard.toml", '[config]\nversion = 2\nversion_file = "app/__init__.py"\n')
+        _write(folder, "app/__init__.py", '__version__ = "2.4.1"\n')
+        _write(folder, "package.json", '{"name": "app", "version": "2.4.1"}\n')
+        _write(folder, "package-lock.json", '{"version": "2.4.1"}\n')
+        _write(folder, "web/manifest.json", '{"version": "2.4.10"}\n')   # (another version: not this one)
+        _write(folder, "big.json", '{"version": "2.4.1"}' + " " * 256_001)
+        _write(folder, "notes.md", "version 2.4.1\n")   # (not a kind of file a version is set in)
+        with contextlib.chdir(folder), mock.patch.dict(os.environ, {"CALLBOARD_CONFIG": os.path.join(folder, "callboard.toml")}):
+            also = detect.found_version_also(folder, {})
+            self.assertEqual(([f.value for f in also.found], also.says), (["package.json"], "1 file besides app/__init__.py that say 2.4.1"))
+            _write(folder, "app/__init__.py", "# no version here\n")
+            self.assertEqual((detect.found_version_also(folder, {}).found, detect.found_version_also(folder, {}).says), ([], "the project's version isn't found"))
+            _write(folder, "callboard.toml", "[config\n")   # (a file that can't be read: no version, the same)
+            self.assertEqual(detect.found_version_also(folder, {}).says, "the project's version isn't found")
+            from callboard import policy, release
+            with mock.patch.object(release, "version_file", mock.Mock(side_effect=policy.ConfigError("unreadable"))):
+                self.assertEqual(detect.found_version_also(folder, {}).found, [])
+
 
 class BrowserNewsTests(unittest.TestCase):
-    """Browser News (dev/browsernews.py, Callboard's own check): each item new since its snapshot, or newly deprecated, in
+    """Web Platform Updates (dev/browsernews.py, Callboard's own check): each item new since its snapshot, or newly deprecated, in
     MDN's browser data, Chromium's Permissions-Policy or OWASP's lists, said once as a notice with its support and MDN
     page, until callboard.toml answers it; an answer that names nothing is a warning; the snapshot taken again only once
     every item is answered. Sources made here: nothing is fetched."""
@@ -23698,6 +24498,833 @@ class BrowserNewsTests(unittest.TestCase):
             self.assertEqual(b.answers(), {"Integrity-Policy": True})
         with mock.patch.object(b.checks, "levels", lambda *_a, **_k: None):
             self.assertEqual(b.answers(), {})
+
+
+class HaQualityTests(unittest.TestCase):
+    """HA Quality Scale (callboard/haquality.py): a Home Assistant integration held to the Integration Quality Scale —
+    the scale's rules as data, the project's own account of each (quality_scale.yaml), the rules read from the code, the
+    documentation and the tests' saved coverage, and what each shortfall is held as, said through the check tools'
+    shared code."""
+
+    MANIFEST = '{"domain": "stove", "codeowners": ["@me"], "config_flow": true, "zeroconf": ["_stove._tcp.local."], "requirements": ["stovelib[fast]==1.2.0"]}'
+    PKG = "custom_components/stove"
+
+    def project(self, files: dict[str, str] | None = None, tier: str = "", rules: bool = True, cover: bool = True) -> str:
+        """A test project with an integration (custom_components/stove), HA Quality Scale on its board with the
+        starter's rules (``rules``; ``tier``: the one it's held to), each of ``files`` in the integration's folder
+        (one that starts with a ``/`` is in the project's root), and its tests' coverage saved, every line run (``cover``)."""
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        if rules:
+            _toml(folder, unit="echo 1 test passed", haquality="callboard tool haquality")
+            if tier:
+                with open(os.path.join(folder, "callboard.toml"), "a", encoding="utf-8") as fh:
+                    fh.write(f'\n[haquality]\ntier = "{tier}"\n')
+        else:
+            _write(folder, "callboard.toml", '[config]\nversion = 2\n\n[integrations.haquality]\ntitle = "HA Quality Scale"\nkind = "haquality"\ncmd = "callboard tool haquality"\n')
+        for name, text in {"manifest.json": self.MANIFEST, **(files or {})}.items():
+            _write(folder, name[1:] if name.startswith("/") else f"{self.PKG}/{name}", text)
+        if cover:
+            self.cover(folder)
+        return folder
+
+    def cache(self, folder: str) -> str:
+        """The test project's own cache folder (beside it: where its tests' coverage is saved)."""
+        return folder + "-cache"
+
+    def cover(self, folder: str, **missed: int) -> None:
+        """The tests' coverage saved for a test project as the unit tests save it: every line of every Python file of
+        the integration run, but those of ``missed`` (a file's name without its .py: how many of its lines weren't)."""
+        from callboard import coverage, haquality
+        hit = {}
+        for rel in haquality.sources(folder, self.PKG):
+            try:
+                lines = sorted(coverage.code_lines(os.path.join(folder, rel)))
+            except (SyntaxError, ValueError):
+                continue
+            hit[rel] = lines[missed.get(os.path.basename(rel)[:-3], 0):]
+        _write(self.cache(folder), "coverage.json", json.dumps({"at": time.time() + 60, "code": "", "tests": "passed", "hit": hit}))
+
+    def held(self, folder: str):
+        """The test project's cache as the one callboard reads (CALLBOARD_CACHE), while a check is asked directly."""
+        return mock.patch.dict(os.environ, {"CALLBOARD_CACHE": self.cache(folder)})
+
+    def tool(self, folder: str, *args: str, **env: str) -> tuple[int, str]:
+        """``callboard tool haquality`` run in ``folder``: (its exit code, what it said)."""
+        from callboard import checks, haquality
+        quiet = {**_QUIET, "CALLBOARD_INTEGRATION": "haquality", "CALLBOARD_RULES": "dev", "CALLBOARD_CACHE": self.cache(folder), **env}
+        with _run_in(folder, checks, **quiet):
+            return _told(haquality.main, list(args))
+
+    def status(self, **said: str) -> str:
+        """A status file: every rule of the scale done, but those given (``said``: a rule, its ``-`` an ``_``, and its
+        status — "exempt: why" one with its comment, "" one left out)."""
+        from callboard import haquality
+        out = ["rules:"]
+        for r in haquality.RULES:
+            word = said.get(r["id"].replace("-", "_"), "done")
+            if word.startswith("exempt: "):
+                out += [f"  {r['id']}:", "    status: exempt", f"    comment: {word[len('exempt: '):]}"]
+            elif word:
+                out.append(f"  {r['id']}: {word}")
+        return "\n".join(out) + "\n"
+
+    # (an integration whose code, documentation and tests meet every rule that has a check)
+    WHOLE = {
+        "brand/icon.png": "png",
+        "__init__.py": ("async def async_setup(hass, config):\n    hass.services.async_register('stove', 'light', light)\n    return True\n\n\n"
+                        "async def light(call):\n    raise HomeAssistantError(translation_domain='stove', translation_key='no_gas')\n\n\n"
+                        "async def async_setup_entry(hass, entry):\n    if not async_get_clientsession(hass):\n        raise ConfigEntryNotReady\n"
+                        "    ir.async_create_issue(hass, 'stove', 'old')\n    entry.async_on_unload(async_track_time_interval(hass, tick, 5))\n    entry.runtime_data = 1\n    return True\n\n\n"
+                        "async def async_unload_entry(hass, entry):\n    return True\n\n\nasync def async_remove_config_entry_device(hass, entry, device):\n    return True\n"),
+        "config_flow.py": ("class Flow:\n    async def async_step_user(self, user_input=None):\n        await self.async_set_unique_id('a')\n"
+                           "        self._abort_if_unique_id_configured(updates={'host': 'b'})\n\n    async def async_step_zeroconf(self, info):\n        pass\n\n"
+                           "    async def async_step_reauth_confirm(self):\n        pass\n\n    async def async_step_reconfigure(self):\n        pass\n"),
+        "coordinator.py": "class StoveCoordinator(DataUpdateCoordinator[dict]):\n    def __init__(self, hass):\n        super().__init__(hass, update_interval=None)\n",
+        "entity.py": "class StoveEntity(CoordinatorEntity):\n    _attr_has_entity_name = True\n\n    @property\n    def device_info(self):\n        return None\n",
+        "sensor.py": ("PARALLEL_UPDATES = 0\n\n\nclass Heat(StoveEntity, sensor.SensorEntity):\n    _attr_device_class = 'temperature'\n    _attr_entity_category = None\n"
+                      "    _attr_entity_registry_enabled_default = False\n    _attr_translation_key = 'state'\n\n    def __init__(self, coordinator):\n        self._attr_unique_id = 'a'\n"),
+        "diagnostics.py": "async def async_get_config_entry_diagnostics(hass, entry):\n    return async_redact_data(entry.data, ['token'])\n",
+        "icons.json": '{"entity": {"sensor": {}}}',
+        "translations/en.json": ('{"entity": {"sensor": {"state": {"name": "State"}}}, "exceptions": {"no_gas": {"message": "No gas."}}, '
+                                 '"config": {"step": {"user": {"data": {"host": "Address", "port": "Port"}}}}, "options": {"step": {"init": {"data": {"every": "Seconds between updates"}}}}}'),
+        "/tests/test_config_flow.py": ("async def test_a_wrong_address_is_told_so(hass):\n    result = await hass.config_entries.flow.async_init('stove')\n    assert result['errors']\n\n\n"
+                                       "async def test_the_same_stove_twice(hass):\n    assert result['reason'] == 'already_configured'\n\n\n"
+                                       "async def test_reauth(hass):\n    pass\n\n\nasync def test_reconfigure(hass):\n    pass\n\n\nasync def test_zeroconf(hass):\n    pass\n"),
+        "/tests/test_stove.py": ("async def test_out_of_reach(hass, entry):\n    assert entry.state is ConfigEntryState.SETUP_RETRY\n\n\n"
+                                 "async def test_unload(hass, entry):\n    assert await hass.config_entries.async_unload(entry.entry_id)\n\n\n"
+                                 "async def test_lost_and_back(hass, caplog):\n    assert hass.states.get('sensor.heat').state == STATE_UNAVAILABLE\n\n\n"
+                                 "async def test_diagnostics(hass):\n    pass\n\n\nasync def test_the_repair_is_raised(hass):\n    pass\n\n\n"
+                                 "# quality scale: stale-devices\nasync def test_a_stove_taken_away(hass):\n    pass\n\n\n"
+                                 "class TestLater:\n    async def test_a_new_device_added_later(self, hass):\n        pass\n"),
+        "/pyproject.toml": "[tool.mypy]\nstrict = true\n",
+        "/README.md": ("# Stove\n\nWhat it is for.\n\n## Installation\n\nAsk for its Address and its port.\n\n## Actions, conditions and triggers\n\n### Actions\n\nOne.\n\n"
+                       "## Removing it\n\nDelete it.\n\n## Settings\n\nSeconds between updates: how often.\n\n## How it updates\n\nIt polls.\n\n## Examples\n\nOne.\n\n"
+                       "## Known limitations\n\nNone.\n\n## Tested hardware\n\nOne stove.\n\n## Entities\n\nHeat.\n\n## Troubleshooting\n\nRestart.\n\n## Use cases\n\nCooking.\n")}
+
+    def test_the_scale_is_data_and_every_check_is_a_rules(self):
+        """The scale's rules are callboard/haquality.toml's: each with a tier of the four, a line that says what it
+        asks, and a check that is one of the code's (every check a rule's, none a rule of two); and HA Quality Scale is
+        an ordinary entry of the catalogue, with the starter's rules for each of its kinds."""
+        from callboard import catalog, haquality, policy
+        ids = [r["id"] for r in haquality.RULES]
+        self.assertEqual((len(ids), len(set(ids))), (54, 54))
+        self.assertEqual({t: sum(1 for r in haquality.RULES if r["tier"] == t) for t in haquality.TIERS}, {"bronze": 20, "silver": 10, "gold": 21, "platinum": 3})
+        for r in haquality.RULES:
+            self.assertEqual(set(r) - {"docs", "fields", "tests", "applies"}, {"id", "tier", "asks", "check"}, r["id"])
+            # (a rule about the documentation has the words its heading is looked for by, and no check of the code)
+            self.assertEqual((r["id"].startswith("docs-"), bool(r["check"]) and "docs" in r), ("docs" in r, False), r["id"])
+            self.assertTrue(re.fullmatch(r"[a-z]+(-[a-z]+)*", r["id"]) and r["asks"].endswith("."), r["id"])
+        # (the two rules about a flow's fields name the translations' table those fields are in)
+        self.assertEqual({r["id"]: r["fields"] for r in haquality.RULES if "fields" in r}, {"docs-installation-parameters": "config", "docs-configuration-parameters": "options"})
+        named = [r["check"] for r in haquality.RULES if r["check"]]
+        self.assertEqual(sorted(named), sorted(haquality.CHECKS))
+        self.assertEqual(len(named), 35)
+        # (what only a person can judge: nothing of the project's shows whether the library it depends on is asyncio's)
+        self.assertEqual([r["id"] for r in haquality.RULES if not haquality.read(r)], ["async-dependency"])
+        self.assertEqual({haquality.read(r) for r in haquality.RULES}, {"", "code", "docs", "tests", "code+tests"})
+        for r in haquality.RULES:   # (a rule's test forms: what each is, then its patterns; what says it applies is one of the code's)
+            for form in r.get("tests", []):
+                self.assertTrue(len(form) > 1 and form[0][0].islower() and all(re.compile(p) for p in form[1:]), r["id"])
+            self.assertIn(r.get("applies", "always"), haquality.APPLIES, r["id"])
+        self.assertEqual([len(haquality.tier_rules(t)) for t in haquality.TIERS], [20, 30, 51, 54])
+        known = catalog.catalog()
+        self.assertEqual((known["haquality"]["kind"], known["haquality"]["cmd"]), ("haquality", "callboard tool haquality"))
+        self.assertEqual(policy.KIND_FILES["haquality"], "callboard/haquality.py")
+        self.assertEqual(policy.schema("haquality"), haquality.SCHEMA)
+        self.assertEqual(set(haquality.SCHEMA.settings), {"tier", *haquality.KINDS})
+        # (the tier is picked from the four on the Config page, never typed: the schema's named values)
+        self.assertEqual([c[:2] for c in haquality.SCHEMA.settings["tier"].choices], [(t, t.capitalize()) for t in haquality.TIERS])
+        self.assertEqual(haquality.SCHEMA.settings["tier"].unset, "Bronze")
+        with open(os.path.join(DEVLIB, "starter.toml"), "rb") as fh:
+            starter = tomllib.load(fh)
+        self.assertEqual(set(starter["haquality"]["dev"]), set(haquality.KINDS))
+        self.assertEqual(starter["integrations"]["haquality"], {"title": "HA Quality Scale", "kind": "haquality", "cmd": "callboard tool haquality"})
+
+    def test_the_integration_is_found_by_its_manifest(self):
+        """The integration is the folder whose manifest.json names its domain: [config] package where that's one, else
+        the first of custom_components/'s; a folder with no manifest, or one that names no domain, isn't one."""
+        from callboard import haquality
+        folder = self.project()
+        self.assertEqual(haquality.integration(folder), self.PKG)
+        _write(folder, "custom_components/another/manifest.json", "{not json")
+        _write(folder, "custom_components/a_list/manifest.json", "[]")
+        _write(folder, "custom_components/nameless/manifest.json", '{"name": "x"}')
+        self.assertEqual(haquality.integration(folder), self.PKG)
+        _write(folder, "src/thing/manifest.json", '{"domain": "thing"}')
+        self.assertEqual(haquality.integration(folder, "src/thing/"), "src/thing")
+        self.assertEqual(haquality.integration(folder, "src"), self.PKG)   # (named, but not an integration's folder)
+        self.assertEqual(haquality.integration(os.path.realpath(tempfile.mkdtemp(dir=TMP))), "")
+        self.assertEqual(haquality.manifest(os.path.join(folder, "nowhere")), {})
+
+    def test_each_check_reads_its_rule_from_the_code(self):
+        """Each check says nothing of an integration whose code meets its rule, and of one whose code doesn't, why and
+        the file to look at."""
+        from callboard import haquality
+        whole = self.project(self.WHOLE)
+        with self.held(whole):
+            for name, check in haquality.CHECKS.items():
+                self.assertEqual(check(whole, self.PKG), ("", ""), name)
+        self.assertEqual(haquality.platforms(whole, self.PKG), [f"{self.PKG}/sensor.py"])
+        self.assertEqual(sorted(haquality.sources(whole, self.PKG)), [f"{self.PKG}/{f}" for f in ("__init__.py", "config_flow.py", "coordinator.py", "diagnostics.py", "entity.py", "sensor.py")])
+        self.assertEqual(haquality.entities(whole, self.PKG)[1], ["Heat"])   # (StoveEntity is what it's built on: no entity by itself)
+        bare = self.project({"manifest.json": '{"domain": "stove", "codeowners": [], "requirements": ["git+https://example.com/stovelib"]}',
+                             "__init__.py": "async def async_setup_entry(hass, entry):\n    hass.data[DOMAIN][entry.entry_id] = 1\n    hass.services.async_register('stove', 'light', light)\n    async_track_time_interval(hass, tick, 5)\n",
+                             "sensor.py": "class Base(SensorEntity):\n    pass\n\n\nclass Heat(Base):\n    _attr_has_entity_name = False\n\n\nclass Co(DataUpdateCoordinator):\n    pass\n",
+                             "light.py": "PARALLEL_UPDATES = 1\n\n\nclass Lamp(Base, LightEntity):\n    pass\n",
+                             "diagnostics.py": "async def async_get_config_entry_diagnostics(hass, entry):\n    return dict(entry.data)\n", "icons.json": "[1]",
+                             "translations/en.json": "{not json", "/pyproject.toml": "[tool\n", "sub/__pycache__/x.py": "", "notes.bin": "\xff"}, cover=False)
+        with open(os.path.join(bare, self.PKG, "notes.py"), "wb") as fh:   # (a file that isn't text: read as nothing)
+            fh.write(b"\xff\xfe")
+        _write(bare, f"{self.PKG}/broken.py", "def (:\n")   # (one that isn't Python as written: no class or call read from it)
+        m, s, i, c, lamp = (f"{self.PKG}/{f}" for f in ("manifest.json", "sensor.py", "__init__.py", "config_flow.py", "light.py"))
+        with self.held(bare):
+            self.assertEqual({name: check(bare, self.PKG) for name, check in haquality.CHECKS.items()}, {
+                "brands": ("there's no brand/icon.png in the integration's folder", m),
+                "config_flow": ('manifest.json doesn\'t say "config_flow": true', m),
+                "config_flow_tests": ("the project has no test_config_flow.py", c),
+                "test_coverage": ("no coverage of the tests is saved ('callboard tool unittests' saves it, where the project has a Coverage block)", m),
+                "entity_unique_id": ("no unique ID is set by Lamp, Heat (_attr_unique_id, or a unique_id property)", lamp),
+                "has_entity_name": ("_attr_has_entity_name = True isn't set by Lamp, Heat", lamp),
+                "runtime_data": ("__init__.py line 2 keeps an entry's data in hass.data", i),
+                "config_entry_unloading": ("__init__.py doesn't define async_unload_entry", i),
+                "integration_owner": ("manifest.json's codeowners names no one", m),
+                "parallel_updates": ("PARALLEL_UPDATES isn't set in sensor.py", s),
+                "reauthentication_flow": ("config_flow.py doesn't define async_step_reauth", c),
+                "reconfiguration_flow": ("config_flow.py doesn't define async_step_reconfigure", c),
+                "diagnostics": ("diagnostics.py gives the entry's data with nothing redacted (async_redact_data)", f"{self.PKG}/diagnostics.py"),
+                "entity_translations": ("neither strings.json nor translations/en.json has an entity table", m),
+                "icon_translations": ("there's no icons.json with an entity table", m),
+                "strict_typing": ("mypy isn't set to strict (pyproject.toml's [tool.mypy] strict = true)", "pyproject.toml"),
+                "action_setup": ("__init__.py line 3 registers an action in async_setup_entry", i),
+                "action_exceptions": ("actions are registered, and nothing raises ServiceValidationError or HomeAssistantError", i),
+                "test_before_setup": ("setup raises no ConfigEntryNotReady, ConfigEntryAuthFailed or ConfigEntryError, and asks no coordinator for a first refresh", i),
+                "unique_config_entry": ("config_flow.py neither sets a unique ID (async_set_unique_id) nor aborts on a matching entry (_async_abort_entries_match)", c),
+                "entity_unavailable": ("Lamp, Heat never say they're unavailable (_attr_available, an available property, or a CoordinatorEntity)", lamp),
+                "devices": ("no device is given by Lamp, Heat (_attr_device_info, or a device_info property)", lamp),
+                "common_modules": ("the coordinator Co is in sensor.py, not coordinator.py", s),
+                "exception_translations": ("no exception is raised with a translation_key", i),
+                "discovery": ("manifest.json names no way its devices are discovered (bluetooth, dhcp, homekit, mqtt, ssdp, usb, zeroconf)", m),
+                "discovery_update_info": ("config_flow.py never updates a known device's entry (_abort_if_unique_id_configured(updates=…))", c),
+                "dependency_transparency": ("manifest.json's requirement git+https://example.com/stovelib isn't a pinned release on PyPI (name==version)", m),
+                "entity_category": ("nothing gives an entity its category (entity_category)", i),
+                "entity_device_class": ("nothing gives an entity a device class (device_class)", i),
+                "entity_disabled_by_default": ("no entity is disabled by default (entity_registry_enabled_default)", i),
+                "repair_issues": ("nothing raises a repair issue (async_create_issue)", i),
+                "stale_devices": ("nothing removes a device that's gone (async_remove_config_entry_device, or the device registry's own)", i),
+                "inject_websession": ("nothing takes Home Assistant's web session (async_get_clientsession, or httpx's get_async_client)", i),
+                "entity_event_setup": ("__init__.py subscribes to events, and nothing unsubscribes (async_on_remove, async_on_unload or async_will_remove_from_hass)", i),
+                "appropriate_polling": ("Lamp, Heat poll at Home Assistant's default, with no interval chosen (SCAN_INTERVAL, a coordinator, or _attr_should_poll = False)", lamp)})
+        # (the rest of each: a manifest that says there's a config flow, and no config_flow.py; mypy's own file says strict; no entities: nothing to ask of them;
+        # actions with no async_setup; nothing of runtime_data; a base entity used from another file; a way of discovery with no step; texts with no exceptions table;
+        # one entry allowed; diagnostics with no data to redact)
+        half = self.project({"manifest.json": '{"domain": "stove", "config_flow": true, "single_config_entry": true, "zeroconf": ["_x._tcp.local."]}', "/mypy.ini": "[mypy]\nstrict = True\n",
+                             "strings.json": '{"entity": {"sensor": {}}}', "services.py": "def register(hass):\n    hass.services.async_register('stove', 'light', light)\n    raise ServiceValidationError(translation_key='x')\n",
+                             "diagnostics.py": "async def async_get_device_diagnostics(hass, entry, device):\n    return {}\n", "config_flow.py": "class Flow:\n    pass\n",
+                             "light.py": "class Base(LightEntity):\n    pass\n", "switch.py": "class Plug(Base):\n    _attr_available = True\n", "/tests/test_config_flow.py": ""})
+        with self.held(half):
+            self.assertEqual(haquality.config_flow(self.project(cover=False, files={"manifest.json": '{"domain": "stove", "config_flow": true}'}), self.PKG), ("there's no config_flow.py", f"{self.PKG}/manifest.json"))
+            self.assertEqual((haquality.strict_typing(half, self.PKG), haquality.unique_config_entry(half, self.PKG),
+                              haquality.diagnostics(half, self.PKG), haquality.entity_unavailable(half, self.PKG), haquality.action_exceptions(half, self.PKG)), (("", ""),) * 5)
+            self.assertEqual(haquality.entity_translations(half, self.PKG), ("no translated name is given to Plug (_attr_translation_key)", f"{self.PKG}/switch.py"))
+            self.assertEqual(haquality.action_setup(half, self.PKG), ("actions are registered, and __init__.py has no async_setup to register them from", f"{self.PKG}/__init__.py"))
+            self.assertEqual(haquality.runtime_data(half, self.PKG), ("nothing uses the config entry's runtime_data", f"{self.PKG}/__init__.py"))
+            self.assertEqual(haquality.common_modules(half, self.PKG), ("the base entity Base is in light.py, not entity.py", f"{self.PKG}/light.py"))
+            self.assertEqual(haquality.discovery(half, self.PKG), ("config_flow.py doesn't define async_step_zeroconf", f"{self.PKG}/config_flow.py"))
+            self.assertEqual(haquality.exception_translations(half, self.PKG), ("neither strings.json nor translations/en.json has an exceptions table", f"{self.PKG}/manifest.json"))
+        none = self.project()
+        with self.held(none):
+            for name in ("entity_unique_id", "has_entity_name", "parallel_updates", "entity_unavailable", "devices", "action_setup", "action_exceptions", "common_modules", "dependency_transparency",
+                         "entity_event_setup", "appropriate_polling"):
+                self.assertEqual(haquality.CHECKS[name](none, self.PKG), ("", ""), name)
+
+    def test_an_exemption_is_held_to_the_code(self):
+        """A rule marked exempt says it doesn't apply here: where the code plainly says it does — an action registered
+        under "no actions", a way of discovery in the manifest under "nothing to discover" — that's said, as a rule
+        not met; one nothing in the code speaks to stands on its comment."""
+        from callboard import haquality, policy
+        folder = self.project({"manifest.json": '{"domain": "stove", "ssdp": [{"st": "x"}], "requirements": ["stovelib==1.0"]}', "services.yaml": "light:\n", "trigger.py": "",
+                               "device_condition.py": "", "config_flow.py": "SCHEMA = {CONF_HOST: str, CONF_API_KEY: str}\n",
+                               "__init__.py": "async def setup(hass):\n    async with aiohttp.ClientSession() as web:\n        raise HomeAssistantError('no')\n",
+                               "sensor.py": "class Heat(SensorEntity):\n    _attr_device_info = DeviceInfo(name='x')\n"}, tier="platinum")
+        with self.held(folder):
+            self.assertEqual({name: applies(folder, self.PKG) for name, applies in haquality.APPLIES.items()}, {
+                "always": "it's asked of every integration", "actions": "the integration has a services.yaml", "entities": "the integration has entities (Heat)",
+                "requirements": "manifest.json has a requirement (stovelib==1.0)", "platforms": "the integration has an entity platform (sensor.py)",
+                "config_flow": "the integration has a config_flow.py", "conditions": "the integration has a device_condition.py", "triggers": "the integration has a trigger.py",
+                "credentials": "setup asks for a password, a key or a token", "address": "setup asks for an address to connect to",
+                "discovery": "manifest.json says it's discovered by ssdp", "devices": "an entity gives its device (device_info)",
+                "web": "the code makes web requests of its own (aiohttp, httpx or requests)",
+                "exceptions": "the code raises an error people are shown (HomeAssistantError, ServiceValidationError, ConfigEntryNotReady…)"})
+            _write(folder, f"{self.PKG}/__init__.py", "async def async_setup(hass, config):\n    hass.services.async_register('stove', 'light', light)\n    web = httpx.AsyncClient()\n")
+            self.assertEqual(haquality.APPLIES["actions"](folder, self.PKG), "__init__.py line 2 registers an action")
+        # (a field's key in the texts says what setup asks for, where the flow's own constants don't)
+        texts = self.project({"strings.json": '{"config": {"step": {"user": {"data": {"password": "Password", "url": "Address"}}}}}'})
+        self.assertEqual((haquality.APPLIES["credentials"](texts, self.PKG), haquality.APPLIES["address"](texts, self.PKG)),
+                         ("setup asks for a password, a key or a token", "setup asks for an address to connect to"))
+        none = self.project({"manifest.json": '{"domain": "stove"}'})
+        self.assertEqual({applies(none, self.PKG) for name, applies in haquality.APPLIES.items() if name != "always"}, {""})
+        _write(folder, f"{self.PKG}/quality_scale.yaml", self.status(discovery="exempt: Nothing to discover.", inject_websession="exempt: No web requests.",
+                                                                      docs_triggers="exempt: No triggers.", dynamic_devices="exempt: One stove."))
+        rc, out = self.tool(folder)
+        where = f"  {self.PKG}/quality_scale.yaml"
+        self.assertEqual(rc, policy.FAIL, out)
+        self.assertIn(f"{where}:36:0 - error: discovery is marked exempt, but manifest.json says it's discovered by ssdp (HA Quality Scale discovery)\n", out)
+        self.assertIn(f"{where}:60:0 - error: inject-websession is marked exempt, but the code makes web requests of its own (aiohttp, httpx or requests) (HA Quality Scale inject-websession)\n", out)
+        self.assertIn(f"{where}:14:0 - error: docs-triggers is marked exempt, but the integration has a trigger.py (HA Quality Scale docs-triggers)\n", out)
+        self.assertNotIn("dynamic-devices", out)   # (nothing in the code says whether devices come later: its comment stands)
+
+    def test_a_behaviour_rule_is_shown_by_a_test(self):
+        """A rule about how the integration behaves is met by a test, found with nothing set up: one of the project's
+        tests that has one of the rule's forms (each pattern somewhere in the test, its name counted), or that a comment
+        marks as the rule's; with none, the forms that would count are said."""
+        from callboard import haquality
+        rules = {r["id"]: r for r in haquality.RULES}
+        folder = self.project({"/tests/test_stove.py": ("import pytest\n\n\n@pytest.mark.parametrize('n', [1])\nasync def test_lost_and_back(hass, caplog, n):\n    assert 'unavailable' in caplog.text\n\n\n"
+                                                        "def helper():\n    return 'reauth'\n\n\nclass TestFlow:\n    def test_reconfigure(self):\n        pass\n"),
+                               "/checks/stove_test.py": "# quality scale: dynamic-devices\ndef test_one():\n    pass\n", "/tests/test_broken.py": "def (:\n",
+                               "/tests/helpers.py": "def test_diagnostics():\n    pass\n", "/node_modules/x/test_x.py": "def test_diagnostics():\n    pass\n"})
+        found = haquality.proofs(folder)
+        self.assertEqual([(rel, name) for rel, name, _ in found], [("checks/stove_test.py", "test_one"), ("tests/test_stove.py", "test_lost_and_back"), ("tests/test_stove.py", "test_reconfigure")])
+        self.assertTrue(found[1][2].startswith("\n\n@pytest.mark.parametrize('n', [1])\nasync def test_lost_and_back"), found[1][2])   # (from its decorators, with what's just above)
+        for name in ("log-when-unavailable", "entity-unavailable", "reconfiguration-flow", "dynamic-devices"):
+            self.assertEqual(haquality.proven(folder, rules[name]), ("", ""), name)
+        self.assertEqual(haquality.proven(folder, rules["reauthentication-flow"]),   # (a helper that says reauth is no test)
+                         ("no test shows it (one would: a config flow test that starts from reauthentication; or any test with the comment '# quality scale: reauthentication-flow')", "checks/stove_test.py"))
+        self.assertEqual(haquality.proven(folder, rules["diagnostics"])[1], "checks/stove_test.py")   # (neither a file that isn't one of tests, nor another's package)
+        none = self.project()
+        self.assertEqual(haquality.proven(none, rules["stale-devices"]),
+                         ("no test shows it (one would: a test that takes a device away and finds it removed; or any test with the comment '# quality scale: stale-devices')", ""))
+        # (a rule read from the code and shown by a test is held to both, the code first; one read by neither is taken as said)
+        whole = self.project(self.WHOLE)
+        with self.held(whole):
+            self.assertEqual({haquality.held(whole, self.PKG, r) for r in haquality.RULES}, {("", "")})
+            os.unlink(os.path.join(whole, "tests", "test_stove.py"))
+            self.assertEqual(haquality.held(whole, self.PKG, rules["config-entry-unloading"]),
+                             ("no test shows it (one would: a test that unloads the entry; or any test with the comment '# quality scale: config-entry-unloading')", "tests/test_config_flow.py"))
+            self.assertEqual(haquality.held(whole, self.PKG, rules["async-dependency"]), ("", ""))
+        self.assertEqual([haquality.read(rules[r]) for r in ("brands", "docs-actions", "log-when-unavailable", "diagnostics", "async-dependency")], ["code", "docs", "tests", "code+tests", ""])
+
+    def test_the_entities_names_events_and_polling_are_read_from_each(self):
+        """Three rules read from every entity: each is named from the texts (and a translation key the code names is
+        in them); what subscribes to events keeps what unsubscribes; and each entity's polling is chosen — pushed to,
+        a coordinator's, or its platform's SCAN_INTERVAL — as is a coordinator's own interval."""
+        from callboard import haquality
+        texts = '{"entity": {"sensor": {"heat": {"name": "Heat"}}, "odd": 1}}'
+        folder = self.project({"strings.json": texts, "sensor.py": "SCAN_INTERVAL = timedelta(minutes=1)\n\n\nclass Heat(SensorEntity):\n    _attr_translation_key = 'heat'\n\n\nclass Gas(SensorEntity):\n    _attr_name = None\n",
+                               "switch.py": "class Plug(SwitchEntity):\n    _attr_should_poll = False\n    entity_description: SwitchEntityDescription\n\n    def __init__(self, d):\n        self.entity_description = d\n        self.unsub = async_dispatcher_connect(hass, 'x', f)\n\n    async def async_will_remove_from_hass(self):\n        self.unsub()\n",
+                               "coordinator.py": "class Co(DataUpdateCoordinator):\n    def __init__(self, hass):\n        super().__init__(hass, update_interval=timedelta(seconds=30))\n"})
+        for check in (haquality.entity_translations, haquality.entity_event_setup, haquality.appropriate_polling):
+            self.assertEqual(check(folder, self.PKG), ("", ""), check.__name__)
+        _write(folder, f"{self.PKG}/sensor.py", "class Heat(SensorEntity):\n    _attr_translation_key = 'warmth'\n")
+        self.assertEqual(haquality.entity_translations(folder, self.PKG), ("Heat's translation key warmth isn't in the texts' entity table", f"{self.PKG}/sensor.py"))
+        self.assertEqual(haquality.appropriate_polling(folder, self.PKG),
+                         ("Heat poll at Home Assistant's default, with no interval chosen (SCAN_INTERVAL, a coordinator, or _attr_should_poll = False)", f"{self.PKG}/sensor.py"))
+        _write(folder, f"{self.PKG}/sensor.py", "class Heat(CoordinatorEntity, SensorEntity):\n    _attr_device_class = 'temperature'\n")
+        _write(folder, f"{self.PKG}/coordinator.py", "class Co(DataUpdateCoordinator):\n    pass\n")
+        self.assertEqual(haquality.appropriate_polling(folder, self.PKG), ("the coordinator Co doesn't say its update_interval", f"{self.PKG}/coordinator.py"))
+        self.assertEqual(haquality.entity_translations(folder, self.PKG), ("", ""))   # (named by its device class)
+        _write(folder, f"{self.PKG}/strings.json", '{"entity": ["odd"]}')
+        self.assertEqual(haquality.entity_translations(folder, self.PKG), ("", ""))
+
+    def test_the_tests_coverage_is_read_as_the_unit_tests_saved_it(self):
+        """The two rules about the tests' coverage read what the unit tests saved (the project's cache: coverage.json):
+        more than 95% of every module's lines for test-coverage, every line of config_flow.py for the config flow's;
+        with none saved, or code changed since it was, neither is met, and what saves it is said."""
+        from callboard import haquality
+        folder = self.project(self.WHOLE)
+        flow, init = f"{self.PKG}/config_flow.py", f"{self.PKG}/__init__.py"
+        with self.held(folder):
+            got, why = haquality.covered(folder, self.PKG)
+            self.assertEqual((set(got or {}), set((got or {}).values()), why), (set(haquality.sources(folder, self.PKG)), {100.0}, ""))
+            self.cover(folder, config_flow=1, __init__=3)
+            self.assertEqual(haquality.config_flow_tests(folder, self.PKG), ("the tests don't run every line of config_flow.py (80%)", flow))
+            self.assertEqual(haquality.test_coverage(folder, self.PKG), ("the tests run 95% or less of __init__.py (72%), config_flow.py (80%)", init))
+            _write(folder, f"{self.PKG}/broken.py", "def (:\n")   # (not Python as written: none of it counted as run)
+            _write(folder, f"{self.PKG}/const.py", '"""Only its words."""\n')   # (no line of code: nothing to run)
+            self.cover(folder)
+            got, _ = haquality.covered(folder, self.PKG)
+            self.assertEqual(((got or {})[f"{self.PKG}/broken.py"], (got or {})[f"{self.PKG}/const.py"]), (0.0, 100.0))
+            self.assertEqual(haquality.test_coverage(folder, self.PKG), ("the tests run 95% or less of broken.py (0%)", f"{self.PKG}/broken.py"))
+            self.assertEqual(haquality._short({f"{n}.py": 10.0 for n in "abcdef"}, 95), "a.py (10%), b.py (10%), c.py (10%), d.py (10%) and 2 more")
+            # (saved before the code was last changed: not this code's)
+            _write(self.cache(folder), "coverage.json", json.dumps({"at": 1.0, "hit": {}}))
+            again = "'callboard tool unittests' saves it, where the project has a Coverage block"
+            self.assertEqual(haquality.covered(folder, self.PKG), (None, f"the code has changed since the tests' coverage was saved ({again})"))
+            self.assertEqual(haquality.config_flow_tests(folder, self.PKG), (f"the code has changed since the tests' coverage was saved ({again})", flow))
+            _write(self.cache(folder), "coverage.json", "{not json")
+            self.assertEqual(haquality.covered(folder, self.PKG), (None, f"no coverage of the tests is saved ({again})"))
+
+    def test_a_documentation_rule_is_looked_for_in_the_readme_and_docs(self):
+        """A rule about the documentation called done is looked for where the project writes things up — its README
+        and the Markdown of docs/ — by a section whose heading carries one of the rule's words and that says something
+        (text of its own, or sections under it), or, for the introduction, by the README saying something before its
+        first section; the two rules about a flow's fields also ask that each field is named, by its label or its key:
+        that it's there, never how good it is. One that isn't there is said, with the words looked for; so is a
+        project with nothing to look in."""
+        from callboard import haquality, policy
+        folder = self.project({"/README.rst": "Stove\n=====\n\n.. image:: x.png\n\nInstalling\n----------\n\nRun it.\n\nA rule\n--\n", "/docs/more/use.md": "## Use cases ##\nCooking.\n",
+                               "/docs/node_modules/x.md": "## Troubleshooting\nNo.\n", "/docs/notes.txt": "## Examples\nNo.\n", "/readme": "# A folder's own\n\n## Actions\n\n### Light\n\nIt lights.\n\n## Triggers\n\n## Next\n"})
+        self.assertEqual(haquality.documents(folder), ["README.rst", "readme", "docs/more/use.md"])
+        text = _read(os.path.join(folder, "README.rst"), encoding="utf-8")
+        self.assertEqual(haquality.headings(text), ["stove", "installing"])
+        self.assertEqual(haquality.sections(text), [("stove", 1, ".. image:: x.png"), ("installing", 2, "Run it.\n\nA rule\n--")])
+        self.assertEqual(haquality.sections("No heading.\n"), [])
+        self.assertEqual(haquality.documented(folder, ["install", "setup"]), ("", ""))
+        self.assertEqual(haquality.documented(folder, ["use case"]), ("", ""))   # (in docs/, with Markdown's closing #s)
+        self.assertEqual(haquality.documented(folder, ["action"]), ("", ""))   # (nothing of its own: what it says is in the sections under it)
+        self.assertEqual(haquality.documented(folder, ["trigger"]), ("the section that names it says nothing (the one with: trigger)", "readme"))
+        self.assertEqual(haquality.documented(folder, ["troubleshoot", "faq"]), ("no heading of the README or docs/ names it (one with: troubleshoot, faq)", "README.rst"))
+        self.assertEqual(haquality.documented(folder, [haquality.INTRODUCTION]), ("", ""))
+        for text, said in (("# Stove\n\n[![badge](x)](y)\n![logo](x.png)\n<p>\n\n## Install\nNow some text.\n", False), ("", False), ("Just text.\n", True),
+                           ("# Stove\nIt reads a stove.\n## Install\n", True)):
+            self.assertEqual(haquality.introduced(text), said, text)
+        bare = self.project({"/README.md": "# Stove\n\n## Install\n"})
+        self.assertEqual(haquality.documented(bare, [haquality.INTRODUCTION]), ("README.md says nothing before its first section", "README.md"))
+        # (a flow's fields, as the integration's texts name them: each one named in the documentation, by its label or its key)
+        fields = self.project({"strings.json": '{"config": {"step": {"user": {"data": {"host": "Address", "api_key": "Secret key", "odd": 1}}, "more": {"data": {"zone": "Cooking zone"}}, "none": 1}}, "options": {"step": []}}',
+                               "/README.md": "# Stove\n\n## Setup\n\nGive its address, and the api_key.\n"})
+        self.assertEqual(haquality.labels(fields, self.PKG, "config"), {"host": "Address", "api_key": "Secret key", "zone": "Cooking zone"})
+        self.assertEqual((haquality.labels(fields, self.PKG, "options"), haquality.labels(fields, "", "config")), ({}, {}))
+        self.assertEqual(haquality.documented(fields, ["setup"], self.PKG, "config"), ("the documentation doesn't name the setup field Cooking zone", "README.md"))
+        self.assertEqual(haquality.documented(fields, ["setup"], self.PKG, "options"), ("", ""))   # (no options to name)
+        _write(fields, "README.md", "# Stove\n\n## Setup\n\nNothing of them.\n")
+        self.assertEqual(haquality.documented(fields, ["setup"], self.PKG, "config"), ("the documentation doesn't name the setup field Address, or 2 more", "README.md"))
+        none = self.project(tier="bronze")
+        self.assertEqual(haquality.documented(none, ["install"]), ("the project has no README or docs/ to look in", ""))
+        self.assertEqual(haquality.documents(os.path.join(none, "nowhere")), [])
+        _write(none, f"{self.PKG}/quality_scale.yaml", self.status())
+        rc, out = self.tool(none)   # (said on the status file's own line where there's no document to point at)
+        self.assertEqual(rc, policy.FAIL, out)
+        self.assertIn(f"  {self.PKG}/quality_scale.yaml:0:0 - error: docs-actions is marked done, but the project has no README or docs/ to look in (HA Quality Scale docs-actions)\n", out)
+
+    def test_a_project_with_an_integration_is_offered_the_check(self):
+        """callboard init finds HA Quality Scale where the project has a Home Assistant integration (a folder of
+        custom_components with a manifest.json that names its domain), and says what told it so; a project without
+        one isn't offered it, and nor is one whose custom_components has no integration in it."""
+        from callboard import install
+        folder = self.project(rules=False)
+        self.assertEqual(install.evidence(folder)["haquality"], [{"what": "Home Assistant", "from": f"{self.PKG}/manifest.json", "needs": "", "option": ""}])
+        found, = [i for i in install.detect(folder) if i["id"] == "haquality"]
+        self.assertEqual(found, {"id": "haquality", "title": "HA Quality Scale", "kind": "haquality", "cmd": "callboard tool haquality", "requires": [],
+                                 "rules": "haquality", "catalog": "haquality"})
+        other = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        _write(other, "custom_components/empty/manifest.json", '{"name": "no domain"}')
+        _write(other, "app.py", "")
+        self.assertNotIn("haquality", install.evidence(other))
+        self.assertNotIn("haquality", [i["id"] for i in install.detect(other)])
+
+    def test_the_status_file_is_read_as_home_assistant_writes_it(self):
+        """quality_scale.yaml as Home Assistant's own integrations write it: a rule's status beside it or in its own
+        table, its comment on the line or a block below, quotes and comments taken away; a line that can't be read is
+        said with where it is, and what isn't under ``rules:`` is left alone."""
+        from callboard import haquality
+        text = ("# the scale\nother:\n  brands: todo\nrules:\n  # Bronze\n  brands: done   # its own icon\n  config-flow: 'done'\n  discovery:\n    status: exempt\n"
+                "    comment: |\n      No network device\n\n      to discover.\n  devices:\n    status: \"exempt\"\n    comment: One device.   # per entry\n"
+                "  diagnostics:\n    comment: >\n      Later.\n    status: todo\n    extra: kept out\n  runtime-data: 'done\n  no colon here\n  docs-examples:\n")
+        rules, odd = haquality.read_status(text)
+        self.assertEqual(rules, {"brands": {"status": "done", "comment": "", "line": 6}, "config-flow": {"status": "done", "comment": "", "line": 7},
+                                 "discovery": {"status": "exempt", "comment": "No network device to discover.", "line": 8},
+                                 "devices": {"status": "exempt", "comment": "One device.", "line": 14},
+                                 "diagnostics": {"status": "todo", "comment": "Later.", "line": 17}, "runtime-data": {"status": "done", "comment": "", "line": 22},
+                                 "docs-examples": {"status": "", "comment": "", "line": 24}})
+        self.assertEqual(odd, [(23, "line 23 isn't a key and its value")])
+        self.assertEqual(haquality.read_status(""), ({}, []))
+
+    def test_each_rule_of_the_tier_is_a_requirement_held_as_the_rules_say(self):
+        """Each rule of the tier the project is held to is a requirement: one called done that the code doesn't meet,
+        one still to do, one not in the file, one exempt with no reason and an entry that can't be read are each said
+        with the rule that holds them, at the level the project's files give it; a tier's rules are asked only of a
+        project held to that tier or one above it."""
+        from callboard import haquality, policy
+        folder = self.project(self.WHOLE, tier="Silver")
+        said = self.status(brands="todo", config_flow="", runtime_data="exempt", action_exceptions="exempt: Its one action can't fail.", integration_owner="exempt: A committee owns it.",
+                           diagnostics="todo", parallel_updates="maybe") + "  made-up-rule: done\n  another line\n"
+        _write(folder, f"{self.PKG}/quality_scale.yaml", said)
+        with open(os.path.join(folder, self.PKG, "__init__.py"), encoding="utf-8") as fh:
+            text = fh.read()
+        _write(folder, f"{self.PKG}/__init__.py", text.replace("async def async_unload_entry", "async def unload"))
+        self.cover(folder)
+        rc, out = self.tool(folder)
+        where = f"  {self.PKG}/quality_scale.yaml"
+        self.assertEqual(rc, policy.FAIL, out)
+        self.assertIn(f"{where}:4:0 - warning: brands is still to do: The integration has its logo and icon (a custom integration's: its own brand/icon.png). (HA Quality Scale brands)\n", out)
+        self.assertIn(f"{where}:0:0 - warning: config-flow isn't in quality_scale.yaml: It is set up from the UI, through a config flow. (HA Quality Scale config-flow)\n", out)
+        self.assertIn(f"{where}:17:0 - error: runtime-data is exempt with no comment that says why (HA Quality Scale runtime-data)\n", out)
+        self.assertIn(f"  {self.PKG}/__init__.py:0:0 - error: config-entry-unloading is marked done, but __init__.py doesn't define async_unload_entry (HA Quality Scale config-entry-unloading)\n", out)
+        self.assertIn(f"{where}:32:0 - warning: parallel-updates: maybe isn't a status (done, exempt or todo) (HA Quality Scale parallel-updates)\n", out)
+        self.assertIn(f"{where}:59:0 - warning: made-up-rule isn't a rule of the quality scale (HA Quality Scale quality_scale.yaml)\n", out)
+        self.assertIn(f"{where}:60:0 - warning: line 60 isn't a key and its value (HA Quality Scale quality_scale.yaml)\n", out)
+        self.assertNotIn("diagnostics", out)   # (a Gold rule: not asked of a project held to Silver)
+        self.assertNotIn("test-before-setup", out)   # (done, and a test shows it)
+        # (exempt with why, but the code says the rule applies: it registers an action; and an owner is asked of every integration)
+        self.assertIn(f"{where}:21:0 - error: action-exceptions is marked exempt, but __init__.py line 2 registers an action (HA Quality Scale action-exceptions)\n", out)
+        self.assertIn(f"{where}:28:0 - error: integration-owner is marked exempt, but it's asked of every integration (HA Quality Scale integration-owner)\n", out)
+        self.assertIn("Held to Silver · 24 rules done · 3 rules exempt · 24 rules checked in the code, the docs and the tests · 8 rules to look at: brands, config-flow, runtime-data and 5 more", out)
+        self.assertEqual(haquality.reached(folder, self.PKG), "")   # (it doesn't meet Bronze)
+        # (the same project held to no tier by name: Bronze's rules alone)
+        bronze = self.project(self.WHOLE)
+        _write(bronze, f"{self.PKG}/quality_scale.yaml", self.status(diagnostics="todo", parallel_updates="todo"))
+        rc, out = self.tool(bronze)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Held to Bronze · 20 rules done · 0 rules exempt · 20 rules checked in the code, the docs and the tests · meets Bronze", out)
+        with self.held(bronze):
+            _write(bronze, f"{self.PKG}/quality_scale.yaml", self.status(diagnostics="todo"))
+            self.assertEqual(haquality.reached(bronze, self.PKG), "silver")
+        _write(bronze, f"{self.PKG}/quality_scale.yaml", self.status(dynamic_devices="exempt: One stove, always there."))
+        rc, out = self.tool(bronze)
+        self.assertEqual((rc, "meets Platinum" in out), (0, True), out)
+
+    def test_where_theres_nothing_to_hold_it_says_so(self):
+        """Outside a project, in one with no integration, and in one whose files give HA Quality Scale no rules,
+        it says so and passes; with no status file that's the one thing said, with what writes it; a tier that isn't
+        one of the four is callboard.toml's mistake; and anything but check, init or scale with its release is its usage."""
+        from callboard import policy
+        rc, out = self.tool(os.path.realpath(tempfile.mkdtemp(dir=TMP)))
+        self.assertEqual((rc, "No callboard.toml here or above: no integration to hold to the quality scale" in out), (0, True), out)
+        nothing = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        _toml(nothing, unit="echo 1 test passed", haquality="callboard tool haquality")
+        rc, out = self.tool(nothing)
+        self.assertEqual((rc, "No Home Assistant integration here" in out), (0, True), out)
+        self.assertEqual(self.tool(nothing, "init"), (1, "No Home Assistant integration here: nothing to write\n"))
+        rc, out = self.tool(self.project(rules=False), CALLBOARD_INTEGRATION="")
+        self.assertEqual((rc, "Held to Bronze" in out), (0, True), out)   # (said, and held to nothing)
+        folder = self.project(tier="gold")
+        rc, out = self.tool(folder)
+        self.assertEqual(rc, policy.WARN, out)
+        self.assertIn(f"  {self.PKG}/manifest.json:0:0 - warning: there's no quality_scale.yaml in {self.PKG}: 'callboard tool haquality init' writes one (HA Quality Scale quality_scale.yaml)\n", out)
+        self.assertIn("Held to Gold · no quality_scale.yaml yet: 'callboard tool haquality init' writes one", out)
+        rc, out = self.tool(self.project(tier="diamond"))
+        self.assertEqual((rc, "tier = 'diamond': one of bronze, silver, gold, platinum" in out), (policy.BROKEN, True), out)
+        for args in (("init", "now"), ("scale",), ("scale", "1", "2")):
+            self.assertEqual(self.tool(folder, *args), (2, "usage: callboard tool haquality [check | init | scale VERSION]\n"))
+
+    def test_the_scale_itself_is_checked_against_home_assistants(self):
+        """``scale VERSION`` reads Home Assistant's own list of the scale's rules at that release and says where
+        callboard/haquality.toml's differs — a rule added, one dropped, one in another tier — so the release the rules
+        were read at (haquality.toml's ``scale``, which Upkeep watches) moves only while the two are the same; a list
+        that can't be read is not checked, never clean."""
+        from callboard import haquality
+        listed = "ALL_RULES = [\n    # BRONZE\n" + "".join(f'    Rule("{r["id"]}", ScaledQualityScaleTiers.{r["tier"].upper()}{", validator" if r["check"] else ""}),\n' for r in haquality.RULES) + "]\n"
+        self.assertEqual(haquality.theirs(listed), {r["id"]: r["tier"] for r in haquality.RULES})
+        self.assertEqual(haquality.moved(haquality.theirs(listed)), [])
+        asked = []
+        rc, out = _told(haquality.scale, "2030.1.0", lambda url: asked.append(url) or listed)
+        self.assertEqual((rc, out), (0, "54 rules in Home Assistant's scale at 2030.1.0 · the same as callboard/haquality.toml\n"))
+        self.assertEqual(asked, ["https://raw.githubusercontent.com/home-assistant/core/2030.1.0/script/hassfest/quality_scale.py"])
+        changed = listed.replace('    Rule("brands", ScaledQualityScaleTiers.BRONZE, validator),\n', "").replace('Rule("devices", ScaledQualityScaleTiers.GOLD', 'Rule(\n        "devices", ScaledQualityScaleTiers.SILVER')
+        changed = changed.replace("]\n", '    Rule("matter-ready", ScaledQualityScaleTiers.PLATINUM),\n]\n')
+        rc, out = _told(haquality.scale, "2030.2.0", lambda url: changed)
+        self.assertEqual((rc, out), (1, "  matter-ready is new in Home Assistant's scale (platinum): not in callboard/haquality.toml\n  brands is no longer in Home Assistant's scale\n"
+                                        "  devices is silver in Home Assistant's scale, gold here\n54 rules in Home Assistant's scale at 2030.2.0 · 3 differences from callboard/haquality.toml\n"))
+
+        def down(url: str) -> str:
+            raise OSError("no network")
+        self.assertEqual(_told(haquality.scale, "2030.3.0", down), (2, "Home Assistant's rules at 2030.3.0 couldn't be read: no network\n"))
+        self.assertEqual(_told(haquality.scale, "2030.3.0", lambda url: "moved away"), (2, "Home Assistant's rules at 2030.3.0 couldn't be read: no rule found where its list was\n"))
+        with mock.patch.object(haquality, "_fetch", lambda url: listed), mock.patch.object(haquality.scale, "__defaults__", (lambda url: listed,)):
+            self.assertEqual(_told(haquality.main, ["scale", "2030.4.0"])[0], 0)   # (as a command: the release its one argument)
+        page = mock.MagicMock()
+        page.__enter__.return_value.read.return_value = listed.encode()
+        with mock.patch("urllib.request.urlopen", return_value=page) as asked_of:
+            self.assertEqual(haquality._fetch("https://example.test/x"), listed)
+        self.assertEqual(asked_of.call_args.args[0].full_url, "https://example.test/x")
+        # (the release the rules were read at is in the rules' file, where callboard's own Upkeep reads it and asks this before it moves)
+        with open(os.path.join(DEVLIB, "haquality.toml"), "rb") as fh:
+            self.assertRegex(tomllib.load(fh)["scale"], r"^\d{4}\.\d+\.\d+$")
+        with open(os.path.join(ROOT, "callboard.toml"), "rb") as fh:
+            also = tomllib.load(fh)["upkeep"]["also"]
+        self.assertIn('HA Quality Scale: callboard/haquality.toml /scale = "([^"]+)"/ from pypi:homeassistant; major=0; check=callboard tool haquality scale {version}', also)
+
+    def test_init_writes_the_status_file_to_start_from(self):
+        """``init`` writes the integration's status file where there's none: every rule of the scale, tier by tier, each
+        one its check finds in the code done and the rest to do; one that's there is kept as it is. As a command it
+        answers as every tool does."""
+        from callboard import haquality
+        folder = self.project(self.WHOLE, tier="platinum")
+        where = os.path.join(folder, self.PKG, "quality_scale.yaml")
+        rc, out = self.tool(folder, "init")
+        self.assertEqual((rc, out), (0, f"Wrote {self.PKG}/quality_scale.yaml · 35 of 54 rules seen in the code and marked done · mark the rest done, exempt (with a comment) or todo\n"))
+        rules, odd = haquality.read_status(_read(where, encoding="utf-8"))
+        self.assertEqual((list(rules), odd), ([r["id"] for r in haquality.RULES], []))
+        self.assertEqual({r["id"] for r in haquality.RULES if rules[r["id"]]["status"] == "done"}, {r["id"] for r in haquality.RULES if r["check"]})
+        self.assertEqual({s["status"] for s in rules.values()}, {"done", "todo"})
+        _write(folder, f"{self.PKG}/quality_scale.yaml", "rules:\n")
+        self.assertEqual(self.tool(folder, "init"), (0, f"{self.PKG}/quality_scale.yaml is already there: kept as it is\n".capitalize()))
+        self.assertEqual(_read(where, encoding="utf-8"), "rules:\n")
+        got = subprocess.run([sys.executable, os.path.join(ROOT, "callboard", "haquality.py"), "--help"], cwd=folder, env=bare_env(), capture_output=True, text=True)
+        self.assertEqual((got.returncode, "callboard tool haquality init" in got.stdout), (0, True), got.stdout + got.stderr)
+        got = subprocess.run([sys.executable, os.path.join(ROOT, "callboard", "haquality.py")], cwd=folder,
+                             env={**bare_env(), "CALLBOARD_INTEGRATION": "haquality"}, capture_output=True, text=True)
+        self.assertEqual(got.returncode, 4, got.stdout + got.stderr)   # (every rule missing from a file with none: warnings, as the starter holds them)
+        self.assertIn("54 rules to look at", got.stdout)
+
+    def test_its_page_says_each_tier_and_each_rule(self):
+        """Around the checks' own tiles, its page says the scale as the project stands: each tier — how many of its own
+        rules are met, and whether it's reached, has rules not met or to look at, or waits on a tier below it (a tier
+        is reached only once every tier below it is) —, the highest tier reached, and each rule of the tier the
+        project is held to: what it asks, how a done one was checked, its note, and how it stands. A project with no
+        status file has the checks' page alone."""
+        from callboard import haquality
+        folder = self.project(self.WHOLE, tier="gold")
+        _write(folder, f"{self.PKG}/quality_scale.yaml", self.status(runtime_data="exempt", integration_owner="exempt: A committee owns it.", diagnostics="todo",
+                                                                      repair_issues="exempt: Nothing a person can fix.", devices="", parallel_updates="maybe", docs_examples="todo", strict_typing="todo"))
+        text = _read(os.path.join(folder, self.PKG, "__init__.py"), encoding="utf-8")
+        _write(folder, f"{self.PKG}/__init__.py", text.replace("async def async_unload_entry", "async def unload"))
+        self.cover(folder)
+        detail = os.path.join(tempfile.mkdtemp(dir=TMP), "detail.json")
+        rc, out = self.tool(folder, CALLBOARD_DETAIL=detail)
+        self.assertEqual(rc, 1, out)
+        with open(detail, encoding="utf-8") as fh:
+            page = json.load(fh)
+        self.assertEqual((page["kind"], page["tier"], page["reached"], page["file"]), ("haquality", "gold", "", f"{self.PKG}/quality_scale.yaml"))
+        self.assertEqual(len(page["tools"]), 51)   # (a tile for each rule of the tier it's held to, as every check's page has)
+        self.assertEqual(page["tiers"], [
+            {"id": "bronze", "name": "Bronze", "own": 20, "met": 19, "short": 1, "state": "not_met", "needs": [], "asked": True},
+            {"id": "silver", "name": "Silver", "own": 10, "met": 7, "short": 3, "state": "not_met", "needs": ["Bronze"], "asked": True},
+            {"id": "gold", "name": "Gold", "own": 21, "met": 18, "short": 3, "state": "look", "needs": ["Bronze", "Silver"], "asked": True},
+            {"id": "platinum", "name": "Platinum", "own": 3, "met": 2, "short": 1, "state": "look", "needs": ["Bronze", "Silver", "Gold"], "asked": False}])
+        rules = {r["id"]: r for r in page["rules"]}
+        self.assertEqual([r["id"] for r in page["rules"]], [r["id"] for r in haquality.tier_rules("gold")])   # (none of Platinum's: not asked here)
+        asks = {r["id"]: r["asks"] for r in haquality.RULES}
+        self.assertEqual(rules["brands"], {"id": "brands", "tier": "bronze", "asks": asks["brands"], "status": "done", "state": "done", "note": "", "bad": False, "how": "code"})
+        self.assertEqual([rules[r]["how"] for r in ("docs-actions", "appropriate-polling", "log-when-unavailable", "unique-config-entry")], ["docs", "code", "tests", "code+tests"])
+        self.assertEqual({k: rules["integration-owner"][k] for k in ("status", "state", "note", "bad", "how")},
+                         {"status": "exempt", "state": "not_met", "note": "Marked exempt, but it's asked of every integration.", "bad": True, "how": ""})
+        self.assertEqual({k: rules["repair-issues"][k] for k in ("state", "note", "bad", "how")}, {"state": "exempt", "note": "Nothing a person can fix.", "bad": False, "how": ""})
+        self.assertEqual({k: rules["runtime-data"][k] for k in ("status", "state", "note", "bad")}, {"status": "exempt", "state": "no_reason", "note": "No comment says why.", "bad": True})
+        self.assertEqual({k: rules["config-entry-unloading"][k] for k in ("status", "state", "note", "bad", "how")},
+                         {"status": "done", "state": "not_met", "note": "Marked done, but __init__.py doesn't define async_unload_entry.", "bad": True, "how": "code+tests"})
+        self.assertEqual({k: rules["diagnostics"][k] for k in ("state", "note", "bad", "how")}, {"state": "todo", "note": "", "bad": False, "how": ""})
+        self.assertEqual({k: rules["devices"][k] for k in ("status", "state", "note")}, {"status": "", "state": "missing", "note": "Not in quality_scale.yaml."})
+        self.assertEqual({k: rules["parallel-updates"][k] for k in ("status", "state", "note")},
+                         {"status": "maybe", "state": "unknown", "note": "maybe: not a status (done, exempt or todo)."})
+        # (every rule met but one of Silver's: Bronze reached, and Gold and Platinum, their own rules met, wait on Silver)
+        waits = self.project(self.WHOLE, tier="platinum")
+        _write(waits, f"{self.PKG}/quality_scale.yaml", self.status(test_coverage="todo", docs_examples=""))
+        with self.held(waits):
+            whole = haquality.review(waits, self.PKG, "platinum")
+        said, _ = haquality.read_status(_read(os.path.join(waits, self.PKG, "quality_scale.yaml"), encoding="utf-8"))
+        page = haquality.page(self.PKG, "platinum", whole, said)
+        self.assertEqual([(t["state"], t["needs"], t["asked"]) for t in page["tiers"]],
+                         [("reached", [], True), ("look", [], True), ("look", ["Silver"], True), ("waits", ["Silver", "Gold"], True)])
+        self.assertEqual((page["reached"], len(page["rules"])), ("bronze", 54))
+        _write(waits, f"{self.PKG}/quality_scale.yaml", self.status(test_coverage="todo"))
+        with self.held(waits):
+            whole = haquality.review(waits, self.PKG, "platinum")
+        self.assertEqual([t["state"] for t in haquality.page(self.PKG, "platinum", whole, {})["tiers"]], ["reached", "look", "waits", "waits"])
+        self.assertEqual(haquality.page(self.PKG, "platinum", whole, {})["rules"][0]["status"], "")   # (a rule the file doesn't say: no status)
+        # (no status file: the one finding, on the checks' own page)
+        none = self.project(tier="gold")
+        rc, out = self.tool(none, CALLBOARD_DETAIL=detail)
+        with open(detail, encoding="utf-8") as fh:
+            self.assertNotIn("tiers", json.load(fh))
+        # (the UI draws the kind: the tiers first, the checks' own tile and findings — one tile for the scale, never one a rule —, then the rule table, by class and never an inline style)
+        html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
+        drawn = html[html.index("  haquality(d) {"):html.index("  websecurity(d) {")]
+        for said_ in ("if (!tiers.length) return KINDS.checks(d);", "const out = KINDS.checks(Object.assign({}, d, {tools: [Object.assign({}, d.tools[0], {findings: d.tools.flatMap(t => t.findings)", 'out.unshift(h("div", {class: "tiles"}', '"waits on " + t.needs[0]', "Highest tier reached here: ", '"The quality scale, rule by rule"', '"Kept in " + d.file',
+                      'class: "muted small hqsub"', 'class: "hqtier"'):
+            self.assertIn(said_, drawn)
+        self.assertNotIn("style:", drawn)
+        css = _read(os.path.join(DEVLIB, "devui.css"), encoding="utf-8")
+        self.assertIn(".hqsub{margin-top:6px}.tbl th.hqtier{padding-top:18px}", css)
+
+
+
+class _QualityHome:
+    """Just enough of a Home Assistant for the shared quality tests (callboard/templates/haquality): one config entry
+    set up, unloaded, reloaded and removed, the entity and device registries, and the modules the tests ask it for —
+    sound, but where ``odd`` says what's amiss."""
+
+    LOADED, NOT_LOADED = object(), object()
+
+    def __init__(self, **odd: Any):
+        thing = types.SimpleNamespace
+        self.odd, self.entry, self.config_entries, self.real = odd, cast(Any, None), self, odd.get("real")
+        self.registered = [thing(entity_id="sensor.stove_heat", has_entity_name=True, translation_key="heat", original_device_class=None,
+                                 device_class=None, original_name=None, device_id="d1")]
+        self.sources = {"sensor.stove_heat": {"domain": "stove"}, "sensor.sun": {"domain": "sun"}}
+        self.devices = [thing(name="Stove")]
+
+    async def async_setup(self, entry_id: str) -> bool:
+        self.entry.state = self.LOADED
+        return not self.odd.get("no_setup")
+
+    async def async_unload(self, entry_id: str) -> bool:
+        self.entry.state = self.LOADED if self.odd.get("stuck") else self.NOT_LOADED
+        return not self.odd.get("no_unload")
+
+    async def async_reload(self, entry_id: str) -> bool:
+        return not self.odd.get("no_reload")
+
+    async def async_remove(self, entry_id: str) -> None:
+        self.registered = self.registered if self.odd.get("leaves") else []
+        self.devices = self.devices if self.odd.get("leaves") or self.odd.get("keeps_devices") else []
+
+    async def async_block_till_done(self) -> None:
+        return None
+
+    def made(self, **said: Any) -> Any:
+        """A config entry as the test harness's MockConfigEntry makes one."""
+        entry = types.SimpleNamespace(entry_id="e1", state=None, **said)
+        entry.add_to_hass = lambda hass: setattr(hass, "entry", entry)
+        return entry
+
+    async def diagnostics(self, hass: Any, entry: Any) -> dict:
+        return {"data": dict(entry.data), "options": dict(entry.options)} if self.odd.get("tells") else {"data": {"host": entry.data["host"], "password": "**REDACTED**"}}
+
+    def module(self, name: str) -> Any:
+        """The module of that name, as the quality tests load one."""
+        thing = types.SimpleNamespace
+        if name == "custom_components.stove.diagnostics" and self.odd.get("no_diagnostics"):
+            raise ImportError(f"No module named {name!r}")
+        return {"pytest_homeassistant_custom_component.common": thing(MockConfigEntry=self.made),
+                "homeassistant.config_entries": thing(ConfigEntryState=thing(LOADED=self.LOADED, NOT_LOADED=self.NOT_LOADED)),
+                "homeassistant.helpers.entity_registry": thing(async_get=lambda hass: hass, async_entries_for_config_entry=lambda reg, entry_id: reg.registered),
+                "homeassistant.helpers.entity": thing(entity_sources=lambda hass: hass.sources),
+                "homeassistant.helpers.device_registry": thing(async_get=lambda hass: hass, async_entries_for_config_entry=lambda reg, entry_id: reg.devices),
+                "custom_components.stove.diagnostics": thing(async_get_config_entry_diagnostics=self.diagnostics)}[name]
+
+
+class HaQualityKitTests(unittest.TestCase):
+    """The Home Assistant quality tests (callboard/templates/haquality): a shared test only a project with HA Quality
+    Scale on its board is asked for (template.toml's ``fits``), and its checks as callboard ships them — each one a test
+    that passes on a sound integration, says what's wrong on one that isn't, and is skipped with the reason where the
+    project's callboard.toml leaves it out."""
+
+    BOARD = '[config]\npackage = "custom_components/stove"\n\n[integrations.haquality]\ntitle = "HA Quality Scale"\nkind = "haquality"\ncmd = "callboard tool haquality"\n'
+    ENTRY = {"title": "Stove", "unique_id": "stove", "data": {"host": "stove.local", "password": "hunter22"},
+             "options": {"auth": {"api_key": "k-123456", "tokens": ["tttt1"]}, "pin": 12, "password_shown": True}}
+    CHECKS = ["sets_up_and_unloads", "reloads", "entities_registered", "entities_named", "entities_in_devices", "diagnostics_redacted", "removes_cleanly"]
+
+    def shipped(self, toml: str = "", entry: Any = ENTRY, **odd: Any) -> tuple[Any, Any, str]:
+        """The shipped tests loaded as a project's copy would be, its project a new folder with an integration
+        (custom_components/stove), that callboard.toml and that tests/quality_scale.json, in a Home Assistant of the
+        test's own (``odd``: what's amiss in it): (the module, the Home Assistant, the folder)."""
+        import importlib.util
+        root = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        _write(root, "callboard.toml", self.BOARD + toml)
+        _write(root, "custom_components/stove/manifest.json", '{"domain": "stove"}')
+        if entry is not None:
+            _write(root, "tests/quality_scale.json", entry if isinstance(entry, str) else json.dumps(entry))
+        pytest = cast(Any, types.ModuleType("pytest"))   # (the project's test runner: Home Assistant's, never callboard's)
+        pytest.fixture = lambda **_: lambda f: f
+        pytest.skip = lambda why: (_ for _ in ()).throw(unittest.SkipTest(why))
+        pytest.FixtureLookupError = LookupError
+        spec = some(importlib.util.spec_from_file_location("quality_scale_as_shipped", os.path.join(DEVLIB, "templates", "haquality", "test_quality_scale.py")))
+        mod = cast(Any, importlib.util.module_from_spec(spec))
+        with mock.patch.dict(sys.modules, {"pytest": pytest}):
+            some(spec.loader).exec_module(mod)
+        home = _QualityHome(real=mod._ha, **odd)
+        mod.ROOT, mod.SETTINGS, mod._ha = root, os.path.join(root, "tests", "quality_scale.json"), home.module
+        return mod, home, root
+
+    def outcome(self, check: str, toml: str = "", entry: Any = ENTRY, **odd: Any) -> str:
+        """One check's run: "ok", "skipped: why" or what it says is wrong."""
+        import asyncio
+        mod, home, _ = self.shipped(toml, entry, **odd)
+        try:
+            asyncio.run(getattr(mod, f"test_{check}")(home))
+        except unittest.SkipTest as e:
+            return f"skipped: {e}"
+        except AssertionError as e:
+            return str(e)
+        return "ok"
+
+    def test_only_a_home_assistant_project_is_asked_for_it(self):
+        from callboard import shared, templates
+        plain, stove, broken = (os.path.realpath(tempfile.mkdtemp(dir=TMP)) for _ in range(3))
+        _write(plain, "callboard.toml", '[config]\nversion = 2\n\n[integrations.unit]\ntitle = "Unit Tests"\nkind = "tests"\ncmd = "x"\n')
+        _write(stove, "callboard.toml", self.BOARD)
+        _write(broken, "callboard.toml", "[integrations\n")
+        self.assertEqual(templates.registry()["haquality"]["fits"], "haquality")
+        self.assertEqual([templates.fits(r, "haquality") for r in (plain, stove, broken, plain + "-none")], [False, True, False, False])
+        self.assertEqual([templates.fits(r, "pagechecks") for r in (plain, stove, broken)], [True, True, True])   # (one that names no kind is everyone's)
+        self.assertEqual(sorted(set(templates.for_project(stove)) - set(templates.for_project(plain))), ["haquality"])
+        asked = [[label for label, _ in shared.templates_of(r)] for r in (plain, stove)]
+        self.assertNotIn("Home Assistant quality tests (haquality)", asked[0])
+        self.assertIn("Home Assistant quality tests (haquality)", asked[1])
+        # (its copy, as Shared Code writes it: the tests, and the project's own entry to fill in beside them)
+        self.assertEqual(templates.state(stove, "haquality")["state"], "missing")
+        self.assertIn("tests/quality_scale.json", templates.sync(stove, "haquality"))
+        self.assertEqual(templates.state(stove, "haquality")["state"], "current")
+        self.assertEqual(sorted(os.listdir(os.path.join(stove, "tests", "callboard_haquality"))), ["__init__.py", "manifest.json", "template.toml", "test_quality_scale.py"])
+        with open(os.path.join(stove, "tests", "quality_scale.json"), encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh), {"title": "", "unique_id": "", "data": {}, "options": {}})
+
+    def test_every_check_is_a_test_that_passes_on_a_sound_integration(self):
+        from callboard import templates
+        mod, home, _ = self.shipped()
+        self.assertEqual(list(templates.registry()["haquality"]["checks"]), self.CHECKS)
+        self.assertEqual(sorted(n[5:] for n in vars(mod) if n.startswith("test_")), sorted(self.CHECKS))
+        self.assertEqual({c: self.outcome(c) for c in self.CHECKS}, dict.fromkeys(self.CHECKS, "ok"))
+        # (the entry it sets up is the project's own, of tests/quality_scale.json)
+        import asyncio
+        entry = asyncio.run(mod._setup(home))
+        self.assertEqual((entry.domain, entry.title, entry.unique_id, entry.data["host"]), ("stove", "Stove", "stove", "stove.local"))
+        self.assertEqual(mod._secrets({**entry.data, **entry.options}), ["hunter22", "k-123456", "tttt1"])
+        # (before each check: custom_components/ let load, and the project's own stand-in asked for where it has one)
+        for has in (True, False):
+            request = mock.Mock()
+            request.getfixturevalue.side_effect = lambda name, has=has: None if has or name != "quality_scale_setup" else (_ for _ in ()).throw(LookupError(name))
+            mod._quality_scale_ready(request)
+            self.assertEqual([c.args[0] for c in request.getfixturevalue.call_args_list], ["enable_custom_integrations", "quality_scale_setup"])
+        self.assertIs(home.real("json"), json)   # (a module of Home Assistant's, loaded when a check needs it)
+        # (the project's custom_components/ is the one imported, before the test harness's own can be)
+        _, _, root = self.shipped()
+        with mock.patch.dict(sys.modules), mock.patch.object(sys, "path", list(sys.path)):
+            sys.modules.pop("custom_components", None)
+            mod._own_components(root + "-none")
+            self.assertNotIn("custom_components", sys.modules)
+            mod._own_components(root)
+            mod._own_components(root)
+            self.assertEqual((sys.path.count(root), list(sys.modules["custom_components"].__path__)), (1, [os.path.join(root, "custom_components")]))
+
+    def test_a_check_says_what_is_wrong(self):
+        for check, odd, said in (
+                ("sets_up_and_unloads", {"no_setup": True}, "the entry of tests/quality_scale.json didn't set up"),
+                ("sets_up_and_unloads", {"no_unload": True}, "the entry didn't unload"),
+                ("sets_up_and_unloads", {"stuck": True}, "unloaded, the entry is "),
+                ("reloads", {"no_reload": True}, "the entry didn't reload"),
+                ("diagnostics_redacted", {"no_diagnostics": True}, "the integration has no diagnostics (No module named 'custom_components.stove.diagnostics')"),
+                ("diagnostics_redacted", {"tells": True}, "the diagnostics say what the entry keeps secret: 3 of its values (redact them: async_redact_data)"),
+                ("removes_cleanly", {"leaves": True}, "still in the entity registry: sensor.stove_heat"),
+                ("removes_cleanly", {"keeps_devices": True}, "still in the device registry: Stove")):
+            self.assertIn(said, self.outcome(check, "", self.ENTRY, **odd), (check, odd))
+        mod, home, _ = self.shipped()
+        import asyncio
+        home.sources["sensor.stove_smoke"] = {"domain": "stove"}
+        with self.assertRaisesRegex(AssertionError, r"not in the entity registry \(no unique ID\): sensor.stove_smoke"):
+            asyncio.run(mod.test_entities_registered(home))
+        home.registered[0].device_id = None
+        with self.assertRaisesRegex(AssertionError, "in no device: sensor.stove_heat"):
+            asyncio.run(mod.test_entities_in_devices(home))
+        home.registered[0].translation_key, home.registered[0].original_name = None, "Heat"
+        with self.assertRaisesRegex(AssertionError, r"sensor.stove_heat is named in the code \('Heat'\)"):
+            asyncio.run(mod.test_entities_named(home))
+        home.registered[0].has_entity_name = False
+        with self.assertRaisesRegex(AssertionError, "sensor.stove_heat doesn't set has_entity_name"):
+            asyncio.run(mod.test_entities_named(home))
+
+    def test_whats_left_out_is_skipped_with_its_reason_and_whats_missing_is_said(self):
+        self.assertEqual(self.outcome("reloads", '\n[templates.haquality.checks]\nreloads = "set up once, at start"\n'), "skipped: left out in callboard.toml: set up once, at start")
+        self.assertEqual(self.outcome("entities_named", '\n[templates.haquality.checks]\nreloads = "set up once, at start"\n'), "ok")
+        self.assertEqual(self.outcome("entities_named", '\n[templates.haquality]\nopt_out = "tested upstream"\n'), "skipped: left out in callboard.toml: tested upstream")
+        self.assertIn("tests/quality_scale.json can't be read (", self.outcome("reloads", entry=None))
+        self.assertIn("tests/quality_scale.json can't be read (", self.outcome("reloads", entry="{"))
+        self.assertEqual(self.outcome("reloads", entry="[]"), "tests/quality_scale.json: a table — a config entry's title, unique_id, data and options")
+        # (the integration: the folder callboard.toml names, else the first of custom_components/ that names its domain)
+        mod, _, root = self.shipped()
+        self.assertEqual(mod._integration(), ("custom_components.stove", "stove"))
+        _write(root, "callboard.toml", "")
+        _write(root, "custom_components/attic/manifest.json", "{}")
+        _write(root, "custom_components/broken/manifest.json", "[")
+        self.assertEqual(mod._integration(), ("custom_components.stove", "stove"))
+        os.remove(os.path.join(root, "custom_components", "stove", "manifest.json"))
+        with self.assertRaisesRegex(AssertionError, "no Home Assistant integration here"):
+            mod._integration()
+        os.remove(os.path.join(root, "callboard.toml"))
+        self.assertEqual((mod._toml(), mod._opt_outs()), ({}, ("", {})))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,8 +8,10 @@ catalogue's Shared Code, id ``shared``), held to the rules callboard.toml gives 
 Its sources, each kept by the code that knows it:
 
 * the shared tests and libraries (callboard/templates.py): the person's own, in their MyStandards checkout's
-  templates/<name>/, else the ones callboard ships. Every one is in each project that has Shared Code; a project leaves
-  one out (or one of its checks) only in its callboard.toml, with the reason ([templates.<name>] opt_out);
+  templates/<name>/, else the ones callboard ships. Every one is in each project that has Shared Code, but one for
+  another kind of project (its ``fits``: the Home Assistant quality tests are asked of a project with HA Quality
+  Scale only); a project leaves one out (or one of its checks) only in its callboard.toml, with the reason
+  ([templates.<name>] opt_out);
 * the theme kits (callboard/themekit.py): Dionysus's themes, each kit a folder of the project with a kit's
   manifest.json (``callboard tool themekit sync <folder>`` makes one; ``sync`` here brings each back in step).
 
@@ -44,9 +46,9 @@ SCHEMA = policy.Schema("shared", "Shared Code", {
 KINDS = ("test_missing", "test_edited", "test_behind", "test_uncommitted", "no_reason")
 BAR = "shared"
 MET = "shared copies current"
-FIX = {"test_missing": "callboard tool shared sync writes it",
-       "test_edited": "put it back as its source has it (callboard tool shared sync)",
-       "test_behind": "callboard tool shared sync brings it up to date",
+FIX = {"test_missing": "'callboard tool shared sync' writes it",
+       "test_edited": "put it back as its source has it ('callboard tool shared sync')",
+       "test_behind": "'callboard tool shared sync' brings it up to date",
        "test_uncommitted": "commit that work in Dionysus (nothing to sync again)"}
 
 
@@ -56,7 +58,7 @@ def templates_of(root: str, seen: list[dict] | None = None) -> list[tuple[str, l
     (templates.state, or its name, title and error) added to it, for the page (``page``)."""
     from callboard import templates
     out = []
-    for name, t in templates.registry().items():
+    for name, t in templates.for_project(root).items():
         label = f"{t['title']} ({name})"
         if t.get("error"):
             out.append((label, [(f"{label}: {t['error']}", "test_missing")]))
@@ -149,7 +151,7 @@ def check() -> int:
     if loose:
         facts.append("waiting for a commit in Dionysus: " + named(loose))
     if off:
-        facts.append("callboard tool shared sync writes them; leave a shared test out only in callboard.toml, with the reason")
+        facts.append("'callboard tool shared sync' writes them; leave a shared test out only in callboard.toml, with the reason")
     else:
         facts.append(counted(len(reqs) - len(loose), "shared copy", "shared copies") + " current" if reqs else "no shared code here to keep in step")
     return checks.run([unit(n, lines) for n, lines in reqs], bar=BAR, rules=rules, met=MET, facts=facts,
@@ -166,7 +168,7 @@ def sync(root: str) -> int:
     from callboard import templates, themekit
     from callboard.progress import counted, result
     wrote, kept = [], []
-    for name, t in templates.registry().items():
+    for name, t in templates.for_project(root).items():
         if t.get("error"):
             print(result(f"{name}: {t['error']}"))
             return policy.BROKEN

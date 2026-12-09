@@ -21,7 +21,8 @@ Its settings (callboard.toml's [<id>], beside the Previews' own):
     image           the Dockerfile the image is built from ("Dockerfile"): set, the previews are these
     python_arg      the Dockerfile's ARG that holds the Python image's tag (PYTHON_TAG where not said): ARG
                     PYTHON_TAG=3.15-slim-trixie. The build is given the next Python's tag in it, and DEBIAN_TAG, that
-                    tag's Debian ("trixie-slim"), for a Dockerfile whose other stages are built on the same
+                    tag's Debian ("trixie-slim"), only where the Dockerfile's own DEBIAN_TAG pin is on another Debian
+                    (the same Debian: its pin, digest and all, kept), for a Dockerfile whose other stages are built on the same
     node_arg        the Dockerfile's ARG that pins Node, where the tests need node and the image has none: Node's
                     newest nightly or rc ahead of its release (else that) fetched for the run and put in the containers
     web_packages    the folder whose package.json's packages the tests use ("dev"): each at npm's newest dist-tag ahead
@@ -59,7 +60,6 @@ other runs make room for it.
 import argparse
 import contextlib
 import functools
-import glob
 import hashlib
 import json
 import os
@@ -296,6 +296,15 @@ def _arg(name: str) -> str:
     return upkeep._pin(dockerfile(), rf"ARG {name}=(\S+)")
 
 
+def pinned_debian() -> str:
+    """The Dockerfile's own DEBIAN_TAG (its tools' stages' Debian, digest and all: "trixie-slim@sha256:…"), "" where it
+    has none. Kept for a Python on the same Debian: a refresh of the floating tag upstream doesn't build the tools again."""
+    try:
+        return _arg("DEBIAN_TAG")
+    except (OSError, ValueError):
+        return ""
+
+
 def debian_of_tag() -> str:
     """The Debian the image is built on, from the Python image's tag (3.15-slim-trixie → trixie)."""
     m = re.search(r"-(\w+)$", upkeep._pin(dockerfile(), rf"ARG {PLAN[0].python_arg}=([^@\s]+)"))
@@ -470,8 +479,8 @@ def cores_hint(docker: int, host: int) -> str:
 
 
 # (what to say when Docker has no BuildKit: the legacy builder can't build the Dockerfile, whose RUN --mount caches need it)
-NO_BUILDKIT = ("this Docker has no BuildKit (docker buildx), which the Dockerfile needs (its RUN --mount caches). "
-               "Get it: brew install docker-buildx, then add the cliPluginsExtraDirs line brew prints to ~/.docker/config.json")
+NO_BUILDKIT = ("this Docker has no BuildKit ('docker buildx'), which the Dockerfile needs (its RUN --mount caches). "
+               "Get it: 'brew install docker-buildx', then add the cliPluginsExtraDirs line brew prints to ~/.docker/config.json")
 
 
 def has_buildkit() -> bool:
@@ -520,7 +529,7 @@ def reachable(step: float = 5, say: Callable[[str], None] | None = None) -> bool
             os.environ["DOCKER_HOST"] = host
             name = os.path.basename(os.path.dirname(sock)) if ".colima" in sock else ""
             say(f"Docker's engine answers at {sock}, not where docker looks: using it for this run"
-                + (f" (docker context use colima{'' if name in ('', 'default') else '-' + name} makes it docker's default)." if ".colima" in sock else "."))
+                + (f" ('docker context use colima{'' if name in ('', 'default') else '-' + name}' makes it docker's default)." if ".colima" in sock else "."))
             return True
     return False
 
@@ -817,14 +826,22 @@ def web_setup(want: dict[str, str]) -> str:
             "|| echo \"    Chromium not added for Playwright: $(tail -c 300 /tmp/pw.log)\"; fi")
 
 
+BROWSER_DEPS = "/var/lib/callboard-previews-chromium-deps"   # (Chromium's libraries added: kept in a ready image, which isn't asked for them again)
+
+
 def browser_setup() -> str:
     """What a suite's container adds for Playwright's Chromium (in the browsers volume): the system libraries it needs.
     Nothing where the project names no web folder."""
     if not PLAN[0].web:
         return "true"
     there = shlex.quote(f"/src/{PLAN[0].web}")
-    return (f"if [ -d {there}/node_modules/playwright ]; then npx --prefix {there} playwright install-deps chromium >/tmp/pw.log 2>&1 "
-            "|| echo \"    Chromium’s libraries not added: $(tail -c 300 /tmp/pw.log)\"; fi")
+    return (f"if [ -f {BROWSER_DEPS} ]; then :; elif [ -d {there}/node_modules/playwright ]; then npx --prefix {there} playwright install-deps chromium >/tmp/pw.log 2>&1 "
+            f"&& touch {BROWSER_DEPS} || echo \"    Chromium’s libraries not added: $(tail -c 300 /tmp/pw.log)\"; fi")
+
+
+def web_want(picks: list[Pick]) -> dict[str, str]:
+    """The web's packages at the channels' choices (the pins aren't: the lock's): name → version."""
+    return {p.name: p.version for p in picks if p.kind == "npm" and p.channel != "pin"}
 
 
 def install_web(picks: list[Pick], image: str, mount: list[str]) -> list[str]:
@@ -833,7 +850,7 @@ def install_web(picks: list[Pick], image: str, mount: list[str]) -> list[str]:
     mounted when there's no checkout node_modules to stand in for, or the install failed (said)."""
     if not PLAN[0].web or not os.path.isdir(os.path.join(ROOT, PLAN[0].web, "node_modules")):
         return []
-    want = {p.name: p.version for p in picks if p.kind == "npm" and p.channel != "pin"}
+    want = web_want(picks)
     cmd = ["docker", "run", "--rm", *INIT, *container("web"), "--user", "0", "-v", f"{ROOT}:/src:ro", *mount, "-v", f"{WEB_VOLUME}:/web/node_modules",
            "-v", f"{BROWSERS_VOLUME}:/browsers", "-w", "/src", "--entrypoint", "sh", image, "-c", web_setup(want)]
     try:
@@ -1157,8 +1174,6 @@ def docker_broken_report(line: str, tag: str) -> int:
 
 
 FRESH = [False]   # this run was asked to start again (--fresh; callboard --fresh): nothing kept stands for it
-COPIED = re.compile(r"^[ \t]*(?:COPY|ADD)[ \t]+(.*)$", re.I | re.M)   # a Dockerfile's line that takes files of the project into the image
-NOT_COPIED = {"__pycache__", "node_modules", ".git"}
 
 
 def fresh() -> bool:
@@ -1168,46 +1183,27 @@ def fresh() -> bool:
 
 
 def build_reads(tag: str, args: list[str]) -> str:
-    """Everything a build of the image reads, as one word (checks.reads, the check tools' own): its Dockerfile and
-    .dockerignore, every file of the project the Dockerfile copies in (COPY and ADD from the project, a folder by all
-    that's in it), the Python's tag and the build's arguments. "" where that can't be known (a line that copies what
-    can't be found, or is written another way): the image is simply built."""
+    """What a build of the image is built from, as one word (checks.reads, the check tools' own): its Dockerfile and
+    .dockerignore, the Python's tag and the build's arguments — not the project's files it copies in: the image is
+    built once a day (built_before), and a change to the project's code is checked in the next day's (the suites run
+    the checkout's, mounted in, not the image's copy). "" where the Dockerfile can't be read: the image is simply built."""
     from callboard import checks
-    try:
-        with open(dockerfile(), encoding="utf-8") as fh:
-            text = fh.read()
-    except OSError:
+    if not os.path.isfile(dockerfile()):
         return ""
-    files = {dockerfile()}
-    if os.path.isfile(os.path.join(ROOT, ".dockerignore")):
-        files.add(os.path.join(ROOT, ".dockerignore"))
-    for m in COPIED.finditer(text):
-        try:
-            words = shlex.split(m.group(1))
-        except ValueError:
-            return ""
-        if any(w.startswith("--from=") for w in words):   # (from another stage of the build: not the project's files)
-            continue
-        for source in [w for w in words if not w.startswith("--")][:-1]:
-            if "://" in source:   # (ADD's download: the line says it, and the Dockerfile is read)
-                continue
-            found = glob.glob(os.path.join(ROOT, source))
-            if not found:
-                return ""
-            for path in found:
-                if not os.path.isdir(path):
-                    files.add(path)
-                    continue
-                for dirpath, dirs, names in os.walk(path):
-                    dirs[:] = sorted(d for d in dirs if d not in NOT_COPIED)
-                    files.update(os.path.join(dirpath, n) for n in names if not n.endswith(".pyc"))
-    return checks.reads(["previews build", IMAGE, os.path.realpath(ROOT), tag, list(args), PLAN[0].python_arg], sorted(files))
+    files = [dockerfile()] + ([os.path.join(ROOT, ".dockerignore")] if os.path.isfile(os.path.join(ROOT, ".dockerignore")) else [])
+    return checks.reads(["previews build", IMAGE, os.path.realpath(ROOT), tag, list(args), PLAN[0].python_arg], files)
 
 
-def image_id() -> str:
-    """The project's previews image as Docker has it now (its id), "" when it has none."""
+def same_day(at: float, now: float | None = None) -> bool:
+    """Whether ``at`` is today, this computer's day (a day's image: made again the next day, whatever its hour)."""
+    now = time.time() if now is None else now
+    return 0 <= now - at and time.localtime(at)[:3] == time.localtime(now)[:3]
+
+
+def image_id(image: str = "") -> str:
+    """An image as Docker has it now (its id; the project's previews image where none is named), "" when it has none."""
     try:
-        got = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", IMAGE], capture_output=True, text=True, timeout=30)
+        got = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", image or IMAGE], capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
         return ""
     return got.stdout.strip() if got.returncode == 0 and isinstance(got.stdout, str) else ""
@@ -1219,9 +1215,10 @@ def built_file() -> str:
 
 
 def built_before(word: str, now: float | None = None) -> dict | None:
-    """The last good build, where it still stands for ``word`` (build_reads): built from just that, no more than a day
-    ago (the Python's tag is pulled again by a build: upstream may have made it again since), and Docker still has
-    the image it made. None — the image is built — otherwise, with no word, or when the run starts again (fresh)."""
+    """The last good build, where it still stands for ``word`` (build_reads): built from just that, today (the day's
+    image: the project's code changed since is in tomorrow's; the Python's tag is pulled again by tomorrow's build,
+    as upstream may have made it again), and Docker still has the image it made. None — the image is built —
+    otherwise, with no word, or when the run starts again (fresh)."""
     if not word or fresh():
         return None
     try:
@@ -1230,7 +1227,7 @@ def built_before(word: str, now: float | None = None) -> dict | None:
     except (OSError, ValueError):
         return None
     now = time.time() if now is None else now
-    if not (isinstance(kept, dict) and kept.get("inputs") == word and isinstance(kept.get("at"), (int, float)) and 0 <= now - kept["at"] <= upkeep.A_DAY
+    if not (isinstance(kept, dict) and kept.get("inputs") == word and isinstance(kept.get("at"), (int, float)) and same_day(kept["at"], now)
             and isinstance(kept.get("image"), str) and kept["image"]):
         return None
     return kept if image_id() == kept["image"] else None
@@ -1254,22 +1251,22 @@ def keep_built(word: str) -> None:
 
 def build_image(tag: str, args: list[str], verbose: bool) -> bool:
     """The project's image built on python:<tag> with the build arguments: with -v as docker prints it; otherwise one line
-    that moves, the full output kept in LOG and its tail shown when the build fails. Not built again where the last
-    good build read just what this one would (built_before): the image Docker has is that one."""
+    that moves, the full output kept in LOG and its tail shown when the build fails. Not built again where today's
+    good build was built from just what this one would be (built_before): the day's image is that one."""
     from callboard import checks
     buildkit = has_buildkit()
     cmd = ["docker", "buildx", "build", "--load", "--progress=plain"] if buildkit else ["docker", "build"]
-    debian = re.search(r"-(\w+)$", tag)   # (the tools' stages on the same Debian as this Python: DEBIAN_TAG)
-    if debian and debian.group(1) in DEBIAN:
+    debian = re.search(r"-(\w+)$", tag)   # (the tools' stages on the same Debian as this Python: DEBIAN_TAG, the Dockerfile's own pin kept where it's that Debian)
+    if debian and debian.group(1) in DEBIAN and not pinned_debian().startswith(f"{debian.group(1)}-"):
         args = ["--build-arg", f"DEBIAN_TAG={debian.group(1)}-slim", *args]
     word = build_reads(tag, args)
     kept = built_before(word)
     if kept is not None:
-        Line(f"Building the image on python:{tag}").end(f"image built on python:{tag} {checks.ago(time.time() - kept['at'])}: not built again, nothing it's built from has changed ({COMMAND} --fresh builds it)")
+        Line(f"Building the image on python:{tag}").end(f"today's image on python:{tag}, built {checks.ago(time.time() - kept['at'])}: built again tomorrow ('{COMMAND} --fresh' builds it now)")
         return True
     cmd += ["--pull", "--build-arg", f"{PLAN[0].python_arg}={tag}", *args, "-t", IMAGE, "-f", dockerfile(), ROOT]
     if not buildkit:
-        print(f"    {DIM}(docker's legacy builder. For BuildKit, add docker-buildx's folder to ~/.docker/config.json as brew says when it installs it: brew install docker-buildx){OFF}")
+        print(f"    {DIM}(docker's legacy builder. For BuildKit, add docker-buildx's folder to ~/.docker/config.json as brew says when it installs it: 'brew install docker-buildx'){OFF}")
     if verbose:
         built = subprocess.run(cmd).returncode == 0
         keep_built(word if built and word == build_reads(tag, args) else "")
@@ -1339,7 +1336,7 @@ def setup_there() -> str:
     # (Debian's packages, tried three times: a mirror or the network failing once mustn't leave a test without its tool)
     sh = "apt_add() { for _ in 1 2 3; do (apt-get update && apt-get install -y --no-install-recommends \"$@\") >/dev/null 2>&1 && return 0; sleep 5; done; return 1; }; "
     if PLAN[0].node_arg:
-        sh += ("if [ -f /node.tar.xz ]; then python -c \"import tarfile; tarfile.open('/node.tar.xz').extractall('/opt', filter='tar')\" && "
+        sh += ("if [ -f /node.tar.xz ]; then { [ -x \"$(echo /opt/node-*/bin/node)\" ] || python -c \"import tarfile; tarfile.open('/node.tar.xz').extractall('/opt', filter='tar')\"; } && "
                "PATH=\"$(echo /opt/node-*/bin):$PATH\" && export PATH; fi; "
                # (node's own build needs libatomic, which a plain Python image lacks: a node that doesn't start gets it)
                "if command -v node >/dev/null 2>&1 && ! node -v >/dev/null 2>&1; then apt_add libatomic1; "
@@ -1351,6 +1348,74 @@ def setup_there() -> str:
         sh += (f"dpkg -s {names} >/dev/null 2>&1 || apt_add {names} "
                f"|| echo {shlex.quote(f'    {words} not added, after three tries: the tests that use them fail')}; ")
     return sh + "git config --global --add safe.directory /src 2>/dev/null || true"
+
+
+# A container's setup (setup_there, browser_setup: node unpacked, Debian's packages and Chromium's libraries added) is
+# about half a minute of every container of every run, the same each time. It's done once a day for each image the
+# suite runs on, in a container kept as an image of its own (a ready image: <project>:previews-ready-<day>-<key>), whose
+# containers find it done; the same setup runs in them still, and passes over what's there. Its key is all the setup
+# goes by — the image's id (a new Python, the day's image built again), the setup itself, the node fetched, the web's
+# packages — so what any of those changes is set up again; the day's in the name, so what Debian fixes is had the next day.
+READY = "previews-ready"
+
+
+def ready_tag(base: str, want: dict[str, str], tarball: str | None) -> str:
+    """The name of today's ready image for ``base`` (with the web's packages at ``want``, node from ``tarball``); "" where
+    Docker has no such base, or its containers have nothing to set up."""
+    if not (PLAN[0].node_arg or PLAN[0].packages or PLAN[0].web):
+        return ""
+    made = image_id(base)
+    if not made:
+        return ""
+    key = json.dumps([made, setup_there(), browser_setup(), os.path.basename(tarball or ""), web_stamp(want) if PLAN[0].web else ""])
+    return f"{NAME}:{READY}-{time.strftime('%Y%m%d')}-{hashlib.sha256(key.encode()).hexdigest()[:12]}"
+
+
+def ready_image(base: str, want: dict[str, str], tarball: str | None, mount: list[str], part: str, make: bool = True) -> str:
+    """The image the suite's containers run on in ``base``'s place: today's ready image for it (ready_tag), made now in a
+    container of ``part`` with the suite's ``mount`` where there's none yet (``make``: otherwise ``base``), or made
+    again when the run starts again (fresh). ``base`` itself where it can't be had: the setup's not all there (a
+    package not added, node not starting, Chromium's libraries not added), or Docker failed; the setup is then done in
+    each container, as without one."""
+    tag = ready_tag(base, want, tarball)
+    if not tag or (not fresh() and image_id(tag)):
+        return tag or base
+    if not make:
+        return base
+    there = shlex.quote(f"/src/{PLAN[0].web}")
+    checks = (["node -v >/dev/null 2>&1"] if PLAN[0].node_arg else []) \
+        + ([f"dpkg -s {' '.join(shlex.quote(p) for p in PLAN[0].packages)} >/dev/null 2>&1"] if PLAN[0].packages else []) \
+        + ([f"{{ [ ! -d {there}/node_modules/playwright ] || [ -f {BROWSER_DEPS} ]; }}"] if PLAN[0].web else [])
+    name = f"{own_prefix()}-{part}"
+    cmd = ["docker", "run", *INIT, *container(part), "--user", "0", "-v", f"{ROOT}:/src:ro", *mount, "-w", "/src", "--entrypoint", "sh", base, "-c",
+           f"{setup_there()}; {browser_setup()}; {' && '.join(checks) or 'true'}"]
+    try:
+        got = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=1200)
+        ok = got.returncode == 0 and subprocess.run(["docker", "commit", name, tag], capture_output=True, text=True, timeout=300).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        ok = False
+    finally:
+        stopped(part)
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(["docker", "rm", "-f", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+    if not ok:
+        print(f"    {DIM}{base}'s setup not kept as a ready image: each container sets itself up{OFF}", flush=True)
+        return base
+    drop_old_ready()
+    return tag
+
+
+def drop_old_ready() -> None:
+    """The ready images of the days before today, taken away (Docker's disk: a day's are made again the next day)."""
+    today = f"{READY}-{time.strftime('%Y%m%d')}-"
+    try:
+        got = subprocess.run(["docker", "image", "ls", NAME, "--format", "{{.Tag}}"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return
+    old = [f"{NAME}:{t}" for t in (got.stdout or "").split() if t.startswith(f"{READY}-") and not t.startswith(today)] if got.returncode == 0 else []
+    if old:   # (one still in use by another run's container stays, until the next run)
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(["docker", "image", "rm", *old], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
 
 
 class Detail:
@@ -1431,13 +1496,13 @@ def parallel_route(tag: str, args: list[str], picks: list[Pick], node_pick: Pick
     given_up = threading.Event()   # (the image didn't build: the run's result is known, the plain part stopped)
     named = own_prefix()
 
-    def part(name: str, image: str, leave: list[str], only: list[str] | None = None) -> None:
+    def part(name: str, image: str, leave: list[str], only: list[str] | None = None, run_on: str = "") -> None:
         if given_up.is_set():
             return
         run = f"python {' '.join(WARN)} {' '.join(shlex.quote(a) for a in suite(leave, jobs, only))}"
         lender, lend = lent(name, jobs)
         cmd = ["docker", "run", "--rm", *INIT, *container(name), "-e", "CALLBOARD_PROGRESS=feed", "-e", "CI=1", *told(), *suite_context(), *lend,
-               "--user", "0", "-v", f"{ROOT}:/src:ro", *install_mount(), *mount, *page.mount(name), "-w", "/src", "--entrypoint", "sh", image, "-c",
+               "--user", "0", "-v", f"{ROOT}:/src:ro", *install_mount(), *mount, *page.mount(name), "-w", "/src", "--entrypoint", "sh", run_on or image, "-c",
                f"{setup_there()}; {browser_setup()}; exec {run}"]
         last = ""
         try:
@@ -1457,13 +1522,17 @@ def parallel_route(tag: str, args: list[str], picks: list[Pick], node_pick: Pick
         one.update(name, one.bar.label, ticking=False, running=False)
         results[name] = (proc.returncode, last)
 
+    want = web_want(picks)
+    tarball: list[str | None] = [None]
+
     def early() -> None:   # (node fetched and the web's packages installed, then the tests that need no tools)
-        tarball = fetch_node(node_pick) if node_pick else None
-        mount.extend(["-v", f"{tarball}:/node.tar.xz:ro"] if tarball else [])
-        mount.extend(install_web(picks, f"python:{tag}", list(mount)))   # (before either run: both mount it)
+        tarball[0] = fetch_node(node_pick) if node_pick else None
+        mount.extend(["-v", f"{tarball[0]}:/node.tar.xz:ro"] if tarball[0] else [])
+        plain = f"python:{tag}"   # (the web's packages installed in today's ready image of it, where an earlier run made one)
+        mount.extend(install_web(picks, ready_image(plain, want, tarball[0], list(mount), "ready-plain", make=False), list(mount)))   # (before either run: both mount it)
         ready.set()
         if early_tests:
-            part("plain", f"python:{tag}", [*(exclude or []), *in_image])
+            part("plain", plain, [*(exclude or []), *in_image], run_on=ready_image(plain, want, tarball[0], list(mount), "ready-plain"))
 
     ready = threading.Event()
     with OUT:
@@ -1501,10 +1570,11 @@ def parallel_route(tag: str, args: list[str], picks: list[Pick], node_pick: Pick
     lacking = imports_there(IMAGE)
     if not lacking and (in_image or not early_tests):
         ready.wait()
+        on = ready_image(IMAGE, want, tarball[0], list(mount), "ready-image")
         if early_tests:
-            part("image", IMAGE, [], in_image)   # (those classes alone: what the run leaves out isn't among them)
+            part("image", IMAGE, [], in_image, run_on=on)   # (those classes alone: what the run leaves out isn't among them)
         else:
-            part("image", IMAGE, list(exclude or []))
+            part("image", IMAGE, list(exclude or []), run_on=on)
     early_run.join()
     ONE[0] = None
     page.write(tag, picks, built, results, f"the image's Python lacks {lacking}" if lacking else "", rerun)
@@ -1530,7 +1600,7 @@ def image_route(python: str, tag: str | None, tests: list[str], verbose: bool, s
     """The project's image built on the next Python and the channels' choices (the pins with --stable), its Python
     checked for what the project needs of it, and the tests run inside it (``tests``: those by name, none: the suite)."""
     if not shutil.which("docker"):
-        print("Not run: no docker here. Install Docker Engine or Docker Desktop (on a Mac: brew install docker colima; colima start).")
+        print("Not run: no docker here. Install Docker Engine or Docker Desktop (on a Mac: 'brew install docker colima', then 'colima start').")
         return policy.NOTRUN
     debian = debian_of_tag()
     picks: list[Pick] = []
@@ -1584,7 +1654,9 @@ def image_route(python: str, tag: str | None, tests: list[str], verbose: bool, s
     tarball = fetch_node(node_pick) if node_pick else None
     mount = ["-v", f"{tarball}:/node.tar.xz:ro"] if tarball else []
     # the web's packages at the channels' choices, over the checkout's (which stay at the pins); the checks a year ahead
-    mount += install_web(picks, IMAGE, list(mount))
+    want = web_want(picks)
+    mount += install_web(picks, ready_image(IMAGE, want, tarball, list(mount), "ready-image", make=False), list(mount))
+    on = ready_image(IMAGE, want, tarball, list(mount), "ready-image")   # (the setup done once a day in an image of its own)
     tty = ["-t"] if sys.stdout.isatty() else []
     if feeding():  # (on callboard's board: the runner's bar sent to it, through docker's output)
         tty = ["-e", "CALLBOARD_PROGRESS=feed"]
@@ -1595,7 +1667,7 @@ def image_route(python: str, tag: str | None, tests: list[str], verbose: bool, s
     page = Detail()
     lender, lend = lent("image", jobs)
     run = ["docker", "run", "--rm", *INIT, *container("image"), *tty, "-e", "CI=1", *told(), *suite_context(), *lend, "--user", "0", "-v", f"{ROOT}:/src:ro", *install_mount(), *mount,
-           *page.mount("image"), "-w", "/src", "--entrypoint", "sh", IMAGE, "-c", f"{setup_there()}; {browser_setup()}; exec {cmdline}"]
+           *page.mount("image"), "-w", "/src", "--entrypoint", "sh", on, "-c", f"{setup_there()}; {browser_setup()}; exec {cmdline}"]
     try:
         if feeding():   # (on the board: the suite's output passed on as it comes, its result line kept for the block's)
             last = ""
@@ -1694,7 +1766,7 @@ def again(kept: dict) -> int:
     """A kept clean pass said again as this run's (passed_before): its bar full, its result line, and that the
     previews weren't run again, since when, and what runs them. Nothing is built and no container started."""
     from callboard import checks
-    note = f"not run again: nothing has changed since they passed {checks.ago(time.time() - kept['at'])} ({COMMAND} --fresh runs them)"
+    note = f"not run again: nothing has changed since they passed {checks.ago(time.time() - kept['at'])} ('{COMMAND} --fresh' runs them)"
     if feeding() and kept["total"] > 0:
         bar = Progress(kept["total"], bar="tests", tests=True)
         bar.skipped = kept["skipped"]

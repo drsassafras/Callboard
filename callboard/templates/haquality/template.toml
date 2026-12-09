@@ -1,0 +1,28 @@
+# A shared test (a template): what Callboard needs to copy it into a project and keep the copy in step. This one is
+# only for a project with a Home Assistant integration (``fits``: the kind of integration the project has on its
+# board — HA Quality Scale); no other project is asked for it. A project it fits leaves it out, or one of its checks,
+# only in its callboard.toml, with the reason:
+#     [templates.haquality]          opt_out = "why the whole of it doesn't apply here"
+#     [templates.haquality.checks]   <check> = "why that check doesn't apply here"
+
+title = "Home Assistant quality tests"
+version = 1
+about = "What every Home Assistant integration should do, tried in a real Home Assistant: the tests the quality scale asks for that are the same for all of them."
+folder = "tests/callboard_haquality"             # (where the copy goes in a project)
+files = ["test_quality_scale.py", "template.toml"]
+empty = ["__init__.py"]                          # (made empty in the copy: it's a Python package)
+settings = "tests/quality_scale.json"            # (the project's own: a config entry that sets up; never in the copy)
+settings_start = '{"title": "", "unique_id": "", "data": {}, "options": {}}'
+fits = "haquality"                               # (only a project with that kind of integration)
+
+# Each check is a test of its own in the project's suite (test_<check>), run in Home Assistant's own test harness
+# (pytest-homeassistant-custom-component) on an entry made from tests/quality_scale.json. A check can be left out on
+# its own, with a reason (its test skipped, with it).
+[checks]
+sets_up_and_unloads = "The entry sets up, and unloads again, with no restart (config-entry-unloading)."
+reloads = "The entry reloads and is set up again (config-entry-unloading)."
+entities_registered = "Every entity the integration makes is in the entity registry: each has its unique ID (entity-unique-id)."
+entities_named = "Every entity has has_entity_name, and a name from the translations, its device class or its device (has-entity-name, entity-translations)."
+entities_in_devices = "Every entity belongs to a device (devices)."
+diagnostics_redacted = "The entry's diagnostics can be asked for, and say nothing the entry keeps secret: no password, key or token of its data or options (diagnostics)."
+removes_cleanly = "Removing the entry takes its entities and its devices with it (stale-devices)."

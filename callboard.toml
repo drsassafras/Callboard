@@ -77,7 +77,7 @@ kind = "upkeep"
 cmd = "callboard tool upkeep --callboard"
 
 [integrations.browsernews]
-title = "Browser News"
+title = "Web Platform Updates"
 kind = "checks"
 cmd = "python3 dev/browsernews.py"
 
@@ -160,6 +160,10 @@ warnings = "fail"
 information = "info"
 
 [upkeep]
+# (the Home Assistant release HA Quality Scale's rules were read at: moved only while Home Assistant's own list of rules is the same as callboard/haquality.toml's)
+also = [
+  'HA Quality Scale: callboard/haquality.toml /scale = "([^"]+)"/ from pypi:homeassistant; major=0; check=callboard tool haquality scale {version}',
+]
 stale_days = 90
 dormant_days = 365
 debian_grace_days = 8

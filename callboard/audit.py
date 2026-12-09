@@ -12,7 +12,7 @@ what it found through callboard/checks.py, as every check tool does: each findin
 gives its rule (``unaudited``, ``findings``, ``config``, ``release_rules``, ``unknown``, ``changed``), one of
 Ghostlight's own besides (its settings, what's to publish) at the level Ghostlight gave it.
 
-Ghostlight isn't on every computer. Where it isn't, the Integrations page doesn't list the Security Audit (callboard/
+Ghostlight isn't on every computer. Where it isn't, the Integrations page puts the Security Audit away (callboard/
 catalog.py), and a run says so: told and nothing more where no audit rule is held as a failure, and "couldn't run"
 (exit 2) where one is — a gate that needs the audit never passes for want of the tool.
 """

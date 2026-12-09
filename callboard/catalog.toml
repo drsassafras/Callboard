@@ -7,8 +7,14 @@
 #   group                  where the page lists it, by what it checks: setup (this computer, first as on the board), unit (unit tests), integration (integration and
 #                          browser tests), analysis (the code read without running it), build (build and pipeline files),
 #                          coverage, security (security and dependencies), care (release and delivery)
-#   hidden_without         a command that isn't on every computer (Ghostlight): where it isn't here, the page doesn't list
-#                          the entry at all
+#   hidden_without         a command that isn't on every computer (Ghostlight): where it isn't here, the page puts the
+#                          entry away with the ones that don't apply ("not on this computer")
+#   applies                how it's told whether the entry applies to a project (callboard/catalog.py's verdict):
+#                          "found" (the default: where callboard init finds it, callboard/install.py's evidence),
+#                          "fits" (where install.py's fits finds what it would work on: the page lists it, init leaves
+#                          it to the person), "always" (every project). One that doesn't apply, and isn't in the
+#                          project's callboard.toml, is put away on the page: one row opens them all
+#   looks_for              what was looked for, said where it doesn't apply ("Looked for: …")
 #
 # One entry is one logical check, one bar on the board, however many tools do the work: its ``tools`` are each a
 # checkbox when it's opened (a pinned check tool, or one of its ``runners``: a language's own toolchain).
@@ -24,6 +30,7 @@
 
 [unit]
 title = "Unit Tests"
+looks_for = "tests set up in a language it runs (Python, Go, Node, Java, C#, Ruby, PHP, Rust, Swift, C/C++, Perl, Lua, shell)"
 kind = "tests"
 group = "unit"
 cmd = "callboard tool unittests"
@@ -101,6 +108,8 @@ how = "Bats, each test counted"
 
 [future]
 title = "Previews"
+applies = "fits"
+looks_for = "Python tests"
 kind = "previews"
 group = "unit"
 cmd = "callboard tool previews"
@@ -114,6 +123,7 @@ why = "What the next release of Python, or of a library you build on, removes or
 
 [types]
 title = "Code Validation"
+looks_for = "code in a language it reads (Python, Go, or another whose tests are set up)"
 kind = "checks"
 group = "analysis"
 cmd = "callboard tool typecheck"
@@ -156,6 +166,7 @@ how = "comes with Swift 6: the project's own swift runs it, at its version"
 
 [dhtml]
 title = "DHTML"
+looks_for = "stylesheets, pages, or scripts beside them"
 kind = "checks"
 group = "analysis"
 cmd = "callboard tool webcheck"
@@ -167,6 +178,7 @@ why = "A page that breaks in an older browser, or for someone using a screen rea
 
 [build]
 title = "Build Validation"
+looks_for = "shell scripts, GitHub workflows or a Dockerfile"
 kind = "checks"
 group = "build"
 cmd = "callboard tool buildcheck"
@@ -177,6 +189,7 @@ why = "The scripts and pipelines that ship the code break quietly: this catches 
 
 [coverage]
 title = "Coverage"
+looks_for = "Python tests"
 kind = "coverage"
 group = "coverage"
 cmd = "callboard tool coverage --callboard"
@@ -188,6 +201,7 @@ why = "Shows the code a test should have reached and didn't, mostly what you jus
 
 [audit]
 title = "Security Audit"
+applies = "always"
 kind = "audit"
 group = "security"
 cmd = "callboard tool audit"
@@ -199,6 +213,8 @@ why = "A project whose security audits Ghostlight keeps track of."
 
 [i18n]
 title = "Translations"
+applies = "fits"
+looks_for = "a folder named i18n or locales that holds .json catalogs"
 kind = "i18n"
 group = "care"
 cmd = "callboard tool i18n --callboard"
@@ -208,6 +224,7 @@ why = "An app shipped in more than one language."
 
 [release]
 title = "Release checks"
+applies = "always"
 kind = "release"
 group = "care"
 cmd = "callboard tool release --callboard"
@@ -217,6 +234,8 @@ why = "A project with a release routine worth writing down."
 
 [upkeep]
 title = "Dependencies"
+applies = "fits"
+looks_for = "a file that pins dependencies (requirements*.txt, pyproject.toml, package.json, go.mod, a Dockerfile, dev/tools.toml)"
 kind = "upkeep"
 group = "security"
 cmd = "callboard tool upkeep --callboard"
@@ -226,6 +245,8 @@ why = "Keeps the pinned versions moving and the known vulnerabilities in sight."
 
 [websecurity]
 title = "Web Security"
+applies = "fits"
+looks_for = "pages the project serves, or the shared page checks or secure headers kept"
 kind = "websecurity"
 group = "security"
 cmd = "callboard tool websecurity"
@@ -234,8 +255,20 @@ langs = ["Python", "Go", "JavaScript"]
 about = "What the project's pages are held to against other sites and injected code: the secure headers every response sends, what they let in and why, cookies, and requests from another site. Each check is a shared test's (the secure headers, the page checks), on unless callboard.toml says why it's left out; its page shows how each page stands, from the last time the tests drew them."
 why = "One place that says whether every page conforms, what the project lets in and why, and what it lets in that nothing uses."
 
+[haquality]
+title = "HA Quality Scale"
+looks_for = "a Home Assistant integration (custom_components/<domain>/manifest.json)"
+kind = "haquality"
+group = "analysis"
+cmd = "callboard tool haquality"
+langs = ["Home Assistant"]
+about = "A Home Assistant integration held to Home Assistant's Integration Quality Scale: every rule of the tier you pick (bronze, silver, gold or platinum) done, or exempt with why, as the integration's quality_scale.yaml says it. Where a rule can be read from the code (a config flow, diagnostics, PARALLEL_UPDATES, the translations), a rule called done is checked there, and a rule about the documentation is looked for in the README by its heading; callboard tool haquality init writes the file to start from."
+why = "A custom integration has no one to review it against the scale: this keeps its own account of each rule honest, and says when the code falls behind it."
+
 [style]
 title = "Wardrobe"
+applies = "fits"
+looks_for = "a folder with a stylesheet and a page, or a style guide (style-guide.json)"
 kind = "style"
 group = "care"
 cmd = "callboard tool style check"
@@ -244,6 +277,8 @@ why = "A UI whose looks are reviewed and approved before they ship."
 
 [mystandard]
 title = "My standard"
+applies = "fits"
+looks_for = "your standard (standard.toml, in your MyStandards checkout or your home folder)"
 kind = "mystandard"
 group = "care"
 cmd = "callboard tool standard"
@@ -252,6 +287,8 @@ why = "Your own minimum, the same in every project of yours: a project that hasn
 
 [shared]
 title = "Shared Code"
+applies = "fits"
+looks_for = "a copy of a shared test, library or theme kit, or a project marked yours"
 kind = "shared"
 group = "care"
 cmd = "callboard tool shared"
@@ -262,6 +299,8 @@ why = "Code you keep once and copy into many projects: it says when a copy is mi
 
 [everywhere]
 title = "In every project"
+applies = "fits"
+looks_for = "your MyStandards checkout (this is another project)"
 kind = "checks"
 group = "analysis"
 cmd = "callboard tool everywhere"
@@ -271,6 +310,8 @@ why = "A template that would turn a project's board red is red here first, befor
 
 [env]
 title = "Environment"
+applies = "fits"
+looks_for = "Python code or tests"
 kind = "checks"
 group = "setup"
 cmd = "callboard tool envcheck"

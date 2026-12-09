@@ -336,10 +336,10 @@ def formulas() -> dict[str, dict]:
 def formula(id_: str) -> dict:
     """The formula of that id (FormulaError: there's none, or it can't be read)."""
     if not isinstance(id_, str) or not ID.fullmatch(id_):
-        raise FormulaError(f"[tour] formula = {id_!r}: a formula's id (callboard tool tour list)")
+        raise FormulaError(f"[tour] formula = {id_!r}: a formula's id ('callboard tool tour list')")
     got = formulas().get(id_)
     if got is None:
-        raise FormulaError(f"[tour] formula = {id_!r}: no such formula (callboard tool tour list; your own go in {custom_dir()})")
+        raise FormulaError(f"[tour] formula = {id_!r}: no such formula ('callboard tool tour list'; your own go in {custom_dir()})")
     if "error" in got:
         raise FormulaError(got["error"])
     return got
@@ -813,7 +813,7 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"          else {remote(step, step['fallback'])}")
 
             if not set_up(table):
-                print("Tour isn't set up for this project: give it a [tour] table (formula = …; callboard tool tour list) in callboard.toml or callboard.local.toml")
+                print("Tour isn't set up for this project: give it a [tour] table (formula = …; 'callboard tool tour list') in callboard.toml or callboard.local.toml")
                 return 5
             for name in targets(table, to):
                 show(resolve(table, root, name))

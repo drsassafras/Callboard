@@ -198,6 +198,37 @@ def status(text: str, stream=None):
         stream.flush()
 
 
+def doing(text: str, stream=None):
+    """On callboard's board, what a section's header says while it's under way, in place of "running" ("following
+    another run": callboard/unittests.py, waiting its turn behind another run of the same tests); "" back to its own.
+    Sent only when feeding."""
+    if feeding():
+        stream = stream or sys.stdout
+        stream.write(FEED + json.dumps({"doing": text}) + "\n")
+        stream.flush()
+
+
+# A run's bar shared with the runs that wait their turn behind it (checks.under_way): each change written whole to the
+# file its turn names (``share_bar``), for a run waiting on it to show as its own bar (``Progress.follow``) — on a second
+# board the first's tests as they go, never a row that says nothing of them.
+_SHARED: dict = {"path": "", "bar": ""}
+
+
+def share_bar(path: str, bar: str = "") -> None:
+    """``bar``'s changes written to ``path`` from now on ("": none written)."""
+    _SHARED.update(path=path, bar=bar)
+
+
+def shared_bar(path: str) -> dict | None:
+    """The bar a run shares at ``path`` as it last wrote it; None where there's none (yet)."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            rec = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return rec if isinstance(rec, dict) else None
+
+
 def lights(gates: dict, stream=None, why: dict | None = None):
     """On callboard's board, how every gate holds what a section found ({gate: "pass" | "warn" | "fail" | "info" |
     "notrun" | "-" | "?"}: callboard/policy.py's lights), for the letters at the end of its title row and the UI's dots.
@@ -212,6 +243,38 @@ def lights(gates: dict, stream=None, why: dict | None = None):
 
 
 LEVELS = ("error", "warning", "notice")   # (what an issue a tool finds is, worst first)
+
+# A command of callboard's in what a person reads (an issue's text, its fix, a hint on the board or its UI) is in single
+# quotes when it sits in a sentence, so where it starts and ends is plain: "your MyStandards has moved on:
+# 'callboard tool shared sync' brings it up to date". A fix that is the command and nothing else stays bare, so it
+# pastes as it is. ``unquoted`` finds the ones that aren't (the tests hold every text of callboard's to it).
+_COMMAND = re.compile(r"callboard (?:tool [a-z][\w-]*|install-missing|gate|push|status|serve|ui|release|style)\b")
+_WORDS = {"tool": 2, "gate": 1}   # (the plain words a command's path takes after these: callboard tool <tool> <action>)
+_TOKEN = re.compile(r"<[^>]*>|\[[^\]]*\]|\S+")
+_QUOTED = ("'", "\\'", "`", "<code>", "usage: ", "exec ")   # (quoted, or a usage line or a script's: not a sentence)
+
+
+def unquoted(text: str) -> list[str]:
+    """The commands of callboard's in ``text`` that a sentence says without quotes: one not at the start of the text, or
+    one that starts it and goes on into words (more plain words than its path takes: a test's name, an option or a
+    <placeholder> is the command's own)."""
+    out = []
+    for m in _COMMAND.finditer(text):
+        if text[:m.start()].endswith(_QUOTED):
+            continue
+        if m.start() > 0 and not text[:m.start()].isspace():
+            out.append(m.group(0))
+            continue
+        words = m.group(0).split()
+        left = _WORDS.get(words[1], 0) - (len(words) - 2)
+        for tok in _TOKEN.findall(text[m.end():].split("\n")[0]):
+            if not re.fullmatch(r"[a-z][a-z'’]*[,.;:]?", tok):
+                continue
+            if left <= 0 or tok[-1] in ",.;:":
+                out.append(m.group(0))
+                break
+            left -= 1
+    return out
 
 
 def tell(text: str, stream=None, feed: bool | None = None, where: str = "", level: str = "error") -> bool:
@@ -436,7 +499,31 @@ class Progress:
         self.stream.write("\r\033[K" + self.render(self._width()))
         self.stream.flush()
 
+    def _share(self):
+        """This bar written for the runs waiting their turn behind this one (``share_bar``), where it's the bar shared."""
+        path = _SHARED["path"]
+        if not path or self.bar != _SHARED["bar"]:
+            return
+        try:
+            with open(path + ".tmp", "w", encoding="utf-8") as fh:
+                json.dump(self._record(), fh)
+            os.replace(path + ".tmp", path)
+        except OSError:
+            pass
+
+    def follow(self, rec: dict) -> None:
+        """This bar as another run's shared one says (``shared_bar``: a run waiting its turn behind it), sent on as its own."""
+        with self.lock:
+            self.apply(rec)
+            if self.feed:
+                self._feed()
+
     def _feed(self):
+        self.stream.write(FEED + json.dumps(self._record()) + "\n")
+        self.stream.flush()
+
+    def _record(self) -> dict:
+        """The bar as one record: what the board draws it from (``apply``)."""
         rec = {"bar": self.bar, "done": self.done + self.before, "total": self.total + self.before, "bad": self.bad, "warned": self.warned, "skipped": self.skipped, "tests": self.tests, "label": self.label,
                "ticking": self.since is not None, "unit": self.unit,
                "age": round(time.time() - self.since, 1) if self.since is not None else 0}
@@ -448,8 +535,7 @@ class Progress:
             rec["passed"] = self.passed
         if self.share is not None:
             rec["share"] = round(self.share, 4)
-        self.stream.write(FEED + json.dumps(rec) + "\n")
-        self.stream.flush()
+        return rec
 
     def apply(self, rec: dict):
         """The board's side of ``_feed``: this bar as the tool's record says (its seconds counted from when it said so)."""
@@ -488,6 +574,7 @@ class Progress:
                 self.skipped = skipped
             self.label, self.since = name, None
             pct = self.done / self.total if self.total else 1
+            self._share()
             if self.feed:
                 self._feed()
             elif self.tty:
@@ -513,6 +600,7 @@ class Progress:
         with self.lock:
             self.label = label
             self.since = (since or time.time()) if ticking else None
+            self._share()
             if self.feed:
                 self._feed()  # (the board counts the seconds)
                 return
@@ -535,6 +623,7 @@ class Progress:
             if (busy, has) == (self.busy, self.has):
                 return
             self.busy, self.has = busy, has
+            self._share()
             if self.feed:
                 self._feed()
 

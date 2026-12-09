@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Browser News: what the browsers and the standards' keepers have that's new since the last look, said once each as a
+"""Web Platform Updates: what the browsers and the standards' keepers have that's new since the last look, said once each as a
 notice, so a header, a policy's directive or a browser feature that's new, or newly deprecated, is never missed. Callboard's
 own check, run only on Callboard's own board ([integrations.browsernews] in its callboard.toml): no other project has it.
 
@@ -50,7 +50,7 @@ from callboard.progress import counted  # noqa: E402 — the dev tools' words fo
 # What [browsernews] holds beyond a checks integration's own (callboard/policy.py own_settings: read from this text, never run)
 SETTINGS = {"answers": policy.Setting("table", "each item the browsers' news has said, answered: true where it's adopted, else why it's left out")}
 
-TOOL = "Browser News"
+TOOL = "Web Platform Updates"
 SNAPSHOT = os.path.join("dev", "browsernews.json")
 BCD = "https://registry.npmjs.org/@mdn/browser-compat-data/latest"   # (its newest: data.json in the package's tarball)
 OWASP = "https://raw.githubusercontent.com/OWASP/www-project-secure-headers/master/ci/"   # (owasp.org's old ci/ address answers 404 since its move)
@@ -137,7 +137,7 @@ SOURCES: dict[str, Callable[[], dict]] = {"mdn": mdn_now, "chromium": chromium_n
 def snapshot_of(now: dict) -> dict:
     """What's kept of the sources as they are now (dev/browsernews.json): the names, never the words around them."""
     mdn = now["mdn"]
-    return {"about": "Browser News's snapshot (dev/browsernews.py): what's new is said against this; --snapshot takes it again.",
+    return {"about": "Web Platform Updates' snapshot (dev/browsernews.py): what's new is said against this; --snapshot takes it again.",
             "mdn": {"version": mdn["version"], "known": sorted(mdn["items"]), "deprecated": sorted(k for k, v in mdn["items"].items() if v["deprecated"])},
             "chromium": now["chromium"], "owasp": now["owasp"]}
 

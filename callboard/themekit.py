@@ -161,7 +161,7 @@ def approved(src: str) -> None:
     if waiting:
         shown = "; ".join(waiting[:3]) + (f"; and {len(waiting) - 3} more" if len(waiting) > 3 else "")
         raise KitError(f"{counted(len(waiting), 'look')} in Dionysus not in its style guide yet, so not in the kit: approve "
-                       f"{'it' if len(waiting) == 1 else 'them'} there first (callboard tool style review), or sync with --rev HEAD ({shown})")
+                       f"{'it' if len(waiting) == 1 else 'them'} there first ('callboard tool style review'), or sync with --rev HEAD ({shown})")
 
 
 def _themes(tree: str):
@@ -226,7 +226,7 @@ def build(src: str, rev: str = WORKTREE, theme: str = DEFAULT["theme"], mode: st
             if name.endswith((".woff2", ".txt")):   # (the fonts, and their licences: the OFL asks that they go with them)
                 with open(os.path.join(fonts, name), "rb") as fh:
                     out[f"static/fonts/{name}"] = fh.read()
-    manifest = {"about": "Dionysus's themes, as the dev apps wear them: written by callboard tool themekit sync. Never edit "
+    manifest = {"about": "Dionysus's themes, as the dev apps wear them: written by 'callboard tool themekit sync'. Never edit "
                          "this folder by hand: run sync again.",
                 "format": FORMAT, "from": {"repo": CHECKOUT, "commit": commit, **({"worktree": True, "sources": sources} if sources else {})},
                 "default": {"theme": theme, "mode": mode}, "decorations": decor,
@@ -354,7 +354,7 @@ def check(folders: list[str], src: str) -> int:
     if loose:
         facts.append(counted(len(loose), "file") + " from Dionysus work not committed yet: commit it there")
     if bad or late:
-        facts.append("run callboard tool themekit sync" + (" and commit what changed" if late else " again"))
+        facts.append("run 'callboard tool themekit sync'" + (" and commit what changed" if late else " again"))
     elif not src:
         facts.append("no Dionysus checkout to compare with")
     elif not loose:

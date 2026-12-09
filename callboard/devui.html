@@ -838,7 +838,7 @@ const KINDS = {
     out.push(h("div", {class: "tiles rtiles"}, tile(d.pct + "%", "translated", d.pct >= 100 ? "r-ok" : d.strict ? "r-fail" : ""), tile(langs.length, "languages"), tile(texts.length, "texts"),
       tile(met + " / " + langs.length, "at target", met === langs.length ? "r-ok" : ""), tile(complete, "complete", complete === langs.length ? "r-ok" : ""), tile((d.leftovers || []).length, "texts not through T()", (d.leftovers || []).length ? "r-warn" : "r-ok")));
     const exporter = (l) => download(l.code + "-needs.json", JSON.stringify(Object.fromEntries(l.needs.map(i => texts[i])), null, 1) + "\n");
-    out.push(h("div", {class: "card"}, h("div", {class: "head"}, h("h2", {}, "Each language"), h("span", {class: "hint"}, "Export: what the language still needs, as callboard tool i18n missing gives it — translate the values, then callboard tool i18n merge <code> <file>.")),
+    out.push(h("div", {class: "card"}, h("div", {class: "head"}, h("h2", {}, "Each language"), h("span", {class: "hint"}, "Export: what the language still needs, as 'callboard tool i18n missing' gives it — translate the values, then 'callboard tool i18n merge <code> <file>'.")),
       h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Language"), h("th", {}, "Code"), h("th", {}, "Translated"), h("th", {}, ""), h("th", {}, "Needs"), h("th", {}, "To do"), h("th", {}, "Catalog"), h("th", {}, ""))),
         h("tbody", {}, ...langs.map(l => h("tr", {}, h("td", {}, l.name), h("td", {class: "mono"}, l.code), h("td", {class: "nw"}, l.done + " / " + l.total),
           h("td", {class: "nw"}, h("span", {class: "badge " + (l.pct >= 100 ? "b-pass" : l.pct >= 50 ? "b-info" : "b-warn")}, l.pct + "%")),
@@ -847,10 +847,10 @@ const KINDS = {
           h("td", {class: "nw"}, l.needs.length ? h("button", {class: "btn sm", onclick: () => exporter(l)}, "Export") : null)))))),
       ...(d.variants || []).map(v => h("p", {class: "hint"}, v.name + " (" + v.code + "): " + v.spellings + (v.spellings === 1 ? " spelling differs" : " spellings differ") + (v.problems.length ? " · " + v.problems.length + " problems" : "")))));
     const bad = [...langs, ...(d.variants || [])].filter(l => l.problems.length);
-    if (bad.length) out.push(h("div", {class: "card"}, h("h2", {}, "What's wrong in the catalogs"), h("p", {class: "hint"}, "Placeholders, tags or plural forms that differ from the English: callboard tool i18n check says the same."),
+    if (bad.length) out.push(h("div", {class: "card"}, h("h2", {}, "What's wrong in the catalogs"), h("p", {class: "hint"}, "Placeholders, tags or plural forms that differ from the English: 'callboard tool i18n check' says the same."),
       ...bad.map(l => h("details", {open: true}, h("summary", {}, l.name + " (" + l.code + "): " + l.problems.length), h("div", {class: "log"}, ...l.problems.map(x => h("div", {}, x)))))));
     if (d.problems && d.problems.length) out.push(h("div", {class: "card"}, h("details", {}, h("summary", {}, d.problems.length + " notes from reading the code"), h("div", {class: "log"}, ...d.problems.map(x => h("div", {}, x))))));
-    if (d.leftovers && d.leftovers.length) out.push(h("div", {class: "card"}, h("details", {}, h("summary", {}, d.leftovers.length + " English texts in app.js that don't go through T()/H()"), h("p", {class: "hint"}, "callboard tool i18n leftovers — each may be fine (a selector, a name) or a text the app can't translate."),
+    if (d.leftovers && d.leftovers.length) out.push(h("div", {class: "card"}, h("details", {}, h("summary", {}, d.leftovers.length + " English texts in app.js that don't go through T()/H()"), h("p", {class: "hint"}, "'callboard tool i18n leftovers' — each may be fine (a selector, a name) or a text the app can't translate."),
       h("div", {class: "log"}, ...d.leftovers.map(x => h("div", {}, x))))));
     if (d.tools) out.push(...KINDS.checks(d));
     return out;
@@ -942,6 +942,32 @@ const KINDS = {
     return out;
   },
   shared(d) { return KINDS.mystandard(d); },   // callboard/shared.py's check (Shared Code): drawn as My standard's is, its own heading and kinds
+  haquality(d) {   // callboard/haquality.py's check (HA Quality Scale): each tier of the scale and how it stands (a tier is reached only once every tier below it is), the checks' own tiles and findings, then each rule of the tier the project is held to, tier by tier
+    const tiers = d.tiers || [], rules = d.rules || [], name = (t) => (tiers.find(x => x.id === t) || {name: t}).name;
+    if (!tiers.length) return KINDS.checks(d);
+    // (the checks' own tile and findings, as every check tool's page draws them — one tile for the scale, not one for each rule: the rules are the table's rows)
+    const met = d.tools.filter(t => !t.findings.length).length;
+    const out = KINDS.checks(Object.assign({}, d, {tools: [Object.assign({}, d.tools[0], {findings: d.tools.flatMap(t => t.findings), failed: d.tools.some(t => t.failed),
+      facts: [met + " of " + d.tools.length + (d.tools.length === 1 ? " rule met" : " rules met")]})]}));
+    const list = (a) => a.length > 1 ? a.slice(0, -1).join(", ") + " and " + a[a.length - 1] : a.join("");
+    const STAND = {reached: () => ["b-pass", "reached"], not_met: (t) => ["b-fail", t.short + " not met"], look: (t) => ["b-warn", t.short + " to look at"], waits: (t) => ["b-info", "waits on " + t.needs[0]]};
+    const STATE = {done: ["b-pass", "done"], exempt: ["b-info", "exempt"], todo: ["b-warn", "to do"], not_met: ["b-fail", "not met"], no_reason: ["b-fail", "exempt, no reason"],
+      missing: ["b-warn", "missing"], unknown: ["b-warn", "can't be read"]};
+    const HOW = {code: "in the code", docs: "in the docs", tests: "by a test", "code+tests": "in the code, by a test", word: "your word"};
+    out.unshift(h("div", {class: "tiles"}, ...tiers.map(t => { const st = (STAND[t.state] || (() => ["b-info", t.state]))(t);
+      return h("div", {class: "card tile"}, h("div", {class: "head"}, h("h2", {}, t.name), h("span", {class: "badge " + st[0]}, st[1])),
+        h("div", {class: "muted small hqsub"}, t.met + " of its own " + t.own + (t.own === 1 ? " rule" : " rules") + (t.needs.length ? " · needs " + list(t.needs) + " first" : "") + (t.asked ? "" : " · not asked of this project"))); })),
+      h("p", {class: "hint"}, "Each tier adds its own rules to the ones before it, so a tier is reached only when every tier below it is too. " + (d.reached ? "Highest tier reached here: " + name(d.reached) + "." : "No tier is reached here yet.")));   // (first on the page, as Web Security's own tiles are: then the checks' tiles and findings, then every rule)
+    if (rules.length) out.push(h("div", {class: "card"}, h("div", {class: "head"}, h("h2", {}, "The quality scale, rule by rule"),
+        h("span", {class: "hint"}, "Held to " + name(d.tier) + " · " + rules.length + (rules.length === 1 ? " rule" : " rules") + ", each one the bar counts: done, or exempt with why. A rule marked done is checked in the code or the docs where it can be; the rest are taken on your word.")),
+      h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Rule"), h("th", {}, "Checked"), h("th", {}, "Note"), h("th", {}, "Here"))),
+        h("tbody", {}, ...tiers.flatMap(t => { const mine = rules.filter(r => r.tier === t.id);
+          return !mine.length ? [] : [h("tr", {}, h("th", {class: "hqtier", colspan: "4"}, t.name)), ...mine.map(r => { const st = STATE[r.state] || ["b-warn", r.state || "no status"];
+            return h("tr", {}, h("td", {}, r.id, h("div", {class: "muted small"}, r.asks)), h("td", {class: "nw"}, HOW[r.how] || "—"), h("td", {class: r.bad ? "bad" : ""}, r.note),
+              h("td", {class: "nw"}, h("span", {class: "badge " + st[0]}, st[1]))); })]; })))),
+      h("p", {class: "hint"}, "Kept in " + d.file)));
+    return out;
+  },
   websecurity(d) {   // callboard/websecurity.py's check (Web Security): the checks' own tiles and findings first, then how many pages conform, its settings (each a card of its checks in groups, and how each stands), what the project lets in, and the pages in groups
     const out = KINDS.checks(d), rows = d.security || [], sets = d.settings || [], lets = d.let_in || [], groups = d.groups || [], many = (c, one, more) => c + " " + (c === 1 ? one : more || one + "s");
     const tables = webSecurityTables(d, true);
@@ -1298,7 +1324,7 @@ function loading(what, got, title) {   // the page while the server's asked, or 
 // (what it reads, found here, a command not installed, a tool of the project's own it needs…), and opened, its settings:
 // the tools it runs (each one's checkbox where it's a toggle of its kind's schema), what its findings count as (its
 // settings), its place on the board, and its gates: when it runs, and what fails or warns there.
-let OPEN = "", CATFILTER = "all", CATQ = "";   // (the entry opened, by its key; the filter; the search)
+let OPEN = "", CATFILTER = "here", CATQ = "", CATMORE = false;   // (the entry opened, by its key; the filter; the search; the ones put away, shown)
 // The check tools' newest releases (/api/pins: callboard/pins.py, asked of npm, PyPI and GitHub once an hour), asked the
 // first time a panel with tools opens: null not asked, {} while asked, {pins: [...]} or {error}
 let PINS = null;
@@ -1338,25 +1364,46 @@ function integrations() {
   askConfig(false);
   if (!CONFIG || CONFIG.error) return loading("callboard.toml", CONFIG, "Integrations");
   const all = CONFIG.catalog || [];
-  const counts = {all: all.length, on: all.filter(onBoard).length, found: all.filter(e => e.found).length};
+  const view = viewing();   // (In effect: what's on the board; Baseline: what's on it or found here, that the project's own setup holds something of)
+  // (put away: what doesn't apply to this project and its file hasn't got, callboard/catalog.py's tucked — never in my
+  // standard, which is every project's, nor on a view)
+  const away = (e) => !view && layer(CONFIG.local_only) !== "standard" && !!e.tucked;
+  const counts = {here: all.filter(e => !away(e)).length, all: all.length, on: all.filter(onBoard).length, found: all.filter(e => e.found).length};
   counts.off = all.length - counts.on;
   const words = (e) => [e.title, e.id, e.kind, e.about, e.why, e.cmd, ...e.langs, ...(e.evidence || []).map(x => x.from), ...e.tools.map(t => t.name)].join(" ").toLowerCase();
-  const view = viewing();   // (In effect: what's on the board; Baseline: what's on it or found here, that the project's own setup holds something of)
   const holds = (e) => Object.keys(viewDraft(e, CONFIG.integrations.find(x => x.id === e.id) || {id: e.id, cmd: e.cmd}, CONFIG.schemas[e.kind] || {settings: {}}, "effect")).length > 0;
   const inView = (e) => view === "effect" ? e.in_file && e.enabled && (e.tools.some(t => t.runs) || holds(e)) : (e.in_file ? e.enabled : e.found) && ((CONFIG.baseline[e.id] || []).length || (e.in_file && runsTool(e.cmd, "webcheck") && (!CONFIG.has_project || baseHow(e).length > 0)));
-  const keep = view ? inView : (e) => (CATFILTER === "all" || (CATFILTER === "on" ? onBoard(e) : CATFILTER === "found" ? e.found : !onBoard(e)))
+  // (This project: all but the ones put away — a search reads those too, and the one opened stays in sight)
+  const keep = view ? inView : (e) => (CATFILTER === "all" || (CATFILTER === "here" ? !away(e) || !!CATQ || OPEN === e.key : CATFILTER === "on" ? onBoard(e) : CATFILTER === "found" ? e.found : !onBoard(e)))
     && (!CATQ || CATQ.toLowerCase().split(/\s+/).every(w => words(e).includes(w)));
   const filter = h("div", {class: "seg small", role: "tablist", "aria-label": "Show"},
-    ...[["all", "All"], ["on", "On"], ["found", "Found here"], ["off", "Off"]].map(([k, label]) =>
+    ...[["here", "This project"], ["on", "On"], ["found", "Found here"], ["off", "Off"], ["all", "All"]].map(([k, label]) =>
       h("button", {role: "tab", "aria-selected": String(CATFILTER === k), onclick: () => { CATFILTER = k; render(); }}, label + " " + counts[k])));
   const search = h("input", {type: "search", id: "catq", class: "catsearch", value: CATQ, placeholder: "Search integrations, tools, languages…", "aria-label": "Search the integrations",
     oninput: (e) => { CATQ = e.target.value; render(); const el = document.getElementById("catq"); if (el) { el.focus(); el.setSelectionRange(CATQ.length, CATQ.length); } }});
   const list = h("div", {class: "card cat"});
+  // the ones put away, under This project: their own section above Your own — one row that names them, opened into a list of each
+  const more = view || CATFILTER !== "here" || CATQ ? [] : all.filter(e => away(e) && OPEN !== e.key);
+  const hidden = () => {
+    if (!more.length) return;
+    list.append(h("div", {class: "cathead"}, "Hidden here"));
+    const mine = more.filter(e => e.tucked === "you").length, rest = more.length - mine;
+    list.append(h("div", {class: "catrow add" + (CATMORE ? " open" : ""), role: "button", tabindex: "0", "aria-expanded": String(CATMORE), "data-place": "row:_more",
+      onclick: () => steady("row:_more", () => { CATMORE = !CATMORE; render(); }),
+      onkeydown: (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); ev.currentTarget.click(); } }},
+      h("span", {class: "plus", "aria-hidden": "true"}, CATMORE ? "−" : "+"),
+      h("div", {class: "catbody"}, h("div", {class: "catline"}, h("span", {class: "what"}, more.length + (more.length === 1 ? " integration" : " integrations")), h("span", {class: "muted"}, "· " + more.map(e => e.title).join(", "))),
+        h("div", {class: "det"}, [rest ? rest + (rest === 1 ? " doesn't" : " don't") + " apply to this project" : "", mine ? mine + " you hid" : ""].filter(Boolean).join(" and ") + ". " +
+          (CATMORE ? "Tick one to have it here anyway." : "Show them to tick one anyway."))),
+      h("span", {class: "chev", "aria-hidden": "true"}, "›")));
+    if (CATMORE) for (const e of more) list.append(catRow(e));
+  };
   for (const g of Object.keys(GROUP_NAMES)) {
+    if (g === "own") hidden();   // (own is the last group: the hidden ones go just above it, shown or not)
     let shown = all.filter(e => e.group === g && keep(e));
     // (My standard: what this project has a use for first — on its board, or found here — and the rest of the standard under them)
     if (!view && layer(CONFIG.local_only) === "standard") shown = [...shown.filter(e => onBoard(e) || e.found), ...shown.filter(e => !(onBoard(e) || e.found))];
-    const adding = g === "own" && !RO() && CATFILTER === "all" && !CATQ;
+    const adding = g === "own" && !RO() && (CATFILTER === "all" || CATFILTER === "here") && !CATQ;
     if (!shown.length && !adding) continue;
     list.append(h("div", {class: "cathead"}, GROUP_NAMES[g]));
     for (const e of shown) { list.append(catRow(e)); if (OPEN === e.key) list.append(onlyOpen(catPanel(e), e.id)); }
@@ -1372,7 +1419,7 @@ function integrations() {
   }
   if (!list.children.length) list.append(h("p", {class: "hint catnone"}, view === "effect" ? "Nothing is on the board yet." : view ? "Nothing here has a tool that holds anything by itself." : "Nothing matches."));
   return h("div", {class: "cfg"}, h("div", {class: "top"}, h("div", {}, h("h1", {}, "Integrations"),
-      h("div", {class: "sub"}, counts.on + " on the board · " + all.length + " to pick from · " + CONFIG.path + (CONFIG.read_only ? " · read only" : ""))),
+      h("div", {class: "sub"}, counts.on + " on the board · " + (counts.here < all.length ? counts.here + " for this project · " : "") + all.length + " to pick from · " + CONFIG.path + (CONFIG.read_only ? " · read only" : ""))),
       h("div", {class: "acts"},   // (no project file: its Start card, over the tabs, makes it)
         h("button", {class: "btn", onclick: () => { askConfig(true); render(); }}, "Read again"))),
     view ? null
@@ -1380,6 +1427,7 @@ function integrations() {
       ? "Open one to set what your standard asks of it. Tick one this project hasn't got to have your standard ask for it: in your projects the board warns until the project has it."
       : "Open one to set what your standard holds it to. Tick one this project hasn't got to have your standard bring it here, on the lines you change."))
     : h("p", {class: "hint"}, "Tick one to put it on the board (saved to " + (CONFIG.local_only ? CONFIG.local_name : "callboard.toml") + " at once; unticked, it's kept there off, its rules with it). Open one for its settings. " +
+      (counts.here < all.length ? "The ones that don't apply to this project are put away: a search finds them, and Hidden here shows them. " : "") +
       "The letters that open each page follow the menu: the first free letter of the title, Hub " + CONFIG.hub_key + " and Sync s first."),
     unsetBanner(),
     foundBanner(),
@@ -1428,7 +1476,7 @@ function makeCard() {
     h("p", {class: "hint"}, "From " + from + ". Nothing is committed: delete the file to undo it."),
     h("ul", {class: "hint"},
       h("li", {}, "It's written into the project's folder, to commit: once it is, everyone who clones the project gets these checks."),
-      h("li", {}, "The gates hold to it: callboard gate push, merge and release, the pre-push hook if it's added, and GitHub if it's turned on."),
+      h("li", {}, "The gates hold to it: 'callboard gate push', 'merge' and 'release', the pre-push hook if it's added, and GitHub if it's turned on."),
       h("li", {}, "Its rules become the project's bar: coverage is held to this file's rules alone, no longer to what the unedited code's tests reached."),
       h("li", {}, "The project's maintainers may not want a file of callboard's in it: for yourself alone, change a rule instead (saved as " + CONFIG.local_name + ", never committed).")),
     MAKING.can ? h("label", {class: "cbx", says: "What your standard asks of your own projects, laid over what was found here: it only adds, and makes rules stricter"},
@@ -1454,7 +1502,12 @@ function catTags(e) {
     return h("span", {class: "tag " + cls, says: x.what + " · found from " + x.from + " · " + how, "aria-label": x.what + ", " + how + " (found from " + x.from + ")"}, x.what);
   };
   const seen = new Set((e.evidence || []).map(x => x.missing));
+  // put away: why, in a word (its line says what was looked for); else what it would work on here, where that isn't
+  // what callboard init finds (fits: the person's to tick)
+  const put = {no: "doesn't apply here", missing: "not on this computer", you: "hidden by you"}[e.tucked || ""];
   return [...(e.evidence || []).map(chip),
+    put && !viewing() && layer(CONFIG.local_only) !== "standard" ? h("span", {class: "tag t-plain", says: e.tucked_why}, put) : null,
+    ...(put || (e.evidence || []).length ? [] : (e.fits || []).map(x => h("span", {class: "tag t-plain", says: "Fits this project: " + x.what + " (" + x.from + ")"}, "fits: " + x.what))),
     ...e.missing.filter(m => !seen.has(m)).map(m => tag("t-warn", m + " not installed")),
     e.needs ? tag("t-warn", "needs " + e.needs) : null,
     e.tour && e.tour.push ? tag("t-plain", e.tour.push.title) : null,
@@ -1502,7 +1555,15 @@ function catRow(e) {
         askConfig(true);
       } catch (err) { ev.target.checked = !ev.target.checked; toast(err.message, true); }
     }});
-  return h("div", {class: "catrow" + (e.enabled || view ? " on" : "") + (!e.can && !view ? " off" : "") + (mark ? " haslyr" : "") + (OPEN === e.key ? " open" : ""), role: "button", tabindex: "0",
+  const put = !view && !std && e.tucked ? e.tucked : "";
+  // (put away or back: [catalog] hide, in the file the tick writes — callboard/catalog.py's hide)
+  const mayHide = !view && !std && !CONFIG.read_only && !e.in_file && (e.catalog || e.tour) && layer(CONFIG.local_only) === (CONFIG.local_only ? "mine" : "project");
+  const hideIt = (on) => async (ev) => {
+    ev.preventDefault(); ev.stopPropagation();
+    try { await api("/api/integration", {key: e.key, hide: on}); toast(on ? "Hid " + e.title + " in this project" : e.title + " is listed again"); if (on && OPEN === e.key) OPEN = ""; askConfig(true); }
+    catch (err) { toast(err.message, true); }
+  };
+  return h("div", {class: "catrow" + (e.enabled || view ? " on" : "") + ((!e.can && !view) || put ? " off" : "") + (mark ? " haslyr" : "") + (OPEN === e.key ? " open" : ""), role: "button", tabindex: "0",
       "aria-expanded": String(OPEN === e.key), "data-place": "row:" + e.key, onclick: () => steady("row:" + e.key, () => { OPEN = OPEN === e.key ? "" : e.key; render(); }),
       onkeydown: (ev) => { if ((ev.key === "Enter" || ev.key === " ") && ev.target === ev.currentTarget) { ev.preventDefault(); ev.currentTarget.click(); } }},
     view ? h("span", {}) : tick,   // (shown only: nothing to tick)
@@ -1510,8 +1571,10 @@ function catRow(e) {
       h("div", {class: "catline"}, h("span", {class: "what"}, e.title), onBoard(e) && e.letter ? h("kbd", {}, e.letter) : null, ...catTags(e),
         view === "baseline" && !(e.in_file && e.enabled) ? h("span", {class: "tag t-plain", says: "Found in this project, not running: what would hold it if it did"}, "not on the board here") : null),
       e.about ? h("div", {class: "det"}, e.about) : h("div", {class: "det mono"}, e.cmd || "(no command)"),
-      !view && (e.why || e.why_not) ? h("div", {class: "why"}, e.why_not ? "Can't be ticked here: " + e.why_not + "." : "Why: " + e.why,
-        e.why_not && e.local ? toLocal() : null) : null),
+      put ? h("div", {class: "why"}, sentence(e.tucked_why) + " ", put === "you" && mayHide ? h("button", {class: "linkbtn small", onclick: hideIt(false)}, "Show it again") : null)
+      : !view && (e.why || e.why_not) ? h("div", {class: "why"}, e.why_not ? "Can't be ticked here: " + e.why_not + "." : "Why: " + e.why,
+        e.why_not && e.local ? toLocal() : null) : null,
+      !put && mayHide && OPEN === e.key ? h("div", {class: "why"}, "Not for this project? ", h("button", {class: "linkbtn small", onclick: hideIt(true)}, "Hide it here")) : null),
     mark, h("span", {class: "chev", "aria-hidden": "true"}, "›"));
 }
 // How a tool gets here, said; and for the browser data (caniuse-lite, installed beside the tools that read it) how old
@@ -2253,7 +2316,7 @@ function tourRemotes(e) {
       tourLights("r" + i, tourTable(T, r), ro, (k, v) => { r.values[k] = v; EDITED(); render(); }),
       h("div", {class: "fields"}, ...S.drawGroup("tour", "r" + i)),
       h("h3", {}, "What a push to " + r.name + " runs"),
-      h("p", {class: "hint"}, R ? "As saved. Nothing is run from here: this is what callboard push --to " + r.was + " would do." : "Shown once the remote is named."),
+      h("p", {class: "hint"}, R ? "As saved. Nothing is run from here: this is what 'callboard push --to " + r.was + "' would do." : "Shown once the remote is named."),
       R && R.error ? h("div", {class: "banner bn-warn"}, h("span", {class: "light l-warn"}), "Not ready: " + R.error) : null,
       P ? steps(P) : null,
       ro ? null : h("div", {class: "racts"},
@@ -2276,7 +2339,7 @@ function tourRemotes(e) {
     render();
   };
   panel.append(h("div", {class: "catsec"}, h("h3", {}, "Remotes"),
-    h("p", {class: "hint"}, "Each remote is somewhere a push can go. p on the board and Push on the Hub go to the default one; callboard push --to <name> to another, --to all to each that's on. A check's board shows how every one stands."),
+    h("p", {class: "hint"}, "Each remote is somewhere a push can go. p on the board and Push on the Hub go to the default one; 'callboard push --to <name>' to another, '--to all' to each that's on. A check's board shows how every one stands."),
     tourUnsaved(),
     T.error && !T.remotes.length ? h("div", {class: "banner bn-warn"}, h("span", {class: "light l-warn"}), "Not ready: " + T.error) : null,
     h("div", {class: "remotes"}, ...draft.remotes.map(card), tourAddCard(ro, add))));
@@ -2598,7 +2661,7 @@ function gitIdle() {
     : C.hook === "own" ? "GitHub is switched off for the project, and the project's own pre-push hook doesn't run callboard"
     : "GitHub is switched off for the project, and callboard's pre-push hook isn't installed on this computer";
   const fix = C.hook === "nogit" ? "Put the project under git first, then on the Gates page, under Setup for this project, click Set up beside GitHub or Install beside Pre-push hook."
-    : "On the Gates page, under Setup for this project, either click Set up beside GitHub (then commit callboard.toml and .github/workflows/gates.yml, and push) or " + (C.hook === "own" ? "add a line running callboard gate push to the project's own pre-push hook." : "click Install beside Pre-push hook.");
+    : "On the Gates page, under Setup for this project, either click Set up beside GitHub (then commit callboard.toml and .github/workflows/gates.yml, and push) or " + (C.hook === "own" ? "add a line running 'callboard gate push' to the project's own pre-push hook." : "click Install beside Pre-push hook.");
   return " The box is greyed out because it has nothing to opt out of yet: " + why + ", so no push, pull request or tag runs the gates. To make it count: " + fix;
 }
 function autoTag(on) { return h("span", {class: "tag auto" + (on ? "" : " none"), "aria-hidden": on ? null : "true"}, "Auto-upgrade"); }
@@ -3260,7 +3323,7 @@ function stagedGates(page, g, ro, gh, local, act, tag) {
   const tags = g.tags || {};
   page.append(h("div", {class: "card cat setup"}, h("div", {class: "cathead"}, "Setup for this project"),
     srow("↑", "Pre-push hook", hook, "Checks each git push from this computer against the gate its branch belongs to, before it leaves. Each computer installs its own; git never copies hooks.",
-      g.local_only ? "This project is set up on this computer only (callboard.local.toml): no gate reads it." : g.hook === "own" ? "Its own hook is never written over: add a line running callboard gate push to it." : "",
+      g.local_only ? "This project is set up on this computer only (callboard.local.toml): no gate reads it." : g.hook === "own" ? "Its own hook is never written over: add a line running 'callboard gate push' to it." : "",
       g.local_only || g.hook === "own" || g.hook === "nogit" ? null
         : h("button", {class: "btn sm", onclick: () => act("/api/hook", {on: g.hook !== "callboard"})}, g.hook === "callboard" ? "Remove" : "Install")),
     srow("⎇", "GitHub", [tag(gh ? "t-ok" : "t-warn", gh ? "on" : "off"), g.workflow ? null : tag("t-warn", "gates.yml missing")],
@@ -3276,7 +3339,7 @@ function stagedGates(page, g, ro, gh, local, act, tag) {
 function gatesTail(page, g) {
   page.append(h("div", {class: "card"}, h("h2", {}, "Change notes since " + (g.last_release || "the start")),
     h("div", {class: "sub"}, ["version " + (g.version || "?"), g.last_release ? "last release " + g.last_release : "no release yet"].join(" · ")),
-    h("p", {class: "hint"}, "Written as the work goes, one file per change under " + g.notes_dir + "/; the release's notes are made of them (callboard tool release notes)."),
+    h("p", {class: "hint"}, "Written as the work goes, one file per change under " + g.notes_dir + "/; the release's notes are made of them ('callboard tool release notes')."),
     g.notes.length ? h("div", {class: "log mono"}, ...g.notes.map(n => h("div", {}, n))) : h("div", {class: "banner bn-warn"}, h("span", {class: "light l-warn"}), "None yet: a release needs at least one.")));
   const left = g.manual.filter(m => !m.done).length;
   page.append(h("div", {class: "card"}, h("div", {class: "head"}, h("h2", {}, "Manual items for " + (g.version || "this version")), h("span", {class: "badge " + (g.manual.length && !left ? "b-pass" : left ? "b-warn" : "b-info")}, g.manual.length ? (left ? left + " to do" : "all done") : "none set")),

@@ -329,6 +329,7 @@ class Section:
         self.state = "waiting"
         self.note = ""                # (why it's waiting, stopped or not run)
         self.status_note = ""         # (what the tool said its result is, progress.status: the note for warn and info)
+        self.told_doing = ""          # (what its tool says it's doing, while it is, progress.doing: "following another run")
         self.rc: int | None = None
         self.proc: subprocess.Popen | None = None
         self.started: float | None = None
@@ -481,6 +482,7 @@ class Section:
         self.after = [str(x) for x in self.go.get("after") or []]
         self.doing = self.go.get("doing") or self.doing
         self.state, self.note, self.rc, self.said, self.last, self.bars, self.status_note = "waiting", "", None, None, "", {}, ""
+        self.told_doing = ""
         self.started = self.ended = self.cpu = None
         self.reported = False
         self.out.write(f"\n==> {self.go.get('does') or 'go'}: {self.cmd}\n")
@@ -576,6 +578,9 @@ class Section:
             self.telling.append(trimmed(told, self.log))
             self.told_above.append(told)
             self.out.write(told + "\n")
+            return
+        if rec is not None and isinstance(rec.get("doing"), str):   # (what its header says while it's under way, as its tool says now: "" its own)
+            self.told_doing = rec["doing"]
             return
         if rec is not None and isinstance(rec.get("then"), int):   # (what its second step has to do: 0, nothing)
             self.then_work = rec["then"]
@@ -702,6 +707,8 @@ class Section:
         said = status(self.note or SAID[self.state])
         if self.doing and not self.done and not self.note:   # (what it's doing: its status while it runs)
             said = status(self.doing)
+        if self.told_doing and self.state == "running" and not self.note:   # (its tool's own word for it, while it is)
+            said = status(self.told_doing)
         if self.phase == 1 and self.state == "running" and self.then.get("doing"):   # (its second step's, likewise)
             said = status(self.then["doing"])
         if self.final_phase in (1, 2) and not self.done:   # (its last step's: the action, then its check again)
@@ -1107,6 +1114,8 @@ class Board:
             said = status(s.then["fail_note"]) if s.then_failed and s.done else status(s.note or SAID[s.state])
             if s.doing and not s.done and not s.note:
                 said = status(s.doing)
+            if s.told_doing and s.state == "running" and not s.note:   # (its tool's own word for it, as the board's row says: lines)
+                said = status(s.told_doing)
             bars = [{"name": b.bar, "done": b.done, "total": b.total, "bad": b.bad, "warned": b.warned, "skipped": b.skipped, "passed": b.passed, "label": b.label,
                      "unit": b.unit, "workers": b.workers, "peak": b.peak, "tests": b.tests, "ticking": b.since is not None, "share": b.share}
                     for b in s.bars.values() if b.done or b.label]
@@ -1523,22 +1532,22 @@ def offer_setup(board: Board) -> None:
     got = subprocess.run(["bash", "-c", f"{s.key['cmd']} --dry-run"], cwd=cwd, capture_output=True, text=True)
     said = "".join((got.stdout or "").splitlines(keepends=True)[1:])   # (its first line, "Setting up …", left out)
     if got.returncode in SETUP_NOTHING:
-        sys.stdout.write("\nThe Environment block warned that something the checks or tests need is missing. callboard install-missing checked again:\n"
+        sys.stdout.write("\nThe Environment block warned that something the checks or tests need is missing. 'callboard install-missing' checked again:\n"
                          + said + ("" if got.returncode == SETUP_NOTHING[1] else
                                    "So nothing is missing now: the block looked before this run's tests had finished, and its warning goes on the next run.\n"))
         return
     if got.returncode != 0:   # (setup couldn't say: its own words, and nothing asked)
-        sys.stdout.write("\ncallboard install-missing couldn't work out what's missing:\n" + said + (got.stderr or ""))
+        sys.stdout.write("\n'callboard install-missing' couldn't work out what's missing:\n" + said + (got.stderr or ""))
         return
     steps = offered(said)
     if steps and set(steps) <= set(declined(cwd)):   # (said N to all of it before: not asked again)
-        sys.stdout.write(f"\ncallboard install-missing can install {counted(len(steps), 'thing')} the tests need, which you said no to before: "
-                         "run callboard install-missing (or press i on the board) whenever you want them.\n")
+        sys.stdout.write(f"\n'callboard install-missing' can install {counted(len(steps), 'thing')} the tests need, which you said no to before: "
+                         "run 'callboard install-missing' (or press i on the board) whenever you want them.\n")
         return
-    sys.stdout.write("\nSome things the checks or tests need aren't on this computer. callboard install-missing can put them here.\n" + said
+    sys.stdout.write("\nSome things the checks or tests need aren't on this computer. 'callboard install-missing' can put them here.\n" + said
                      + "\n  y: it does each thing under \"What it would do\", and nothing else. Your code, settings and git are left alone.\n"
                      "  N: nothing changes. Tests that need these are skipped, and the Environment block keeps warning.\n"
-                     "     Run callboard install-missing (or press i on the board) whenever you like.\n")
+                     "     Run 'callboard install-missing' (or press i on the board) whenever you like.\n")
     sys.stdout.flush()
     try:
         yes = input("Install now? [y/N] ").strip().lower() in ("y", "yes")
@@ -1551,7 +1560,7 @@ def offer_setup(board: Board) -> None:
     else:
         decline(cwd, steps)
         sys.stdout.write("Nothing installed, and this isn't asked again until there's something new to install. "
-                         "callboard install-missing (or i on the board) does it whenever you like.\n")
+                         "'callboard install-missing' (or i on the board) does it whenever you like.\n")
 
 if __name__ == "__main__":
     from callboard import cli  # (callboard/cli.py: what every tool's command line does the same)

@@ -733,8 +733,8 @@ def main(argv: list[str]) -> int:
                                  f"{pct:.1f}% translated, under its target of {target:g}% ({left.get(code, 0)} of {counted(len(keys), 'text')} to do)",
                                  "targets", level=level))
         if short and all(t >= 100 for _, _, t in short):
-            print("  every text must be translated before this goes: callboard tool i18n sync, then fill"
-                  " what's null (callboard tool i18n missing <code> says what a language still needs)")
+            print("  every text must be translated before this goes: 'callboard tool i18n sync', then fill"
+                  " what's null ('callboard tool i18n missing <code>' says what a language still needs)")
         elif left and not short:
             print(f"  {counted(sum(left.values()), 'translation')} still to do in {counted(len(left), 'language')}"
                   " (the catalogs may lag between releases; a release completes them)")

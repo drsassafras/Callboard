@@ -31,7 +31,7 @@ _REASON = re.compile(r"^(?:Skipped: )?needs (\S+) \((package|tool|command)\), wh
 
 def reason(what: str, kind: str) -> str:
     """The skip's reason: what's missing, of which kind, and what puts it there."""
-    fix = "callboard install-missing installs it (nothing else changes)" if kind != "command" else "install it on this computer"
+    fix = "'callboard install-missing' installs it (nothing else changes)" if kind != "command" else "install it on this computer"
     return f"needs {what} ({kind}), which isn't {'fetched' if kind == 'tool' else 'installed'} here: {fix}"
 
 

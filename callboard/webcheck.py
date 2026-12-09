@@ -165,7 +165,7 @@ def own_install(key: str, package: dict, folder: str, pinned) -> tuple[str | Non
         where = os.path.join(ROOT, folder)
         if os.path.isfile(os.path.join(where, "node_modules", *name.split("/"), "package.json")):
             return where, ""
-        return None, f"{name} isn't installed: npm ci --prefix {folder}"
+        return None, f"{name} isn't installed: 'npm ci --prefix {folder}'"
     return pinned()
 
 

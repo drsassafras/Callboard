@@ -45,7 +45,7 @@ from callboard import home  # noqa: E402 — where the install is, and the proje
 
 ROOT = home.on_path()   # (the project: the folder with the callboard.toml, the code a check reads)
 from callboard import budget, memo, policy, settingcheck, standards, toolsettings  # noqa: E402 — what each finding is held to (callboard.toml), each tool's saved settings held up against it (a setting it doesn't take said, never a crash), and the PEPs the Python is held to (standards.toml)
-from callboard.progress import Progress, counted, detail, feeding, issue, result, said, status  # noqa: E402 — the dev tools' bar and result line
+from callboard.progress import Progress, counted, detail, feeding, issue, result, said, share_bar, shared_bar, status  # noqa: E402 — the dev tools' bar and result line
 
 # The checks (DHTML, Python Validation, Build Validation: callboard/typecheck.py, callboard/buildcheck.py…): what a finding of each
 # severity is held as. Every check's tool follows this one schema; its rules are the integration's in callboard.toml.
@@ -1648,7 +1648,8 @@ def project_reads(said: list[object], seen: list[str] | None = None, packages: b
 
 
 @contextlib.contextmanager
-def under_way(kept: str, word: str, wait: bool = True, waiting: Callable[[], None] | None = None, days: float = 1.0, shared: bool = False) -> Iterator[bool]:
+def under_way(kept: str, word: str, wait: bool = True, waiting: Callable[[], None] | None = None, days: float = 1.0, shared: bool = False,
+              bar: str = "", follow: Callable[[dict], None] | None = None) -> Iterator[bool]:
     """A run's turn at the whole of what ``word`` says (the code and settings it reads), beside the answer it keeps in
     ``kept`` (a file of the project's cache): where another run is at the very same — two boards started on one
     folder, a gate beside a board — this one waits for it to end, holding none of the computer's workers meanwhile
@@ -1659,7 +1660,9 @@ def under_way(kept: str, word: str, wait: bool = True, waiting: Callable[[], Non
     ``shared``: a turn others like it share — a run of some of a tool's tools waits for the whole run (whose answer
     is then its to say), never for another run of some of them: neither keeps the answer the other could say, so the
     one waiting would only have run after the other, its time both of theirs (a project's two tests of one check tool,
-    each on a worker of its own). False: none was under way, or it can't be known here (no lock to take): the run runs."""
+    each on a worker of its own). False: none was under way, or it can't be known here (no lock to take): the run runs.
+    ``bar``: the run's bar (progress.Progress's name), shared beside the turn while it holds it (progress.share_bar); a run
+    waiting its turn is given it as it changes (``follow``), to show the other's work as it goes."""
     try:
         import fcntl
     except ImportError:   # (no such lock on this system: each run runs its own)
@@ -1676,7 +1679,7 @@ def under_way(kept: str, word: str, wait: bool = True, waiting: Callable[[], Non
     except OSError:
         yield False
         return
-    waited = False
+    waited = sharing = False
     kind = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
     try:
         try:
@@ -1689,12 +1692,43 @@ def under_way(kept: str, word: str, wait: bool = True, waiting: Callable[[], Non
             if waiting is not None:
                 waiting()
             try:
-                fcntl.flock(fh, kind)
+                if follow is None:
+                    fcntl.flock(fh, kind)
+                else:   # (its turn looked for every FOLLOW_EVERY seconds, the other's bar given on meanwhile)
+                    last = None
+                    while not _locked(fh, kind):
+                        rec = shared_bar(path + ".bar")
+                        if rec is not None and rec != last:
+                            follow(rec)
+                            last = rec
+                        time.sleep(FOLLOW_EVERY)
             except OSError:
                 waited = False
+        if bar and not waited:   # (its turn its own: its bar shared, for a run that waits behind it)
+            with contextlib.suppress(OSError):   # (one a run left that ended without its turn's end: not this run's)
+                os.remove(path + ".bar")
+            share_bar(path + ".bar", bar)
+            sharing = True
         yield waited
     finally:
+        if sharing:
+            share_bar("")
+            with contextlib.suppress(OSError):
+                os.remove(path + ".bar")
         fh.close()
+
+
+FOLLOW_EVERY = 0.5   # how often a run following another's (under_way) looks for its turn, and the other's bar (seconds)
+
+
+def _locked(fh, kind: int) -> bool:
+    """Whether the lock on ``fh`` was taken now (without waiting for it)."""
+    import fcntl
+    try:
+        fcntl.flock(fh, kind | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
 
 
 def clean_before(tool: str, word: str, now: float | None = None) -> dict | None:
@@ -1768,7 +1802,7 @@ def clean_again(kept: dict, runs: str) -> list[Check]:
         got = Outcome(str(c.get("tool") or c["name"]), str(c.get("version") or ""), [], facts=[str(f) for f in c.get("facts") or []], by_level=bool(c.get("by_level")))
         out.append(Check(c["name"], lambda got=got: got))
     last = out[-1].run()
-    note = f"not run again: nothing has changed since it passed {ago(time.time() - kept['at'])} ({runs} runs it)"
+    note = f"not run again: nothing has changed since it passed {ago(time.time() - kept['at'])} ('{runs}' runs it)"
     last.facts = [*(last.facts or ([] if last.by_level else [counted(0, f"{last.tool} finding")])), note]
     return out
 

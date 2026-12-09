@@ -1,5 +1,5 @@
 {
- "about": "Browser News's snapshot (dev/browsernews.py): what's new is said against this; --snapshot takes it again.",
+ "about": "Web Platform Updates' snapshot (dev/browsernews.py): what's new is said against this; --snapshot takes it again.",
  "mdn": {
   "version": "8.1.12",
   "known": [

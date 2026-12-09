@@ -428,10 +428,10 @@ class Data:
             return {"error": "The remote took more than a minute to answer, so how it stands isn't known yet: refresh to ask again",
                     "slow": True, "mode": mode}
         except (OSError, ValueError) as e:
-            return {"error": f"callboard status couldn't be run: {e}", "mode": mode}
+            return {"error": f"'callboard status' couldn't be run: {e}", "mode": mode}
         if not isinstance(st, dict):
             said = (got.stderr or "").strip().splitlines()
-            return {"error": said[-1] if said else f"callboard status said nothing (exit {got.returncode})", "mode": mode}
+            return {"error": said[-1] if said else f"'callboard status' said nothing (exit {got.returncode})", "mode": mode}
         if st.get("formula", "truenas-app") == "truenas-app":   # (an app that may be a Dionysus: asked who it is; another kind of remote isn't)
             st["hello"] = hello(str(st.get("host") or ""), st.get("web_port"))
         return st
@@ -769,7 +769,8 @@ class Data:
 
     def switch(self, q: dict) -> dict:
         """An integration ticked on or off on the Integrations page (callboard/catalog.py's switch: a catalogue entry the
-        file hasn't got added with its starter rules; off kept, enabled = false), the file saved as the Config tabs save it."""
+        file hasn't got added with its starter rules; off kept, enabled = false), or one put away in this project or brought
+        back (``hide``), the file saved as the Config tabs save it."""
         cfg = self._cfg()
         key = str(q.get("key") or "")
         if not key:
@@ -780,7 +781,8 @@ class Data:
             except policy.ConfigError as e:
                 raise ValueError(f"my standard: {e}") from None
         try:
-            data = catalog.switch(cfg, cfg.own, key, bool(q.get("on")))
+            # (``hide``: a catalogue entry put away in this project, or back — [catalog] hide, callboard/catalog.py's hide)
+            data = catalog.hide(cfg.own, key.removeprefix("catalog:"), bool(q["hide"])) if "hide" in q else catalog.switch(cfg, cfg.own, key, bool(q.get("on")))
             if cfg.defaults:
                 return self._alone(data)
             text = policy.save(cfg, data)
@@ -925,7 +927,7 @@ class Data:
         made = []
         if q.get("fill") and isinstance(data.get("integrations"), dict) and "shared" in data["integrations"]:   # (my standard asks for Shared Code: and every shared test, copies its own tests run; one's left out only with a reason)
             from callboard import templates
-            for name, t in templates.registry().items():
+            for name, t in templates.for_project(self.root).items():
                 if not t.get("error") and templates.sync(self.root, name):
                     made.append(t["title"])
         if cfg.local_only:   # (the local file was the whole setup: now it's the same setup again, laid over; emptied)

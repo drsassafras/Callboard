@@ -101,7 +101,7 @@ FILE = "callboard.toml"
 LOCAL = "callboard.local.toml"
 # An integration's place on the board ([integrations.<id>]): every word it may say there. What it's told is its own table's.
 SPEC_KEYS = ("enabled", "title", "kind", "cmd", "after", "follows", "stop_with", "needs", "letter", "requires", "branches", "doc", "priority", "min_workers")
-OWN_TABLES = ("config", "tags", "github", "gates", "gate", "tour", "templates", "ignored")   # (callboard.toml's tables that aren't an integration's rules)
+OWN_TABLES = ("config", "tags", "github", "gates", "gate", "tour", "templates", "ignored", "catalog")   # (callboard.toml's tables that aren't an integration's rules)
 STARTER = os.path.join(home.LIB, "starter.toml")
 
 LEVELS = ("fail", "warn", "info", "off")   # (worst first)
@@ -128,7 +128,7 @@ TAG_KINDS = ("release", "freeze", "preview", "alpha")
 # unit tests', whose runner is the project's own where it has one (tests/run.py).
 KIND_FILES = {"tests": "tests/run.py", "previews": "callboard/previews.py", "checks": "callboard/checks.py", "coverage": "callboard/coverage.py", "audit": "callboard/audit.py",
               "i18n": "callboard/i18n.py", "release": "callboard/release.py", "upkeep": "callboard/upkeep.py", "style": "callboard/style.py",
-              "shared": "callboard/shared.py", "mystandard": "callboard/standard.py", "websecurity": "callboard/websecurity.py"}
+              "shared": "callboard/shared.py", "mystandard": "callboard/standard.py", "websecurity": "callboard/websecurity.py", "haquality": "callboard/haquality.py"}
 def kind_file(kind: str) -> tuple[str, str, str]:
     """Where that kind's schema is: the file, how to say it, and the module it is when it's been imported."""
     path = KIND_FILES[kind]
@@ -688,6 +688,9 @@ def _stricter(shared: dict, local: dict, found: bool = False) -> tuple[dict, lis
         elif k == "ignored":   # (what was found and turned down: either file's, together — a notice less, never a rule)
             from callboard import detect
             out[k] = detect.laid_ignored(out.get(k), v)
+        elif k == "catalog":   # (the catalogue entries put away here: either file's, together — a shorter list, never a rule)
+            from callboard import catalog
+            out[k] = catalog.laid_hidden(out.get(k), v)
         elif k == "integrations" and isinstance(v, dict):
             ints = out.setdefault("integrations", {})
             for id_, spec in v.items():
@@ -1246,7 +1249,7 @@ class Config:
 
         def known(k: str, where: str) -> Setting:
             if k not in sch.settings and k in full.settings:
-                raise ConfigError(f"{where} {k}: an option of callboard tool {full.settings[k].tool}, which [integrations.{id_}] doesn't run")
+                raise ConfigError(f"{where} {k}: an option of 'callboard tool {full.settings[k].tool}', which [integrations.{id_}] doesn't run")
             if k not in sch.settings:
                 raise ConfigError(f"{where} {k}: not a setting of a {sch.kind} integration ({', '.join(sch.settings)})")
             return sch.settings[k]
@@ -2051,7 +2054,7 @@ def dumps(data: dict) -> str:
             return len(path) == 1
         if path[0] == "tour":   # ([tour.remotes.<name>]: each remote a Tour names, callboard/tour.py)
             return (len(path) == 1 and k == "remotes") or (len(path) == 2 and path[1] == "remotes")
-        if path[0] in ("tags", "config", "github"):
+        if path[0] in ("tags", "config", "github", "catalog"):
             return False
         if path[0] == "gate":   # ([gate.dev], [gate.stable], [gate.release]: what belongs to each)
             return len(path) == 1
@@ -2174,6 +2177,10 @@ def _check(self: Config) -> list[str]:
     if "ignored" in self.data:   # (what each integration's settings were offered and turned down: callboard/detect.py)
         from callboard import detect
         if why := detect.check_ignored(self.data["ignored"]):
+            raise ConfigError(why)
+    if "catalog" in self.data:   # (the catalogue entries put away on the Integrations page: callboard/catalog.py)
+        from callboard import catalog
+        if why := catalog.check_hidden(self.data["catalog"]):
             raise ConfigError(why)
     if "templates" in self.data:   # (the shared tests the project leaves out, each with the reason: callboard/templates.py)
         from callboard import templates

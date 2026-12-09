@@ -114,10 +114,11 @@
    "body": {
     "key": "text 300",
     "on": "bool",
+    "hide": "bool",
     "file": "one of standard|local",
     "scope": "text 40"
    },
-   "changes": "switches an integration on or off in the project's rules"
+   "changes": "switches an integration on or off in the project's rules, or puts one away on the Integrations page"
   },
   "POST /api/pins": {
    "body": {

@@ -1,0 +1,406 @@
+# Home Assistant's Integration Quality Scale, as callboard/haquality.py holds a project to it: every rule of the scale,
+# its tier (bronze, silver, gold, platinum: each tier asks for the ones before it too), what it asks in a line, and
+# what reads it where something can:
+#
+#   check    the function of callboard/haquality.py's CHECKS that reads the code for it ("" none);
+#   docs     a rule about the documentation: the words one of which a heading of the project's README or docs/ carries
+#            where the rule is written up ("(introduction)": the README says something before its first section), the
+#            section saying something — whether it's there, never how good it is;
+#   fields   for the two about a flow's fields: the translations' table (config or options) whose every field the
+#            documentation names;
+#   tests    a rule about how the integration behaves, shown by a test: each form a test may have ([what it is, said
+#            as the finding says it; then the patterns a test function has every one of, its name counted]). A test
+#            with the comment "# quality scale: <rule>" is the rule's too. Nothing is set up: the tests are found;
+#   applies  what in the code says the rule applies here (callboard/haquality.py's APPLIES): a rule marked exempt
+#            while it does is said.
+#
+# A rule with none of the first four is one only a person can judge, taken as the project's quality_scale.yaml says
+# it. Kept here, as data: a rule the scale gains or drops is one entry (tests/test_callboard.py holds the two together).
+#
+# The rules, and what each means in full: https://developers.home-assistant.io/docs/core/integration-quality-scale/rules
+
+# The Home Assistant release these rules were read at. Upkeep watches for a newer one ([upkeep] also, in callboard's own
+# callboard.toml) and moves this only once 'callboard tool haquality scale <release>' finds Home Assistant's list of
+# rules there the same as this file's: a rule added, dropped or moved to another tier is said first.
+scale = "2026.12.1"
+
+[[rule]]
+id = "action-setup"
+tier = "bronze"
+asks = "Actions are registered when the integration loads, not once per config entry."
+check = "action_setup"
+applies = "actions"
+
+[[rule]]
+id = "appropriate-polling"
+tier = "bronze"
+asks = "Where it polls, the polling interval suits the data."
+check = "appropriate_polling"
+
+[[rule]]
+id = "brands"
+tier = "bronze"
+asks = "The integration has its logo and icon (a custom integration's: its own brand/icon.png)."
+check = "brands"
+applies = "always"
+
+[[rule]]
+id = "common-modules"
+tier = "bronze"
+asks = "Common patterns are in common modules: the coordinator in coordinator.py, the base entity in entity.py."
+check = "common_modules"
+
+[[rule]]
+id = "config-flow"
+tier = "bronze"
+asks = "It is set up from the UI, through a config flow."
+check = "config_flow"
+
+[[rule]]
+id = "config-flow-test-coverage"
+tier = "bronze"
+asks = "The config flow is fully tested, with recovery from each error."
+check = "config_flow_tests"
+applies = "config_flow"
+
+[[rule]]
+id = "dependency-transparency"
+tier = "bronze"
+asks = "Its dependencies are open source, published on PyPI and built in a public pipeline."
+check = "dependency_transparency"
+applies = "requirements"
+
+[[rule]]
+id = "docs-actions"
+tier = "bronze"
+asks = "The documentation describes the actions the integration provides."
+check = ""
+docs = ["action", "service"]
+applies = "actions"
+
+[[rule]]
+id = "docs-conditions"
+tier = "bronze"
+asks = "The documentation describes the conditions the integration provides."
+check = ""
+docs = ["condition"]
+applies = "conditions"
+
+[[rule]]
+id = "docs-high-level-description"
+tier = "bronze"
+asks = "The documentation says what the integration is for and what it connects to."
+check = ""
+docs = ["(introduction)"]
+applies = "always"
+
+[[rule]]
+id = "docs-installation-instructions"
+tier = "bronze"
+asks = "The documentation gives step-by-step setup instructions, with what is needed first."
+check = ""
+docs = ["install", "setup", "set up", "getting started"]
+applies = "always"
+
+[[rule]]
+id = "docs-removal-instructions"
+tier = "bronze"
+asks = "The documentation says how to remove the integration."
+check = ""
+docs = ["remov", "uninstall", "delet"]
+applies = "always"
+
+[[rule]]
+id = "docs-triggers"
+tier = "bronze"
+asks = "The documentation describes the triggers the integration provides."
+check = ""
+docs = ["trigger"]
+applies = "triggers"
+
+[[rule]]
+id = "entity-event-setup"
+tier = "bronze"
+asks = "Entities subscribe to events when they are added and unsubscribe when they are removed."
+check = "entity_event_setup"
+
+[[rule]]
+id = "entity-unique-id"
+tier = "bronze"
+asks = "Every entity has a unique ID."
+check = "entity_unique_id"
+applies = "entities"
+
+[[rule]]
+id = "has-entity-name"
+tier = "bronze"
+asks = "Entities set has_entity_name to True and are named relative to their device."
+check = "has_entity_name"
+applies = "entities"
+
+[[rule]]
+id = "runtime-data"
+tier = "bronze"
+asks = "Runtime data is kept in ConfigEntry.runtime_data."
+check = "runtime_data"
+
+[[rule]]
+id = "test-before-configure"
+tier = "bronze"
+asks = "The config flow tests the connection before it creates the entry."
+check = ""
+applies = "address"
+tests = [["a config flow test that is given an error back for what was entered", "async_init|async_configure", "\\berrors\\b|cannot_connect|invalid_auth"]]
+
+[[rule]]
+id = "test-before-setup"
+tier = "bronze"
+asks = "Setup checks that the integration can be set up, and raises the right exception where it can't."
+check = "test_before_setup"
+tests = [["a test that sets it up with the device out of reach and finds the entry waiting or failed", "SETUP_RETRY|SETUP_ERROR|ConfigEntryNotReady|ConfigEntryAuthFailed"]]
+
+[[rule]]
+id = "unique-config-entry"
+tier = "bronze"
+asks = "The same device or service can't be set up twice."
+check = "unique_config_entry"
+tests = [["a config flow test that sets the same thing up twice and is turned away", "already_configured|\\babort"]]
+
+[[rule]]
+id = "action-exceptions"
+tier = "silver"
+asks = "Actions that fail raise ServiceValidationError or HomeAssistantError."
+check = "action_exceptions"
+applies = "actions"
+
+[[rule]]
+id = "config-entry-unloading"
+tier = "silver"
+asks = "A config entry can be unloaded and loaded again without a restart."
+check = "config_entry_unloading"
+applies = "always"
+tests = [["a test that unloads the entry", "async_unload|async_reload"]]
+
+[[rule]]
+id = "docs-configuration-parameters"
+tier = "silver"
+asks = "The documentation describes every option of the options flow."
+check = ""
+docs = ["setting", "option", "configur"]
+fields = "options"
+
+[[rule]]
+id = "docs-installation-parameters"
+tier = "silver"
+asks = "The documentation describes every field asked for during setup."
+check = ""
+docs = ["install", "setup", "set up", "configur", "parameter"]
+fields = "config"
+
+[[rule]]
+id = "entity-unavailable"
+tier = "silver"
+asks = "Entities are marked unavailable when the device or service can't be reached."
+check = "entity_unavailable"
+applies = "entities"
+tests = [["a test that loses the device and finds its entities unavailable", "STATE_UNAVAILABLE|[\\\"']unavailable[\\\"']"]]
+
+[[rule]]
+id = "integration-owner"
+tier = "silver"
+asks = "The integration names at least one owner."
+check = "integration_owner"
+applies = "always"
+
+[[rule]]
+id = "log-when-unavailable"
+tier = "silver"
+asks = "A lost connection is logged once, and once again when it comes back."
+check = ""
+tests = [["a test that reads the log (caplog) as the device is lost and comes back", "\\bcaplog\\b", "unavailable|outage|offline|disconnect|lost|recover"]]
+
+[[rule]]
+id = "parallel-updates"
+tier = "silver"
+asks = "Every entity platform sets PARALLEL_UPDATES."
+check = "parallel_updates"
+applies = "platforms"
+
+[[rule]]
+id = "reauthentication-flow"
+tier = "silver"
+asks = "New credentials can be entered without removing the integration."
+check = "reauthentication_flow"
+applies = "credentials"
+tests = [["a config flow test that starts from reauthentication", "reauth"]]
+
+[[rule]]
+id = "test-coverage"
+tier = "silver"
+asks = "The tests cover more than 95% of every module."
+check = "test_coverage"
+applies = "always"
+
+[[rule]]
+id = "devices"
+tier = "gold"
+asks = "Entities are grouped into devices, with complete device information."
+check = "devices"
+applies = "devices"
+
+[[rule]]
+id = "diagnostics"
+tier = "gold"
+asks = "Diagnostics can be downloaded, with sensitive data redacted."
+check = "diagnostics"
+tests = [["a test that asks for the diagnostics", "diagnostics"]]
+
+[[rule]]
+id = "discovery"
+tier = "gold"
+asks = "Devices are discovered, so nobody has to look up an address."
+check = "discovery"
+applies = "discovery"
+tests = [["a config flow test that starts from a discovery", "SOURCE_(ZEROCONF|DHCP|SSDP|BLUETOOTH|USB|MQTT|HOMEKIT)|zeroconf|dhcp|ssdp|bluetooth|discover"]]
+
+[[rule]]
+id = "discovery-update-info"
+tier = "gold"
+asks = "Discovery updates a known device's address when it changes."
+check = "discovery_update_info"
+applies = "discovery"
+
+[[rule]]
+id = "docs-data-update"
+tier = "gold"
+asks = "The documentation says how the data is updated, and how often."
+check = ""
+docs = ["update", "poll", "refresh", "how it"]
+
+[[rule]]
+id = "docs-examples"
+tier = "gold"
+asks = "The documentation gives automation examples or blueprints."
+check = ""
+docs = ["example", "blueprint"]
+
+[[rule]]
+id = "docs-known-limitations"
+tier = "gold"
+asks = "The documentation lists the known limitations."
+check = ""
+docs = ["limitation"]
+
+[[rule]]
+id = "docs-supported-devices"
+tier = "gold"
+asks = "The documentation lists the devices known to work, and those known not to."
+check = ""
+docs = ["device", "hardware", "compatib", "tested"]
+
+[[rule]]
+id = "docs-supported-functions"
+tier = "gold"
+asks = "The documentation describes the entities and functions provided."
+check = ""
+docs = ["entit", "function", "feature", "platform"]
+
+[[rule]]
+id = "docs-troubleshooting"
+tier = "gold"
+asks = "The documentation helps people solve common problems themselves."
+check = ""
+docs = ["troubleshoot", "problem", "faq"]
+
+[[rule]]
+id = "docs-use-cases"
+tier = "gold"
+asks = "The documentation shows what the integration can be used for."
+check = ""
+docs = ["use case", "usage"]
+
+[[rule]]
+id = "dynamic-devices"
+tier = "gold"
+asks = "Devices that appear after setup are added without a reload."
+check = ""
+tests = [["a test that adds a device after setup and finds its entities", "dynamic|new_device|added.{0,20}later|after.{0,20}setup", "device"]]
+
+[[rule]]
+id = "entity-category"
+tier = "gold"
+asks = "Configuration and diagnostic entities have their entity category."
+check = "entity_category"
+
+[[rule]]
+id = "entity-device-class"
+tier = "gold"
+asks = "Entities use a device class wherever one fits."
+check = "entity_device_class"
+
+[[rule]]
+id = "entity-disabled-by-default"
+tier = "gold"
+asks = "Entities few people need are disabled by default."
+check = "entity_disabled_by_default"
+
+[[rule]]
+id = "entity-translations"
+tier = "gold"
+asks = "Entity names come from the translation files."
+check = "entity_translations"
+applies = "entities"
+
+[[rule]]
+id = "exception-translations"
+tier = "gold"
+asks = "Error messages shown to people come from the translation files."
+check = "exception_translations"
+applies = "exceptions"
+
+[[rule]]
+id = "icon-translations"
+tier = "gold"
+asks = "Entity icons are defined in icons.json."
+check = "icon_translations"
+
+[[rule]]
+id = "reconfiguration-flow"
+tier = "gold"
+asks = "An entry's setup can be changed without removing it."
+check = "reconfiguration_flow"
+tests = [["a config flow test that starts from reconfigure", "reconfigure"]]
+
+[[rule]]
+id = "repair-issues"
+tier = "gold"
+asks = "Problems people can fix themselves are raised as repair issues."
+check = "repair_issues"
+tests = [["a test that finds the repair issue raised", "issue_registry|async_get_issue|\\bir\\.|repair"]]
+
+[[rule]]
+id = "stale-devices"
+tier = "gold"
+asks = "Devices that are gone are removed, or can be removed by hand."
+check = "stale_devices"
+tests = [["a test that takes a device away and finds it removed", "async_remove_config_entry_device|async_remove_device|device.{0,40}(removed|gone)|stale"]]
+
+[[rule]]
+id = "async-dependency"
+tier = "platinum"
+asks = "The library the integration depends on uses asyncio."
+check = ""
+applies = "requirements"
+
+[[rule]]
+id = "inject-websession"
+tier = "platinum"
+asks = "The library accepts Home Assistant's web session."
+check = "inject_websession"
+applies = "web"
+
+[[rule]]
+id = "strict-typing"
+tier = "platinum"
+asks = "The integration is fully typed, and checked with mypy in strict mode."
+check = "strict_typing"

@@ -466,7 +466,7 @@ def scan(image: str, local: bool = False) -> list[Vuln]:
         lines = (got.stderr or got.stdout).strip().splitlines()
         tail = next((ln for ln in reversed(lines) if ln.strip()), f"exit {got.returncode}")
         if "DENIED" in tail or "UNAUTHORIZED" in tail or "denied" in tail:
-            tail = "the registry wants a sign-in (docker login)"
+            tail = "the registry wants a sign-in ('docker login')"
         raise OSError(f"{image}: {tail[:160]}")
     return trivy_vulns(json.loads(got.stdout), image)
 
@@ -642,7 +642,7 @@ def look(inv: dict, scan_images: list[str] | None = None, local: bool = False, f
         for _ in range(steps - (1 if built or noted else 0)):
             told("CVEs in the image: the day's answers")
         if not saved_look.get("vulns") and saved_look.get("sig") is None:
-            return [], {}, ["CVEs not looked up yet (callboard tool upkeep does it)"]
+            return [], {}, ["CVEs not looked up yet ('callboard tool upkeep' does it)"]
         return ([Vuln(**v) for v in saved_look.get("vulns", [])], dict(saved_look.get("released", {})),
                 list(saved_look.get("notes", [])))
     vulns: list[Vuln] = []

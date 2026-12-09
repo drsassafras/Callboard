@@ -926,7 +926,7 @@ def files_problems(guide: dict, path: str = GUIDE, repo: str = ROOT, history: bo
     # (the first files ever kept may come in on their own; after that, only with an approval)
     if older is not None and older.get("approvals") == versions[k][1].get("approvals") and any(v.get("files") for _, v in versions[k + 1:]):
         out.append(f"{GUIDE_REL}'s files changed with no approval (only callboard/style.py approve writes them): "
-                   f"put it back as it was (git checkout {GUIDE_REL})")
+                   f"put it back as it was ('git checkout {GUIDE_REL}')")
     commit = versions[k][0]
     if commit is None:   # (approved here, not committed yet)
         return out
@@ -942,7 +942,7 @@ def files_problems(guide: dict, path: str = GUIDE, repo: str = ROOT, history: bo
 
 # (said of a kept file that was changed after it was approved and committed so: no look is in it to approve, but the
 # Before it keeps isn't in git for anyone else; once no look waits, check keeps the files as they are now: keep_unchanged)
-STALE_FILE = (": it changed after it was approved. Once no look waits, callboard tool style check keeps the files "
+STALE_FILE = (": it changed after it was approved. Once no look waits, 'callboard tool style check' keeps the files "
               "as they are now; then commit the guide")
 
 
@@ -957,7 +957,7 @@ def guide_problems(guide: dict | None = None) -> list[str]:
     # (a guide sealed before the seal took in its files: its looks' alone, until the next approval writes it again)
     if guide.get("format") != FORMAT or guide.get("seal") not in (seal(looks_, files), *([seal(looks_)] if files else [])):
         out.append(f"{GUIDE_REL} wasn't written by callboard/style.py approve (its seal doesn't match its looks): "
-                   f"put it back as it was (git checkout {GUIDE_REL})")
+                   f"put it back as it was ('git checkout {GUIDE_REL}')")
     return out + files_problems(guide, history=history)
 
 
@@ -1341,7 +1341,7 @@ def _sample(out: str, before: str | None, shown: str, live=None, stop=None) -> i
                   "drawing, or that its security policy blocked a script of): the review page says which. Those aren't changes in the look.")
     else:
         print("  No Before to compare with (approve keeps the approved files in git; or give one: sample --before <folder>).")
-    print(f"For the maintainer to see and approve them: {REVIEW}")
+    print(f"For the maintainer to see and approve them: '{REVIEW}'")
     return 0
 
 
@@ -1416,7 +1416,7 @@ def _pictures(out: str, waiting: Progress | None = None, workers: list | None = 
     if stop is not None and stop.is_set():
         return None
     if code:
-        print("Playwright couldn't take the pictures (see above). It needs: npm ci --prefix dev && npx --prefix dev playwright install chromium",
+        print("Playwright couldn't take the pictures (see above). It needs: 'npm ci --prefix dev', then 'npx --prefix dev playwright install chromium'",
               file=sys.stderr)
         return None
     return shots
@@ -1790,10 +1790,10 @@ _JS = ("var R=window.REVIEW;"
        "c.classList.add('stale');c.querySelectorAll('.ok').forEach(function(k){k.disabled=true;k.textContent='Changed since this sample';});"
        "if(!c.querySelector('.stalenote')){var n=document.createElement('p');n.className='stalenote';"
        "n.textContent='Its code has changed since this sample was made, so what you see here is not what it looks like now. '"
-       "+'To see it as it is now, close this page and run: callboard tool style review';c.insertBefore(n,c.children[1]||null);}}});"
+       "+'To see it as it is now, close this page and run: \\'callboard tool style review\\'';c.insertBefore(n,c.children[1]||null);}}});"
        "var bad=Object.keys(d.refused||{});msg.textContent=d.approved.length+' approved'+(bad.length?'; '+bad.length+"
-       "' not, because their code changed since this sample. To make it again: callboard tool style review':'');"
-       "if(!a.closest('.stale'))a.disabled=false;left();}).catch(function(){msg.textContent='The review server didn\\'t answer: is callboard tool style review still running?';"
+       "' not, because their code changed since this sample. To make it again: \\'callboard tool style review\\'':'');"
+       "if(!a.closest('.stale'))a.disabled=false;left();}).catch(function(){msg.textContent='The review server didn\\'t answer: is \\'callboard tool style review\\' still running?';"
        "a.disabled=false;});});"
        # (a change's buttons act on every theme of it at once: all its pairs)
        # (the looks with no visible change: listed open, each with its code)
@@ -1879,7 +1879,7 @@ _JS = ("var R=window.REVIEW;"
        "var V=R&&R.v||0,WAIT=(R&&R.wait||90)*1000,LAST=Date.now(),WANT='the sample';"
        "function giveUp(){var m=document.querySelector('.making');if(m){m.classList.add('stuck');"
        "m.textContent='Stopped waiting: nothing came for '+Math.round(WAIT/1000)+' s from '+WANT+'. What the page saw is in the terminal "
-       "where callboard tool style review runs.';}"
+       "where \\'callboard tool style review\\' runs.';}"
        "if(window.pageGiveUp)pageGiveUp(WANT,R.token);}"
        "function poll(){if(!R||!document.querySelector('.making:not(.stuck)'))return;if(Date.now()-LAST>WAIT)return giveUp();"
        "fetch('/live',{headers:{'X-Page-Token':R.token}}).then(function(r){if(!r.ok)throw new Error('/live answered '+r.status);return r.json()}).then(function(d){"
@@ -1933,7 +1933,7 @@ def approve(out: str = SAMPLE, ask=None, guide_path: str = GUIDE, now: dict | No
     if made.get("fingerprint") != fp or made.get("made_from") != made_from() or not os.path.exists(os.path.join(out, "index.html")) or \
             any(not os.path.exists(os.path.join(out, p)) for p in made.get("shots", [])):
         print("There's no sample of the looks that differ now (or the code changed since it was made). Look at them first "
-              f"(it makes the sample, and has the Approve buttons): {REVIEW}", file=sys.stderr)
+              f"(it makes the sample, and has the Approve buttons): '{REVIEW}'", file=sys.stderr)
         return 1
     for state in ("new", "changed", "gone"):
         for k in diff[state]:
@@ -2073,7 +2073,7 @@ def review(out: str = SAMPLE, terminal: str = "screen", open_browser: bool = Tru
     if make is None:
         made, page = made_in(out)
         if not page or "items" not in made:
-            print(f"There's no sample to review, and no look waits for approval (when one does, {REVIEW} makes it).", file=sys.stderr)
+            print(f"There's no sample to review, and no look waits for approval (when one does, '{REVIEW}' makes it).", file=sys.stderr)
             return 1
     else:   # (the page at once, the sample on its way)
         made, page = {"items": []}, page_html([], {}, "", None, True, None, total=0, making=(
@@ -2137,8 +2137,8 @@ def review(out: str = SAMPLE, terminal: str = "screen", open_browser: bool = Tru
         n, total = len(items), len(st["items"])
         said_now = (f"Making the sample: {n} of {total} look{'s' if total != 1 else ''} ready. The rest show here as soon as their "
                     "pictures are taken." if not st.get("stuck") else
-                    f"The sample couldn't be made (what callboard tool style review said has why). {n} of {total} are here to approve; "
-                    f"for the rest, close this page and run {REVIEW} again.")
+                    f"The sample couldn't be made (what 'callboard tool style review' said has why). {n} of {total} are here to approve; "
+                    f"for the rest, close this page and run '{REVIEW}' again.")
         page = page_html(items, shots, st["fingerprint"], st["off"], st["compared"], st["source"], making=said_now, total=total,
                          stuck=bool(st.get("stuck")))[0]
         keep = [{k: it[k] for k in ("id", "state", "look", "was", "now")} for it in st["items"]]
@@ -2169,7 +2169,7 @@ def review(out: str = SAMPLE, terminal: str = "screen", open_browser: bool = Tru
             cur["making"] = False
         else:
             cur.update(page=page_html([], {}, "", None, True, None, total=0, stuck=True, making=(
-                f"The sample couldn't be made (what callboard tool style review said has why). Close this page and run {REVIEW} again."))[0],
+                f"The sample couldn't be made (what 'callboard tool style review' said has why). Close this page and run '{REVIEW}' again."))[0],
                 v=cur["v"] + 1, making=False)
     worker = threading.Thread(target=making, name="style-sample", daemon=True)
 
@@ -2233,7 +2233,7 @@ def review_line(n: int, out: str = SAMPLE, now: dict | None = None) -> str:
     """callboard's line for looks waiting: how many, and the one command that opens the page to approve them (in another
     terminal, while the other checks run), to paste as it is — review makes the sample again first when it doesn't show
     what's waiting (sample_shows; ``out`` and ``now`` are the sample's folder and the looks, as review would take them)."""
-    return f"{n} look{'s need' if n != 1 else ' needs'} your approval: {REVIEW}"
+    return f"{n} look{'s need' if n != 1 else ' needs'} your approval: '{REVIEW}'"
 
 
 def guide_line(found: list[str]) -> str:
@@ -2280,7 +2280,7 @@ def main(argv: list[str]) -> int:
             issue({"fail": "error", "warn": "warning", "info": "notice"}.get(level, ""), p.strip())
         if waiting:   # (the looks alone: what the review shows; the guide's own problems aren't looks to approve)
             print(f"{waiting} look{'s' if waiting != 1 else ''} not in the style guide, for the maintainer to look at and "
-                  f"approve: {REVIEW}")
+                  f"approve: '{REVIEW}'")
             said(review_line(waiting, now=now))
             then(0 if made is not None or sample_shows(diff) else 1)   # (on the board: its next step makes the sample, unless it shows them)
         elif found:   # (no look waits: nothing to review, the guide itself to put right, as each problem says)

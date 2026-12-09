@@ -1,7 +1,9 @@
 """The catalogue (callboard/catalog.toml): every integration callboard knows, and the project's own beside them, as the
 UI's Integrations page lists them — each ticked (on the board), unticked (in callboard.toml but off) or not there yet.
 
-    entries(cfg, root)        the page's list: the catalogue's and the file's integrations, one each, with their tags
+    entries(cfg, root)        the page's list: the catalogue's and the file's integrations, one each, with their tags,
+                              whether each applies to the project (``verdict``) and the ones put away (``tuck``)
+    hide(data, cid, on)       callboard.toml's tables with one entry put away in this project ([catalog] hide), or back
     switch(cfg, data, key, on)  callboard.toml's tables with one ticked on or off (``data``: the file's own, as saved)
 
 Ticking an entry the file hasn't got adds it: [integrations.<id>] as the catalogue has it, and its rules from
@@ -23,6 +25,7 @@ from callboard import home, memo, policy
 CATALOG = os.path.join(home.LIB, "catalog.toml")
 # (the page's groups, by what each checks, in its order: "own", the project's own commands, last)
 GROUPS = ("setup", "unit", "integration", "analysis", "build", "coverage", "security", "care", "own")
+HIDE = ("catalog", "hide")   # (callboard.toml's [catalog] hide: the entries put away in this project)
 FIELDS = ("title", "letter", "kind", "cmd", "requires", "after", "follows", "stop_with")   # (what of an entry goes into [integrations.<id>])
 
 
@@ -166,11 +169,14 @@ def entries(cfg: policy.Config, root: str) -> list[dict]:
     for cid, e in cat.items():
         if cid not in taken:
             out.append(_entry(e, cid, None, here, pins, root, False))
-    # (one that runs a command not every computer has, Ghostlight: where it isn't here, not listed at all — one of the
-    # file's with a command of its own for that entry still is)
-    gone = {cid for cid, e in cat.items() if e.get("hidden_without") and shutil.which(e["hidden_without"]) is None}
-    out = [x for x in out if x["catalog"] not in gone or (x["in_file"] and x["cmd"] != cat[x["catalog"]]["cmd"])]
     out.append(tour_entry(cfg, root))
+    # whether each applies to this project (``verdict``), and the ones the page puts away until they're asked for
+    # (``tucked``): never one the file has, on or off
+    from callboard import install
+    fit = install.fits(root, None, here)
+    away = hidden(cfg.data)
+    for x in out:
+        tuck(x, cat.get(x["catalog"]) or {}, fit, away)
     order = {g: n for n, g in enumerate(GROUPS)}
     keys = list(cat)
     listed = sorted(out, key=lambda x: (order[x["group"]], keys.index(x["catalog"]) if x["catalog"] else len(keys) if x["key"] == TOUR else 0))   # (the Tour: last of its group)
@@ -185,6 +191,77 @@ def entries(cfg: policy.Config, root: str) -> list[dict]:
             listed[x["at"]]["group"] = listed[board[n - 1]["at"]]["group"]
     listed = [listed[x["at"]] for x in board]
     return listed
+
+
+def hidden(data: dict) -> list[str]:
+    """[catalog] hide as a file says it: the catalogue entries (by id; "tour" the Tour) put away in this project whatever
+    was found for them."""
+    got = (data.get(HIDE[0]) or {}).get(HIDE[1]) if isinstance(data.get(HIDE[0]), dict) else None
+    return [x for x in got if isinstance(x, str)] if isinstance(got, list) else []
+
+
+def check_hidden(got: object) -> str:
+    """What's wrong with a [catalog] table as written ("" when nothing): hide, a list of the entries' ids."""
+    if not isinstance(got, dict) or set(got) - {HIDE[1]} or not isinstance(got.get(HIDE[1], []), list) or any(not isinstance(x, str) for x in got.get(HIDE[1], [])):
+        return f"[{HIDE[0]}]: {HIDE[1]}, a list of the catalogue entries put away in this project ([\"i18n\"])"
+    return ""
+
+
+def laid_hidden(under: object, over: object) -> dict:
+    """Two files' [catalog] together: what either put away."""
+    out: list[str] = []
+    for got in (under, over):
+        out += [x for x in hidden({HIDE[0]: got}) if x not in out]
+    return {HIDE[1]: out}
+
+
+def verdict(e: dict, found: bool, fits: bool) -> str:
+    """Whether a catalogue entry applies to a project: "found" (callboard init finds it here), "always" (every
+    project), "fits" (what it would work on is here: its to tick), else "no" — by its ``applies`` (catalog.toml)."""
+    mode = str(e.get("applies") or "found")
+    return "found" if found else "always" if mode == "always" else "fits" if mode == "fits" and fits else "no"
+
+
+def tuck(x: dict, e: dict, fit: dict[str, list[dict]], away: list[str]) -> None:
+    """A page entry told whether it applies here (``applies``, ``fits``: what it would work on; ``looked_for``), and
+    whether the page puts it away (``tucked``, with ``tucked_why``): "you" ([catalog] hide), "missing" (the command it
+    runs isn't on this computer: Ghostlight), "no" (nothing here for it). One the file has is never put away."""
+    cid = x["catalog"] or (TOUR if x["key"] == TOUR else "")
+    if x["key"] == TOUR:
+        e = {"applies": "found", "looks_for": "a project one of the Tour's formulas fits (a TrueNAS app, a Home Assistant integration)"}
+    x["applies"] = verdict(e, x["found"], bool(fit.get(cid))) if cid else "own"
+    x["fits"] = fit.get(cid, []) if x["applies"] == "fits" else []
+    x["looked_for"] = str(e.get("looks_for") or "")
+    need = str(e.get("hidden_without") or "")
+    why = "you" if cid in away else "missing" if need and shutil.which(need) is None else "no" if x["applies"] == "no" else ""
+    x["tucked"] = "" if x["in_file"] or not cid else why
+    x["tucked_why"] = {"": "", "you": "put away in this project's settings ([catalog] hide)",
+                       "missing": f"needs {need}, which isn't installed on this computer",
+                       "no": f"looked for {x['looked_for']}: this project has none"}[x["tucked"]]
+
+
+def hide(data: dict, cid: str, on: bool) -> dict:
+    """callboard.toml's tables (``data``, the file's own) with one catalogue entry put away in this project, or back:
+    [catalog] hide, the table gone with its last one."""
+    if cid != TOUR and cid not in catalog():
+        raise policy.ConfigError(f"no {cid!r} in the catalogue")
+    out = copy.deepcopy(data)
+    got = [x for x in hidden(out) if x != cid] + [cid] * on
+    if got:
+        out[HIDE[0]] = {HIDE[1]: got}
+    else:
+        out.pop(HIDE[0], None)
+    return out
+
+
+def also_fits(root: str, added: set[str]) -> list[str]:
+    """The catalogue entries that fit this project and aren't callboard init's to add (``added``: the ones it did), by
+    title: said after what it wrote, each the person's to tick on the Integrations page."""
+    from callboard import install
+    here = evidence(root)
+    fit = install.fits(root, None, here)
+    return [str(e["title"]) for cid, e in catalog().items() if cid not in added and verdict(e, False, bool(fit.get(cid))) in ("fits", "always")
+            and not (e.get("hidden_without") and shutil.which(e["hidden_without"]) is None)]
 
 
 TOUR = "tour"   # (the Tour's entry: its key and id on the page. Not an integration: callboard.toml's [tour], no block of checks)
@@ -324,6 +401,9 @@ def switch(cfg: policy.Config, data: dict, key: str, on: bool) -> dict:
             if not on:
                 return out
             e = cat[cid]
+            if cid in hidden(out):   # (ticked: it's wanted here, so no longer put away)
+                out = hide(out, cid, False)
+                ints = out.setdefault("integrations", {})
             id_ = cid
             n = 2
             while id_ in ints or (id_ in out and not isinstance(out[id_], dict)):

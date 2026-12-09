@@ -303,7 +303,7 @@ def load() -> tuple[dict | None, str]:
             with open(SAVED, encoding="utf-8") as fh:
                 saved = json.load(fh)
         except (OSError, ValueError):
-            saved, why = None, f"no coverage saved yet: the unit tests save it as they run ({saving_cmd()}): run them once"
+            saved, why = None, f"no coverage saved yet: the unit tests save it as they run ('{saving_cmd()}'): run them once"
         else:
             why = "" if saved.get("code") == code_signature() else \
                 f"{PKG_NAME}/ has changed since the coverage was saved: run the unit tests again ({saving_cmd()})"
@@ -341,11 +341,11 @@ def load_lang(lang: str) -> tuple[dict | None, str, str]:
         with open(SAVED_LANG.format(lang=lang), encoding="utf-8") as fh:
             saved = json.load(fh)
     except (OSError, ValueError):
-        return None, f"no {name} coverage saved yet: the unit tests save it as they run (callboard tool unittests): run them once", ""
+        return None, f"no {name} coverage saved yet: the unit tests save it as they run ('callboard tool unittests'): run them once", ""
     if saved.get("why"):   # (its tests ran, and said why they couldn't measure: a tool that isn't here)
         return None, f"{name}: {saved['why']}", str(saved.get("tests") or "")
     if saved.get("code") != lang_signature(lang):
-        return None, f"the {name} code has changed since its coverage was saved: run the unit tests again (callboard tool unittests)", ""
+        return None, f"the {name} code has changed since its coverage was saved: run the unit tests again ('callboard tool unittests')", ""
     return saved.get("files") or {}, "", str(saved.get("tests") or "")
 
 

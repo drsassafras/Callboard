@@ -16,6 +16,8 @@ under way is callboard/unittests.py's to keep (``Among``: a file a run, locked w
 
 import math
 import os
+import re
+import sys
 import threading
 import time
 from collections.abc import Sequence
@@ -75,6 +77,7 @@ def pages(asked: int) -> int:
 LAST = 3          # the priority of a run that names none: after the tests' (1) and the previews' (2)
 PRIORITY = {"tests": 1, "previews": 2}   # each kind of integration's priority, where its own settings name none ([integrations.<id>] priority)
 PRIORITY_VAR, LEAST_VAR = "CALLBOARD_PRIORITY", "CALLBOARD_MIN_WORKERS"   # (what callboard's board tells each integration's command: callboard/plan.py)
+TASK_VAR = "CALLBOARD_TASK"   # (the task a run is part of, where one process's isn't: its runs share one least — ``Among``)
 
 
 def shares(asked: list[int], most: int, priority: Sequence[int] | None = None, least: Sequence[int] | None = None) -> list[int]:
@@ -113,8 +116,10 @@ def allowed(runs: Sequence[tuple[int, int | None]], mine: int, most: int, priori
     — so the computer's workers are at work wherever there are tests to run, the first priority's first, and given
     back as soon as their own run has work for them. Never more than it asked for; and never more than the computer
     has free of the others' workers at work now (one that started alone, with every worker on a long test, is over its
-    part until each of them is done: the part of this run it's still using isn't this run's to start on yet), but
-    always its least, so it gets on. ``wanted``: how many of its workers each run would have at work if it might
+    part until each of them is done: the part of this run it's still using isn't this run's to start on yet) — save
+    what a run of a lower priority has at work over its own part: that was only lent it, and a run before it on the line
+    has it back at once (the tests, the previews' containers still on what they took while the tests had none to run:
+    they give way as each is done with it, and are never what the tests wait for) — but always its least, so it gets on. ``wanted``: how many of its workers each run would have at work if it might
     (those at work, and those waiting for room; None: as many as are at work) — only the part a run doesn't want is
     another's to use, so one held under its part for a moment isn't taken for one that needs no more."""
     asked = [a for a, _ in runs]
@@ -126,8 +131,9 @@ def allowed(runs: Sequence[tuple[int, int | None]], mine: int, most: int, priori
     before = sum(asked[j] - part[j] for j in hungry if priority[j] < priority[mine])
     peers = sum(1 for j in hungry if priority[j] == priority[mine])
     may = min(asked[mine], part[mine] + max(0, spare - before) // (peers + 1))
-    # (what the others are really using — one that hasn't said: its part — leaves this much of the computer's)
-    free = most - sum(part[j] if busy is None else busy for j, (_, busy) in enumerate(runs) if j != mine)
+    # (what the others are really using — one that hasn't said: its part — leaves this much of the computer's; one of a
+    # lower priority counted at no more than its part, what it has over that this run's to take back)
+    free = most - sum(part[j] if busy is None else min(busy, part[j]) if priority[j] > priority[mine] else busy for j, (_, busy) in enumerate(runs) if j != mine)
     low = max(1, min((list(least) if least is not None else [1] * len(runs))[mine], asked[mine]))
     return max(low, min(may, free))
 
@@ -135,12 +141,26 @@ def allowed(runs: Sequence[tuple[int, int | None]], mine: int, most: int, priori
 YOUNG = 5   # how long a run's file is taken as a living run's without asking its lock (seconds): the moment it's made in
 
 
+# (the folder of runs a suite's tests are among: callboard/unittests.py's, of its own — ``folder``. Not named CALLBOARD_…:
+# a suite takes every CALLBOARD_ setting out of its own environment as it starts, so callboard's board feeds nothing from
+# inside a test — callboard's own does — and this one, taken with them, had the tools its tests start back among the
+# computer's runs)
+APART_VAR = "CB_RUNS_APART"
+
+
 def folder() -> str:
     """Where the runs under way are kept: one folder for every project of the user's, whatever cache each names
-    ($CALLBOARD_CACHE's own where that's set: a run kept apart, as its cache is)."""
+    ($CALLBOARD_CACHE's own where that's set: a run kept apart, as its cache is). Else, in a suite's tests (APART_VAR,
+    which callboard/unittests.py sets for its workers), a folder of the run's own: a tool a test runs (a check tool's
+    checks, a run of tests inside a test) is that test's work, one of the run's workers already — among the
+    computer's runs it was one more, its least taken off the top and its part of what's left besides, and a board
+    alone on the computer had its tests down to 2 of their 12 workers while the tests' own tools took the rest."""
     named = os.environ.get("CALLBOARD_CACHE", "")
     if named:
         return os.path.join(named, "runs")
+    apart = os.environ.get(APART_VAR, "")
+    if apart:
+        return apart
     return os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "callboard-runs")
 
 
@@ -150,13 +170,16 @@ class Among:
     of the user's (``folder``), locked while its run lives (flock: the system lets go of it when the process ends,
     however it ends), so a run that was killed counts for nothing."""
 
-    def __init__(self, asked: int, where: str | None = None, limit: int | None = None, priority: int = LAST, least: int = 1) -> None:
+    def __init__(self, asked: int, where: str | None = None, limit: int | None = None, priority: int = LAST, least: int = 1, floor: int = 1) -> None:
         """Among the runs in ``where`` (``folder()`` when not given), asking for ``asked`` workers of ``limit``
         (``most()``); alone, and with all it asked for, where the folder can't be written or there's no flock.
         ``priority`` and ``least``: where callboard's board didn't tell this command its own (PRIORITY_VAR, LEAST_VAR:
-        its integration's, callboard/plan.py) — a tool run by hand."""
+        its integration's, callboard/plan.py) — a tool run by hand; ``floor``: the least it has whatever it's told (the
+        page checks' pages: ``Borrowed``). Its task: the one its board named (TASK_VAR), else its process — the
+        runs one task keeps at once (the Previews' image build and its containers) share the task's least (``ranks``)."""
         self.asked, self.where, self.limit = max(1, asked), where or folder(), limit
-        self.priority, self.least = _told(PRIORITY_VAR, priority), _told(LEAST_VAR, least)
+        self.priority, self.least = _told(PRIORITY_VAR, priority), max(1, floor, _told(LEAST_VAR, least))
+        self.task = re.sub(r"[^A-Za-z0-9_-]", "", os.environ.get(TASK_VAR, "")) or str(os.getpid())
         self.path, self.fd = "", -1
         self.wanted: dict[str, int | None] = {}   # (each run's workers wanted, as its file last said: ``others`` reads them)
         if fcntl is None:
@@ -164,7 +187,7 @@ class Among:
         try:
             os.makedirs(self.where, exist_ok=True)
             # (its name: when it started, then one no other run has — the first to start dealt to first)
-            self.path = os.path.join(self.where, f"{_now():020d}-{os.urandom(8).hex()}.{self.priority}.{self.least}.{self.asked}")
+            self.path = os.path.join(self.where, f"{_now():020d}-{os.urandom(8).hex()}.{self.task}.{self.priority}.{self.least}.{self.asked}")
             self.fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
@@ -215,16 +238,20 @@ class Among:
 
     def ranks(self, runs: list[tuple[str, int, int | None]]) -> tuple[list[int], list[int]]:
         """Each of ``runs``' priority and its least, as its file's name says them (one named the older way: the last
-        priority, and one)."""
-        priority, least = [], []
+        priority, and one). A task's least is its own once, not once a run: the first of its runs to start has it, the
+        others of the same task one each, so they get on — the Previews' image build and its two containers are one
+        task's least between them, not three (a run named without its task is a task of its own)."""
+        priority, least, seen = [], [], set()
         for name, _, _ in runs:
             words = name.split(".")
             try:
                 p, low = (max(1, int(words[-3])), max(1, int(words[-2]))) if len(words) >= 4 else (LAST, 1)
             except ValueError:
                 p, low = LAST, 1
+            task = (words[-4], p) if len(words) >= 5 else (name, p)
             priority.append(p)
-            least.append(low)
+            least.append(1 if task in seen else low)
+            seen.add(task)
         return priority, least
 
     def share(self) -> int:
@@ -361,7 +388,19 @@ class Places:
 # cores (its 99th percentile, a second at a time; 3.2 at most), where a worker — one Python — takes a core at most.
 # A page's reload, in such a moment, is what timed out on a busy computer: so a page weighs its burst, two workers.
 PAGE_WEIGHT = 2
+# The pages a page check always has, of those it asks for (``Borrowed``): its least, at the tests' priority. The page
+# checks are a suite's longest group, often its whole run (Dionysus's: 304 s of 308), and Web Security starts once
+# their record is kept (callboard/plan.py's "sooner"): drawn a page at a time while the rest of the suite and the
+# Previews had the computer's workers, they ended with the suite, and Web Security waited for all of it.
+PAGES_LEAST = 2
 RUNS_VAR = "CALLBOARD_TESTS_RUNS"   # the folder of runs under way a run of tests is among (``folder``'s, as it saw it), told to its workers: what a page check there borrows from
+
+
+def _runs_here() -> str:
+    """The folder of runs the run of tests this process is a worker of is among, as its worker took it (testfeed's RUNS:
+    taken out of the environment as the worker starts, so the tools its tests start aren't told it); "" outside one."""
+    feed = sys.modules.get("callboard.testfeed")
+    return str(getattr(feed, "RUNS", "") or "")
 
 
 class Borrowed:
@@ -376,9 +415,11 @@ class Borrowed:
 
     def __init__(self, asked: int, where: str | None = None, limit: int | None = None, priority: int = PRIORITY["tests"]) -> None:
         """``asked`` pages, among the runs in ``where`` (else the folder the run of tests this is part of was among,
-        RUNS_VAR, else ``folder()``), of ``limit`` workers (``most``)."""
+        RUNS_VAR — said to this process, else as the worker it's in took it: ``_runs_here`` — else ``folder()``), of
+        ``limit`` workers (``most``)."""
         self.asked = pages(asked)
-        self.among: Among | None = Among(self.asked * PAGE_WEIGHT, where or os.environ.get(RUNS_VAR) or None, limit, priority)
+        self.among: Among | None = Among(self.asked * PAGE_WEIGHT, where or os.environ.get(RUNS_VAR) or _runs_here() or None, limit, priority,
+                                         floor=min(self.asked, PAGES_LEAST) * PAGE_WEIGHT)
         self.count = max(1, min(self.asked, self.among.allowed() // PAGE_WEIGHT))
         # (all of them at work, and no more wanted: what it doesn't take of its part is the others')
         self.among.tell(self.count * PAGE_WEIGHT, self.count * PAGE_WEIGHT)

@@ -37,6 +37,21 @@ _FAILED = os.environ.pop("CALLBOARD_TESTS_FAILED", "")
 _LEFT_OUT = frozenset(x for x in os.environ.pop("CALLBOARD_TESTS_EXCLUDE", "").split(",") if x)
 # (the test classes the run is of alone, by their names — callboard tool unittests --only: none named, every class)
 _ONLY = frozenset(x for x in os.environ.pop("CALLBOARD_TESTS_ONLY", "").split(",") if x)
+# (the folder of the computer's runs the run is among, for the page checks in this worker to borrow their pages from —
+# callboard/budget.py's RUNS_VAR and Borrowed: taken as the rest are, so a tool a test starts — the accessibility check,
+# whose pages are Borrowed too — isn't told it, and is among the run's own runs (budget.APART_VAR), the test's work, not
+# one more run beside it: three such took the tests of a board alone down to 2 of their 12 workers. And ``RUNS``, what
+# Borrowed reads, only while the worker runs a group that says ``own_worker`` (the project's page checks): a test of
+# another group that draws pages — callboard's own, of its page checks' template — is that test's work too)
+_RUNS = os.environ.pop("CALLBOARD_TESTS_RUNS", "")
+RUNS = ""
+
+
+def _borrowing(cls: object) -> None:
+    """The group a worker runs now is of ``cls``: the computer's runs its pages are borrowed of where it says
+    ``own_worker`` (RUNS), else none — what a test draws is its worker's (budget.APART_VAR)."""
+    global RUNS
+    RUNS = _RUNS if _alone(cls) else ""
 
 
 def order(keys: list[str], alone: set[str] | frozenset[str] = frozenset(), took: dict | None = None,
@@ -270,6 +285,7 @@ def pytest_runtestloop(session):
 def _protocol(session, q: Queue, item, nextitem) -> None:
     """One test run as pytest's own loop runs it, its time kept for its group."""
     t0 = time.monotonic()
+    _borrowing(getattr(item, "cls", None))
     item.config.hook.pytest_runtest_protocol(item=item, nextitem=nextitem)
     q.spent(_group(item), time.monotonic() - t0)
     if session.shouldfail:
@@ -419,6 +435,7 @@ class _Taken(unittest.TestSuite):
     def __iter__(self):
         while (g := self.q.take()) is not None:
             t0 = time.monotonic()
+            _borrowing(type(self.by[g][0]) if self.by[g] else None)
             yield from self.by[g]
             self.q.spent(g, time.monotonic() - t0)
 

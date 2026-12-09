@@ -37,6 +37,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -295,7 +296,91 @@ def evidence(root: str, files: list[str] | None = None) -> dict[str, list[dict]]
         build.append({"what": "Docker", "from": docker[0] if len(docker) == 1 else _n(len(docker), "Dockerfile"), "needs": "", "option": ""})
     if build:
         found["build"] = build
+    # HA Quality Scale: where there's a Home Assistant integration (callboard/haquality.py's: a folder of
+    # custom_components with a manifest.json that names its domain)
+    from callboard import haquality
+    pkg = haquality.integration(root) if any(f.startswith("custom_components/") and f.endswith("/manifest.json") for f in files) else ""
+    if pkg:
+        found["haquality"] = [{"what": "Home Assistant", "from": f"{pkg}/manifest.json", "needs": "", "option": ""}]
     return found
+
+
+DEPENDENCY_FILES = ("pyproject.toml", "package.json", "go.mod")   # (with requirements*.txt, a Dockerfile and dev/tools.toml: what Dependencies reads)
+
+
+def fits(root: str, files: list[str] | None = None, ev: dict[str, list[dict]] | None = None) -> dict[str, list[dict]]:
+    """What in this project an integration that isn't callboard init's to add would have to work on, by its catalogue
+    entry (catalog.toml's ``applies = "fits"``): each [{"what", "from"}], as ``evidence`` says what init found. An entry
+    with none here doesn't apply to the project: the Integrations page puts it away with the others that don't
+    (callboard/catalog.py's ``tucked``). One that couldn't be looked for is said to fit, with why: nothing is put away
+    for a mistake."""
+    files = tracked(root) if files is None else files
+    ev = evidence(root, files) if ev is None else ev
+    out: dict[str, list[dict]] = {}
+
+    def look(cid: str, find) -> None:
+        try:
+            got = find()
+        except (OSError, ValueError, KeyError, TypeError, policy.ConfigError) as e:
+            got = [("couldn't be looked for", str(e))]
+        if got:
+            out[cid] = [{"what": what, "from": where} for what, where in got]
+
+    python = [x for x in (ev.get("unit") or []) + (ev.get("types") or []) if x.get("what") == "Python"]
+    tests = [x for x in ev.get("unit") or [] if x.get("what") == "Python"]
+    pages = [f for f in files if f.endswith((".html", ".htm"))]
+    look("env", lambda: [("Python", python[0]["from"])] if python else [])
+    look("future", lambda: [("Python tests", tests[0]["from"])] if tests else [])
+
+    def catalogs() -> list[tuple[str, str]]:
+        folders = sorted({os.path.dirname(f) for f in files if f.endswith(".json") and os.path.basename(os.path.dirname(f)) in ("i18n", "locales")})
+        return [(_n(len(folders), "catalog folder"), ", ".join(folders[:3]))] if folders else []
+    look("i18n", catalogs)
+
+    def pinned() -> list[tuple[str, str]]:
+        got = sorted(f for f in files if os.path.basename(f) in DEPENDENCY_FILES or re.fullmatch(r"requirements.*\.txt", os.path.basename(f))
+                     or os.path.basename(f).startswith("Dockerfile") or f == "dev/tools.toml")
+        return [(_n(len(got), "file") + " with pins", ", ".join(got[:3]) + (" …" if len(got) > 3 else ""))] if got else []
+    look("upkeep", pinned)
+
+    def served() -> list[tuple[str, str]]:
+        kept = sorted({os.path.dirname(f) for f in files if os.path.basename(f) == "manifest.json"
+                       and os.path.basename(os.path.dirname(f)) in ("callboard_secureheaders", "callboard_pagechecks")})
+        return ([(_n(len(pages), "page"), pages[0] if len(pages) == 1 else os.path.dirname(pages[0]) or ".")] if pages else []) \
+            + [("shared web tests", ", ".join(kept))] * bool(kept)
+    look("websecurity", served)
+
+    def looks() -> list[tuple[str, str]]:
+        css = {os.path.dirname(f) for f in files if f.endswith(".css")}
+        web = sorted((d for d in {os.path.dirname(f) for f in pages} & css if d), key=len)
+        guides = sorted(f for f in files if os.path.basename(f) == "style-guide.json")
+        return [("a web UI", d) for d in web[:1]] + [("a style guide", g) for g in guides[:1]]
+    look("style", looks)
+
+    def copies() -> list[tuple[str, str]]:
+        from callboard import standard, themekit
+        kept = sorted({os.path.dirname(f) for f in files if os.path.basename(f) == "manifest.json" and os.path.basename(os.path.dirname(f)).startswith("callboard_")})
+        kits = [os.path.relpath(k, root) for k in themekit.kits(root)]
+        got = [(_n(len(kept), "shared copy", "shared copies"), ", ".join(kept[:3]) + (" …" if len(kept) > 3 else ""))] * bool(kept) \
+            + [(_n(len(kits), "theme kit"), ", ".join(kits[:3]))] * bool(kits)
+        if not got:
+            yours, why = standard.claimed(root, standard.load())
+            got = [("a project of yours", why)] * bool(yours)
+        return got
+    look("shared", copies)
+
+    def held() -> list[tuple[str, str]]:
+        from callboard import standard
+        where = standard.path()
+        return [("your standard", where)] if os.path.isfile(where) else []
+    look("mystandard", held)
+
+    def checkout() -> list[tuple[str, str]]:
+        from callboard import standard
+        there = standard.checkout()
+        return [("your MyStandards", "this checkout")] if there and os.path.realpath(there) == os.path.realpath(root) else []
+    look("everywhere", checkout)
+    return out
 
 
 def detect(root: str) -> list[dict]:
@@ -338,6 +423,10 @@ def detect(root: str) -> list[dict]:
     if pkg:
         found.append({"id": "coverage", "title": "Coverage", "kind": "coverage", "cmd": "callboard tool coverage --callboard", "requires": [],
                       "after": ["unit"], "rules": "coverage", "catalog": "coverage", "package": pkg})
+    # HA Quality Scale: where there's a Home Assistant integration, held to the scale's first tier until callboard.toml names another
+    if ev.get("haquality"):
+        found.append({"id": "haquality", "title": "HA Quality Scale", "kind": "haquality", "cmd": "callboard tool haquality", "requires": [],
+                      "rules": "haquality", "catalog": "haquality"})
     return found
 
 
@@ -522,13 +611,28 @@ def ask(question: str, default: bool, yes: bool) -> bool:
     return default if not got else got.startswith("y")
 
 
-def said_found(found: list[dict]) -> None:
-    """Each integration found, said with its command, and the commands it needs that aren't installed here."""
+def said_found(found: list[dict], root: str = "") -> None:
+    """Each integration found, said with its command, and the commands it needs that aren't installed here; then (with
+    ``root``) the ones that fit the project and are the person's to add (``said_fits``)."""
     for i in found:
         missing = [n for n in i["requires"] if shutil.which(n) is None]
         print(f"  {i['title']}: {i['cmd']}" + (f"   (not installed here: {', '.join(missing)})" if missing else ""))
     if not found:
         print("  no tests or checks found: add them under [integrations] (callboard's README: Use it in a project)")
+    if root:
+        said_fits(root, {str(i.get("catalog") or "") for i in found})
+
+
+def said_fits(root: str, added: set[str]) -> None:
+    """The integrations that fit this project and aren't callboard init's to add (callboard/catalog.py's also_fits), in a
+    line: each ticked on the Integrations page. The ones that don't apply here aren't said."""
+    from callboard import catalog
+    try:
+        also = catalog.also_fits(root, added)
+    except (OSError, ValueError, policy.ConfigError):
+        return
+    if also:
+        print(f"  also fits this project: {', '.join(also)} (yours to tick on the Integrations page: 'callboard ui')")
 
 
 def said_gates(root: str, data: dict) -> None:
@@ -592,7 +696,7 @@ def init(root: str, local: bool, yes: bool) -> int:
             data, found = config_for(root)
             write_alone(root, data)
             print(f"wrote {own}: this computer's alone, nothing of it in git, no hook")
-            said_found(found)
+            said_found(found, root)
             said_gates(root, data)
         if exclude(root, True):
             print("listed it in .git/info/exclude: git never sees it")
@@ -604,7 +708,7 @@ def init(root: str, local: bool, yes: bool) -> int:
         data, found = config_for(root)
         write_project(root, data)
         print(f"wrote {shared}: commit it, and everyone who clones the project has these checks")
-        said_found(found)
+        said_found(found, root)
         said_gates(root, data)
     if not hook_path(root):
         return 0
@@ -655,6 +759,7 @@ def offer(root: str) -> int:
     print("     callboard.local.toml, never committed, to add your own checks")
     print("  2. Project integration:  callboard init")
     print("     callboard.toml, to commit, with its gates")
+    said_fits(root, {str(i.get("catalog") or "") for i in detect(root)})
     return 0
 
 

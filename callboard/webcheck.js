@@ -365,7 +365,7 @@ async function axe() {
   try {
     browser = await chromium.launch(JOB.chromium ? { executablePath: JOB.chromium } : {});
   } catch (e) {
-    return { error: `Chromium won't start for Playwright (npx --prefix ${JOB.packages} playwright install chromium, or CALLBOARD_CHROMIUM: a Chromium of this computer's): ${String(e.message || e).split("\n")[0]}` };
+    return { error: `Chromium won't start for Playwright ('npx --prefix ${JOB.packages} playwright install chromium', or CALLBOARD_CHROMIUM: a Chromium of this computer's): ${String(e.message || e).split("\n")[0]}` };
   }
   const servers = {};
   const found = new Map();   // rule + element -> { id, el, impact, help, where: [] }

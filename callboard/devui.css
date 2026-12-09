@@ -533,6 +533,7 @@ h3 .lyr.rlocal{margin-left:10px;vertical-align:1px}
 .tbl td.fwhere{font-family:var(--mono);font-size:13px;max-width:34ch}   /* (a finding's Where: from the project's root, free to wrap after a slash) */
 .tbl td.fwhere .dir,.tbl td.fwhere .at{color:var(--muted)}.tbl td.fwhere .at{white-space:nowrap}
 .tbl td.fwhat{min-width:18em}   /* (a finding's message: room to read on a line, not a word to a line) */
+.hqsub{margin-top:6px}.tbl th.hqtier{padding-top:18px}   /* (HA Quality Scale's page: a tier's count under its name, and room above a tier's rows in the rule table) */
 .card.cat>.starts{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:4px 24px 14px;font-size:13.5px}   /* (the Gates page's starting points: not the layer picker's .starts above) */
 .belong td{vertical-align:middle}
 .gitm td{vertical-align:middle}.gitm th:not(:first-child),.gitm td:not(:first-child){text-align:center}.gitm .no{font-size:18px}

@@ -109,7 +109,7 @@
 
 set -eo pipefail
 
-CALLBOARD_VERSION="4.0.0"
+CALLBOARD_VERSION="1.0.0"
 self_dir() {   # the folder this script is really in (through any symlink: callboard on your PATH)
     local f="$0" l
     while [ -L "$f" ]; do

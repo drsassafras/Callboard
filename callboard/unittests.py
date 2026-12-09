@@ -67,7 +67,7 @@ from callboard import home  # noqa: E402 — where the install is, and the proje
 
 ROOT = home.on_path()   # (the project: the folder with the callboard.toml, the tests it runs)
 from callboard import budget, install, policy, schemas, settingcheck, toolsettings  # noqa: E402 — how a project's tests are found; what each outcome is held as; its settings; the runners' own, layer by layer
-from callboard.progress import Progress, counted, detail, feeding, issue, result, said, status, tell, tested, timed  # noqa: E402 — the bar the dev tools share
+from callboard.progress import Progress, counted, detail, doing, feeding, issue, result, said, status, tell, tested, timed  # noqa: E402 — the bar the dev tools share
 
 SCHEMA = schemas.TESTS   # (one schema for the tests: the levels, and a toggle per language's runner)
 BAR = "unit"
@@ -329,6 +329,7 @@ class Tally:
         # next run takes first, and ``--failed`` runs alone — keep_failed)
         self.ids_run: set[str] = set()
         self.ids_failed: set[str] = set()
+        self.followed = False   # (showing another run's bar, waiting its turn behind it: follow)
 
     def total(self) -> int:
         """The run's tests as expected now: each runner's as said, or as last run while it's under way or still to come."""
@@ -346,15 +347,41 @@ class Tally:
         if self.progress is not None:
             self.progress.total = self.total()
 
-    def grow(self, n: int) -> None:
-        """``n`` more tests to run: the bar made, or its total grown."""
-        self.grown[self.lang] = self.grown.get(self.lang, 0) + n
+    def bar(self) -> Progress:
+        """The run's bar, made now if it isn't yet: its total the tests expected so far."""
         if self.progress is None:
             self.progress = Progress(self.total(), bar=BAR, tests=True, unit="tests")
-            self.progress.workers = self.workers
+        return self.progress
+
+    def waiting(self, label: str) -> None:
+        """Waiting its turn behind another run of the same tests (``under_way``): the bar made now, none of the tests
+        it expects done yet, and saying so: on the board a count from the start, never a row that says nothing of them."""
+        self.bar().show(label, ticking=True)
+
+    def follow(self, rec: dict) -> None:
+        """The other run's bar as it shares it, this run's meanwhile (``under_way``): its tests as they go, and the
+        board's header saying whose they are (FOLLOWING)."""
+        if not self.followed:
+            doing(FOLLOWING)
+            self.followed = True
+        self.bar().follow(rec)
+
+    def unfollow(self) -> None:
+        """The other run over and nothing of it to take (it didn't pass clean): this run's own bar and header from now."""
+        if self.followed:
+            doing("")
+            self.followed = False
+        self.progress = None
+
+    def grow(self, n: int) -> None:
+        """``n`` more tests to run: the bar made (or the one waiting its turn taken up), or its total grown."""
+        self.grown[self.lang] = self.grown.get(self.lang, 0) + n
+        if self.progress is None or self.progress.workers is None:
+            bar = self.bar()
+            bar.total, bar.workers = self.total(), self.workers
             if self.workers == 1:   # (one process runs them: at work — the row's "1/1 worker"; several say theirs as they go, run_python)
-                self.progress.busy = self.progress.has = 1
-            self.progress.show("running the tests", ticking=True)
+                bar.busy = bar.has = 1
+            bar.show("running the tests", ticking=True)
         else:
             self.progress.total = self.total()
 
@@ -449,6 +476,11 @@ def run_python(t: Tally, args: list[str], cover: bool = False, n: int = 1, pytho
         from callboard import coverage
         env["CALLBOARD_COVERAGE_PACKAGE"] = coverage.PKG_NAME
     parts = tempfile.mkdtemp(prefix="callboard-coverage-") if cover else ""
+    # (the runs a test's own tools start are among a folder of this run's, never the computer's: they're the work of
+    # the worker running the test, counted there already — budget.folder. The page checks' pages are still borrowed of
+    # the computer's, told apart below: RUNS_VAR)
+    apart = tempfile.mkdtemp(prefix="callboard-runs-")
+    env[budget.APART_VAR] = apart
     seen = {"started": False, "runner": ""}
     totals = [0]   # (the workers that have said their share's total)
     failed_before = t.failed
@@ -644,6 +676,7 @@ def run_python(t: Tally, args: list[str], cover: bool = False, n: int = 1, pytho
         if len(got) == len(procs) and procs:
             coverage.save(coverage.merge(got), "passed" if all(rc == 0 for rc in rcs) else "failed")
         shutil.rmtree(parts, ignore_errors=True)
+    shutil.rmtree(apart, ignore_errors=True)
     runner_name = str(seen["runner"])
     t.ran += [on or f"Python {platform.python_version()}", *([runner_name] if runner_name.startswith("pytest") else [])]
     bad = [rc for rc in rcs if rc not in (0, 1)]
@@ -1726,10 +1759,11 @@ def main(argv: list[str] | None = None) -> int:
     if kept is not None:
         return again(kept, held, started, feed)
     with contextlib.ExitStack() as turn:   # (the same suite of the same code, under way in another run: waited for, and its clean pass taken — ``under_way``)
-        if word and turn.enter_context(under_way(word, wait=not fresh)):
+        if word and turn.enter_context(under_way(word, wait=not fresh, t=t)):
             kept = passed_before(word, cover)
             if kept is not None:
                 return again(kept, held, started, feed)
+            t.unfollow()
         return whole_run(t, on, args, own, cover, n, excluded, only, held, held_up, started, feed, whole, word)
 
 
@@ -1752,12 +1786,23 @@ def whole_run(t: Tally, on: list[str], args: list[str], own: dict, cover: bool, 
     return code
 
 
-def under_way(word: str, wait: bool = True) -> contextlib.AbstractContextManager[bool]:
+WAITING = "waiting on another run of these tests"   # (what its row says meanwhile, until that run's bar is there: Tally.waiting)
+FOLLOWING = "following another run"   # (and its header, once it shows that run's bar: Tally.follow)
+
+
+def under_way(word: str, wait: bool = True, t: Tally | None = None) -> contextlib.AbstractContextManager[bool]:
     """This run's turn at the whole suite of just what ``word`` says (``same``): where another run is at the very same
     — two boards started on one folder, a gate beside a board — this one waits for it to end and is told so (True):
-    the other's clean pass is then this one's too, the tests run once for both. The check tools' own (checks.under_way)."""
+    the other's clean pass is then this one's too, the tests run once for both. The check tools' own (checks.under_way).
+    Its bar (``t``'s) says it waits meanwhile, with the tests it expects, then shows the other's as it goes; its own
+    shared while it's the one running them, for a run behind it to show."""
     from callboard import checks
-    return checks.under_way(pass_path(), word, wait, lambda: status("waiting for the same tests, under way in another run"), PASS_DAYS)
+
+    def waiting() -> None:
+        status(WAITING)
+        if t is not None:
+            t.waiting(WAITING)
+    return checks.under_way(pass_path(), word, wait, waiting, PASS_DAYS, bar=BAR, follow=t.follow if t is not None else None)
 
 
 FRESH = "--fresh"   # callboard tool unittests --fresh: the tests run, whatever passed before (callboard --fresh: every block's)
@@ -1882,7 +1927,7 @@ def again(kept: dict, held: policy.Rules | None, started: float, feed: bool) -> 
     t.skips = [{"test": str(x.get("test", "")), "why": str(x.get("why", ""))} for x in kept["skips"] if isinstance(x, dict)]
     t.skipped = len(t.skips)
     t.parts = int(kept.get("parts") or 0)
-    t.ran = [str(x) for x in kept["ran"]] + [f"not run again: nothing has changed since they passed {ago(time.time() - kept['at'])} ({AGAIN}{FRESH} runs them)"]
+    t.ran = [str(x) for x in kept["ran"]] + [f"not run again: nothing has changed since they passed {ago(time.time() - kept['at'])} ('{AGAIN}{FRESH}' runs them)"]
     if t.progress is not None:
         t.progress.skipped = t.whole_skipped()
         t.progress.at(kept["total"], kept["total"], "passed before: not run again")
@@ -2072,7 +2117,7 @@ def conclude(t: Tally, held: policy.Rules | None, started: float, feed: bool, wh
         for s in t.skips:
             issue(skip_level, f"skipped: {s['test']}" + (f" ({s['why']})" if s["why"] else ""))
     for what, names in t.missing.items():   # (on the board one of its issues, as [unit] missing holds it; by hand, printed)
-        line = f"{counted(len(names), 'test')} not run: {what.split(' ')[0].replace(',', ', ')} not on this computer (callboard install-missing puts it here)"
+        line = f"{counted(len(names), 'test')} not run: {what.split(' ')[0].replace(',', ', ')} not on this computer ('callboard install-missing' puts it here)"
         if feed:
             issue(SKIP_ISSUE.get(held.level("missing") if held else "warn", "") or "notice", line, log=line)
         else:

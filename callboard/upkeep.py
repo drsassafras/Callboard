@@ -935,7 +935,7 @@ def lookup(fresh: bool = False, saved: bool = False, progress=None, extra: int =
     if saved:
         if not whole:
             ready.set()
-            raise Offline("no saved answers for every dependency yet. To look them up: callboard tool upkeep")
+            raise Offline("no saved answers for every dependency yet. To look them up: 'callboard tool upkeep'")
         ready.set()
         return _pins_now(cache["found"]), time.time() - cache.get("at", 0) >= A_DAY
     if not fresh and whole and time.time() - cache.get("at", 0) < A_DAY:
@@ -1200,8 +1200,8 @@ def check(apply: bool = True, fresh: bool = False, saved: bool = False, progress
         elif what == "report":   # (a part this gate moves by itself, looked at only: moved at the next run that moves)
             out.lines.append(f"{d.name} {have} → {newest}: to be moved")
             out.auto.add(d.name)
-            out.prompts.append(f"{d.name} {have} → {newest}: moved here by itself, at the next callboard (or callboard tool upkeep)")
-            out.news.append((d.name, have, newest, level, "Moves here by itself: at the next callboard (or callboard tool upkeep)."))
+            out.prompts.append(f"{d.name} {have} → {newest}: moved here by itself, at the next callboard (or 'callboard tool upkeep')")
+            out.news.append((d.name, have, newest, level, "Moves here by itself: at the next callboard (or 'callboard tool upkeep')."))
         else:
             why = f"a {level} release behind ({d.where})" if d.bump else f"behind ({d.where})"
             out.lines.append(f"{d.name} {have}: {newest} is out — {why}")

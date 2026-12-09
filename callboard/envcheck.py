@@ -193,13 +193,13 @@ def python_check() -> Outcome:
     name = os.path.basename(where)
     if broken:
         return Outcome("Python", "", [Finding("Python", where and os.path.relpath(os.path.join(where, "pyvenv.cfg"), ROOT), 0, 0, "error",
-                                              f"{broken} ({FIX} makes it again)", "venv")], facts=[f"{name} can't run"])
+                                              f"{broken} ('{FIX}' makes it again)", "venv")], facts=[f"{name} can't run"])
     have = version_of(exe)
     spec, src, line = supported()
     found = []
     if spec and have and not satisfies(have, spec):
         found.append(Finding("Python", src, line, 0, "error", f"Python {have} runs the project here ({name or sys.executable}), "
-                             f"but it supports {spec}: install a Python that does, then {FIX}", "version"))
+                             f"but it supports {spec}: install a Python that does, then '{FIX}'", "version"))
     return Outcome("Python", have, found, facts=[f"Python {have or '?'}" + (f" in {name}" if where else "") + (f" (supports {spec})" if spec else "")])
 
 
@@ -216,10 +216,10 @@ def packages_check() -> Outcome:
     for name, spec, line in reqs:
         got = have.get(name, "")
         if not got:
-            found.append(Finding("Packages", PYPROJECT, line, 0, "warning", f"{name} isn't installed in {os.path.basename(where) or 'this Python'}: {FIX} installs it"
+            found.append(Finding("Packages", PYPROJECT, line, 0, "warning", f"{name} isn't installed in {os.path.basename(where) or 'this Python'}: '{FIX}' installs it"
                                  + ("" if where else " into a .venv of the project's"), "missing"))
         elif spec and not satisfies(got, spec):
-            found.append(Finding("Packages", PYPROJECT, line, 0, "warning", f"{name} {got} is installed, but the project wants {name}{spec}: {FIX} installs it", "version"))
+            found.append(Finding("Packages", PYPROJECT, line, 0, "warning", f"{name} {got} is installed, but the project wants {name}{spec}: '{FIX}' installs it", "version"))
     return Outcome("Packages", "", found, facts=[f"{len(reqs) - len(found)} of {counted(len(reqs), 'development package')} here"])
 
 
@@ -250,7 +250,7 @@ def needs_check() -> Outcome:
         what, kind, tests = str(m["what"]), str(m.get("kind") or ""), list(m.get("tests") or [])
         if here_now(what, kind):
             continue   # (put here since: the next run of the tests says so for itself)
-        fix = "install it on this computer" if kind == "command" else f"{FIX} {'downloads' if kind == 'tool' else 'installs'} it ({UNTOUCHED})"
+        fix = "install it on this computer" if kind == "command" else f"'{FIX}' {'downloads' if kind == 'tool' else 'installs'} it ({UNTOUCHED})"
         found.append(Finding("Test needs", "", 0, 0, "warning",
                              f"{counted(len(tests), 'test')} didn't run: {'they need' if len(tests) != 1 else 'it needs'} {what} ({kind}): {fix}", kind))
     return Outcome("Test needs", "", found, facts=[counted(len(found), "test need") + " missing" if found else "every test's needs met"])

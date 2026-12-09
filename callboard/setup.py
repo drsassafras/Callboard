@@ -150,7 +150,7 @@ def fetch_tool(what: str) -> Callable[[], str]:
     def do() -> str:
         known = checks.tools()
         if what not in known:
-            return f"{what} has no pin in {checks.rel(checks.TOOLS)}: add its [{what}] there (as callboard/tools.toml has it), then run callboard install-missing again"
+            return f"{what} has no pin in {checks.rel(checks.TOOLS)}: add its [{what}] there (as callboard/tools.toml has it), then run 'callboard install-missing' again"
         return checks.fetch_tool(what)
     return do
 
@@ -244,7 +244,7 @@ def plan_here(retry: bool = False) -> Plan:
     here = ".".join(map(str, sys.version_info[:3]))
     if spec and not envcheck.satisfies(here, spec):   # (the computer's to install: nothing else is worth doing with this one)
         p.yours.append(f"install a newer Python: the project supports {spec} ({src}), and this is Python {here} ({tilde(sys.executable)}). "
-                       f"On a Mac: brew install python@{spec.lstrip('>=~').split(',')[0].strip()}, then run callboard install-missing with it")
+                       f"On a Mac: 'brew install python@{spec.lstrip('>=~').split(',')[0].strip()}', then run 'callboard install-missing' with it")
         return p
     reqs, extra = wanted_packages()
     where = plan.venv(ROOT)
@@ -267,7 +267,7 @@ def plan_here(retry: bool = False) -> Plan:
         if kind == "tool" and not envcheck.here_now(what, kind):
             first = checks.prerequisite(what)   # (what it needs first: installed before it, by Homebrew where it can be)
             if first and brew_install(first) is None:
-                p.yours.append(f"install {first}, which {what} needs (for the tests): {install_hint(first)}; callboard install-missing then fetches {what}")
+                p.yours.append(f"install {first}, which {what} needs (for the tests): {install_hint(first)}; 'callboard install-missing' then fetches {what}")
                 continue
             if first:
                 commands.setdefault(first, []).append(what)
@@ -303,7 +303,7 @@ def show(p: Plan, done: bool = False) -> None:
         why = "" if envcheck.dev_requirements() else f": {os.path.basename(ROOT)} lists no Python development packages, so it needs no .venv"
         print(f"Nothing for it to install here{why}.")
     if p.held:
-        print("Tried before and didn't work, and nothing it needs has changed since (callboard install-missing --retry tries again):")
+        print("Tried before and didn't work, and nothing it needs has changed since ('callboard install-missing --retry' tries again):")
         for text, why in p.held:
             step(f"- {text}")
             step(f"  {why}")

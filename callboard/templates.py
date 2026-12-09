@@ -2,8 +2,10 @@
 in step with the template (callboard/copies.py, as the theme kits are): one of Shared Code's sources (callboard/shared.py).
 Each is a folder with a template.toml that says what it is: the person's own, in their MyStandards checkout's
 templates/<name>/ (callboard/standard.py's checkout), else the one callboard ships (callboard/templates/<name>/). Every
-one is in each project that has Shared Code: a project leaves one out (or one of its checks) only in its callboard.toml,
-with the reason, for everyone to see:
+one is in each project that has Shared Code — but one that says which projects it's for (``fits``: a kind of
+integration, as the Home Assistant quality tests are only for a project with HA Quality Scale), which no other project
+is asked for: a project leaves one out (or one of its checks) only in its callboard.toml, with the reason, for everyone
+to see:
 
     [templates.<name>]            opt_out = "why the whole of it doesn't apply here"
     [templates.<name>.checks]     <check> = "why that check doesn't apply here"
@@ -12,6 +14,7 @@ The project's own tests run the copy, so it holds on GitHub and for everyone; ca
 was edited, or is behind (callboard tool shared, the Shared Code block), and callboard tool shared sync writes them.
 
     registry()                each template by name: its template.toml as read, with where it's from
+    for_project(root)         the ones that project is asked for: all of them, but those for another kind of project
     build(name)               its files as a copy has them, with the manifest
     opt_outs(root)            what the project leaves out, and why: {name: {"opt_out": "…", "checks": {check: "…"}}}
     state(root, name)         the copy in that project: {"state": "missing" | "edited" | "behind" | "current" |
@@ -33,7 +36,7 @@ SHIPPED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
 FORMAT = 2
 SPEC = "template.toml"
 FIELDS = {"title": str, "version": int, "about": str, "folder": str, "files": list, "empty": list, "settings": str,
-          "settings_start": str, "tool": str, "checks": dict, "needs": dict}
+          "settings_start": str, "tool": str, "checks": dict, "needs": dict, "fits": str}
 
 
 class TemplateError(ValueError):
@@ -93,6 +96,26 @@ def registry() -> dict[str, dict]:
         except TemplateError as e:
             out[name] = {"name": name, "title": name, "error": str(e), "source": here, "from": made_from["repo"], "checks": {}}
     return out
+
+
+def fits(root: str, name: str) -> bool:
+    """Whether the template is for the project at ``root``: every one is, but one that names the kind of integration
+    it's for (template.toml's ``fits``) where the project's callboard.toml has none of that kind."""
+    kind = registry()[name].get("fits")
+    if not kind:
+        return True
+    try:
+        with open(os.path.join(root, "callboard.toml"), "rb") as fh:
+            ints = tomllib.load(fh).get("integrations")
+    except (OSError, tomllib.TOMLDecodeError):
+        return False
+    return any(isinstance(i, dict) and i.get("kind") == kind for i in (ints.values() if isinstance(ints, dict) else ()))
+
+
+def for_project(root: str) -> dict[str, dict]:
+    """The templates the project at ``root`` is asked for, by name: the registry's, but those for another kind of
+    project (one whose template.toml can't be read is there, its error said)."""
+    return {name: t for name, t in registry().items() if t.get("error") or fits(root, name)}
 
 
 def spec(name: str) -> dict:

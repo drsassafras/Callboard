@@ -297,7 +297,7 @@ def check_manual() -> Result:
     if not left:
         return Result(name, key, True, f"all {len(items)} ticked for {version}")
     return Result(name, key, False, f"{len(left)} of {len(items)} to do for {version}",
-                  [*left, "Tick each one on the callboard UI's Gates page once it's done (or callboard tool release tick <item>)."])
+                  [*left, "Tick each one on the callboard UI's Gates page once it's done (or 'callboard tool release tick <item>')."])
 
 
 def the_checks(rules: policy.Rules | None) -> list[tuple[str, str, Callable[[], Result]]]:
@@ -443,7 +443,7 @@ def step(cmd: str, args: list[str]) -> int:
             print(got.stderr.strip() or f"git tag {tag} failed")
             return 1
         print(f"tagged {tag} ({msg}): the code is in its {phase} phase from here — the release gate's rules hold{' (as warnings)' if phase == 'preview' else ''}.")
-        print(f"To start it on GitHub: git push origin {tag}")
+        print(f"To start it on GitHub: 'git push origin {tag}'")
         return 0
     if cmd == "hotfix":
         if not args:
@@ -455,7 +455,7 @@ def step(cmd: str, args: list[str]) -> int:
                              capture_output=True, text=True)
         memo.changed()   # (another branch checked out: what git said of this one is dropped)
         if got.returncode != 0:
-            print(got.stderr.strip() or f"git checkout -b {name} failed")
+            print(got.stderr.strip() or f"'git checkout -b {name}' failed")
             return 1
         print(f"on {name}, from {base}: fix, bump the patch version, then open a pull request into {base}; merging it is the release, and {base} merges back into dev.")
         return 0

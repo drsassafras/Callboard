@@ -269,7 +269,7 @@ def code_checks(root: str, name: str = HEADERS) -> dict[str, list[str]] | str:
     folder = os.path.join(root, "tests", f"callboard_{name}")
     path = os.path.join(folder, f"test_{name}.py")
     if not os.path.isfile(path):
-        return f"the project has no copy of {NAMED.get(name, name)} (tests/callboard_{name}): callboard tool shared sync writes it"
+        return f"the project has no copy of {NAMED.get(name, name)} (tests/callboard_{name}): 'callboard tool shared sync' writes it"
     plan = _json(os.path.join(root, "tests", f"{name}.json"))
     was = list(sys.path)
     try:
