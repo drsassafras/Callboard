@@ -835,7 +835,8 @@ def browser_setup() -> str:
     if not PLAN[0].web:
         return "true"
     there = shlex.quote(f"/src/{PLAN[0].web}")
-    return (f"if [ -f {BROWSER_DEPS} ]; then :; elif [ -d {there}/node_modules/playwright ]; then npx --prefix {there} playwright install-deps chromium >/tmp/pw.log 2>&1 "
+    # (Playwright's installer fetches apt's lists itself: a failing source the image added, set aside first, apt_ready)
+    return (f"{apt_ready()}if [ -f {BROWSER_DEPS} ]; then :; elif [ -d {there}/node_modules/playwright ]; then apt_ready; npx --prefix {there} playwright install-deps chromium >/tmp/pw.log 2>&1 "
             f"&& touch {BROWSER_DEPS} || echo \"    Chromium’s libraries not added: $(tail -c 300 /tmp/pw.log)\"; fi")
 
 
@@ -1327,6 +1328,26 @@ def build_image(tag: str, args: list[str], verbose: bool) -> bool:
 # pages through it), and rsync, which callboard's tests copy with, and git, which the build check's test lists the checkout
 # with (the image has no use for either; the checkout is the host's, so git is told it's safe to read)
 
+APT_SOURCES = "/etc/apt/sources.list.d"   # (the image's apt sources: one of its own that fails is set aside, apt_ready)
+APT_READY_SH = (   # (apt_ready's shell, one plain script: the sources folder given it as $APT_SOURCES, ahead of it)
+    'apt_ready() { [ -n "$APT_READY" ] && return 0; apt-get update >/tmp/apt.log 2>&1 && APT_READY=1 && return 0; '
+    "for h in $(sed -n 's|.*Failed to fetch [a-z+]*://\\([^/ ]*\\)/.*|\\1|p' /tmp/apt.log | sort -u); do "
+    'for f in "$APT_SOURCES"/*; do case "$f" in */debian.sources|*/ubuntu.sources) continue;; esac; '
+    '[ -f "$f" ] && grep -qF "://$h/" "$f" && mkdir -p "$APT_SOURCES.set-aside" && mv "$f" "$APT_SOURCES.set-aside/" && '
+    "echo \"    $h set aside for the setup, its apt source failing ($(grep -m1 -F \"$h\" /tmp/apt.log | sed 's/^E: //' | cut -c1-160)): "
+    "the setup's packages come from the others\"; done; done; apt-get update >/tmp/apt.log 2>&1 && APT_READY=1; }; ")
+
+
+def apt_ready() -> str:
+    """The shell function ``apt_ready``: apt's lists fetched for the setup (once in a container), and where a source the
+    image added fails (a repository's host refusing, as mkvtoolnix.download's 403 did), that source set aside, said, and
+    the lists fetched from the others: one broken source made every apt-get update fail, which left the container
+    without rsync, git and Chromium's libraries, which all come from the distribution's own. The distribution's own
+    sources (sources.list, debian.sources, ubuntu.sources) are never set aside; one of them failing fails the setup, as
+    before. The source stays aside in the container (and its ready image), whose apt only this setup uses."""
+    return f"APT_SOURCES={shlex.quote(APT_SOURCES)}; " + APT_READY_SH
+
+
 def setup_there() -> str:
     """What a container gets before the suite runs in it (as root, for this run only), as shell: the tests' node where
     the project names one (``node_arg``: the channel's build, fetched here and mounted in; Debian's package when it
@@ -1334,7 +1355,7 @@ def setup_there() -> str:
     that the image has no use for (``image_packages``: rsync, git). The checkout is the host's, so git is told it's safe
     to read."""
     # (Debian's packages, tried three times: a mirror or the network failing once mustn't leave a test without its tool)
-    sh = "apt_add() { for _ in 1 2 3; do (apt-get update && apt-get install -y --no-install-recommends \"$@\") >/dev/null 2>&1 && return 0; sleep 5; done; return 1; }; "
+    sh = apt_ready() + "apt_add() { for _ in 1 2 3; do apt_ready && apt-get install -y --no-install-recommends \"$@\" >/dev/null 2>&1 && return 0; sleep 5; done; return 1; }; "
     if PLAN[0].node_arg:
         sh += ("if [ -f /node.tar.xz ]; then { [ -x \"$(echo /opt/node-*/bin/node)\" ] || python -c \"import tarfile; tarfile.open('/node.tar.xz').extractall('/opt', filter='tar')\"; } && "
                "PATH=\"$(echo /opt/node-*/bin):$PATH\" && export PATH; fi; "

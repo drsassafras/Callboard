@@ -6337,7 +6337,8 @@ class CheckToolTests(unittest.TestCase):
         # (a fetch's folder left behind by a run that was stopped long ago: not waited on)
         shutil.rmtree(venv)
         old = tempfile.mkdtemp(prefix=os.path.basename(venv) + ".", dir=cache)
-        os.utime(old, (time.time() - 3 * checks.TIMEOUT,) * 2)
+        long_ago = time.time() - 3 * checks.TIMEOUT
+        os.utime(old, (long_ago, long_ago))
         started = time.monotonic()
         self.assertFalse(checks.fetched("ruff", ruff, cache))
         self.assertLess(time.monotonic() - started, 0.2)
@@ -12627,6 +12628,43 @@ class PreviewsImageTests(unittest.TestCase):
                 if fails >= 0:
                     self.assertEqual(len(_read(os.path.join(d, "tries"), encoding="utf-8").split()), 3)
 
+    def test_a_failing_apt_source_of_the_image_is_set_aside_for_the_setup(self):
+        """A source the image added that fails (mkvtoolnix.download answering 403) made every apt-get update fail, so the
+        container went without rsync, git and Chromium's libraries, all of them the distribution's: it's set aside, said,
+        and the packages come from the others. The distribution's own failing is never set aside: still not added, said."""
+        true = shutil.which("true") or "/usr/bin/true"
+        with self.image(packages=("rsync", "git"), web="dev") as (pi, folder):
+            for broken, added in (("mkvtoolnix.download", True), ("deb.debian.org", False)):
+                with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as bin_:
+                    src = os.path.join(d, "sources.list.d")
+                    os.makedirs(src)
+                    for name, host in (("debian.sources", "deb.debian.org"), ("mkvtoolnix.download.list", "mkvtoolnix.download")):
+                        with open(os.path.join(src, name), "w", encoding="utf-8") as fh:
+                            fh.write(f"deb https://{host}/debian/ trixie main\n")
+                    apt, dpkg = os.path.join(bin_, "apt-get"), os.path.join(bin_, "dpkg")
+                    with open(apt, "w", encoding="utf-8") as fh:   # (update fails while the broken host's source is there)
+                        fh.write(f'#!/bin/sh\nif [ "$1" = update ]; then echo x >> {bin_}/updates\n'
+                                 f'  if grep -qs "://{broken}/" {src}/*; then echo "E: Failed to fetch https://{broken}/debian/dists/trixie/InRelease  403  Forbidden" >&2; exit 100; fi; exit 0; fi\n'
+                                 f'for t in rsync git; do ln -sf {true} {bin_}/$t; done\n')
+                    with open(dpkg, "w", encoding="utf-8") as fh:
+                        fh.write(f'#!/bin/sh\n[ -e {bin_}/rsync ] && [ -e {bin_}/git ]\n')
+                    for f in (apt, dpkg):
+                        os.chmod(f, 0o755)
+                    os.symlink(true, os.path.join(bin_, "sleep"))
+                    with mock.patch.object(pi, "APT_SOURCES", src):
+                        setup = pi.setup_there()
+                        self.assertIn("apt_ready; npx", pi.browser_setup())   # (Playwright's installer: after the same)
+                    got = subprocess.run(["/bin/sh", "-c", setup], env=dict(os.environ, PATH=f"{bin_}:/usr/bin:/bin"),
+                                         capture_output=True, text=True, timeout=30)
+                    self.assertEqual(os.path.exists(os.path.join(bin_, "git")), added, got.stdout + got.stderr)
+                    self.assertEqual("rsync and git not added, after three tries" in got.stdout, not added)
+                    self.assertTrue(os.path.exists(os.path.join(src, "debian.sources")))   # (the distribution's own: never)
+                    aside = os.path.join(src + ".set-aside", "mkvtoolnix.download.list")
+                    self.assertEqual(os.path.exists(aside), added)
+                    self.assertEqual("mkvtoolnix.download set aside for the setup, its apt source failing (Failed to fetch" in got.stdout, added)
+                    if added:   # (once: the lists fetched, not asked for again)
+                        self.assertEqual(len(_read(os.path.join(bin_, "updates"), encoding="utf-8").split()), 2)
+
     def test_the_web_packages_are_installed_for_linux_in_a_container(self):
         """The suite's containers don't get the checkout's node_modules (the host's: a Mac's binaries, TypeScript's and the
         rest, which Linux can't load) nor go without Playwright's Chromium: the packages of the web folder the project
@@ -18536,6 +18574,16 @@ class UIEdgeTests(unittest.TestCase):
         self.assertEqual(seen["run"]["wanted"], "unit")
         self.assertIn("The checks couldn't be started: no script here", out)
         self.assertIn("the checks is still running: left to finish (its record is kept)", out)
+
+    def test_the_block_asked_for_is_left_for_the_page(self):
+        """callboard ui --open unit: the page's first read shows Unit Tests. The Integrations page's read, warmed as the
+        page opens (in a thread of its own, racing the page's first read), reads the board too, and leaves that block
+        for the page: under a busy run it once took it first, and the page opened on its hub."""
+        self.data.wanted = "unit"
+        self.data.broken([])   # (the Integrations page's read of the board: what its warm-up does)
+        self.data.warm()
+        self.assertEqual(self.data.view()["wanted"], "unit")
+        self.assertEqual(self.data.view()["wanted"], "")   # (taken once, by the page)
 
     @staticmethod
     def quick(serve):

@@ -223,10 +223,12 @@ class Data:
                 out.append(Run(folder))
         return out
 
-    def view(self) -> dict:
+    def view(self, take: bool = True) -> dict:
         """The board as it stands, across the records: each block from the newest record that has it (a block run again on
         its own, or the copy alone, over the last full run), what it said the time before (``before``), the run under way,
-        and the history. One rule, not a judgement: the newest word on each block is the board's own."""
+        and the history. One rule, not a judgement: the newest word on each block is the board's own. ``take`` False: a
+        read of the board for callboard's own use (the Integrations page's, as it's warmed), which leaves the block the
+        board asked the page to show (``wanted``) for the page's own read to take."""
         runs = self.runs()
         base = next((r for r in runs if r.kind in ("run", "checks")), None) or (runs[0] if runs else None)
         order: list[str] = [s["id"] for s in base.sections()] if base else []
@@ -271,8 +273,10 @@ class Data:
         live = next((r for r in runs if r.live), None)
         with self.lock:
             jobs = {slot: {"what": j.what, "running": j.running(), "rc": j.rc()} for slot, j in self.jobs.items()}
-            wanted, self.wanted = self.wanted, ""
-            if self.record:   # (the board's word on which block to show: taken once — each time the board writes it — and
+            wanted = ""
+            if take:
+                wanted, self.wanted = self.wanted, ""
+            if take and self.record:   # (the board's word on which block to show: taken once — each time the board writes it — and
                 # left where it is, a read never changing the record (safewrites); the board clears it as it opens a new page)
                 path = os.path.join(self.record, "wanted")
                 try:
@@ -530,7 +534,7 @@ class Data:
         """Each part found here (``evidence``) that the integration's last run couldn't run (exit 2: broken, not failed):
         its ``broken``, what that run said. With one part found, the run's; with several, each the run's last line names."""
         try:
-            board = {b["id"]: b for b in self.view()["blocks"]}
+            board = {b["id"]: b for b in self.view(take=False)["blocks"]}   # (not the page's: what it's to show is left for it)
         except (OSError, ValueError, KeyError):
             return
         for e in listed:
