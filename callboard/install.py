@@ -331,6 +331,12 @@ def evidence(root: str, files: list[str] | None = None) -> dict[str, list[dict]]
     pkg = haquality.integration(root) if any(f.startswith("custom_components/") and f.endswith("/manifest.json") for f in files) else ""
     if pkg:
         found["haquality"] = [{"what": "Home Assistant", "from": f"{pkg}/manifest.json", "needs": "", "option": ""}]
+    # MQTT Conformance: where the project's code speaks MQTT (callboard/mqtt.py's: it builds the protocol itself, or uses
+    # an MQTT library), as a client, a server, or a bridge that is both
+    from callboard import mqtt
+    speaking = mqtt.sources(root, files=files)
+    if mqtt.role_of(speaking):
+        found["mqtt"] = [{"what": f"an MQTT {mqtt.role_of(speaking)}", "from": next(iter(speaking)), "needs": "", "option": ""}]
     return found
 
 
@@ -456,6 +462,10 @@ def detect(root: str) -> list[dict]:
     if ev.get("haquality"):
         found.append({"id": "haquality", "title": "HA Quality Scale", "kind": "haquality", "cmd": "callboard tool haquality", "requires": [],
                       "rules": "haquality", "catalog": "haquality"})
+    # MQTT Conformance: where the code speaks MQTT, held to the standard it speaks — after the tests, whose failures it reads
+    if ev.get("mqtt"):
+        found.append({"id": "mqtt", "title": "MQTT Conformance", "kind": "mqtt", "cmd": "callboard tool mqtt", "requires": [], "follows": ["unit"],
+                      "rules": "mqtt", "catalog": "mqtt"})
     return found
 
 

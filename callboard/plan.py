@@ -93,10 +93,12 @@ def activated(root: str, env: dict) -> dict:
 def run_tool(argv: list[str]) -> int:
     """callboard tool <name> by hand (bin/callboard's): ``argv`` (the Python's flags, the tool's file, its arguments) run
     in the project's Python as the board runs it — its .venv activated where it has one (``activated``: the tests see
-    its pytest, typecheck its packages), else the python3 on the PATH, as before. Its exit code, the shell's way (a
-    signal 128 and its number; Ctrl-C, which it's sent too, 130 here with nothing more said)."""
+    its pytest, typecheck its packages), else the python3 on the PATH, as before — and this install first on its PATH
+    and Python's path, as the board gives every block (home.env): a run by hand and the board's see the same, so a
+    clean pass one of them kept is the other's to say again (callboard/unittests.py's ``same``). Its exit code, the
+    shell's way (a signal 128 and its number; Ctrl-C, which it's sent too, 130 here with nothing more said)."""
     import subprocess
-    env = activated(ROOT, dict(os.environ))
+    env = activated(ROOT, {**os.environ, **home.env()})
     try:
         rc = subprocess.run(["python3", *argv], env=env, check=False).returncode
     except KeyboardInterrupt:

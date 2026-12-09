@@ -99,6 +99,12 @@
    "path": "/#browsernews",
    "label": "browsernews",
    "scheme": "light"
+  },
+  {
+   "server": "ui",
+   "path": "/#mqttspec",
+   "label": "mqttspec",
+   "scheme": "light"
   }
  ],
  "wait_for": "#main",

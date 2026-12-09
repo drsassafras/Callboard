@@ -1,0 +1,2906 @@
+# The MQTT standards, as callboard/mqtt.py holds a project to them: every mandatory normative statement of each version
+# ("[MQTT-x.x.x-y]": the numbered rules of the specification's Appendix B), who it binds, and the features it's about.
+#
+#   [spec.<version>]   a version of the standard: its title, the page its statements were read from (``page``), its
+#                      folder at OASIS and the stages there when it was read (``stages``: a new one — an errata, a new
+#                      OASIS Standard — is said by 'callboard tool mqtt spec'), the protocol level its CONNECT carries,
+#                      and the prefix a test cites its rules with: [MQTT-3.1.2-2] is 3.1.1's, [MQTT5-3.1.2-2] is 5.0's
+#                      (the two versions give the same numbers to different rules, so a citation says which it means).
+#   [feature.<name>]   something a client may or may not use: ``title``, the pattern that finds its use in the project's
+#                      MQTT sources (``uses``), and what's said where it isn't used (``unused``). A rule about a feature
+#                      the project doesn't use doesn't apply to it (a broker is held to all of them).
+#   [[fallback]]       what a client that speaks two versions is held to when a broker refuses the newer one: callboard's
+#                      own requirements (falling back is the client's choice, no numbered rule), each resting on what
+#                      the standards say a broker does. Shown by a test marked "# mqtt: fallback <id>" (or, for all of
+#                      them, "# mqtt: fallback").
+#   [[rule]]           a statement: its ``spec``, its ``id`` as the specification numbers it, who it binds (``target``:
+#                      client, server or both), the features it's about (``features``: it applies to a client that uses
+#                      any of them; none: every client), whether it's the application's to keep even where a library
+#                      builds the packets (``app``: topic names and filters, the client identifier, the QoS and RETAIN
+#                      it asks for), and what it says (``says``: the specification's own words).
+#
+# ``target`` and ``features`` are callboard's reading of each statement; the statements are OASIS's:
+#
+#   Copyright (c) OASIS Open 2015 (MQTT Version 3.1.1 Plus Errata 01) and 2019 (MQTT Version 5.0). All Rights Reserved.
+#   All capitalized terms in the following text have the meanings assigned to them in the OASIS Intellectual Property
+#   Rights Policy (the "OASIS IPR Policy"). The full Policy may be found at the OASIS website. This document and
+#   translations of it may be copied and furnished to others, and derivative works that comment on or otherwise explain
+#   it or assist in its implementation may be prepared, copied, published, and distributed, in whole or in part, without
+#   restriction of any kind, provided that the above copyright notice and this section are included on all such copies
+#   and derivative works.
+#
+# Kept current by 'callboard tool mqtt spec' (Callboard's own board runs it: MQTT Spec Updates): the versions OASIS has
+# published, each one's stages and its statements against this file's — a difference is said, never passed over.
+
+index = "https://docs.oasis-open.org/mqtt/mqtt/"
+
+[spec."3.1.1"]
+title = "MQTT Version 3.1.1 Plus Errata 01"
+standard = "2014-10-29"   # (an OASIS Standard since; Errata 01: 2015-12-10)
+level = 4
+prefix = "MQTT"
+folder = "https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/"
+page = "https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/mqtt-v3.1.1.html"
+stages = ["cos01", "cos02", "cs01", "csd01", "csd02", "csprd01", "csprd02", "errata01", "os"]
+
+[spec."5.0"]
+title = "MQTT Version 5.0"
+standard = "2019-03-07"
+level = 5
+prefix = "MQTT5"
+folder = "https://docs.oasis-open.org/mqtt/mqtt/v5.0/"
+page = "https://docs.oasis-open.org/mqtt/mqtt/v5.0/os/mqtt-v5.0-os.html"
+stages = ["cos01", "cos02", "cs01", "cs02", "csprd01", "csprd02", "os"]
+
+[feature.will]
+title = "a last will"
+uses = '(?i)\bwill\b'
+unused = "no last will is set"
+
+[feature.login]
+title = "a user name and password"
+uses = '(?i)user_?name|password'
+unused = "no user name or password is sent"
+
+[feature.session]
+title = "a session kept between connections"
+uses = '(?i)clean_?(session|start)\s*[=:]\s*(false|0)\b|session_?expiry'
+unused = "every connection starts a clean session"
+
+[feature.subscribe]
+title = "subscriptions"
+uses = '(?i)(?<!un)subscribe'
+unused = "nothing is subscribed to"
+
+[feature.unsubscribe]
+title = "unsubscribing"
+uses = '(?i)unsubscribe'
+unused = "nothing is unsubscribed from"
+
+[feature.qos]
+title = "QoS 1 or 2"
+uses = '(?i)qos\s*[=:]\s*[12]\b|qos_?[12]\b|at_?least_?once|exactly_?once'
+unused = "everything is published and subscribed to at QoS 0"
+
+[feature.websocket]
+title = "MQTT over WebSocket"
+uses = '(?i)websocket|wss?://'
+unused = "no WebSocket transport is used"
+
+[feature.auth]
+title = "enhanced authentication (AUTH)"
+uses = '(?i)auth(entication)?_?method'
+unused = "no authentication method is sent"
+
+[feature.topic-alias]
+title = "topic aliases"
+uses = '(?i)topic_?alias'
+unused = "no topic alias is used"
+
+[feature.shared-subscription]
+title = "shared subscriptions"
+uses = '\$share'
+unused = "no shared subscription is made"
+
+[feature.subscription-id]
+title = "subscription identifiers"
+uses = '(?i)subscription_?id'
+unused = "no subscription identifier is sent"
+
+[feature.request-response]
+title = "request and response"
+uses = '(?i)response_?topic|correlation_?data'
+unused = "no response topic or correlation data is sent"
+
+[feature.content-type]
+title = "a content type"
+uses = '(?i)content_?type'
+unused = "no content type is sent"
+
+[[fallback]]
+id = "refusal"
+asks = "A broker's refusal of the newer version is recognised: a CONNACK with return code 0x01 from a 3.1.1 broker (3.1.1 [MQTT-3.1.2-2]), one with reason code 0x84 from a 5.0 broker (5.0 [MQTT-3.1.2-2]), or the connection closed with no answer."
+
+[[fallback]]
+id = "new-connection"
+asks = "The older version is tried on a new network connection: a second CONNECT on the same one is a protocol violation (3.1.1 [MQTT-3.1.0-2])."
+
+[[fallback]]
+id = "older-only"
+asks = "After falling back, only the older version's packets are sent: no properties and no reason codes of the newer one."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-1.5.3-1"
+target = "both"
+features = []
+says = "The character data in a UTF-8 encoded string MUST be well-formed UTF-8 as defined by the Unicode specification [Unicode] and restated in RFC 3629 [RFC3629]. In particular this data MUST NOT include encodings of code points between U+D800 and U+DFFF. If a Server or Client receives a Control Packet containing ill-formed UTF-8 it MUST close the Network Connection."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-1.5.3-2"
+target = "both"
+features = []
+says = "A UTF-8 encoded string MUST NOT include an encoding of the null character U+0000. If a receiver (Server or Client) receives a Control Packet containing U+0000 it MUST close the Network Connection."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-1.5.3-3"
+target = "both"
+features = []
+says = "A UTF-8 encoded sequence 0xEF 0xBB 0xBF is always to be interpreted to mean U+FEFF (\"ZERO WIDTH NO-BREAK SPACE\") wherever it appears in a string and MUST NOT be skipped over or stripped off by a packet receiver."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-2.2.2-1"
+target = "both"
+features = []
+says = "Where a flag bit is marked as \"Reserved\" in Table 2.2 - Flag Bits, it is reserved for future use and MUST be set to the value listed in that table."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-2.2.2-2"
+target = "both"
+features = []
+says = "If invalid flags are received, the receiver MUST close the Network Connection."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-2.3.1-1"
+target = "both"
+features = ["unsubscribe", "subscribe", "qos"]
+says = "SUBSCRIBE, UNSUBSCRIBE, and PUBLISH (in cases where QoS > 0) Control Packets MUST contain a non-zero 16-bit Packet Identifier."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-2.3.1-2"
+target = "client"
+features = ["subscribe", "unsubscribe", "qos"]
+says = "Each time a Client sends a new packet of one of these types it MUST assign it a currently unused Packet Identifier."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-2.3.1-3"
+target = "client"
+features = ["unsubscribe", "subscribe", "qos"]
+says = "If a Client re-sends a particular Control Packet, then it MUST use the same Packet Identifier in subsequent re-sends of that packet. The Packet Identifier becomes available for reuse after the Client has processed the corresponding acknowledgement packet. In the case of a QoS 1 PUBLISH this is the corresponding PUBACK; in the case of QO2 it is PUBCOMP. For SUBSCRIBE or UNSUBSCRIBE it is the corresponding SUBACK or UNSUBACK."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-2.3.1-4"
+target = "server"
+features = ["qos"]
+says = "The same conditions [MQTT-2.3.1-3] apply to a Server when it sends a PUBLISH with QoS >0."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-2.3.1-5"
+target = "both"
+features = []
+says = "A PUBLISH Packet MUST NOT contain a Packet Identifier if its QoS value is set to 0."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-2.3.1-6"
+target = "both"
+features = ["qos"]
+says = "A PUBACK, PUBREC or PUBREL Packet MUST contain the same Packet Identifier as the PUBLISH Packet that was originally sent."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-2.3.1-7"
+target = "server"
+features = ["unsubscribe", "qos"]
+says = "Similarly to [MQTT-2.3.1-6], SUBACK and UNSUBACK MUST contain the Packet Identifier that was used in the corresponding SUBSCRIBE and UNSUBSCRIBE Packet respectively."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.0-1"
+target = "client"
+features = []
+says = "After a Network Connection is established by a Client to a Server, the first Packet sent from the Client to the Server MUST be a CONNECT Packet."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.0-2"
+target = "server"
+features = []
+says = "The Server MUST process a second CONNECT Packet sent from a Client as a protocol violation and disconnect the Client."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.2-1"
+target = "server"
+features = []
+says = "If the protocol name is incorrect the Server MAY disconnect the Client, or it MAY continue processing the CONNECT packet in accordance with some other specification. In the latter case, the Server MUST NOT continue to process the CONNECT packet in line with this specification."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.2-2"
+target = "server"
+features = []
+says = "The Server MUST respond to the CONNECT Packet with a CONNACK return code 0x01 (unacceptable protocol level) and then disconnect the Client if the Protocol Level is not supported by the Server."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.2-3"
+target = "server"
+features = []
+says = "The Server MUST validate that the reserved flag in the CONNECT Control Packet is set to zero and disconnect the Client if it is not zero."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.2-4"
+target = "both"
+features = ["session"]
+says = "If CleanSession is set to 0, the Server MUST resume communications with the Client based on state from the current Session (as identified by the Client identifier). If there is no Session associated with the Client identifier the Server MUST create a new Session. The Client and Server MUST store the Session after the Client and Server are disconnected."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.2-5"
+target = "server"
+features = ["session", "qos"]
+says = "After the disconnection of a Session that had CleanSession set to 0, the Server MUST store further QoS 1 and QoS 2 messages that match any subscriptions that the client had at the time of disconnection as part of the Session state."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.2-6"
+target = "both"
+features = []
+says = "If CleanSession is set to 1, the Client and Server MUST discard any previous Session and start a new one. This Session lasts as long as the Network Connection. State data associated with this Session MUST NOT be reused in any subsequent Session."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.2-8"
+target = "server"
+features = ["will"]
+says = "If the Will Flag is set to 1 this indicates that, if the Connect request is accepted, a Will Message MUST be stored on the Server and associated with the Network Connection. The Will Message MUST be published when the Network Connection is subsequently closed unless the Will Message has been deleted by the Server on receipt of a DISCONNECT Packet."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.2-9"
+target = "client"
+features = ["will"]
+app = true
+says = "If the Will Flag is set to 1, the Will QoS and Will Retain fields in the Connect Flags will be used by the Server, and the Will Topic and Will Message fields MUST be present in the payload."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.2-10"
+target = "server"
+features = ["will", "session"]
+says = "The Will Message MUST be removed from the stored Session state in the Server once it has been published or the Server has received a DISCONNECT packet from the Client."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.2-11"
+target = "client"
+features = []
+app = true
+says = "If the Will Flag is set to 0 the Will QoS and Will Retain fields in the Connect Flags MUST be set to zero and the Will Topic and Will Message fields MUST NOT be present in the payload."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.2-12"
+target = "server"
+features = ["will"]
+says = "If the Will Flag is set to 0, a Will Message MUST NOT be published when this Network Connection ends."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.2-13"
+target = "client"
+features = []
+says = "If the Will Flag is set to 0, then the Will QoS MUST be set to 0 (0x00)."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.2-14"
+target = "client"
+features = ["will"]
+says = "If the Will Flag is set to 1, the value of Will QoS can be 0 (0x00), 1 (0x01), or 2 (0x02). It MUST NOT be 3 (0x03)."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.2-15"
+target = "client"
+features = []
+says = "If the Will Flag is set to 0, then the Will Retain Flag MUST be set to 0."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.2-16"
+target = "server"
+features = ["will"]
+says = "If the Will Flag is set to 1 and If Will Retain is set to 0, the Server MUST publish the Will Message as a non-retained message."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.2-17"
+target = "server"
+features = ["will"]
+says = "If the Will Flag is set to 1 and If Will Retain is set to 1, the Server MUST publish the Will Message as a retained message."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.2-18"
+target = "client"
+features = []
+says = "If the User Name Flag is set to 0, a user name MUST NOT be present in the payload."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.2-19"
+target = "client"
+features = ["login"]
+says = "If the User Name Flag is set to 1, a user name MUST be present in the payload."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.2-20"
+target = "client"
+features = []
+says = "If the Password Flag is set to 0, a password MUST NOT be present in the payload."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.2-21"
+target = "client"
+features = ["login"]
+says = "If the Password Flag is set to 1, a password MUST be present in the payload."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.2-22"
+target = "client"
+features = []
+says = "If the User Name Flag is set to 0, the Password Flag MUST be set to 0."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.2-23"
+target = "client"
+features = []
+says = "It is the responsibility of the Client to ensure that the interval between Control Packets being sent does not exceed the Keep Alive value. In the absence of sending any other Control Packets, the Client MUST send a PINGREQ Packet."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.2-24"
+target = "server"
+features = []
+says = "If the Keep Alive value is non-zero and the Server does not receive a Control Packet from the Client within one and a half times the Keep Alive time period, it MUST disconnect the Network Connection to the Client as if the network had failed."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.3-1"
+target = "client"
+features = []
+app = true
+says = "These fields, if present, MUST appear in the order Client Identifier, Will Topic, Will Message, User Name, Password."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.3-2"
+target = "both"
+features = []
+app = true
+says = "Each Client connecting to the Server has a unique ClientId. The ClientId MUST be used by Clients and by Servers to identify state that they hold relating to this MQTT Session between the Client and the Server."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.3-3"
+target = "client"
+features = []
+app = true
+says = "The Client Identifier (ClientId) MUST be present and MUST be the first field in the CONNECT packet payload."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.3-4"
+target = "client"
+features = []
+app = true
+says = "The ClientId MUST be a UTF-8 encoded string as defined in Section 1.5.3."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.3-5"
+target = "server"
+features = []
+says = "The Server MUST allow ClientIds which are between 1 and 23 UTF-8 encoded bytes in length, and that contain only the characters \"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ\"."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.3-6"
+target = "server"
+features = []
+says = "A Server MAY allow a Client to supply a ClientId that has a length of zero bytes. However if it does so the Server MUST treat this as a special case and assign a unique ClientId to that Client. It MUST then process the CONNECT packet as if the Client had provided that unique ClientId."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.3-7"
+target = "client"
+features = []
+app = true
+says = "If the Client supplies a zero-byte ClientId, the Client MUST also set CleanSession to 1."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.3-8"
+target = "server"
+features = ["session"]
+says = "If the Client supplies a zero-byte ClientId with CleanSession set to 0, the Server MUST respond to the CONNECT Packet with a CONNACK return code 0x02 (Identifier rejected) and then close the Network Connection."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.3-9"
+target = "server"
+features = []
+says = "If the Server rejects the ClientId it MUST respond to the CONNECT Packet with a CONNACK return code 0x02 (Identifier rejected) and then close the Network Connection."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.3-10"
+target = "client"
+features = ["will"]
+app = true
+says = "The Will Topic MUST be a UTF-8 encoded string as defined in Section 1.5.3."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.3-11"
+target = "client"
+features = ["login"]
+says = "The User Name MUST be a UTF-8 encoded string as defined in Section 1.5.3."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.4-1"
+target = "server"
+features = []
+says = "The Server MUST validate that the CONNECT Packet conforms to section 3.1 and close the Network Connection without sending a CONNACK if it does not conform."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.4-2"
+target = "server"
+features = []
+says = "If the ClientId represents a Client already connected to the Server then the Server MUST disconnect the existing Client."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.4-3"
+target = "server"
+features = []
+says = "If CONNECT validation is successful the Server MUST perform the processing of CleanSession that is described in section 3.1.2.4."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.4-4"
+target = "server"
+features = []
+says = "If CONNECT validation is successful the Server MUST acknowledge the CONNECT Packet with a CONNACK Packet containing a zero return code."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.1.4-5"
+target = "server"
+features = []
+says = "If the Server rejects the CONNECT, it MUST NOT process any data sent by the Client after the CONNECT Packet."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.2.0-1"
+target = "server"
+features = []
+says = "The first packet sent from the Server to the Client MUST be a CONNACK Packet."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.2.2-1"
+target = "server"
+features = ["session"]
+says = "If the Server accepts a connection with CleanSession set to 1, the Server MUST set Session Present to 0 in the CONNACK packet in addition to setting a zero return code in the CONNACK packet."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.2.2-2"
+target = "server"
+features = ["session"]
+says = "If the Server accepts a connection with CleanSession set to 0, the value set in Session Present depends on whether the Server already has stored Session state for the supplied client ID. If the Server has stored Session state, it MUST set Session Present to 1 in the CONNACK packet."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.2.2-3"
+target = "server"
+features = ["session"]
+says = "If the Server does not have stored Session state, it MUST set Session Present to 0 in the CONNACK packet. This is in addition to setting a zero return code in the CONNACK packet."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.2.2-4"
+target = "server"
+features = ["session"]
+says = "If a server sends a CONNACK packet containing a non-zero return code it MUST set Session Present to 0."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.2.2-5"
+target = "server"
+features = []
+says = "If a server sends a CONNACK packet containing a non-zero return code it MUST then close the Network Connection."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.2.2-6"
+target = "server"
+features = []
+says = "If none of the return codes listed in Table 3.1 - Connect Return code values are deemed applicable, then the Server MUST close the Network Connection without sending a CONNACK."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.3.1-1"
+target = "both"
+features = ["qos"]
+says = "The DUP flag MUST be set to 1 by the Client or Server when it attempts to re-deliver a PUBLISH Packet."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.3.1-2"
+target = "both"
+features = []
+says = "The DUP flag MUST be set to 0 for all QoS 0 messages."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.3.1-3"
+target = "server"
+features = ["qos"]
+says = "The value of the DUP flag from an incoming PUBLISH packet is not propagated when the PUBLISH Packet is sent to subscribers by the Server. The DUP flag in the outgoing PUBLISH packet is set independently to the incoming PUBLISH packet, its value MUST be determined solely by whether the outgoing PUBLISH packet is a retransmission."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.3.1-4"
+target = "both"
+features = []
+says = "A PUBLISH Packet MUST NOT have both QoS bits set to 1. If a Server or Client receives a PUBLISH Packet which has both QoS bits set to 1 it MUST close the Network Connection."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.3.1-5"
+target = "server"
+features = []
+says = "If the RETAIN flag is set to 1, in a PUBLISH Packet sent by a Client to a Server, the Server MUST store the Application Message and its QoS, so that it can be delivered to future subscribers whose subscriptions match its topic name."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.3.1-6"
+target = "server"
+features = []
+says = "When a new subscription is established, the last retained message, if any, on each matching topic name MUST be sent to the subscriber."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.3.1-7"
+target = "server"
+features = []
+says = "If the Server receives a QoS 0 message with the RETAIN flag set to 1 it MUST discard any message previously retained for that topic. It SHOULD store the new QoS 0 message as the new retained message for that topic, but MAY choose to discard it at any time - if this happens there will be no retained message for that topic."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.3.1-8"
+target = "server"
+features = []
+says = "When sending a PUBLISH Packet to a Client the Server MUST set the RETAIN flag to 1 if a message is sent as a result of a new subscription being made by a Client."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.3.1-9"
+target = "server"
+features = []
+says = "It MUST set the RETAIN flag to 0 when a PUBLISH Packet is sent to a Client because it matches an established subscription regardless of how the flag was set in the message it received."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.3.1-10"
+target = "server"
+features = []
+says = "A PUBLISH Packet with a RETAIN flag set to 1 and a payload containing zero bytes will be processed as normal by the Server and sent to Clients with a subscription matching the topic name. Additionally any existing retained message with the same topic name MUST be removed and any future subscribers for the topic will not receive a retained message."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.3.1-11"
+target = "server"
+features = []
+says = "A zero byte retained message MUST NOT be stored as a retained message on the Server."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.3.1-12"
+target = "server"
+features = []
+says = "If the RETAIN flag is 0, in a PUBLISH Packet sent by a Client to a Server, the Server MUST NOT store the message and MUST NOT remove or replace any existing retained message."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.3.2-1"
+target = "both"
+features = []
+app = true
+says = "The Topic Name MUST be present as the first field in the PUBLISH Packet Variable header. It MUST be a UTF-8 encoded string."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.3.2-2"
+target = "both"
+features = []
+app = true
+says = "The Topic Name in the PUBLISH Packet MUST NOT contain wildcard characters."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.3.2-3"
+target = "server"
+features = ["subscribe"]
+says = "The Topic Name in a PUBLISH Packet sent by a Server to a subscribing Client MUST match the Subscription's Topic Filter according to the matching process defined in Section 4.7."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.3.4-1"
+target = "both"
+features = []
+says = "The receiver of a PUBLISH Packet MUST respond according to Table 3.4 - Expected Publish Packet response as determined by the QoS in the PUBLISH Packet."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.3.5-1"
+target = "server"
+features = []
+says = "The Server MUST deliver the message to the Client respecting the maximum QoS of all the matching subscriptions."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.3.5-2"
+target = "server"
+features = []
+says = "If a Server implementation does not authorize a PUBLISH to be performed by a Client; it has no way of informing that Client. It MUST either make a positive acknowledgement, according to the normal QoS rules, or close the Network Connection."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.6.1-1"
+target = "both"
+features = ["qos"]
+says = "Bits 3,2,1 and 0 of the fixed header in the PUBREL Control Packet are reserved and MUST be set to 0,0,1 and 0 respectively. The Server MUST treat any other value as malformed and close the Network Connection."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.8.1-1"
+target = "both"
+features = ["subscribe"]
+says = "Bits 3,2,1 and 0 of the fixed header of the SUBSCRIBE Control Packet are reserved and MUST be set to 0,0,1 and 0 respectively. The Server MUST treat any other value as malformed and close the Network Connection."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.8.3-1"
+target = "client"
+features = ["subscribe"]
+app = true
+says = "The Topic Filters in a SUBSCRIBE packet payload MUST be UTF-8 encoded strings as defined in Section 1.5.3."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.8.3-2"
+target = "server"
+features = ["subscribe"]
+says = "If the Server chooses not to support topic filters that contain wildcard characters it MUST reject any Subscription request whose filter contains them."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.8.3-3"
+target = "client"
+features = ["subscribe"]
+app = true
+says = "The payload of a SUBSCRIBE packet MUST contain at least one Topic Filter / QoS pair. A SUBSCRIBE packet with no payload is a protocol violation."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.8.4-1"
+target = "server"
+features = ["subscribe"]
+says = "When the Server receives a SUBSCRIBE Packet from a Client, the Server MUST respond with a SUBACK Packet."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.8.4-2"
+target = "server"
+features = ["subscribe", "qos"]
+says = "The SUBACK Packet MUST have the same Packet Identifier as the SUBSCRIBE Packet that it is acknowledging."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.8.4-3"
+target = "server"
+features = ["subscribe"]
+says = "If a Server receives a SUBSCRIBE Packet containing a Topic Filter that is identical to an existing Subscription's Topic Filter then it MUST completely replace that existing Subscription with a new Subscription. The Topic Filter in the new Subscription will be identical to that in the previous Subscription, although its maximum QoS value could be different. Any existing retained messages matching the Topic Filter MUST be re-sent, but the flow of publications MUST NOT be interrupted."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.8.4-4"
+target = "server"
+features = ["subscribe"]
+says = "If a Server receives a SUBSCRIBE packet that contains multiple Topic Filters it MUST handle that packet as if it had received a sequence of multiple SUBSCRIBE packets, except that it combines their responses into a single SUBACK response."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.8.4-5"
+target = "server"
+features = ["subscribe"]
+says = "The SUBACK Packet sent by the Server to the Client MUST contain a return code for each Topic Filter/QoS pair. This return code MUST either show the maximum QoS that was granted for that Subscription or indicate that the subscription failed."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.8.4-6"
+target = "server"
+features = ["subscribe", "qos"]
+says = "The Server might grant a lower maximum QoS than the subscriber requested. The QoS of Payload Messages sent in response to a Subscription MUST be the minimum of the QoS of the originally published message and the maximum QoS granted by the Server. The server is permitted to send duplicate copies of a message to a subscriber in the case where the original message was published with QoS 1 and the maximum QoS granted was QoS 0."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.9.3-1"
+target = "server"
+features = ["subscribe"]
+says = "The order of return codes in the SUBACK Packet MUST match the order of Topic Filters in the SUBSCRIBE Packet."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.9.3-2"
+target = "server"
+features = ["subscribe"]
+says = "SUBACK return codes other than 0x00, 0x01, 0x02 and 0x80 are reserved and MUST NOT be used."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.10.1-1"
+target = "both"
+features = ["unsubscribe"]
+says = "Bits 3,2,1 and 0 of the fixed header of the UNSUBSCRIBE Control Packet are reserved and MUST be set to 0,0,1 and 0 respectively. The Server MUST treat any other value as malformed and close the Network Connection."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.10.3-1"
+target = "client"
+features = ["unsubscribe"]
+app = true
+says = "The Topic Filters in an UNSUBSCRIBE packet MUST be UTF-8 encoded strings as defined in Section 1.5.3, packed contiguously."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.10.3-2"
+target = "client"
+features = ["unsubscribe"]
+app = true
+says = "The Payload of an UNSUBSCRIBE packet MUST contain at least one Topic Filter. An UNSUBSCRIBE packet with no payload is a protocol violation."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.10.4-1"
+target = "server"
+features = ["unsubscribe"]
+says = "The Topic Filters (whether they contain wildcards or not) supplied in an UNSUBSCRIBE packet MUST be compared character-by-character with the current set of Topic Filters held by the Server for the Client. If any filter matches exactly then its owning Subscription is deleted, otherwise no additional processing occurs."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.10.4-2"
+target = "server"
+features = ["subscribe"]
+says = "If a Server deletes a Subscription It MUST stop adding any new messages for delivery to the Client."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.10.4-3"
+target = "server"
+features = ["subscribe", "qos"]
+says = "If a Server deletes a Subscription It MUST complete the delivery of any QoS 1 or QoS 2 messages which it has started to send to the Client."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.10.4-4"
+target = "server"
+features = ["unsubscribe", "qos"]
+says = "The Server MUST respond to an UNSUBSUBCRIBE request by sending an UNSUBACK packet. The UNSUBACK Packet MUST have the same Packet Identifier as the UNSUBSCRIBE Packet."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.10.4-5"
+target = "server"
+features = ["unsubscribe"]
+says = "Even where no Topic Subscriptions are deleted, the Server MUST respond with an UNSUBACK."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.10.4-6"
+target = "server"
+features = ["unsubscribe"]
+says = "If a Server receives an UNSUBSCRIBE packet that contains multiple Topic Filters it MUST handle that packet as if it had received a sequence of multiple UNSUBSCRIBE packets, except that it sends just one UNSUBACK response."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.12.4-1"
+target = "server"
+features = []
+says = "The Server MUST send a PINGRESP Packet in response to a PINGREQ packet."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.14.1-1"
+target = "server"
+features = []
+says = "The Server MUST validate that reserved bits are set to zero and disconnect the Client if they are not zero."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.14.4-1"
+target = "client"
+features = []
+says = "After sending a DISCONNECT Packet the Client MUST close the Network Connection."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.14.4-2"
+target = "client"
+features = []
+says = "After sending a DISCONNECT Packet the Client MUST NOT send any more Control Packets on that Network Connection."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-3.14.4-3"
+target = "server"
+features = ["will"]
+says = "On receipt of DISCONNECT the Server MUST discard any Will Message associated with the current connection without publishing it, as described in Section 3.1.2.5."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-4.1.0-1"
+target = "both"
+features = []
+says = "The Client and Server MUST store Session state for the entire duration of the Session."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-4.1.0-2"
+target = "both"
+features = []
+says = "A Session MUST last at least as long it has an active Network Connection."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-4.3.1-1"
+target = "both"
+features = []
+says = "In the QoS 0 delivery protocol, the Sender · MUST send a PUBLISH packet with QoS=0, DUP=0."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-4.3.2-1"
+target = "both"
+features = ["qos"]
+says = "In the QoS 1 delivery protocol, the Sender · MUST assign an unused Packet Identifier each time it has a new Application Message to publish. · MUST send a PUBLISH Packet containing this Packet Identifier with QoS=1, DUP=0. · MUST treat the PUBLISH Packet as \"unacknowledged\" until it has received the corresponding PUBACK packet from the receiver. See Section 4.4 for a discussion of unacknowledged messages."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-4.3.2-2"
+target = "both"
+features = ["qos"]
+says = "In the QoS 1 delivery protocol, the Receiver MUST respond with a PUBACK Packet containing the Packet Identifier from the incoming PUBLISH Packet, having accepted ownership of the Application Message. After it has sent a PUBACK Packet the Receiver MUST treat any incoming PUBLISH packet that contains the same Packet Identifier as being a new publication, irrespective of the setting of its DUP flag."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-4.3.3-1"
+target = "both"
+features = ["qos"]
+says = "In the QoS 2 delivery protocol, the Sender MUST assign an unused Packet Identifier when it has a new Application Message to publish. MUST send a PUBLISH packet containing this Packet Identifier with QoS=2, DUP=0. MUST treat the PUBLISH packet as \"unacknowledged\" until it has received the corresponding PUBREC packet from the receiver. See Section 4.4 for a discussion of unacknowledged messages. MUST send a PUBREL packet when it receives a PUBREC packet from the receiver. This PUBREL packet MUST contain the same Packet Identifier as the original PUBLISH packet. MUST treat the PUBREL packet as \"unacknowledged\" until it has received the corresponding PUBCOMP packet from the receiver. MUST NOT re-send the PUBLISH once it has sent the corresponding PUBREL packet."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-4.3.3-2"
+target = "both"
+features = ["qos"]
+says = "In the QoS 2 delivery protocol, the Receiver MUST respond with a PUBREC containing the Packet Identifier from the incoming PUBLISH Packet, having accepted ownership of the Application Message. Until it has received the corresponding PUBREL packet, the Receiver MUST acknowledge any subsequent PUBLISH packet with the same Packet Identifier by sending a PUBREC. It MUST NOT cause duplicate messages to be delivered to any onward recipients in this case. MUST respond to a PUBREL packet by sending a PUBCOMP packet containing the same Packet Identifier as the PUBREL. After it has sent a PUBCOMP, the receiver MUST treat any subsequent PUBLISH packet that contains that Packet Identifier as being a new publication."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-4.4.0-1"
+target = "both"
+features = ["session"]
+says = "When a Client reconnects with CleanSession set to 0, both the Client and Server MUST re-send any unacknowledged PUBLISH Packets (where QoS > 0) and PUBREL Packets using their original Packet Identifiers."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-4.5.0-1"
+target = "server"
+features = ["subscribe"]
+says = "When a Server takes ownership of an incoming Application Message it MUST add it to the Session state of those clients that have matching Subscriptions. Matching rules are defined in Section 4.7."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-4.5.0-2"
+target = "client"
+features = []
+says = "The Client MUST acknowledge any Publish Packet it receives according to the applicable QoS rules regardless of whether it elects to process the Application Message that it contains."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-4.6.0-1"
+target = "both"
+features = ["qos"]
+says = "When it re-sends any PUBLISH packets, it MUST re-send them in the order in which the original PUBLISH packets were sent (this applies to QoS 1 and QoS 2 messages)."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-4.6.0-2"
+target = "client"
+features = ["qos"]
+says = "Client MUST send PUBACK packets in the order in which the corresponding PUBLISH packets were received (QoS 1 messages)."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-4.6.0-3"
+target = "client"
+features = ["qos"]
+says = "Client MUST send PUBREC packets in the order in which the corresponding PUBLISH packets were received (QoS 2 messages)."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-4.6.0-4"
+target = "client"
+features = ["qos"]
+says = "Client MUST send PUBREL packets in the order in which the corresponding PUBREC packets were received (QoS 2 messages)."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-4.6.0-5"
+target = "server"
+features = []
+says = "A Server MUST by default treat each Topic as an \"Ordered Topic\". It MAY provide an administrative or other mechanism to allow one or more Topics to be treated as an \"Unordered Topic\"."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-4.6.0-6"
+target = "server"
+features = []
+says = "When a Server processes a message that has been published to an Ordered Topic, it MUST follow the rules listed above when delivering messages to each of its subscribers. In addition it MUST send PUBLISH packets to consumers (for the same Topic and QoS) in the order that they were received from any given Client."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-4.7.1-1"
+target = "both"
+features = []
+app = true
+says = "The wildcard characters can be used in Topic Filters, but MUST NOT be used within a Topic Name."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-4.7.1-2"
+target = "both"
+features = ["subscribe"]
+app = true
+says = "The multi-level wildcard character MUST be specified either on its own or following a topic level separator. In either case it MUST be the last character specified in the Topic Filter."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-4.7.1-3"
+target = "both"
+features = ["subscribe"]
+app = true
+says = "The single-level wildcard can be used at any level in the Topic Filter, including first and last levels. Where it is used it MUST occupy an entire level of the filter."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-4.7.2-1"
+target = "server"
+features = ["subscribe"]
+says = "The Server MUST NOT match Topic Filters starting with a wildcard character (# or +) with Topic Names beginning with a $ character."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-4.7.3-1"
+target = "both"
+features = []
+app = true
+says = "All Topic Names and Topic Filters MUST be at least one character long."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-4.7.3-2"
+target = "both"
+features = []
+app = true
+says = "Topic Names and Topic Filters MUST NOT include the null character (Unicode U+0000)."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-4.7.3-3"
+target = "both"
+features = []
+app = true
+says = "Topic Names and Topic Filters are UTF-8 encoded strings, they MUST NOT encode to more than 65535 bytes."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-4.7.3-4"
+target = "server"
+features = ["subscribe"]
+says = "When it performs subscription matching the Server MUST NOT perform any normalization of Topic Names or Topic Filters, or any modification or substitution of unrecognized characters."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-4.8.0-1"
+target = "both"
+features = []
+says = "Unless stated otherwise, if either the Server or Client encounters a protocol violation, it MUST close the Network Connection on which it received that Control Packet which caused the protocol violation."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-4.8.0-2"
+target = "both"
+features = []
+says = "If the Client or Server encounters a Transient Error while processing an inbound Control Packet it MUST close the Network Connection on which it received that Control Packet."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-6.0.0-1"
+target = "both"
+features = ["websocket"]
+says = "MQTT Control Packets MUST be sent in WebSocket binary data frames. If any other type of data frame is received the recipient MUST close the Network Connection."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-6.0.0-2"
+target = "both"
+features = ["websocket"]
+says = "A single WebSocket data frame can contain multiple or partial MQTT Control Packets. The receiver MUST NOT assume that MQTT Control Packets are aligned on WebSocket frame boundaries."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-6.0.0-3"
+target = "client"
+features = ["websocket"]
+says = "The client MUST include \"mqtt\" in the list of WebSocket Sub Protocols it offers."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-6.0.0-4"
+target = "server"
+features = ["websocket"]
+says = "The WebSocket Sub Protocol name selected and returned by the server MUST be \"mqtt\"."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-7.0.0-1"
+target = "server"
+features = []
+says = "A Server that both accepts inbound connections and establishes outbound connections to other Servers MUST conform as both an MQTT Client and MQTT Server."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-7.0.0-2"
+target = "both"
+features = []
+says = "Conformant implementations MUST NOT require the use of any extensions defined outside of this specification in order to interoperate with any other conformant implementation."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-7.1.1-1"
+target = "server"
+features = []
+says = "A conformant Server MUST support the use of one or more underlying transport protocols that provide an ordered, lossless, stream of bytes from the Client to Server and Server to Client."
+
+[[rule]]
+spec = "3.1.1"
+id = "MQTT-7.1.2-1"
+target = "client"
+features = []
+says = "A conformant Client MUST support the use of one or more underlying transport protocols that provide an ordered, lossless, stream of bytes from the Client to Server and Server to Client."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-1.5.4-1"
+target = "both"
+features = []
+says = "The character data in a UTF-8 Encoded String MUST be well-formed UTF-8 as defined by the Unicode specification [Unicode] and restated in RFC 3629 [RFC3629]. In particular, the character data MUST NOT include encodings of code points between U+D800 and U+DFFF."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-1.5.4-2"
+target = "both"
+features = []
+says = "A UTF-8 Encoded String MUST NOT include an encoding of the null character U+0000."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-1.5.4-3"
+target = "both"
+features = []
+says = "A UTF-8 encoded sequence 0xEF 0xBB 0xBF is always interpreted as U+FEFF (\"ZERO WIDTH NO-BREAK SPACE\") wherever it appears in a string and MUST NOT be skipped over or stripped off by a packet receiver."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-1.5.5-1"
+target = "both"
+features = []
+says = "The encoded value MUST use the minimum number of bytes necessary to represent the value."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-1.5.7-1"
+target = "both"
+features = []
+says = "Both strings MUST comply with the requirements for UTF-8 Encoded Strings."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-2.1.3-1"
+target = "both"
+features = []
+says = "Where a flag bit is marked as \"Reserved\" it is reserved for future use and MUST be set to the value listed."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-2.2.1-2"
+target = "both"
+features = []
+says = "A PUBLISH packet MUST NOT contain a Packet Identifier if its QoS value is set to 0."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-2.2.1-3"
+target = "client"
+features = ["unsubscribe", "subscribe", "qos"]
+says = "Each time a Client sends a new SUBSCRIBE, UNSUBSCRIBE,or PUBLISH (where QoS > 0) MQTT Control Packet it MUST assign it a non-zero Packet Identifier that is currently unused."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-2.2.1-4"
+target = "server"
+features = ["qos"]
+says = "Each time a Server sends a new PUBLISH (with QoS > 0) MQTT Control Packet it MUST assign it a non zero Packet Identifier that is currently unused."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-2.2.1-5"
+target = "both"
+features = ["qos"]
+says = "A PUBACK, PUBREC, PUBREL, or PUBCOMP packet MUST contain the same Packet Identifier as the PUBLISH packet that was originally sent."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-2.2.1-6"
+target = "server"
+features = ["unsubscribe", "qos"]
+says = "A SUBACK and UNSUBACK MUST contain the Packet Identifier that was used in the corresponding SUBSCRIBE and UNSUBSCRIBE packet respectively."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-2.2.2-1"
+target = "both"
+features = []
+says = "If there are no properties, this MUST be indicated by including a Property Length of zero."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.0-1"
+target = "client"
+features = []
+says = "After a Network Connection is established by a Client to a Server, the first packet sent from the Client to the Server MUST be a CONNECT packet."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.0-2"
+target = "server"
+features = []
+says = "The Server MUST process a second CONNECT packet sent from a Client as a Protocol Error and close the Network Connection."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.2-1"
+target = "both"
+features = []
+says = "The protocol name MUST be the UTF-8 String \"MQTT\". If the Server does not want to accept the CONNECT, and wishes to reveal that it is an MQTT Server it MAY send a CONNACK packet with Reason Code of 0x84 (Unsupported Protocol Version), and then it MUST close the Network Connection."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.2-2"
+target = "server"
+features = []
+says = "If the Protocol Version is not 5 and the Server does not want to accept the CONNECT packet, the Server MAY send a CONNACK packet with Reason Code 0x84 (Unsupported Protocol Version) and then MUST close the Network Connection"
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.2-3"
+target = "server"
+features = []
+says = "The Server MUST validate that the reserved flag in the CONNECT packet is set to 0."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.2-4"
+target = "both"
+features = []
+says = "If a CONNECT packet is received with Clean Start is set to 1, the Client and Server MUST discard any existing Session and start a new Session."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.2-5"
+target = "server"
+features = ["session"]
+says = "If a CONNECT packet is received with Clean Start set to 0 and there is a Session associated with the Client Identifier, the Server MUST resume communications with the Client based on state from the existing Session."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.2-6"
+target = "server"
+features = ["session"]
+says = "If a CONNECT packet is received with Clean Start set to 0 and there is no Session associated with the Client Identifier, the Server MUST create a new Session."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.2-7"
+target = "server"
+features = ["will"]
+says = "If the Will Flag is set to 1 this indicates that, a Will Message MUST be stored on the Server and associated with the Session."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.2-8"
+target = "server"
+features = ["will"]
+says = "The Will Message MUST be published after the Network Connection is subsequently closed and either the Will Delay Interval has elapsed or the Session ends, unless the Will Message has been deleted by the Server on receipt of a DISCONNECT packet with Reason Code 0x00 (Normal disconnection) or a new Network Connection for the ClientID is opened before the Will Delay Interval has elapsed."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.2-9"
+target = "client"
+features = ["will"]
+app = true
+says = "If the Will Flag is set to 1, the Will QoS and Will Retain fields in the Connect Flags will be used by the Server, and the Will Properties, Will Topic and Will Message fields MUST be present in the Payload."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.2-10"
+target = "server"
+features = ["will", "session"]
+says = "The Will Message MUST be removed from the stored Session State in the Server once it has been published or the Server has received a DISCONNECT packet with a Reason Code of 0x00 (Normal disconnection) from the Client."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.2-11"
+target = "client"
+features = []
+says = "If the Will Flag is set to 0, then the Will QoS MUST be set to 0 (0x00)."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.2-12"
+target = "client"
+features = ["will"]
+says = "If the Will Flag is set to 1, the value of Will QoS can be 0 (0x00), 1 (0x01), or 2 (0x02)."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.2-13"
+target = "client"
+features = []
+says = "If the Will Flag is set to 0, then Will Retain MUST be set to 0."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.2-14"
+target = "server"
+features = ["will"]
+says = "If the Will Flag is set to 1 and Will Retain is set to 0, the Server MUST publish the Will Message as a non-retained message."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.2-15"
+target = "server"
+features = ["will"]
+says = "If the Will Flag is set to 1 and Will Retain is set to 1, the Server MUST publish the Will Message as a retained message."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.2-16"
+target = "client"
+features = []
+says = "If the User Name Flag is set to 0, a User Name MUST NOT be present in the Payload."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.2-17"
+target = "client"
+features = ["login"]
+says = "If the User Name Flag is set to 1, a User Name MUST be present in the Payload."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.2-18"
+target = "client"
+features = []
+says = "If the Password Flag is set to 0, a Password MUST NOT be present in the Payload."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.2-19"
+target = "client"
+features = ["login"]
+says = "If the Password Flag is set to 1, a Password MUST be present in the Payload."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.2-20"
+target = "client"
+features = []
+says = "If Keep Alive is non-zero and in the absence of sending any other MQTT Control Packets, the Client MUST send a PINGREQ packet."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.2-21"
+target = "client"
+features = []
+says = "If the Server returns a Server Keep Alive on the CONNACK packet, the Client MUST use that value instead of the value it sent as the Keep Alive."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.2-22"
+target = "server"
+features = []
+says = "If the Keep Alive value is non-zero and the Server does not receive an MQTT Control Packet from the Client within one and a half times the Keep Alive time period, it MUST close the Network Connection to the Client as if the network had failed."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.2-23"
+target = "both"
+features = ["session"]
+says = "The Client and Server MUST store the Session State after the Network Connection is closed if the Session Expiry Interval is greater than 0."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.2-24"
+target = "server"
+features = []
+says = "The Server MUST NOT send packets exceeding Maximum Packet Size to the Client."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.2-25"
+target = "server"
+features = []
+says = "Where a Packet is too large to send, the Server MUST discard it without sending it and then behave as if it had completed sending that Application Message."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.2-26"
+target = "server"
+features = ["topic-alias"]
+says = "The Server MUST NOT send a Topic Alias in a PUBLISH packet to the Client greater than Topic Alias Maximum."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.2-27"
+target = "server"
+features = ["topic-alias"]
+says = "If Topic Alias Maximum is absent or zero, the Server MUST NOT send any Topic Aliases to the."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.2-28"
+target = "server"
+features = ["request-response"]
+says = "A value of 0 indicates that the Server MUST NOT return Response Information."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.2-29"
+target = "server"
+features = []
+says = "If the value of Request Problem Information is 0, the Server MAY return a Reason String or User Properties on a CONNACK or DISCONNECT packet, but MUST NOT send a Reason String or User Properties on any packet other than PUBLISH, CONNACK, or DISCONNECT."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.2-30"
+target = "client"
+features = ["auth"]
+says = "If a Client sets an Authentication Method in the CONNECT, the Client MUST NOT send any packets other than AUTH or DISCONNECT packets until it has received a CONNACK packet."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.3-1"
+target = "client"
+features = []
+app = true
+says = "The Payload of the CONNECT packet contains one or more length-prefixed fields, whose presence is determined by the flags in the Variable Header. These fields, if present, MUST appear in the order Client Identifier, Will Topic, Will Message, User Name, Password."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.3-2"
+target = "both"
+features = []
+app = true
+says = "The ClientID MUST be used by Clients and by Servers to identify state that they hold relating to this MQTT Session between the Client and the Server."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.3-3"
+target = "client"
+features = []
+app = true
+says = "The ClientID MUST be present and is the first field in the CONNECT packet Payload."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.3-4"
+target = "client"
+features = []
+app = true
+says = "The ClientID MUST be a UTF-8 Encoded String."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.3-5"
+target = "server"
+features = []
+says = "The Server MUST allow ClientID's which are between 1 and 23 UTF-8 encoded bytes in length, and that contain only the characters \"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ\"."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.3-6"
+target = "server"
+features = []
+says = "A Server MAY allow a Client to supply a ClientID that has a length of zero bytes, however if it does so the Server MUST treat this as a special case and assign a unique ClientID to that Client."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.3-7"
+target = "server"
+features = []
+says = "It MUST then process the CONNECT packet as if the Client had provided that unique ClientID, and MUST return the Assigned Client Identifier in the CONNACK packet."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.3-8"
+target = "server"
+features = []
+says = "If the Server rejects the ClientID it MAY respond to the CONNECT packet with a CONNACK using Reason Code 0x85 (Client Identifier not valid) as described in section 4.13 Handling errors, and then it MUST close the Network Connection."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.3-9"
+target = "server"
+features = ["will"]
+says = "If a new Network Connection to this Session is made before the Will Delay Interval has passed, the Server MUST NOT send the Will Message."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.3-10"
+target = "server"
+features = []
+says = "The Server MUST maintain the order of User Properties when forwarding the Application Message."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.3-11"
+target = "client"
+features = ["will"]
+app = true
+says = "The Will Topic MUST be a UTF-8 Encoded String."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.3-12"
+target = "client"
+features = ["login"]
+says = "If the User Name Flag is set to 1, the User Name is the next field in the Payload. The User Name MUST be a UTF-8 Encoded String."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.4-1"
+target = "server"
+features = []
+says = "The Server MUST validate that the CONNECT packet matches the format described in section 3.1 and close the Network Connection if it does not match."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.4-2"
+target = "server"
+features = []
+says = "The Server MAY check that the contents of the CONNECT packet meet any further restrictions and SHOULD perform authentication and authorization checks. If any of these checks fail, it MUST close the Network Connection."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.4-3"
+target = "server"
+features = []
+says = "If the ClientID represents a Client already connected to the Server, the Server sends a DISCONNECT packet to the existing Client with Reason Code of 0x8E (Session taken over) as described in section 4.13 and MUST close the Network Connection of the existing Client."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.4-4"
+target = "server"
+features = []
+says = "The Server MUST perform the processing of Clean Start."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.4-5"
+target = "server"
+features = []
+says = "The Server MUST acknowledge the CONNECT packet with a CONNACK packet containing a 0x00 (Success) Reason Code."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.1.4-6"
+target = "server"
+features = ["auth"]
+says = "If the Server rejects the CONNECT, it MUST NOT process any data sent by the Client after the CONNECT packet except AUTH packets."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.2.0-1"
+target = "server"
+features = ["auth"]
+says = "The Server MUST send a CONNACK with a 0x00 (Success) Reason Code before sending any Packet other than AUTH."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.2.0-2"
+target = "server"
+features = []
+says = "The Server MUST NOT send more than one CONNACK in a Network Connection."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.2.2-1"
+target = "server"
+features = []
+says = "Byte 1 is the \"Connect Acknowledge Flags\". Bits 7-1 are reserved and MUST be set to 0."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.2.2-2"
+target = "server"
+features = ["session"]
+says = "If the Server accepts a connection with Clean Start set to 1, the Server MUST set Session Present to 0 in the CONNACK packet in addition to setting a 0x00 (Success) Reason Code in the CONNACK packet."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.2.2-3"
+target = "server"
+features = ["session"]
+says = "If the Server accepts a connection with Clean Start set to 0 and the Server has Session State for the ClientID, it MUST set Session Present to 1 in the CONNACK packet, otherwise it MUST set Session Present to 0 in the CONNACK packet. In both cases it MUST set a 0x00 (Success) Reason Code in the CONNACK packet."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.2.2-4"
+target = "client"
+features = []
+says = "If the Client does not have Session State and receives Session Present set to 1 it MUST close the Network Connection."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.2.2-5"
+target = "client"
+features = ["session"]
+says = "If the Client does have Session State and receives Session Present set to 0 it MUST discard its Session State if it continues with the Network Connection."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.2.2-6"
+target = "server"
+features = ["session"]
+says = "If a Server sends a CONNACK packet containing a non-zero Reason Code it MUST set Session Present to 0."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.2.2-7"
+target = "server"
+features = []
+says = "If a Server sends a CONNACK packet containing a Reason code of 0x80 or greater it MUST then close the Network Connection."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.2.2-8"
+target = "server"
+features = []
+says = "The Server sending the CONNACK packet MUST use one of the Connect Reason Code values."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.2.2-9"
+target = "server"
+features = ["qos"]
+says = "If a Server does not support QoS 1 or QoS 2 PUBLISH packets it MUST send a Maximum QoS in the CONNACK packet specifying the highest QoS it supports."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.2.2-10"
+target = "server"
+features = ["subscribe", "qos"]
+says = "A Server that does not support QoS 1 or QoS 2 PUBLISH packets MUST still accept SUBSCRIBE packets containing a Requested QoS of 0, 1 or 2."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.2.2-11"
+target = "client"
+features = ["qos"]
+app = true
+says = "If a Client receives a Maximum QoS from a Server, it MUST NOT send PUBLISH packets at a QoS level exceeding the Maximum QoS level specified."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.2.2-12"
+target = "server"
+features = ["will"]
+says = "If a Server receives a CONNECT packet containing a Will QoS that exceeds its capabilities, it MUST reject the connection. It SHOULD use a CONNACK packet with Reason Code 0x9B (QoS not supported) as described in section 4.13 Handling errors, and MUST close the Network Connection."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.2.2-13"
+target = "server"
+features = ["will"]
+says = "If a Server receives a CONNECT packet containing a Will Message with the Will Retain 1, and it does not support retained messages, the Server MUST reject the connection request. It SHOULD send CONNACK with Reason Code 0x9A (Retain not supported) and then it MUST close the Network Connection."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.2.2-14"
+target = "client"
+features = []
+app = true
+says = "A Client receiving Retain Available set to 0 from the Server MUST NOT send a PUBLISH packet with the RETAIN flag set to 1."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.2.2-15"
+target = "client"
+features = []
+says = "The Client MUST NOT send packets exceeding Maximum Packet Size to the Server."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.2.2-16"
+target = "server"
+features = []
+says = "If the Client connects using a zero length Client Identifier, the Server MUST respond with a CONNACK containing an Assigned Client Identifier. The Assigned Client Identifier MUST be a new Client Identifier not used by any other Session currently in the Server."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.2.2-17"
+target = "client"
+features = ["topic-alias"]
+says = "The Client MUST NOT send a Topic Alias in a PUBLISH packet to the Server greater than this value."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.2.2-18"
+target = "client"
+features = ["topic-alias"]
+says = "Topic Alias Maximum is absent, the Client MUST NOT send any Topic Aliases on to the Server."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.2.2-19"
+target = "server"
+features = []
+says = "The Server MUST NOT send this property if it would increase the size of the CONNACK packet beyond the Maximum Packet Size specified by the Client."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.2.2-20"
+target = "server"
+features = []
+says = "The Server MUST NOT send this property if it would increase the size of the CONNACK packet beyond the Maximum Packet Size specified by the Client."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.2.2-21"
+target = "client"
+features = []
+says = "If the Server sends a Server Keep Alive on the CONNACK packet, the Client MUST use this value instead of the Keep Alive value the Client sent on CONNECT."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.2.2-22"
+target = "server"
+features = []
+says = "If the Server does not send the Server Keep Alive, the Server MUST use the Keep Alive value set by the Client on CONNECT."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.1-1"
+target = "both"
+features = ["qos"]
+says = "The DUP flag MUST be set to 1 by the Client or Server when it attempts to re-deliver a PUBLISH packet."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.1-2"
+target = "both"
+features = []
+says = "The DUP flag MUST be set to 0 for all QoS 0 messages."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.1-3"
+target = "server"
+features = ["qos"]
+says = "The DUP flag in the outgoing PUBLISH packet is set independently to the incoming PUBLISH packet, its value MUST be determined solely by whether the outgoing PUBLISH packet is a retransmission."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.1-4"
+target = "both"
+features = []
+says = "A PUBLISH Packet MUST NOT have both QoS bits set to 1."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.1-5"
+target = "server"
+features = []
+says = "If the RETAIN flag is set to 1 in a PUBLISH packet sent by a Client to a Server, the Server MUST replace any existing retained message for this topic and store the Application Message."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.1-6"
+target = "server"
+features = []
+says = "If the Payload contains zero bytes it is processed normally by the Server but any retained message with the same topic name MUST be removed and any future subscribers for the topic will not receive a retained message."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.1-7"
+target = "server"
+features = []
+says = "A retained message with a Payload containing zero bytes MUST NOT be stored as a retained message on the Server."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.1-8"
+target = "server"
+features = []
+says = "If the RETAIN flag is 0 in a PUBLISH packet sent by a Client to a Server, the Server MUST NOT store the message as a retained message and MUST NOT remove or replace any existing retained message."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.1-9"
+target = "server"
+features = ["subscribe"]
+says = "If Retain Handling is set to 0 the Server MUST send the retained messages matching the Topic Filter of the subscription to the Client."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.1-10"
+target = "server"
+features = ["subscribe"]
+says = "If Retain Handling is set to 1 then if the subscription did already exist, the Server MUST send all retained message matching the Topic Filter of the subscription to the Client, and if the subscription did not exist, the Server MUST NOT send the retained messages."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.1-11"
+target = "server"
+features = []
+says = "If Retain Handling is set to 2, the Server MUST NOT send the retained"
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.1-12"
+target = "server"
+features = []
+says = "If the value of Retain As Published subscription option is set to 0, the Server MUST set the RETAIN flag to 0 when forwarding an Application Message regardless of how the RETAIN flag was set in the received PUBLISH packet."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.1-13"
+target = "server"
+features = []
+says = "If the value of Retain As Published subscription option is set to 1, the Server MUST set the RETAIN flag equal to the RETAIN flag in the received PUBLISH packet."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.2-1"
+target = "both"
+features = []
+app = true
+says = "The Topic Name MUST be present as the first field in the PUBLISH packet Variable Header. It MUST be a UTF-8 Encoded String."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.2-2"
+target = "both"
+features = []
+app = true
+says = "The Topic Name in the PUBLISH packet MUST NOT contain wildcard characters."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.2-3"
+target = "server"
+features = ["subscribe"]
+says = "The Topic Name in a PUBLISH packet sent by a Server to a subscribing Client MUST match the Subscription's Topic Filter."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.2-4"
+target = "server"
+features = []
+says = "A Server MUST send the Payload Format Indicator unaltered to all subscribers receiving the message."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.2-5"
+target = "server"
+features = []
+says = "If the Message Expiry Interval has passed and the Server has not managed to start onward delivery to a matching subscriber, then it MUST delete the copy of the message for that subscriber."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.2-6"
+target = "server"
+features = []
+says = "The PUBLISH packet sent to a Client by the Server MUST contain a Message Expiry Interval set to the received value minus the time that the message has been waiting in the Server."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.2-7"
+target = "both"
+features = ["topic-alias"]
+says = "A receiver MUST NOT carry forward any Topic Alias mappings from one Network Connection to another."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.2-8"
+target = "both"
+features = ["topic-alias"]
+says = "A sender MUST NOT send a PUBLISH packet containing a Topic Alias which has the value 0."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.2-9"
+target = "client"
+features = ["topic-alias"]
+says = "A Client MUST NOT send a PUBLISH packet with a Topic Alias greater than the Topic Alias Maximum value returned by the Server in the CONNACK packet."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.2-10"
+target = "client"
+features = ["topic-alias"]
+says = "A Client MUST accept all Topic Alias values greater than 0 and less than or equal to the Topic Alias Maximum value that it sent in the CONNECT packet."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.2-11"
+target = "server"
+features = ["topic-alias"]
+says = "A Server MUST NOT send a PUBLISH packet with a Topic Alias greater than the Topic Alias Maximum value sent by the Client in the CONNECT packet."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.2-12"
+target = "server"
+features = ["topic-alias"]
+says = "A Server MUST accept all Topic Alias values greater than 0 and less than or equal to the Topic Alias Maximum value that it returned in the CONNACK packet."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.2-13"
+target = "both"
+features = ["request-response"]
+app = true
+says = "The Response Topic MUST be a UTF-8 Encoded String."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.2-14"
+target = "both"
+features = ["request-response"]
+app = true
+says = "The Response Topic MUST NOT contain wildcard characters."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.2-15"
+target = "server"
+features = ["request-response"]
+says = "The Server MUST send the Response Topic unaltered to all subscribers receiving the Application Message."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.2-16"
+target = "server"
+features = ["request-response"]
+says = "The Server MUST send the Correlation Data unaltered to all subscribers receiving the Application Message."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.2-17"
+target = "server"
+features = []
+says = "The Server MUST send all User Properties unaltered in a PUBLISH packet when forwarding the Application Message to a Client."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.2-18"
+target = "server"
+features = []
+says = "The Server MUST maintain the order of User Properties when forwarding the Application Message."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.2-19"
+target = "both"
+features = ["content-type"]
+app = true
+says = "The Content Type MUST be a UTF-8 Encoded String."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.2-20"
+target = "server"
+features = []
+says = "A Server MUST send the Content Type unaltered to all subscribers receiving the Application Message."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.4-1"
+target = "both"
+features = []
+says = "The receiver of a PUBLISH Packet MUST respond with the packet as determined by the QoS in the PUBLISH Packet."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.4-2"
+target = "server"
+features = []
+says = "In this case the Server MUST deliver the message to the Client respecting the maximum QoS of all the matching subscriptions."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.4-3"
+target = "server"
+features = ["subscription-id", "subscribe"]
+says = "If the Client specified a Subscription Identifier for any of the overlapping subscriptions the Server MUST send those Subscription Identifiers in the message which is published as the result of the subscriptions."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.4-4"
+target = "server"
+features = ["subscription-id", "subscribe"]
+says = "If the Server sends a single copy of the message it MUST include in the PUBLISH packet the Subscription Identifiers for all matching subscriptions which have a Subscription Identifiers, their order is not significant."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.4-5"
+target = "server"
+features = ["subscription-id", "subscribe"]
+says = "If the Server sends multiple PUBLISH packets it MUST send, in each of them, the Subscription Identifier of the matching subscription if it has a Subscription Identifier."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.4-6"
+target = "client"
+features = []
+says = "A PUBLISH packet sent from a Client to a Server MUST NOT contain a Subscription Identifier."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.4-7"
+target = "client"
+features = ["qos"]
+app = true
+says = "The Client MUST NOT send more than Receive Maximum QoS 1 and QoS 2 PUBLISH packets for which it has not received PUBACK, PUBCOMP, or PUBREC with a Reason Code of 128 or greater from the Server."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.4-8"
+target = "client"
+features = ["qos"]
+says = "The Client MUST NOT delay the sending of any packets other than PUBLISH packets due to having sent Receive Maximum PUBLISH packets without receiving acknowledgements for them."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.4-9"
+target = "server"
+features = ["qos"]
+says = "The Server MUST NOT send more than Receive Maximum QoS 1 and QoS 2 PUBLISH packets for which it has not received PUBACK, PUBCOMP, or PUBREC with a Reason Code of 128 or greater from the Client."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.3.4-10"
+target = "server"
+features = ["qos"]
+says = "The Server MUST NOT delay the sending of any packets other than PUBLISH packets due to having sent Receive Maximum PUBLISH packets without receiving acknowledgements for them."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.4.2-1"
+target = "both"
+features = ["qos"]
+says = "The Client or Server sending the PUBACK packet MUST use one of the PUBACK Reason Codes."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.4.2-2"
+target = "both"
+features = ["qos"]
+says = "The sender MUST NOT send this property if it would increase the size of the PUBACK packet beyond the Maximum Packet Size specified by the receiver."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.4.2-3"
+target = "both"
+features = ["qos"]
+says = "The sender MUST NOT send this property if it would increase the size of the PUBACK packet beyond the Maximum Packet Size specified by the receiver."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.5.2-1"
+target = "both"
+features = ["qos"]
+says = "The Client or Server sending the PUBREC packet MUST use one of the PUBREC Reason Codes."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.5.2-2"
+target = "both"
+features = ["qos"]
+says = "The sender MUST NOT send this property if it would increase the size of the PUBREC packet beyond the Maximum Packet Size specified by the receiver."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.5.2-3"
+target = "both"
+features = ["qos"]
+says = "The sender MUST NOT send this property if it would increase the size of the PUBREC packet beyond the Maximum Packet Size specified by the receiver."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.6.1-1"
+target = "both"
+features = ["qos"]
+says = "Bits 3,2,1 and 0 of the Fixed Header in the PUBREL packet are reserved and MUST be set to 0,0,1 and 0 respectively. The Server MUST treat any other value as malformed and close the Network Connection."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.6.2-1"
+target = "both"
+features = ["qos"]
+says = "The Client or Server sending the PUBREL packet MUST use one of the PUBREL Reason Codes."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.6.2-2"
+target = "both"
+features = ["qos"]
+says = "The sender MUST NOT send this Property if it would increase the size of the PUBREL packet beyond the Maximum Packet Size specified by the receiver."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.6.2-3"
+target = "both"
+features = ["qos"]
+says = "The sender MUST NOT send this property if it would increase the size of the PUBREL packet beyond the Maximum Packet Size specified by the receiver."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.7.2-1"
+target = "both"
+features = ["qos"]
+says = "The Client or Server sending the PUBCOMP packets MUST use one of the PUBCOMP Reason Codes."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.7.2-2"
+target = "both"
+features = ["qos"]
+says = "The sender MUST NOT use this Property if it would increase the size of the PUBCOMP packet beyond the Maximum Packet Size specified by the receiver."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.7.2-3"
+target = "both"
+features = ["qos"]
+says = "The sender MUST NOT send this property if it would increase the size of the PUBCOMP packet beyond the Maximum Packet Size specified by receiver."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.8.1-1"
+target = "both"
+features = ["subscribe"]
+says = "Bits 3,2,1 and 0 of the Fixed Header of the SUBSCRIBE packet are reserved and MUST be set to 0,0,1 and 0 respectively. The Server MUST treat any other value as malformed and close the Network Connection"
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.8.3-1"
+target = "client"
+features = ["subscribe"]
+app = true
+says = "The Topic Filters MUST be a UTF-8 Encoded String."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.8.3-2"
+target = "client"
+features = ["subscribe"]
+app = true
+says = "The Payload MUST contain at least one Topic Filter and Subscription Options pair."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.8.3-3"
+target = "server"
+features = ["subscribe"]
+says = "Bit 2 of the Subscription Options represents the No Local option. If the value is 1, Application Messages MUST NOT be forwarded to a connection with a ClientID equal to the ClientID of the publishing connection."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.8.3-4"
+target = "client"
+features = ["shared-subscription"]
+says = "It is a Protocol Error to set the No Local bit to 1 on a Shared Subscription."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.8.3-5"
+target = "server"
+features = ["subscribe"]
+says = "The Server MUST treat a SUBSCRIBE packet as malformed if any of Reserved bits in the Payload are non-zero."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.8.4-1"
+target = "server"
+features = ["subscribe"]
+says = "When the Server receives a SUBSCRIBE packet from a Client, the Server MUST respond with a SUBACK packet."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.8.4-2"
+target = "server"
+features = ["subscribe", "qos"]
+says = "The SUBACK packet MUST have the same Packet Identifier as the SUBSCRIBE packet that it is acknowledging."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.8.4-3"
+target = "server"
+features = ["subscribe"]
+says = "If a Server receives a SUBSCRIBE packet containing a Topic Filter that is identical to a Non‑shared Subscription's Topic Filter for the current Session then it MUST replace that existing Subscription with a new Subscription."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.8.4-4"
+target = "server"
+features = ["subscribe"]
+says = "If the Retain Handling option is 0, any existing retained messages matching the Topic Filter MUST be re-sent, but Application Messages MUST NOT be lost due to replacing the Subscription."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.8.4-5"
+target = "server"
+features = ["subscribe"]
+says = "If a Server receives a SUBSCRIBE packet that contains multiple Topic Filters it MUST handle that packet as if it had received a sequence of multiple SUBSCRIBE packets, except that it combines their responses into a single SUBACK response."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.8.4-6"
+target = "server"
+features = ["subscribe"]
+says = "The SUBACK packet sent by the Server to the Client MUST contain a Reason Code for each Topic Filter/Subscription Option pair."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.8.4-7"
+target = "server"
+features = ["subscribe"]
+says = "This Reason Code MUST either show the maximum QoS that was granted for that Subscription or indicate that the subscription failed."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.8.4-8"
+target = "server"
+features = ["subscribe"]
+says = "The QoS of Payload Messages sent in response to a Subscription MUST be the minimum of the QoS of the originally published message and the Maximum QoS granted by the Server."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.9.2-1"
+target = "server"
+features = ["subscribe"]
+says = "The Server MUST NOT send this Property if it would increase the size of the SUBACK packet beyond the Maximum Packet Size specified by the Client."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.9.2-2"
+target = "server"
+features = ["subscribe"]
+says = "The Server MUST NOT send this property if it would increase the size of the SUBACK packet beyond the Maximum Packet Size specified by the Client."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.9.3-1"
+target = "server"
+features = ["subscribe"]
+says = "The order of Reason Codes in the SUBACK packet MUST match the order of Topic Filters in the SUBSCRIBE packet."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.9.3-2"
+target = "server"
+features = ["subscribe"]
+says = "The Server sending the SUBACK packet MUST send one of the Subscribe Reason Code values for each Topic Filter received."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.10.1-1"
+target = "both"
+features = ["unsubscribe"]
+says = "Bits 3,2,1 and 0 of the Fixed Header of the UNSUBSCRIBE packet are reserved and MUST be set to 0,0,1 and 0 respectively. The Server MUST treat any other value as malformed and close the Network Connection"
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.10.3-1"
+target = "client"
+features = ["unsubscribe"]
+app = true
+says = "The Topic Filters in an UNSUBSCRIBE packet MUST be UTF-8 Encoded Strings."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.10.3-2"
+target = "client"
+features = ["unsubscribe"]
+app = true
+says = "The Payload of an UNSUBSCRIBE packet MUST contain at least one Topic Filter."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.10.4-1"
+target = "server"
+features = ["unsubscribe"]
+says = "The Topic Filters (whether they contain wildcards or not) supplied in an UNSUBSCRIBE packet MUST be compared character-by-character with the current set of Topic Filters held by the Server for the Client. If any filter matches exactly then its owning Subscription MUST be deleted."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.10.4-2"
+target = "server"
+features = ["unsubscribe"]
+says = "When a Server receives UNSUBSCRIBE It MUST stop adding any new messages which match the Topic Filters, for delivery to the Client."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.10.4-3"
+target = "server"
+features = ["unsubscribe", "qos"]
+says = "When a Server receives UNSUBSCRIBE It MUST complete the delivery of any QoS 1 or QoS 2 messages which match the Topic Filters and it has started to send to the Client."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.10.4-4"
+target = "server"
+features = ["unsubscribe"]
+says = "The Server MUST respond to an UNSUBSCRIBE request by sending an UNSUBACK packet."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.10.4-5"
+target = "server"
+features = ["unsubscribe", "qos"]
+says = "The UNSUBACK packet MUST have the same Packet Identifier as the UNSUBSCRIBE packet. Even where no Topic Subscriptions are deleted, the Server MUST respond with an UNSUBACK."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.10.4-6"
+target = "server"
+features = ["unsubscribe"]
+says = "If a Server receives an UNSUBSCRIBE packet that contains multiple Topic Filters, it MUST process that packet as if it had received a sequence of multiple UNSUBSCRIBE packets, except that it sends just one UNSUBACK response."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.11.2-1"
+target = "server"
+features = ["unsubscribe"]
+says = "The Server MUST NOT send this Property if it would increase the size of the UNSUBACK packet beyond the Maximum Packet Size specified by the Client."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.11.2-2"
+target = "server"
+features = ["unsubscribe"]
+says = "The Server MUST NOT send this property if it would increase the size of the UNSUBACK packet beyond the Maximum Packet Size specified by the receiver."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.11.3-1"
+target = "server"
+features = ["unsubscribe"]
+says = "The order of Reason Codes in the UNSUBACK packet MUST match the order of Topic Filters in the UNSUBSCRIBE packet."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.11.3-2"
+target = "server"
+features = ["unsubscribe"]
+says = "The Server sending the UNSUBACK packet MUST use one of the UNSUBSCRIBE Reason Code values for each Topic Filter received."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.12.4-1"
+target = "server"
+features = []
+says = "The Server MUST send a PINGRESP packet in response to a PINGREQ packet."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.14.0-1"
+target = "server"
+features = []
+says = "A Server MUST NOT send a DISCONNECT until after it has sent a CONNACK with Reason Code of less than 0x80."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.14.1-1"
+target = "both"
+features = []
+says = "The Client or Server MUST validate that reserved bits are set to 0. If they are not zero it sends a DISCONNECT packet with a Reason code of 0x81 (Malformed Packet)."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.14.2-1"
+target = "both"
+features = []
+says = "The Client or Server sending the DISCONNECT packet MUST use one of the DISCONNECT Reason Codes."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.14.2-2"
+target = "server"
+features = ["session"]
+says = "The Session Expiry Interval MUST NOT be sent on a DISCONNECT by the Server."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.14.2-3"
+target = "both"
+features = []
+says = "The sender MUST NOT use this Property if it would increase the size of the DISCONNECT packet beyond the Maximum Packet Size specified by the receiver."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.14.2-4"
+target = "both"
+features = []
+says = "The sender MUST NOT send this property if it would increase the size of the DISCONNECT packet beyond the Maximum Packet Size specified by the receiver."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.14.4-1"
+target = "both"
+features = []
+says = "After sending a DISCONNECT packet the sender MUST NOT send any more MQTT Control Packets on that Network Connection."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.14.4-2"
+target = "both"
+features = []
+says = "After sending a DISCONNECT packet the sender MUST close the Network Connection."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.14.4-3"
+target = "server"
+features = ["will"]
+says = "On receipt of DISCONNECT with a Reason Code of 0x00 (Success) the Server MUST discard any Will Message associated with the current Connection without publishing it."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.15.1-1"
+target = "both"
+features = ["auth"]
+says = "Bits 3,2,1 and 0 of the Fixed Header of the AUTH packet are reserved and MUST all be set to 0. The Client or Server MUST treat any other value as malformed and close the Network Connection."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.15.2-1"
+target = "both"
+features = ["auth"]
+says = "The sender of the AUTH Packet MUST use one of the Authenticate Reason Codes."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.15.2-2"
+target = "both"
+features = ["auth"]
+says = "The sender MUST NOT send this property if it would increase the size of the AUTH packet beyond the Maximum Packet Size specified by the receiver"
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-3.15.2-3"
+target = "both"
+features = ["auth"]
+says = "The sender MUST NOT send this property if it would increase the size of the AUTH packet beyond the Maximum Packet Size specified by the receiver."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.1.0-1"
+target = "both"
+features = []
+says = "The Client and Server MUST NOT discard the Session State while the Network Connection is open."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.1.0-2"
+target = "server"
+features = ["session"]
+says = "The Server MUST discard the Session State when the Network Connection is closed and the Session Expiry Interval has passed."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.2.0-1"
+target = "both"
+features = []
+says = "A Client or Server MUST support the use of one or more underlying transport protocols that provide an ordered, lossless, stream of bytes from the Client to Server and Server to Client."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.3.1-1"
+target = "both"
+features = []
+says = "In the QoS 0 delivery protocol, the sender MUST send a PUBLISH packet with QoS 0 and DUP flag set to 0."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.3.2-1"
+target = "both"
+features = ["qos"]
+says = "In the QoS 1 delivery protocol, the sender MUST assign an unused Packet Identifier each time it has a new Application Message to publish."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.3.2-2"
+target = "both"
+features = ["qos"]
+says = "In the QoS 1 delivery protocol, the sender MUST send a PUBLISH packet containing this Packet Identifier with QoS 1 and DUP flag set to 0."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.3.2-3"
+target = "both"
+features = ["qos"]
+says = "In the QoS 1 delivery protocol, the sender MUST treat the PUBLISH packet as \"unacknowledged\" until it has received the corresponding PUBACK packet from the receiver."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.3.2-4"
+target = "both"
+features = ["qos"]
+says = "In the QoS 1 delivery protocol, the receiver MUST respond with a PUBACK packet containing the Packet Identifier from the incoming PUBLISH packet, having accepted ownership of the Application Message."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.3.2-5"
+target = "both"
+features = ["qos"]
+says = "In the QoS 1 delivery protocol, the receiver after it has sent a PUBACK packet the receiver MUST treat any incoming PUBLISH packet that contains the same Packet Identifier as being a new Application Message, irrespective of the setting of its DUP flag."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.3.3-1"
+target = "both"
+features = ["qos"]
+says = "In the QoS 2 delivery protocol, the sender MUST assign an unused Packet Identifier when it has a new Application Message to publish."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.3.3-2"
+target = "both"
+features = ["qos"]
+says = "In the QoS 2 delivery protocol, the sender MUST send a PUBLISH packet containing this Packet Identifier with QoS 2 and DUP flag set to 0."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.3.3-3"
+target = "both"
+features = ["qos"]
+says = "In the QoS 2 delivery protocol, the sender MUST treat the PUBLISH packet as \"unacknowledged\" until it has received the corresponding PUBREC packet from the receiver."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.3.3-4"
+target = "both"
+features = ["qos"]
+says = "In the QoS 2 delivery protocol, the sender MUST send a PUBREL packet when it receives a PUBREC packet from the receiver with a Reason Code value less than 0x80. This PUBREL packet MUST contain the same Packet Identifier as the original PUBLISH packet."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.3.3-5"
+target = "both"
+features = ["qos"]
+says = "In the QoS 2 delivery protocol, the sender MUST treat the PUBREL packet as \"unacknowledged\" until it has received the corresponding PUBCOMP packet from the receiver."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.3.3-6"
+target = "both"
+features = ["qos"]
+says = "In the QoS 2 delivery protocol, the sender MUST NOT re-send the PUBLISH once it has sent the corresponding PUBREL packet."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.3.3-7"
+target = "both"
+features = ["qos"]
+says = "In the QoS 2 delivery protocol, the sender MUST NOT apply Application Message expiry if a PUBLISH packet has been sent."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.3.3-8"
+target = "both"
+features = ["qos"]
+says = "In the QoS 2 delivery protocol, the receiver MUST respond with a PUBREC containing the Packet Identifier from the incoming PUBLISH packet, having accepted ownership of the Application Message."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.3.3-9"
+target = "both"
+features = ["qos"]
+says = "In the QoS 2 delivery protocol, the receiver if it has sent a PUBREC with a Reason Code of 0x80 or greater, the receiver MUST treat any subsequent PUBLISH packet that contains that Packet Identifier as being a new Application Message."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.3.3-10"
+target = "both"
+features = ["qos"]
+says = "In the QoS 2 delivery protocol, the receiver until it has received the corresponding PUBREL packet, the receiver MUST acknowledge any subsequent PUBLISH packet with the same Packet Identifier by sending a PUBREC. It MUST NOT cause duplicate messages to be delivered to any onward recipients in this case."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.3.3-11"
+target = "both"
+features = ["qos"]
+says = "In the QoS 2 delivery protocol, the receiver MUST respond to a PUBREL packet by sending a PUBCOMP packet containing the same Packet Identifier as the PUBREL."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.3.3-12"
+target = "both"
+features = ["qos"]
+says = "In the QoS 2 delivery protocol, the receiver After it has sent a PUBCOMP, the receiver MUST treat any subsequent PUBLISH packet that contains that Packet Identifier as being a new Application Message."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.3.3-13"
+target = "both"
+features = ["qos"]
+says = "In the QoS 2 delivery protocol, the receiver MUST continue the QoS 2 acknowledgement sequence even if it has applied Application Message expiry."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.4.0-1"
+target = "both"
+features = ["session"]
+says = "When a Client reconnects with Clean Start set to 0 and a session is present, both the Client and Server MUST resend any unacknowledged PUBLISH packets (where QoS > 0) and PUBREL packets using their original Packet Identifiers. This is the only circumstance where a Client or Server is REQUIRED to resend messages. Clients and Servers MUST NOT resend messages at any other time."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.4.0-2"
+target = "both"
+features = ["qos"]
+says = "If PUBACK or PUBREC is received containing a Reason Code of 0x80 or greater the corresponding PUBLISH packet is treated as acknowledged, and MUST NOT be retransmitted."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.5.0-1"
+target = "server"
+features = ["subscribe", "session"]
+says = "When a Server takes ownership of an incoming Application Message it MUST add it to the Session State for those Clients that have matching Subscriptions."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.5.0-2"
+target = "client"
+features = []
+says = "The Client MUST acknowledge any Publish packet it receives according to the applicable QoS rules regardless of whether it elects to process the Application Message that it contains."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.6.0-1"
+target = "client"
+features = ["qos"]
+says = "When the Client re-sends any PUBLISH packets, it MUST re-send them in the order in which the original PUBLISH packets were sent (this applies to QoS 1 and QoS 2 messages)."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.6.0-2"
+target = "client"
+features = ["qos"]
+says = "The Client MUST send PUBACK packets in the order in which the corresponding PUBLISH packets were received (QoS 1 messages)."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.6.0-3"
+target = "client"
+features = ["qos"]
+says = "The Client MUST send PUBREC packets in the order in which the corresponding PUBLISH packets were received (QoS 2 messages)."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.6.0-4"
+target = "client"
+features = ["qos"]
+says = "The Client MUST send PUBREL packets in the order in which the corresponding PUBREC packets were received (QoS 2 messages)."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.6.0-5"
+target = "server"
+features = []
+says = "When a Server processes a message that has been published to an Ordered Topic, it MUST send PUBLISH packets to consumers (for the same Topic and QoS) in the order that they were received from any given Client."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.6.0-6"
+target = "server"
+features = ["subscribe"]
+says = "A Server MUST treat every, Topic as an Ordered Topic when it is forwarding messages on Non‑shared Subscriptions."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.7.0-1"
+target = "both"
+features = []
+app = true
+says = "The wildcard characters can be used in Topic Filters, but MUST NOT be used within a Topic Name."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.7.1-1"
+target = "both"
+features = ["subscribe"]
+app = true
+says = "The multi-level wildcard character MUST be specified either on its own or following a topic level separator. In either case it MUST be the last character specified in the Topic Filter."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.7.1-2"
+target = "both"
+features = ["subscribe"]
+app = true
+says = "The single-level wildcard can be used at any level in the Topic Filter, including first and last levels. Where it is used, it MUST occupy an entire level of the filter."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.7.2-1"
+target = "server"
+features = ["subscribe"]
+says = "The Server MUST NOT match Topic Filters starting with a wildcard character (# or +) with Topic Names beginning with a $ character."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.7.3-1"
+target = "both"
+features = []
+app = true
+says = "All Topic Names and Topic Filters MUST be at least one character long."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.7.3-2"
+target = "both"
+features = []
+app = true
+says = "Topic Names and Topic Filters MUST NOT include the null character (Unicode U+0000)."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.7.3-3"
+target = "both"
+features = []
+app = true
+says = "Topic Names and Topic Filters are UTF-8 Encoded Strings; they MUST NOT encode to more than 65,535 bytes."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.7.3-4"
+target = "server"
+features = ["subscribe"]
+says = "When it performs subscription matching the Server MUST NOT perform any normalization of Topic Names or Topic Filters, or any modification or substitution of unrecognized characters."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.8.2-1"
+target = "both"
+features = ["shared-subscription"]
+app = true
+says = "A Shared Subscription's Topic Filter MUST start with $share/ and MUST contain a ShareName that is at least one character long."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.8.2-2"
+target = "both"
+features = ["shared-subscription"]
+app = true
+says = "The ShareName MUST NOT contain the characters \"/\", \"+\" or \"#\", but MUST be followed by a \"/\" character. This \"/\" character MUST be followed by a Topic Filter."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.8.2-3"
+target = "server"
+features = []
+says = "The Server MUST respect the granted QoS for the Clients subscription."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.8.2-4"
+target = "server"
+features = []
+says = "The Server MUST complete the delivery of the message to that Client when it reconnects."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.8.2-5"
+target = "server"
+features = []
+says = "If the Clients Session terminates before the Client reconnects, the Server MUST NOT send the Application Message to any other subscribed Client."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.8.2-6"
+target = "server"
+features = ["qos"]
+says = "If a Client responds with a PUBACK or PUBREC containing a Reason Code of 0x80 or greater to a PUBLISH packet from the Server, the Server MUST discard the Application Message and not attempt to send it to any other Subscriber."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.9.0-1"
+target = "both"
+features = ["qos"]
+says = "The Client or Server MUST set its initial send quota to a non-zero value not exceeding the Receive Maximum."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.9.0-2"
+target = "both"
+features = ["qos"]
+says = "Each time the Client or Server sends a PUBLISH packet at QoS > 0, it decrements the send quota. If the send quota reaches zero, the Client or Server MUST NOT send any more PUBLISH packets with QoS > 0."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.9.0-3"
+target = "both"
+features = ["qos"]
+says = "The Client and Server MUST continue to process and respond to all other MQTT Control Packets even if the quota is zero."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.12.0-1"
+target = "server"
+features = ["auth"]
+says = "If the Server does not support the Authentication Method supplied by the Client, it MAY send a CONNACK with a Reason Code of 0x8C (Bad authentication method) or 0x87 (Not Authorized) as described in section 4.13 and MUST close the Network Connection."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.12.0-2"
+target = "server"
+features = ["auth"]
+says = "If the Server requires additional information to complete the authorization, it can send an AUTH packet to the Client. This packet MUST contain a Reason Code of 0x18 (Continue authentication)."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.12.0-3"
+target = "client"
+features = ["auth"]
+says = "The Client responds to an AUTH packet from the Server by sending a further AUTH packet. This packet MUST contain a Reason Code of 0x18 (Continue authentication)."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.12.0-4"
+target = "server"
+features = []
+says = "The Server can reject the authentication at any point in this process. It MAY send a CONNACK with a Reason Code of 0x80 or above as described in section 4.13, and MUST close the Network Connection."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.12.0-5"
+target = "both"
+features = ["auth"]
+says = "If the initial CONNECT packet included an Authentication Method property then all AUTH packets, and any successful CONNACK packet MUST include an Authentication Method Property with the same value as in the CONNECT packet."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.12.0-6"
+target = "server"
+features = ["auth"]
+says = "If the Client does not include an Authentication Method in the CONNECT, the Server MUST NOT send an AUTH packet, and it MUST NOT send an Authentication Method in the CONNACK packet."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.12.0-7"
+target = "client"
+features = ["auth"]
+says = "If the Client does not include an Authentication Method in the CONNECT, the Client MUST NOT send an AUTH packet to the Server."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.12.1-1"
+target = "client"
+features = ["auth"]
+says = "If the Client supplied an Authentication Method in the CONNECT packet it can initiate a re-authentication at any time after receiving a CONNACK. It does this by sending an AUTH packet with a Reason Code of 0x19 (Re-authentication). The Client MUST set the Authentication Method to the same value as the Authentication Method originally used to authenticate the Network Connection."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.12.1-2"
+target = "both"
+features = ["auth"]
+says = "If the re-authentication fails, the Client or Server SHOULD send DISCONNECT with an appropriate Reason Code and MUST close the Network Connection."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.13.1-1"
+target = "server"
+features = []
+says = "When a Server detects a Malformed Packet or Protocol Error, and a Reason Code is given in the specification, it MUST close the Network Connection."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-4.13.2-1"
+target = "both"
+features = []
+says = "The CONNACK and DISCONNECT packets allow a Reason Code of 0x80 or greater to indicate that the Network Connection will be closed. If a Reason Code of 0x80 or greater is specified, then the Network Connection MUST be closed whether or not the CONNACK or DISCONNECT is sent."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-6.0.0-1"
+target = "both"
+features = ["websocket"]
+says = "MQTT Control Packets MUST be sent in WebSocket binary data frames. If any other type of data frame is received the recipient MUST close the Network Connection."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-6.0.0-2"
+target = "both"
+features = ["websocket"]
+says = "A single WebSocket data frame can contain multiple or partial MQTT Control Packets. The receiver MUST NOT assume that MQTT Control Packets are aligned on WebSocket frame boundaries."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-6.0.0-3"
+target = "client"
+features = ["websocket"]
+says = "The Client MUST include \"mqtt\" in the list of WebSocket Sub Protocols it offers."
+
+[[rule]]
+spec = "5.0"
+id = "MQTT-6.0.0-4"
+target = "server"
+features = ["websocket"]
+says = "The WebSocket Subprotocol name selected and returned by the Server MUST be \"mqtt\"."

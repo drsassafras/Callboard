@@ -10,6 +10,7 @@
   {"name": "callboard tool everywhere", "run": ["{python}", "callboard/everywhere.py"]},
   {"name": "callboard tool haquality", "run": ["{python}", "callboard/haquality.py"]},
   {"name": "callboard tool i18n", "run": ["{python}", "callboard/i18n.py"]},
+  {"name": "callboard tool mqtt", "run": ["{python}", "callboard/mqtt.py"]},
   {"name": "callboard gate", "run": ["{python}", "callboard/gate.py"]},
   {"name": "callboard tool install", "run": ["{python}", "callboard/install.py"]},
   {"name": "callboard tool pins", "run": ["{python}", "callboard/pins.py"]},

@@ -265,6 +265,17 @@ langs = ["Home Assistant"]
 about = "A Home Assistant integration held to Home Assistant's Integration Quality Scale: every rule of the tier you pick (bronze, silver, gold or platinum) done, or exempt with why, as the integration's quality_scale.yaml says it. Where a rule can be read from the code (a config flow, diagnostics, PARALLEL_UPDATES, the translations), a rule called done is checked there, and a rule about the documentation is looked for in the README by its heading; callboard tool haquality init writes the file to start from."
 why = "A custom integration has no one to review it against the scale: this keeps its own account of each rule honest, and says when the code falls behind it."
 
+[mqtt]
+title = "MQTT Conformance"
+looks_for = "code that speaks MQTT (it builds the protocol itself, or uses an MQTT library)"
+kind = "mqtt"
+group = "analysis"
+cmd = "callboard tool mqtt"
+follows = ["unit"]   # (it reads which tests failed, as the Unit Tests save them: run with them, it starts once they've ended)
+langs = ["MQTT"]
+about = "A client, a broker or a bridge held to the OASIS MQTT standard it speaks (3.1.1, 5.0): every numbered rule of the specification that binds it ([MQTT-3.1.2-2]) shown by a test that cites it, failing where that test fails, untested where none does; a rule about a feature it doesn't use (a last will, QoS 1 or 2, a kept session) doesn't apply. A client that speaks two versions is held to falling back to the older, and a newer version of the standard is said once, until it's answered."
+why = "Following a standard is a claim until each of its rules has a test: this counts the ones that have, names the ones that haven't, and says when the standard moves on."
+
 [style]
 title = "Wardrobe"
 applies = "fits"

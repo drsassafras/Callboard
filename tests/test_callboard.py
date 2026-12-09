@@ -8643,10 +8643,10 @@ class CatalogTests(unittest.TestCase):
         with mock.patch.object(shutil, "which", lambda n: "/bin/" + n):
             got = {e["catalog"] or e["key"]: e for e in catalog.entries(cfg, repo)}
         self.assertEqual({k: e["applies"] for k, e in got.items()},
-                         {"env": "fits", "unit": "found", "coverage": "found", "future": "fits", "types": "found", "dhtml": "no", "haquality": "no",
+                         {"env": "fits", "unit": "found", "coverage": "found", "future": "fits", "types": "found", "dhtml": "no", "haquality": "no", "mqtt": "no",
                           "everywhere": "no", "build": "no", "audit": "always", "upkeep": "fits", "websecurity": "no", "i18n": "no", "release": "always",
                           "style": "no", "mystandard": "no", "shared": "no", "tour": "no", "lint": "own"})
-        self.assertEqual({k for k, e in got.items() if e["tucked"]}, {"haquality", "everywhere", "build", "websecurity", "i18n", "style", "mystandard", "shared", "tour"})
+        self.assertEqual({k for k, e in got.items() if e["tucked"]}, {"haquality", "mqtt", "everywhere", "build", "websecurity", "i18n", "style", "mystandard", "shared", "tour"})
         self.assertEqual((got["dhtml"]["tucked"], got["dhtml"]["in_file"], got["dhtml"]["enabled"]), ("", True, False))   # (in the file, off: never put away)
         self.assertEqual((got["build"]["tucked"], got["build"]["tucked_why"]), ("no", "looked for shell scripts, GitHub workflows or a Dockerfile: this project has none"))
         self.assertEqual((got["upkeep"]["fits"], got["future"]["fits"], got["unit"]["fits"]),
@@ -8659,7 +8659,7 @@ class CatalogTests(unittest.TestCase):
                          {"i18n": [("1 catalog folder", "app/web/i18n")], "upkeep": [("1 file with pins", "Dockerfile")], "websecurity": [("1 page", "app/web/index.html")],
                           "style": [("a web UI", "app/web")], "shared": [("1 shared copy", "tests/callboard_routes")]})
         got = {e["catalog"] or e["key"]: e for e in catalog.entries(policy.Config(os.path.join(web, "callboard.toml"), local=False), web)}
-        self.assertEqual({k for k, e in got.items() if e["tucked"] == "no"}, {"env", "future", "coverage", "haquality", "everywhere", "mystandard", "tour"})
+        self.assertEqual({k for k, e in got.items() if e["tucked"] == "no"}, {"env", "future", "coverage", "haquality", "mqtt", "everywhere", "mystandard", "tour"})
         # my standard, where there's one; In every project, in the MyStandards checkout alone
         with mock.patch.dict(os.environ, {"CALLBOARD_STANDARD": os.path.join(web, "callboard.toml"), "CALLBOARD_MYSTANDARDS": web}):
             fit = install.fits(web)
@@ -23313,6 +23313,33 @@ class PlanEdgeTests(unittest.TestCase):
         with mock.patch("subprocess.run", side_effect=KeyboardInterrupt):
             self.assertEqual(plan.run_tool(["x.py"]), 130)
 
+    def test_a_tool_run_by_hand_sees_what_the_boards_block_sees(self):
+        """callboard tool <name> by hand runs with this install first on PATH and Python's path, as the board gives each
+        block (home.env), so the Unit Tests' clean pass kept by one is the other's (unittests.same): the board's
+        command, started under that already, comes to the same once each folder after its first is left out."""
+        from callboard import home, plan, unittests
+        install = os.path.join(plan.HOME, "bin")
+        venv = os.path.join(plan.ROOT, ".venv", "bin")
+        seen = []
+
+        def took(env: dict) -> dict:
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch("subprocess.run", side_effect=lambda *a, **k: seen.append(k["env"]) or subprocess.CompletedProcess([], 0)), \
+                    mock.patch.object(plan, "venv", lambda root: os.path.dirname(venv)):
+                plan.run_tool(["x.py"])
+            return seen[-1]
+        by_hand = took({"PATH": "/usr/bin:/bin"})
+        self.assertEqual(by_hand["PATH"].split(os.pathsep)[:2], [venv, install])
+        self.assertEqual(by_hand["PYTHONPATH"].split(os.pathsep)[0], plan.HOME)
+        with mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}, clear=True):
+            board = home.env()   # (what the board lays over each block's command, which then runs callboard tool)
+        on_board = took(board)
+        for k in unittests.SEARCHED:
+            self.assertEqual(unittests.searched(k, by_hand[k]), unittests.searched(k, on_board[k]), k)
+        self.assertNotEqual(by_hand["PATH"], on_board["PATH"])   # (as they come: the board's names the install twice)
+        self.assertEqual(unittests.searched("PATH", "/a:/b:/a:/c:/b"), "/a:/b:/c")
+        self.assertEqual(unittests.searched("TMPDIR", "/a:/a"), "/a:/a")   # (not a search list: as it is)
+        self.assertIsNone(unittests.searched("PATH", None))
+
 
 class MyStandardEdgeTests(unittest.TestCase):
     """My standard's check (callboard/standard.py) run in this process: where the standard is, one that can't be read,
@@ -26153,6 +26180,345 @@ class HaQualityKitTests(unittest.TestCase):
             mod._integration()
         os.remove(os.path.join(root, "callboard.toml"))
         self.assertEqual((mod._toml(), mod._opt_outs()), ({}, ("", {})))
+
+
+class MqttTests(unittest.TestCase):
+    """MQTT Conformance (callboard/mqtt.py): a project that speaks MQTT held to the OASIS standard it speaks — the
+    standard's numbered rules as data (callboard/mqtt.toml), what the project is found from its code, each rule that
+    binds it a requirement shown by a test that cites it, the fallback between two versions, a newer version said until
+    it's answered, and the standard itself checked against what OASIS has published; all through the check tools'
+    shared code."""
+
+    # (a client that builds the protocol itself, 3.1.1: the protocol name beside the packets' type bytes)
+    CLIENT = ('"""A small MQTT 3.1.1 client."""\n\n\ndef connect(sock, user, password, will):\n    """Clean session [MQTT-3.1.3-7]."""\n'
+              '    sock.send(bytes([0x10]) + b"\\x00\\x04" + "MQTT".encode() + bytes([4]))\n\n\ndef ping(sock):\n    sock.send(bytes([0xC0, 0]))\n\n\n'
+              'def subscribe(sock, topic):\n    sock.send(bytes([0x82]))\n')
+    TESTS = ('import unittest\n\n\nclass WireTests(unittest.TestCase):\n    def test_connect(self):\n        """CONNECT comes first [MQTT-3.1.0-1], the client ID first in it [MQTT-3.1.3-3, -4]."""\n\n'
+             '    # no will: its bits stay 0 [MQTT-3.1.2-11]\n    def test_no_will(self):\n        pass\n\n\ndef test_strings():\n    assert True  # [MQTT-1.5.3-1]\n')
+
+    def project(self, files: dict[str, str] | None = None, extra: str = "", rules: bool = True) -> str:
+        """A test project with MQTT Conformance on its board and the starter's rules (``rules``), each of ``files``
+        in it (the client and its tests where none are given), and ``extra`` added to its callboard.toml."""
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        if rules:
+            _toml(folder, unit="echo 1 test passed", mqtt="callboard tool mqtt")
+        else:
+            _write(folder, "callboard.toml", '[config]\nversion = 2\n\n[integrations.mqtt]\ntitle = "MQTT Conformance"\nkind = "mqtt"\ncmd = "callboard tool mqtt"\n')
+        if extra:
+            with open(os.path.join(folder, "callboard.toml"), "a", encoding="utf-8") as fh:
+                fh.write("\n" + extra)
+        for name, text in (files if files is not None else {"app/mqttclient.py": self.CLIENT, "tests/test_wire.py": self.TESTS}).items():
+            _write(folder, name, text)
+        return folder
+
+    def tool(self, folder: str, *args: str, failed: list[str] | None = None, **env: str) -> tuple[int, str]:
+        """``callboard tool mqtt`` run in ``folder``: (its exit code, what it said). ``failed``: the tests that failed
+        the last time they ran, as the Unit Tests keep them."""
+        from callboard import checks, mqtt
+        cache = folder + "-cache"
+        if failed is not None:
+            _write(cache, "test-failed.json", json.dumps(failed))
+        quiet = {**_QUIET, "CALLBOARD_INTEGRATION": "mqtt", "CALLBOARD_RULES": "dev", "CALLBOARD_CACHE": cache, **env}
+        with _run_in(folder, checks, **quiet):
+            return _told(mqtt.main, list(args))
+
+    def test_the_standard_is_data_and_the_integration_is_the_catalogues(self):
+        """The standard's rules are callboard/mqtt.toml's: every numbered statement of MQTT 3.1.1 and of 5.0, each with
+        who it binds, features the catalogue has and what it says; a version's prefix is how its rules are cited. The
+        integration is the catalogue's, its schema the tool's, its rules the starter's."""
+        import tomllib
+
+        from callboard import catalog, mqtt, policy
+        self.assertEqual(list(mqtt.SPECS), ["3.1.1", "5.0"])
+        self.assertEqual({v: sum(1 for r in mqtt.RULES if r["spec"] == v) for v in mqtt.SPECS}, {"3.1.1": 139, "5.0": 251})
+        self.assertEqual(({v: s["prefix"] for v, s in mqtt.SPECS.items()}, {v: s["level"] for v, s in mqtt.SPECS.items()}), ({"3.1.1": "MQTT", "5.0": "MQTT5"}, {"3.1.1": 4, "5.0": 5}))
+        keys = [mqtt.key_of(r) for r in mqtt.RULES]
+        self.assertEqual(len(keys), len(set(keys)))   # (the two versions give the same numbers to different rules: cited, each is its own)
+        both = {r["id"] for r in mqtt.RULES if r["spec"] == "3.1.1"} & {r["id"] for r in mqtt.RULES if r["spec"] == "5.0"}
+        self.assertIn("MQTT-3.1.2-2", both)
+        known = mqtt.by_key()
+        self.assertIn("0x01 (unacceptable protocol level)", known["MQTT-3.1.2-2"]["says"])
+        self.assertIn("0x84 (Unsupported Protocol Version)", known["MQTT5-3.1.2-2"]["says"])
+        for r in mqtt.RULES:
+            self.assertRegex(r["id"], r"^MQTT-\d+\.\d+\.\d+-\d+$")
+            self.assertIn(r["target"], ("client", "server", "both"), r["id"])
+            self.assertTrue(set(r["features"]) <= set(mqtt.FEATURES), r["id"])
+            self.assertTrue(r["says"].strip() and r["says"] == " ".join(r["says"].split()), r["id"])
+            self.assertFalse(r.get("app") and r["target"] == "server", r["id"])   # (the application's own: a client's)
+        for name, f in mqtt.FEATURES.items():
+            re.compile(f["uses"])
+            self.assertTrue(f["title"] and f["unused"], name)
+        self.assertEqual([f["id"] for f in mqtt.FALLBACK], ["refusal", "new-connection", "older-only"])
+        for s in mqtt.SPECS.values():
+            self.assertTrue(s["page"].startswith(s["folder"]) and s["folder"].startswith(mqtt.CATALOG["index"]) and "os" in s["stages"])
+        self.assertIn("Copyright (c) OASIS Open", _read(os.path.join(DEVLIB, "mqtt.toml"), encoding="utf-8"))   # (the statements are OASIS's: its notice goes with them)
+        entry = catalog.catalog()["mqtt"]
+        self.assertEqual((entry["kind"], entry["cmd"], entry["follows"]), ("mqtt", "callboard tool mqtt", ["unit"]))
+        self.assertEqual(policy.KIND_FILES["mqtt"], "callboard/mqtt.py")
+        self.assertEqual(policy.schema("mqtt"), mqtt.SCHEMA)
+        self.assertEqual(set(mqtt.SCHEMA.settings), {"role", "versions", "sources", "features", "answers", *mqtt.KINDS})
+        with open(os.path.join(DEVLIB, "starter.toml"), "rb") as fh:
+            starter = tomllib.load(fh)
+        self.assertEqual(set(starter["mqtt"]["dev"]), set(mqtt.KINDS))
+        self.assertEqual(starter["mqtt"]["release"], {"untested": "warn", "fallback": "fail"})
+        self.assertEqual(starter["integrations"]["mqtt"], {"title": "MQTT Conformance", "kind": "mqtt", "cmd": "callboard tool mqtt", "follows": ["unit"]})
+
+    def test_what_speaks_mqtt_is_found_and_how(self):
+        """A project's MQTT sources are its code that builds the protocol itself or uses an MQTT library, never its
+        tests; its role, the versions it speaks and the features it uses are read from them, and callboard init finds
+        the integration where there's one."""
+        from callboard import install, mqtt
+        self.assertEqual(mqtt.speaks(self.CLIENT), {"client": "its own code"})
+        self.assertEqual(mqtt.speaks(self.CLIENT.replace("0xC0", "0xD0")), {})   # (no client without its own packets)
+        broker = 'NAME = "MQTT"\n\n\ndef serve(sock):\n    conn, _ = sock.accept()\n    conn.send(bytes([0x20, 2, 0, 0]))\n'
+        self.assertEqual(mqtt.speaks(broker), {"server": "its own code"})
+        self.assertEqual(mqtt.speaks(broker.replace("sock.accept()", "sock, 0")), {})   # (a CONNACK's byte is a client's to read too: a server takes connections)
+        self.assertEqual(mqtt.speaks("import paho.mqtt.client as mqtt\n"), {"client": "paho-mqtt"})
+        self.assertEqual(mqtt.speaks('const mqtt = require("mqtt")\n'), {"client": "MQTT.js"})
+        self.assertEqual(mqtt.speaks("from amqtt.broker import Broker\n"), {"server": "amqtt"})
+        self.assertEqual(mqtt.speaks('TITLE = "MQTT"  # the settings page\n'), {})
+        self.assertEqual([mqtt.is_test(f) for f in ("tests/fakes.py", "app/test_x.py", "pkg/wire_test.go", "web/a.spec.ts", "app/mqttclient.py", "app/contest.py")],
+                         [True, True, True, True, False, False])
+        folder = self.project({"app/mqttclient.py": self.CLIENT, "tests/fakes.py": broker, "tests/test_wire.py": self.TESTS, "app/title.py": 'TITLE = "MQTT"\n'})
+        found = mqtt.sources(folder)
+        self.assertEqual(found, {"app/mqttclient.py": {"client": "its own code"}})
+        self.assertEqual((mqtt.role_of(found), mqtt.own_code(found)), ("client", True))
+        self.assertEqual(mqtt.role_of({"a.py": {"client": "paho-mqtt"}, "b.py": {"server": "its own code"}}), "bridge")
+        self.assertEqual(mqtt.role_of({}), "")
+        self.assertEqual(mqtt.sources(folder, ["tests/fakes.py", "nowhere.py"]), {"tests/fakes.py": {"server": "its own code"}})   # ([mqtt] sources: taken as they are)
+        self.assertEqual([mqtt.said_versions(t) for t in ("An MQTT 3.1.1 client", "protocol=mqtt.MQTTv5", "MQTT 5.0, falling back to MQTT v3.1.1", "MQTT 50 times")],
+                         [["3.1.1"], ["5.0"], ["3.1.1", "5.0"], []])
+        p = mqtt.Project(folder)
+        self.assertEqual((p.role, p.versions, p.own), ("client", ["3.1.1"], True))
+        self.assertEqual({f for f, on in p.features.items() if on}, {"will", "login", "subscribe"})
+        self.assertEqual({f for f, on in mqtt.used("client.publish(t, m, qos=1)\nclean_start=False\nunsubscribe(t)\n'$share/g/t'").items() if on},
+                         {"qos", "session", "unsubscribe", "shared-subscription"})
+        self.assertTrue(mqtt.used("", ["qos"])["qos"])   # ([mqtt] features: in use, whatever the pattern finds)
+        self.assertEqual(install.evidence(folder)["mqtt"], [{"what": "an MQTT client", "from": "app/mqttclient.py", "needs": "", "option": ""}])
+        self.assertNotIn("mqtt", install.evidence(self.project({"app/title.py": 'TITLE = "MQTT"\n'})))
+
+    def test_a_test_cites_the_rules_it_shows(self):
+        """A citation is a rule's number as the specification writes it, MQTT5 for 5.0's, several of one section in one
+        pair of brackets; a test's are those in its docstring, its body and the comment just above it, and a test is
+        among the failed ones by its name as its runner gave it."""
+        from callboard import mqtt
+        self.assertEqual([k for k, _ in mqtt.cites("[MQTT-3.1.2-13, -15] and [MQTT5-3.3.2-1,-2], [MQTT-3.3.2-2, MQTT-4.7.1-1]; see [MQTT-1.5.3] and MQTT-3.1.2-13 again")],
+                         ["MQTT-3.1.2-13", "MQTT-3.1.2-15", "MQTT5-3.3.2-1", "MQTT5-3.3.2-2", "MQTT-3.3.2-2", "MQTT-4.7.1-1"])
+        self.assertEqual(mqtt.cites("a\nb [MQTT-1.5.3-1]\n"), [("MQTT-1.5.3-1", 2)])
+        folder = self.project({"app/mqttclient.py": self.CLIENT, "tests/test_wire.py": self.TESTS,
+                               "tests/wire_test.go": 'func TestTopics(t *testing.T) {\n\t// [MQTT-4.7.3-1]\n}\n\nfunc TestOther(t *testing.T) {\n}\n'})
+        got = {t["name"]: ([k for k, _ in t["cites"]], t["file"], t["line"]) for t in mqtt.tests_of(folder)}
+        self.assertEqual(got, {"WireTests.test_connect": (["MQTT-3.1.0-1", "MQTT-3.1.3-3", "MQTT-3.1.3-4"], "tests/test_wire.py", 3),
+                               "WireTests.test_no_will": (["MQTT-3.1.2-11"], "tests/test_wire.py", 7), "test_strings": (["MQTT-1.5.3-1"], "tests/test_wire.py", 11),
+                               "TestTopics": (["MQTT-4.7.3-1"], "tests/wire_test.go", 1)})
+        test = {"name": "WireTests.test_connect"}
+        self.assertTrue(mqtt.fails(test, ["tests.test_wire.WireTests.test_connect"]))
+        self.assertTrue(mqtt.fails(test, ["tests/test_wire.py::WireTests::test_connect"]))
+        self.assertFalse(mqtt.fails(test, ["tests.test_wire.OtherTests.test_connect", "tests.test_wire.WireTests.test_connect_again"]))
+        self.assertTrue(mqtt.fails({"name": "test_strings"}, ["tests/test_wire.py::test_strings[utf8]"]))
+
+    def test_each_rule_that_binds_the_project_is_a_requirement_held_as_the_rules_say(self):
+        """Each rule of the standard that binds the project is a requirement: tested where a test cites it, failing
+        where that test failed, untested where none does, not applicable where it's about a feature the project doesn't
+        use or callboard.toml answers it with why; a server's rules are never a client's, and what names no rule is said."""
+        from callboard import mqtt, policy
+        folder = self.project()
+        p = mqtt.Project(folder)
+        whole = {e["key"]: e for e in p.review()}
+        self.assertNotIn("MQTT-3.1.2-2", whole)   # (the Server MUST: not a client's to keep)
+        self.assertFalse([k for k in whole if k.startswith("MQTT5-")])   # (it speaks 3.1.1 alone)
+        self.assertEqual({k: whole[k]["state"] for k in ("MQTT-3.1.0-1", "MQTT-3.1.3-4", "MQTT-3.1.2-11", "MQTT-1.5.3-1", "MQTT-3.1.3-7", "MQTT-3.1.2-23", "MQTT-4.3.2-1", "MQTT-3.10.3-1")},
+                         {"MQTT-3.1.0-1": "tested", "MQTT-3.1.3-4": "tested", "MQTT-3.1.2-11": "tested", "MQTT-1.5.3-1": "tested", "MQTT-3.1.3-7": "untested",
+                          "MQTT-3.1.2-23": "untested", "MQTT-4.3.2-1": "na", "MQTT-3.10.3-1": "na"})
+        self.assertEqual((whole["MQTT-3.1.3-7"]["note"], whole["MQTT-3.1.2-23"]["note"]), ("the code cites it, no test does", "no test cites it"))
+        self.assertEqual((whole["MQTT-4.3.2-1"]["note"], whole["MQTT-3.10.3-1"]["note"]), ("everything is published and subscribed to at QoS 0", "nothing is unsubscribed from"))
+        rc, out = self.tool(folder)
+        self.assertEqual(rc, policy.INFO, out)   # (untested: a note at the Dev gate)
+        self.assertIn("  app/mqttclient.py:0:0 - information: [MQTT-3.1.3-7] the code cites it, no test does: If the Client supplies a zero-byte ClientId, the Client MUST also set CleanSession to 1. (MQTT Conformance MQTT-3.1.3-7)\n", out)
+        self.assertNotIn("[MQTT-3.1.0-1]", out)
+        self.assertNotIn("[MQTT-4.3.2-1]", out)
+        self.assertIn("a client of MQTT 3.1.1 (its own code: app/mqttclient.py) · MQTT 3.1.1: 5 of ", out)
+        self.assertIn("rules about what isn't used (", out)
+        # (a test that cites a rule failed the last time the tests ran: the rule fails with it)
+        rc, out = self.tool(folder, failed=["tests.test_wire.WireTests.test_connect"])
+        self.assertEqual(rc, policy.FAIL, out)
+        self.assertIn("  tests/test_wire.py:3:0 - error: [MQTT-3.1.0-1] its test failed: WireTests.test_connect — After a Network Connection is established", out)
+        self.assertIn("3 rules failing: MQTT-3.1.0-1, MQTT-3.1.3-3, MQTT-3.1.3-4", out)
+        # (answered: a rule that doesn't apply, with why; a feature's rules; one with no reason; one that names nothing — and a feature in use the code doesn't show)
+        said = self.project(extra='[mqtt]\nfeatures = ["qos"]\n\n[mqtt.answers]\n"MQTT-3.1.2-23" = "Keep-alive is the caller\'s."\n"MQTT-3.1.3-7" = true\nsubscribe = "Nothing is subscribed to yet."\n'
+                                  'login = true\n"MQTT-9.9.9-9" = "No such rule."\n')
+        whole = {e["key"]: e for e in mqtt.project(said, self.rules(said)).review()}
+        self.assertEqual({k: whole[k]["state"] for k in ("MQTT-3.1.2-23", "MQTT-3.1.3-7", "MQTT-3.8.3-3", "MQTT-4.3.2-1", "MQTT-3.1.0-1")},
+                         {"MQTT-3.1.2-23": "answered", "MQTT-3.1.3-7": "no_reason", "MQTT-3.8.3-3": "answered", "MQTT-4.3.2-1": "untested", "MQTT-3.1.0-1": "tested"})
+        rc, out = self.tool(said)
+        self.assertEqual(rc, policy.WARN, out)
+        self.assertIn('  callboard.toml:0:0 - warning: [MQTT-3.1.3-7] [mqtt.answers] "MQTT-3.1.3-7" says it doesn\'t apply, with no words that say why (MQTT Conformance MQTT-3.1.3-7)\n', out)
+        self.assertIn('warning: [mqtt.answers] "MQTT-9.9.9-9" names no rule ("MQTT-3.1.2-9", "MQTT5-3.3.4-6"), feature (', out)
+        self.assertIn("warning: [mqtt.answers] login says its rules don't apply, with no words that say why (MQTT Conformance citations and answers)\n", out)
+        self.assertNotIn("[MQTT-3.1.2-23]", out)
+        # (a citation of a number its version doesn't have: the 5.0 prefix forgotten, say)
+        odd = self.project({"app/mqttclient.py": self.CLIENT, "tests/test_wire.py": "def test_a():\n    pass  # [MQTT-3.15.1-1]\n"})
+        rc, out = self.tool(odd)
+        self.assertEqual(rc, policy.WARN, out)
+        self.assertIn("  tests/test_wire.py:2:0 - warning: [MQTT-3.15.1-1] in test_a: MQTT Version 3.1.1 Plus Errata 01 has no such rule (MQTT Conformance citations and answers)\n", out)
+        # (a setting that isn't one: callboard.toml's error)
+        for extra, why in (('[mqtt]\nrole = "proxy"\n', "role = 'proxy': one of client, server, bridge"), ('[mqtt]\nfeatures = ["telepathy"]\n', "telepathy isn't a feature of callboard/mqtt.toml")):
+            rc, out = self.tool(self.project(extra=extra))
+            self.assertEqual(rc, policy.BROKEN, out)
+            self.assertIn(why, out)
+        # (nothing speaks MQTT; no project at all)
+        rc, out = self.tool(self.project({"app/title.py": 'TITLE = "MQTT"\n'}))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Nothing here speaks MQTT", out)
+        # (the listing: every rule that binds it, a line each)
+        rc, out = self.tool(folder, "list", failed=[])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("  tested         [MQTT-3.1.0-1]  shown by WireTests.test_connect  —  After a Network Connection is established", out)
+        self.assertIn("  n/a            [MQTT-4.3.2-1]  everything is published and subscribed to at QoS 0  —  ", out)
+        self.assertRegex(out, r"A client of MQTT 3\.1\.1 · 5 tested · 0 failing · \d+ untested · \d+ not applicable")
+        self.assertEqual(self.tool(folder, "nonsense")[0], 2)
+
+    def rules(self, folder: str):
+        """MQTT Conformance's rules for a test project, at its Dev gate."""
+        from callboard import checks
+        with _run_in(folder, checks, **{**_QUIET, "CALLBOARD_INTEGRATION": "mqtt", "CALLBOARD_RULES": "dev"}):
+            return checks.levels("mqtt")
+
+    def test_a_server_a_bridge_and_a_library(self):
+        """A server is held to the server's rules, every feature's; a bridge to both sides'; and where a library builds
+        the packets the project is held to the rules that are the application's either way."""
+        from callboard import mqtt
+        broker = 'NAME = "MQTT"  # MQTT 5.0\n\n\ndef serve(sock):\n    conn, _ = sock.accept()\n    conn.send(bytes([0x20, 2, 0, 0]))\n'
+        p = mqtt.Project(self.project({"app/broker.py": broker}))
+        keys = {e["key"]: e["state"] for e in p.review()}
+        self.assertEqual((p.role, p.versions), ("server", ["5.0"]))
+        self.assertEqual((keys["MQTT5-3.1.2-2"], keys["MQTT5-4.3.2-4"]), ("untested", "untested"))   # (QoS 1: a server's whatever its code says)
+        self.assertNotIn("MQTT5-3.1.2-21", keys)   # (the Client MUST)
+        bridge = mqtt.Project(self.project({"app/broker.py": broker, "app/out.py": self.CLIENT}))
+        self.assertEqual((bridge.role, bridge.versions), ("bridge", ["3.1.1", "5.0"]))
+        self.assertTrue({"MQTT-3.1.2-2", "MQTT-3.1.2-23", "MQTT5-3.1.2-21", "MQTT5-3.1.2-2", "MQTT-4.3.2-1"} <= {e["key"] for e in bridge.review()})
+        self.assertEqual(bridge.fallback()[0]["state"], "untested")
+        lib = mqtt.Project(self.project({"app/pub.py": "import paho.mqtt.client as mqtt\n\nc = mqtt.Client()\nc.publish('a/b', 'x')\n"}))
+        got = [e["key"] for e in lib.review()]
+        self.assertEqual((lib.role, lib.own, lib.versions), ("client", False, ["3.1.1"]))
+        self.assertIn("MQTT-3.3.2-2", got)       # (no wildcard in a topic name: the application's)
+        self.assertNotIn("MQTT-3.1.2-23", got)   # (the keep-alive's pings: the library's)
+        self.assertTrue(all(mqtt.by_key()[k].get("app") for k in got))
+
+    def test_the_fallback_and_a_newer_version(self):
+        """A client that speaks two versions is held to falling back: each requirement shown by a test marked as
+        showing it, or by one marked for them all. A version of the standard newer than the ones spoken is said once,
+        until callboard.toml answers it."""
+        from callboard import mqtt, policy
+        two = self.CLIENT.replace("A small MQTT 3.1.1 client.", "A small client: MQTT 5.0, falling back to MQTT 3.1.1.")
+        tests = ("# mqtt: fallback refusal\ndef test_refused():\n    pass\n\n\ndef test_again():\n    # mqtt: fallback new-connection\n    pass  # [MQTT5-3.1.2-2]\n\n\n"
+                 "# mqtt: fallback sideways\ndef test_odd():\n    pass\n")
+        folder = self.project({"app/mqttclient.py": two, "tests/test_fall.py": tests})
+        p = mqtt.Project(folder)
+        self.assertEqual((p.versions, p.falls_back()), (["3.1.1", "5.0"], True))
+        self.assertEqual({r["id"]: (r["state"], [t["name"] for t in r["tests"]]) for r in p.fallback()},
+                         {"refusal": ("tested", ["test_refused"]), "new-connection": ("tested", ["test_again"]), "older-only": ("untested", [])})
+        rc, out = self.tool(folder, failed=["tests.test_fall.test_refused"])
+        self.assertEqual(rc, policy.FAIL, out)
+        self.assertIn("  tests/test_fall.py:1:0 - error: fallback, refusal: its test failed (test_refused) — A broker's refusal of the newer version is recognised", out)
+        self.assertIn('  app/mqttclient.py:0:0 - warning: fallback, older-only: no test is marked as showing it ("# mqtt: fallback older-only") — After falling back', out)
+        self.assertIn('warning: "# mqtt: fallback sideways" on test_odd: not a requirement of the fallback (refusal, new-connection, older-only)', out)
+        self.assertIn("a client of MQTT 3.1.1 and 5.0 with a fallback (its own code: app/mqttclient.py)", out)
+        self.assertNotIn("is newer than", out)
+        whole = self.project({"app/mqttclient.py": two, "tests/test_fall.py": "def test_falls_back():\n    pass  # mqtt: fallback\n"})
+        self.assertEqual([r["state"] for r in mqtt.Project(whole).fallback()], ["tested"] * 3)
+        # (one version spoken: no fallback to hold, and the newer one is said until it's answered)
+        one = self.project()
+        self.assertEqual(mqtt.Project(one).fallback(), [])
+        rc, out = self.tool(one)
+        self.assertIn('  callboard.toml:0:0 - information: MQTT Version 5.0 (an OASIS Standard since 2019-03-07) is newer than what this project speaks (MQTT 3.1.1): '
+                      'answer it in callboard.toml, [mqtt.answers] "5.0" = true once it\'s spoken, or the words that say why not (MQTT Conformance MQTT 5.0)\n', out)
+        for answer in ('"Staying on 3.1.1: every broker takes it."', "true"):
+            rc, out = self.tool(self.project(extra=f'[mqtt.answers]\n"5.0" = {answer}\n'))
+            self.assertNotIn("is newer than", out)
+        self.assertEqual(mqtt.Project(one, versions=["5.0"]).news(), [])   # ([mqtt] versions: the newest spoken, nothing newer)
+
+    PAGE = ('<html><head><meta charset=windows-1252></head><table><tr><td><p><b>Normative Statement Number</b></p></td><td><p>Normative\nStatement</p></td></tr>\n'
+            '<tr><td width=145><p class=MsoNormal><span>[MQTT-1.5.3-1]</span></p></td>\n<td><p><span>A &quot;string&quot; MUST\n be&nbsp;well-formed.</span></p></td></tr>'
+            '<tr><td>[MQTT-1.5.3-2]</td><td>It MUST NOT include U+0000.</td></tr><tr><td>Table 2.1</td><td>Not a statement</td></tr></table></html>')
+
+    def test_the_standard_itself_is_checked_against_what_oasis_has_published(self):
+        """``callboard tool mqtt spec`` reads what OASIS has published — its versions, each one's stages, its page's
+        numbered statements — against callboard/mqtt.toml: a new version, a new stage, a statement added, dropped or
+        reworded is each a warning; a page that couldn't be read isn't clean; and the pages are read once a day."""
+        import html
+
+        from callboard import checks, mqtt, policy
+        self.assertEqual(mqtt.statements(self.PAGE), {"MQTT-1.5.3-1": 'A "string" MUST be well-formed.', "MQTT-1.5.3-2": "It MUST NOT include U+0000."})
+        self.assertEqual(mqtt.folders('<a href="../">../</a><a href="errata01/">errata01/</a> <a href="os/">os/</a><a href="mqtt-v3.1.1.html">x</a><a href="/mqtt/mqtt/v3.1.1/">'),
+                         ["errata01", "os"])
+        same = {"versions": list(mqtt.SPECS), "missing": {},
+                "specs": {v: {"stages": list(s["stages"]), "statements": {r["id"]: r["says"] for r in mqtt.RULES if r["spec"] == v}} for v, s in mqtt.SPECS.items()}}
+        self.assertEqual(mqtt.moved(same), {"the versions": [], "MQTT 3.1.1": [], "MQTT 5.0": []})
+        now = json.loads(json.dumps(same))
+        now["versions"].append("5.1")
+        now["specs"]["3.1.1"]["stages"].append("errata02")
+        del now["specs"]["3.1.1"]["statements"]["MQTT-1.5.3-3"]
+        now["specs"]["5.0"]["statements"]["MQTT-9.9.9-1"] = "A new thing MUST be so."
+        now["specs"]["5.0"]["statements"]["MQTT-1.5.4-2"] = "Reworded."
+        self.assertEqual(mqtt.moved(now), {
+            "the versions": ["MQTT 5.1 is published at OASIS (https://docs.oasis-open.org/mqtt/mqtt/v5.1/): callboard/mqtt.toml has no rules for it"],
+            "MQTT 3.1.1": ["MQTT 3.1.1 has a new stage at OASIS, errata02 (https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/errata02/): not in callboard/mqtt.toml's stages",
+                           "[MQTT-1.5.3-3] is no longer in MQTT 3.1.1"],
+            "MQTT 5.0": ["[MQTT-9.9.9-1] is new in MQTT 5.0: A new thing MUST be so.", "[MQTT-1.5.4-2] of MQTT 5.0 is reworded: Reworded."]})
+
+        def pages(looked: dict, asked: list[str]):
+            """OASIS's library as a look would find it: its listings and its specifications' pages, each address asked noted."""
+            def fetch(url: str) -> str:
+                asked.append(url)
+                if url == mqtt.CATALOG["index"]:
+                    return "".join(f'<a href="v{v}/">' for v in looked["versions"])
+                for v, s in mqtt.SPECS.items():
+                    if url == s["folder"]:
+                        return "".join(f'<a href="{st}/">' for st in looked["specs"][v]["stages"])
+                    if url == s["page"]:
+                        return "<table>" + "".join(f"<tr><td>[{i}]</td><td>{html.escape(says)}</td></tr>" for i, says in looked["specs"][v]["statements"].items()) + "</table>"
+                raise OSError(f"no such page: {url}")
+            return fetch
+        folder = self.project()
+        quiet = {**_QUIET, "CALLBOARD_INTEGRATION": "", "CALLBOARD_RULES": "dev", "CALLBOARD_CACHE": folder + "-cache"}
+        asked: list[str] = []
+        with _run_in(folder, checks, **quiet):
+            self.assertEqual(mqtt.look(pages(same, asked)), same)   # (read from its pages, the catalogue's own rules come back word for word)
+            rc, out = _told(mqtt.spec, True, pages(same, asked))
+            self.assertEqual(rc, 0, out)
+            self.assertIn("The versions: 2 versions, the same as callboard/mqtt.toml · MQTT 3.1.1: 139 statements, the same as callboard/mqtt.toml · MQTT 5.0: 251 statements, the same as callboard/mqtt.toml", out)
+            del asked[:]
+            self.assertEqual(_told(mqtt.spec, False, pages(now, asked))[0], 0)   # (within the day: the last look's, nothing asked)
+            self.assertEqual(asked, [])
+            rc, out = _told(mqtt.spec, True, pages(now, asked))
+            self.assertEqual(rc, policy.WARN, out)
+            self.assertIn("  callboard/mqtt.toml:0:0 - warning: MQTT 5.1 is published at OASIS", out)
+            self.assertIn("warning: [MQTT-1.5.4-2] of MQTT 5.0 is reworded: Reworded. (MQTT Spec Updates spec)", out)
+            self.assertIn("MQTT 3.1.1: 2 differences from callboard/mqtt.toml", out)
+
+            def down(url: str) -> str:
+                raise OSError("no network")
+            rc, out = _told(mqtt.spec, True, down)
+            self.assertEqual(rc, policy.BROKEN, out)   # (not read: not checked, never clean)
+            self.assertIn("MQTT 5.0 couldn't be read at OASIS: no network", out)
+            self.assertEqual(_told(mqtt.spec, False, pages(now, asked))[0], policy.WARN)   # (a look that couldn't read isn't kept: the last whole one is)
+
+    def test_a_download_cut_off_is_a_page_that_couldnt_be_read(self):
+        """A page of OASIS's whose download is cut off part way (http.client.IncompleteRead: neither an OSError nor a
+        ValueError) is said as one that couldn't be read, like any other failed fetch: not checked, never clean."""
+        import http.client
+
+        from callboard import checks, mqtt, policy
+
+        def cut(url: str) -> str:
+            raise http.client.IncompleteRead(b"")
+        folder = self.project()
+        with _run_in(folder, checks, **{**_QUIET, "CALLBOARD_INTEGRATION": "", "CALLBOARD_RULES": "dev", "CALLBOARD_CACHE": folder + "-cache"}):
+            rc, out = _told(mqtt.spec, True, cut)
+        self.assertEqual(rc, policy.BROKEN, out)
+        for name in ("the versions", "MQTT 3.1.1", "MQTT 5.0"):
+            self.assertIn(f"{name} couldn't be read at OASIS: IncompleteRead(0 bytes read)", out)
 
 
 if __name__ == "__main__":

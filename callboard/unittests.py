@@ -1853,8 +1853,24 @@ def same(flags: list[str], cover: bool) -> str:
                 dirs[:] = sorted(d for d in dirs if d != "__pycache__")
                 own += [os.path.join(dirpath, f) for f in sorted(found)]
     said = ["unittests", os.path.realpath(ROOT), sys.version, os.path.realpath(sys.executable), platform.platform(), cover,
-            list(flags), list(own_options()), [(k, os.environ.get(k)) for k in SAME_ENV], others, with_]
+            list(flags), list(own_options()), [(k, searched(k, os.environ.get(k))) for k in SAME_ENV], others, with_]
     return checks.reads(said, files, own)
+
+
+SEARCHED = ("PATH", "PYTHONPATH")   # (lists searched in order, the first that has it found: a folder named twice is found at its first)
+
+
+def searched(key: str, value: str | None) -> str | None:
+    """An environment variable's value as ``same`` reads it: a search list (SEARCHED) with each folder after its first
+    left out — what's found through it is the same either way (the board lays this install's bin over a PATH that
+    has it already: callboard/plan.py's run_tool); any other, as it is."""
+    if key not in SEARCHED or value is None:
+        return value
+    seen: list[str] = []
+    for part in value.split(os.pathsep):
+        if part not in seen:
+            seen.append(part)
+    return os.pathsep.join(seen)
 
 
 def clean(t: Tally) -> bool:

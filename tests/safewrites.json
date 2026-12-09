@@ -30,6 +30,7 @@
   "callboard/i18n.py": "writes the translation catalogs, and runs the tools that read them",
   "callboard/install.py": "sets callboard up in a project, and takes it out: its files and git hooks",
   "callboard/measure.py": "keeps what each check tool's settings measured against the code",
+  "callboard/mqtt.py": "keeps its last look at OASIS's MQTT specifications in the cache (callboard tool mqtt spec)",
   "callboard/notes.py": "the project's change notes and release items, as the Gates page ticks them",
   "callboard/pins.py": "the check tools' pinned versions (dev/tools.toml), and tries a new one",
   "callboard/plan.py": "keeps the board's plan as read, in the cache",

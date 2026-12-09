@@ -81,6 +81,17 @@ title = "Web Platform Updates"
 kind = "checks"
 cmd = "python3 dev/browsernews.py"
 
+[integrations.mqttspec]
+title = "MQTT Spec Updates"
+kind = "checks"
+cmd = "callboard tool mqtt spec"
+
+[integrations.release]
+title = "Release checks"
+kind = "release"
+cmd = "callboard tool release --callboard"
+after = ["unit"]
+
 [env.dev]
 errors = {level = "fail", git = false}
 warnings = {level = "warn", git = false}
@@ -178,3 +189,29 @@ cves = "warn"
 errors = {level = "fail", git = false}
 warnings = {level = "warn", git = false}
 information = {level = "info", git = false}
+
+[mqttspec.dev]
+errors = {level = "fail", git = false}
+warnings = {level = "warn", git = false}
+information = {level = "info", git = false}
+
+[release]
+notes_dir = "changes"
+manual_items = ["Read the release notes through", "Check the README's screenshots still match"]
+
+[release.dev]
+version = "info"
+looks = "info"
+own = "info"
+change_notes = "info"
+manual = "info"
+
+[release.release]
+version = "fail"
+translations = "fail"
+own = "fail"
+looks = "fail"
+change_notes = "fail"
+manual = "fail"
+coverage = "fail"
+audits = "fail"

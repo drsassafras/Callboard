@@ -128,6 +128,12 @@ title = "HA Quality Scale"
 kind = "haquality"
 cmd = "callboard tool haquality"
 
+[integrations.mqtt]
+title = "MQTT Conformance"
+kind = "mqtt"
+cmd = "callboard tool mqtt"
+follows = ["unit"]   # (it reads which tests failed, as the Unit Tests save them)
+
 [integrations.everywhere]
 title = "In every project"
 kind = "checks"
@@ -284,3 +290,15 @@ unknown = "warn"
 [haquality.release]
 todo = "fail"
 missing = "fail"
+
+[mqtt.dev]
+failing = "fail"
+untested = "info"
+no_reason = "warn"
+unknown = "warn"
+fallback = "warn"
+news = "info"
+
+[mqtt.release]
+untested = "warn"
+fallback = "fail"

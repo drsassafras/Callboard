@@ -128,7 +128,7 @@ TAG_KINDS = ("release", "freeze", "preview", "alpha")
 # unit tests', whose runner is the project's own where it has one (tests/run.py).
 KIND_FILES = {"tests": "tests/run.py", "previews": "callboard/previews.py", "checks": "callboard/checks.py", "coverage": "callboard/coverage.py", "audit": "callboard/audit.py",
               "i18n": "callboard/i18n.py", "release": "callboard/release.py", "upkeep": "callboard/upkeep.py", "style": "callboard/style.py",
-              "shared": "callboard/shared.py", "mystandard": "callboard/standard.py", "websecurity": "callboard/websecurity.py", "haquality": "callboard/haquality.py"}
+              "shared": "callboard/shared.py", "mystandard": "callboard/standard.py", "websecurity": "callboard/websecurity.py", "haquality": "callboard/haquality.py", "mqtt": "callboard/mqtt.py"}
 def kind_file(kind: str) -> tuple[str, str, str]:
     """Where that kind's schema is: the file, how to say it, and the module it is when it's been imported."""
     path = KIND_FILES[kind]
