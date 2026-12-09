@@ -351,19 +351,44 @@ def fetched(key: str, tool: dict, cache: str | None = None) -> bool:
     get = tool.get("get") or ""
     if get == "npx":
         return bool(_npx_kept(tool, [*_npx_cached(tool), *([os.path.join(g, str(tool["package"]))] if (g := npm_global()) else [])])[0])
-    if get == "pip":
-        return os.path.exists(_venv(key, tool, cache)[1])
-    if get == "npm":
-        return os.path.exists(_npm_folder(key, tool, cache)[1])
-    if get == "gem":
-        return os.path.exists(_gem_folder(key, tool, cache)[1])
-    if get == "luarocks":
-        return os.path.exists(_rocks_folder(key, tool, cache)[2])
-    if get == "maven":   # (a tool's classpath; a plugin the build tool puts on: in its own cache at the pin)
-        return os.path.exists(_jars_folder(key, tool, cache)[1]) if tool.get("main") else _build_cached(tool)
+    if get == "maven" and not tool.get("main"):   # (a plugin the build tool puts on: in its own cache at the pin)
+        return _build_cached(tool)
     if get == "release":
         plat = platform()
-        return plat in tool.get("assets", {}) and os.path.exists(_binary(key, tool, cache, plat)[2])
+        if plat not in tool.get("assets", {}):
+            return False
+        folder, _, exe = _binary(key, tool, cache, plat)
+    elif get in ("pip", "npm", "gem", "maven"):   # (maven: a tool's classpath)
+        folder, exe = {"pip": _venv, "npm": _npm_folder, "gem": _gem_folder, "maven": _jars_folder}[get](key, tool, cache)
+    elif get == "luarocks":
+        folder, _, exe = _rocks_folder(key, tool, cache)
+    else:
+        return True
+    return os.path.exists(exe) or _arriving(folder, exe)
+
+
+def _arriving(folder: str, exe: str) -> bool:
+    """Whether a tool that's being fetched right now, by another run or another block of this one (_scratch's folder of
+    its own beside ``folder``, made within the longest a fetch takes), is here once that fetch ends: waited on, then
+    looked for again. A run's blocks start together, so a test that needs a tool may look for it while Code Validation is
+    fetching it the first time: it waits, as a run's own checks wait on _one_fetch, instead of finding it missing.
+    Nothing under way (or left behind by a fetch long gone): False at once."""
+    longest = 2 * TIMEOUT   # (a fetch's two steps, each at most TIMEOUT: _pip's venv and its install)
+    deadline = time.monotonic() + longest
+    mine = re.compile(re.escape(os.path.basename(folder)) + r"\.[A-Za-z0-9_]{8}$")   # (tempfile.mkdtemp's: prefix, then 8)
+    while not os.path.exists(exe):
+        try:
+            names = os.listdir(os.path.dirname(folder))
+        except OSError:
+            return False
+        under_way = False
+        for name in names:
+            path = os.path.join(os.path.dirname(folder), name)
+            with contextlib.suppress(OSError):
+                under_way = under_way or (bool(mine.match(name)) and os.path.isdir(path) and time.time() - os.stat(path).st_mtime < longest)
+        if not under_way or time.monotonic() > deadline:
+            return False
+        time.sleep(0.25)
     return True
 
 

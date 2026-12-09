@@ -6316,6 +6316,33 @@ class CheckToolTests(unittest.TestCase):
             self.assertEqual(checks.command("m"), ([os.path.join(cache, "m-1.0", "bin", "python"), "-m", "m"], ""))
             self.assertEqual(checks.command("r"), ([os.path.join(cache, "r-2.0", "bin", "ruff")], ""))
 
+    def test_a_tool_being_fetched_is_waited_for_not_found_missing(self):
+        """A run's blocks start together: Unit Tests may ask whether Ruff is here while Code Validation is fetching it the
+        first time (its scratch folder beside the venv). That fetch is waited on, so its tests run instead of being counted
+        missing; with no fetch under way, or one long gone that left its folder behind, the answer is at once."""
+        from callboard import checks
+        cache = tempfile.mkdtemp(dir=TMP)
+        ruff = {"name": "Ruff", "version": "9.9", "get": "pip", "package": "ruff"}
+        venv, exe = checks._venv("ruff", ruff, cache)
+        self.assertFalse(checks.fetched("ruff", ruff, cache))   # (nothing under way: not here)
+        scratch = tempfile.mkdtemp(prefix=os.path.basename(venv) + ".", dir=cache)   # (as _scratch makes it)
+        os.makedirs(os.path.join(scratch, "bin"))
+        open(os.path.join(scratch, "bin", "ruff"), "w").close()
+        moved = threading.Timer(0.5, os.rename, (scratch, venv))   # (the fetch ends: moved into place whole)
+        moved.start()
+        started = time.monotonic()
+        self.assertTrue(checks.fetched("ruff", ruff, cache))
+        moved.join()
+        self.assertGreaterEqual(time.monotonic() - started, 0.4)
+        # (a fetch's folder left behind by a run that was stopped long ago: not waited on)
+        shutil.rmtree(venv)
+        old = tempfile.mkdtemp(prefix=os.path.basename(venv) + ".", dir=cache)
+        os.utime(old, (time.time() - 3 * checks.TIMEOUT,) * 2)
+        started = time.monotonic()
+        self.assertFalse(checks.fetched("ruff", ruff, cache))
+        self.assertLess(time.monotonic() - started, 0.2)
+        self.assertFalse(os.path.exists(exe))
+
     def test_two_checks_wanting_one_tool_fetch_it_once(self):
         """Build Validation's ShellCheck and actionlint (which hands ShellCheck each step's script) both want ShellCheck, in
         threads of one run: the first fetches it, the second waits and finds it there; neither's download is the other's."""
