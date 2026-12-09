@@ -91,7 +91,7 @@ level and nothing more. A rule may opt out of git: `errors = {level = "fail", gi
 points cover most projects, and `callboard init` picks the one that fits the repository's branches: one branch and its
 tags; a main branch that's stable, released by tag; release lines of their own (`release/*`). The Gates page sets what
 belongs to each gate and ticks the git events; the pre-push hook checks a push against its branch's gate before it
-leaves. A project with no `[gate]` tables has the Dev gate alone.
+leaves. The hook keeps where callboard was, and your PATH, when it was installed, since a git app (GitHub Desktop, Fork, Tower…) runs hooks without your shell's PATH; after moving callboard or changing your PATH, `callboard hook install` brings the hook up to date. A project with no `[gate]` tables has the Dev gate alone.
 
 A rule is never said again the same as it's handed (a save takes it out), and an empty table (`[unit.stable]`) holds
 everything it's handed. The local file and your standard follow the project's gates: what they say at one gate holds at

@@ -38,6 +38,7 @@ import copy
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -48,9 +49,37 @@ if HOME not in sys.path:
     sys.path.insert(0, HOME)
 from callboard import memo, policy  # noqa: E402 — the files' names, how one is written and checked; work done once a read
 
-HOOK = ('#!/bin/sh\n# callboard: a push\'s run (callboard.toml: the gate its branch belongs to) before each push. callboard hook remove takes this out.\n'
-        'command -v callboard >/dev/null 2>&1 || { echo "callboard is not on your PATH: the push\'s checks were not run" >&2; exit 1; }\n'
-        'exec callboard gate push\n')
+HOOK_MARK = "callboard gate push"   # (what makes a pre-push hook callboard's: in every hook callboard has written)
+
+
+def hook_text(callboard: str, path: str) -> str:
+    """The pre-push hook, with where callboard was (``callboard``) and the PATH it ran with (``path``) when it was written.
+    A git app (a Mac's GitHub Desktop, Fork, Tower…) starts hooks with a bare PATH, /usr/bin:/bin and little more: no
+    ~/bin, no Homebrew, so neither callboard nor the Python and tools a push's checks need. So the hook puts that PATH
+    first, then runs the callboard that wrote it; one that's gone is looked for on the PATH; none found, the push stops
+    with what to do (a push's checks not run is no gate, so it never goes on without them)."""
+    seen: list[str] = []
+    for d in path.split(os.pathsep):
+        if os.path.isabs(d) and d not in seen and os.path.isdir(d):
+            seen.append(d)
+    q = shlex.quote
+    return ('#!/bin/sh\n'
+            f'# callboard: a push\'s run ({HOOK_MARK}: callboard.toml\'s gate for its branch) before each push. callboard hook remove takes this out.\n'
+            '# Written by callboard hook install with your PATH and the callboard of then (run it again to bring them up to date):\n'
+            '# a git app runs hooks with a bare PATH, without them.\n'
+            + (f'PATH={q(os.pathsep.join(seen))}:"$PATH"; export PATH\n' if seen else '')
+            + f'cb={q(callboard)}\n'
+            '[ -x "$cb" ] || cb="$(command -v callboard 2>/dev/null)" || cb=""\n'
+            '[ -n "$cb" ] || { echo "callboard: not found (not at the path this hook was written with, nor on the PATH): the push\'s checks were not run." >&2\n'
+            '    echo "In a terminal, in this project: run \'callboard hook install\' to point this hook at callboard again, or \'callboard hook remove\' to take it out." >&2; exit 1; }\n'
+            'exec "$cb" gate push\n')
+
+
+def hook() -> str:
+    """This callboard's pre-push hook: its own bin/callboard, and the PATH it runs with now."""
+    return hook_text(os.path.join(HOME, "bin", "callboard"), os.environ.get("PATH", ""))
+
+
 HEADER = """# callboard.toml — what this project's checks are, and what each finding is held to. Written by `callboard init` from
 # what it found here; yours to change (by hand, or the Config tabs of `callboard ui`). A rule not set here is off.
 # The shape, and every setting: `callboard config --help`, and callboard's README.
@@ -568,24 +597,31 @@ def hook_state(root: str) -> str:
         return "nogit"
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
-            return "callboard" if "callboard gate push" in fh.read() else "own"
+            return "callboard" if HOOK_MARK in fh.read() else "own"
     except OSError:
         return "none"
 
 
 def install_hook(root: str) -> str:
-    """The pre-push hook: a push's checks before each push. What was done, said."""
+    """The pre-push hook: a push's checks before each push. One of callboard's already here is written again where it
+    isn't this callboard's of now (an older one's, another checkout's, another PATH). What was done, said."""
     path = hook_path(root)
     if not path:
         return "not a git repository: no hook"
+    text = hook()
     if os.path.exists(path):
         with open(path, encoding="utf-8", errors="replace") as fh:
-            if "callboard gate push" in fh.read():
-                return f"{path} is callboard's already"
-        return f"{path} is a hook of your own: left as it is (add `callboard gate push` to it to run a push's checks)"
+            had = fh.read()
+        if HOOK_MARK not in had:
+            return f"{path} is a hook of your own: left as it is (add `callboard gate push` to it to run a push's checks)"
+        if had == text:
+            return f"{path} is callboard's already"
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return f"updated {path}: it runs {os.path.join(HOME, 'bin', 'callboard')}, with this PATH, whatever PATH git starts it with"
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as fh:
-        fh.write(HOOK)
+        fh.write(text)
     os.chmod(path, 0o755)  # noqa: S103 — (a hook is a command git runs: executable, as git's own samples are)
     return f"wrote {path}: a push's checks run before each push, held to its branch's gate (callboard hook remove takes it out)"
 
@@ -597,7 +633,7 @@ def remove_hook(root: str) -> str:
     if not path or not os.path.exists(path):
         return ""
     with open(path, encoding="utf-8", errors="replace") as fh:
-        if "callboard gate push" not in fh.read():
+        if HOOK_MARK not in fh.read():
             return f"{path} isn't callboard's: left as it is"
     os.remove(path)
     return f"removed {path}"

@@ -53,7 +53,7 @@ from html.parser import HTMLParser
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # (the callboard install: its ``callboard`` package is this folder)
 if HOME not in sys.path:
     sys.path.insert(0, HOME)
-from callboard import checks, policy  # noqa: E402 — the check tools' shared code, and the rules (callboard.toml)
+from callboard import checks, memo, policy  # noqa: E402 — the check tools' shared code, what's kept while the files are the same, and the rules (callboard.toml)
 from callboard.iso639 import CODES as ISO639  # noqa: E402 — the ISO 639 language codes, for BCP 47's language subtag
 from callboard.schemas import I18N as SCHEMA  # noqa: E402, F401 — this kind's rules and settings: what callboard.toml's [i18n] may say
 
@@ -675,8 +675,10 @@ def save(code: str, cat: dict) -> None:
 
 def text_scripts(files: list[str], calls: tuple | None = None) -> list[str]:
     """The scripts among ``files`` that have texts to translate (``calls`` as from_js takes them): what leftovers looks
-    through where [i18n] leftover_scripts isn't said."""
-    return [p for p in files if p.endswith(".js") and from_js(p, calls=calls)[0]]
+    through where [i18n] leftover_scripts isn't said. Each script's answer is kept while it's the file it was
+    (callboard/memo.py's while_same): the Integrations page asks it of every script at each read."""
+    calls = calls or (TEXT_CALLS, MARKER_CALLS, PLURAL_CALLS)   # (the ones it's read with, part of what's kept)
+    return [p for p in files if p.endswith(".js") and memo.while_same(("i18n.text_scripts", p, calls), [p], lambda p=p: bool(from_js(p, calls=calls)[0]))]
 
 
 def leftovers() -> list[str]:

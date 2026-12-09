@@ -551,6 +551,15 @@ class Data:
         with memo.once():
             return self._config()
 
+    def warm(self) -> None:
+        """The Integrations page's read worked out once, with nothing to show it to, as the page opens: what's kept while
+        the files are the same (callboard/memo.py's while_same: the scripts with texts, Web Security's writes) and the
+        modules it imports are ready when it's first asked for, and only what changed since is read again then."""
+        try:
+            self.config({})
+        except Exception:   # noqa: BLE001 — what can't be read is said when the page asks for it, never here
+            pass
+
     def _config(self) -> dict:
         """config's answer, read within one read."""
         cfg = self._cfg()
@@ -1605,6 +1614,8 @@ def serve(data: Data, open_browser: bool = True, port: int = 0, ready=None, firs
             print(f"The checks couldn't be started: {e}")
     if first:
         data.wanted = first
+    memo.serving()   # (from here on, as the pages are served: the warming below keeps nothing for the process's life but what's checked)
+    threading.Thread(target=data.warm, name="callboard-warm", daemon=True).start()   # (the Integrations page's read, ready before it's clicked)
     html = page(data.root)
 
     def served(token: str) -> str:

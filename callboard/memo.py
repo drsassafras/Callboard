@@ -24,6 +24,12 @@ the command's whole run, so there they're asked once a process:
                               read of its own, ``once``)
 
 Outside a command (a test calling a tool's functions, a page's server) these two change nothing: each call asks.
+
+What takes reading the project's code (each script's texts to translate, Web Security's writes) is slow to work out
+again at every read of a page, and only changes when the files do. Kept for the process's life, it's said again only
+while every file it was worked out from is the file it was then:
+
+    while_same(key, paths, fn)   ``fn()``, worked out again only when one of ``paths`` changed since (or came, or went)
 """
 
 from __future__ import annotations
@@ -34,7 +40,7 @@ import functools
 import os
 import sys
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
 _HERE = threading.local()   # (each request is served on its own thread: what's kept is that read's alone)
@@ -209,3 +215,36 @@ def held[F: Callable[..., Any]](fn: F) -> F:
     def wrapped(*args: Any, **kwargs: Any) -> Any:
         return _held_in_command(fn, args, kwargs) if command() else fn(*args, **kwargs)
     return wrapped  # type: ignore[return-value]
+
+
+_SAME: dict[tuple, tuple[tuple, Any]] = {}   # (by key: the files' stamps when it was worked out, and what it was: under _LOCK)
+
+
+def stamps(paths: Iterable[str]) -> tuple:
+    """Each file as it is now, in the order given: its path, and which file it is, its size and when it was last written
+    (None where there's none)."""
+    out = []
+    for path in paths:
+        try:
+            st = os.stat(path)
+        except OSError:
+            out.append((path, None))
+            continue
+        out.append((path, (st.st_ino, st.st_size, st.st_mtime_ns)))
+    return tuple(out)
+
+
+def while_same[T](key: tuple, paths: Iterable[str], fn: Callable[[], T]) -> T:
+    """``fn()``, kept under ``key`` and said again (a copy of it) while every one of ``paths`` is the file it was when
+    it was worked out: which files, their size, when each was last written. The files are looked at before ``fn`` runs,
+    so one changed while it ran is worked out again next time. What raises is never kept. ``paths`` must name every file
+    ``fn`` reads (more is only slower): a file it reads that isn't among them could change unseen."""
+    now = stamps(paths)
+    with _LOCK:
+        got = _SAME.get(key)
+    if got is not None and got[0] == now:
+        return copy.deepcopy(got[1])
+    said = fn()
+    with _LOCK:
+        _SAME[key] = (now, copy.deepcopy(said))
+    return said

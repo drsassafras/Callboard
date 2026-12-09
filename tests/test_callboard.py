@@ -4611,6 +4611,14 @@ class WebSecurityTests(unittest.TestCase):
         said = websecurity.writers(folder)
         self.assertEqual(said["writers"], [{"file": "serve.py", "changes": "keeps what was read"}, {"file": "store.py", "changes": "removes what's been saved"}])
         self.assertEqual(said["exceptions"], [{"path": "serve.py", "line": 8, "kind": "cache", "why": "what was read is kept so the next read is quick"}])
+        # (what's kept of it is said again only while the code is the same: a file changed, or one new, is read again)
+        _write(folder, "serve.py", "import os\nimport safewrites\n\n\n@safewrites.handler\nclass H:\n    def do_GET(self):\n"
+                                   "        with safewrites.allowed(\"log\", \"each read is written to the access log\"):\n            os.replace(\"a\", \"b\")\n")
+        self.assertEqual(websecurity.writers(folder)["exceptions"], [{"path": "serve.py", "line": 8, "kind": "log", "why": "each read is written to the access log"}])
+        _write(folder, "more.py", "import safewrites\n\nwith safewrites.allowed(\"cache\", \"kept\"):\n    pass\n")
+        self.assertEqual([e["path"] for e in websecurity.writers(folder)["exceptions"]], ["more.py", "serve.py"])
+        os.remove(os.path.join(folder, "more.py"))
+        self.assertEqual([e["path"] for e in websecurity.writers(folder)["exceptions"]], ["serve.py"])
 
     def test_the_trusted_types_policies_the_code_makes_are_listed_with_what_each_is_handed(self):
         """What may build HTML (policies): each Trusted Types policy the project's code makes, found with its own copy
@@ -5323,7 +5331,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual([i["id"] for i in cfg.integrations()], ["env", "unit", "types", "build"])
         self.assertEqual(cfg.rules("unit", policy.Context()).level("failures"), "fail")
         hook = os.path.join(ship, ".git", "hooks", "pre-push")
-        self.assertIn("exec callboard gate push", _read(hook, encoding="utf-8"))
+        self.assertIn('exec "$cb" gate push', _read(hook, encoding="utf-8"))
         self.assertTrue(os.access(hook, os.X_OK))
         self.assertFalse(os.path.exists(os.path.join(ship, "callboard.local.toml")))
         # it came with it: nothing written again, the hook alone (asked: without a terminal, the default)
@@ -22328,6 +22336,34 @@ class InstallEdgeTests(unittest.TestCase):
         rc, said = _told(install.said_found, [])
         self.assertIn("no tests or checks found: add them under [integrations]", said)
 
+    def test_the_hook_finds_callboard_where_a_git_app_gives_it_a_bare_path(self):
+        from callboard import install
+        # (a git app starts the hook with /usr/bin:/bin alone: the callboard that wrote it runs, the PATH of then first)
+        tools = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        cb = _write(tools, "my bin/callboard", '#!/bin/sh\necho "ran $* with $PATH"\n')
+        os.chmod(cb, 0o755)
+        text = install.hook_text(cb, os.pathsep.join([tools, "relative", "/not/there", tools]))
+        hook = _write(tools, "pre-push", text)
+        bare = {"PATH": "/usr/bin:/bin"}
+        got = subprocess.run(["sh", hook], env=bare, capture_output=True, text=True, timeout=30)
+        self.assertEqual((got.returncode, got.stdout), (0, f"ran gate push with {tools}:/usr/bin:/bin\n"), got.stderr)
+        # (that callboard gone and none on the PATH: the push stops, saying how to put it right)
+        os.remove(cb)
+        got = subprocess.run(["sh", hook], env=bare, capture_output=True, text=True, timeout=30)
+        self.assertEqual(got.returncode, 1)
+        self.assertIn("the push's checks were not run", got.stderr)
+        self.assertIn("'callboard hook install'", got.stderr)
+        # (an older hook of callboard's, the one that only looked on the PATH: written again, and then left as it is)
+        root = self.repo(**{"run.sh": "#!/bin/sh\necho hi\n"})
+        old = ('#!/bin/sh\ncommand -v callboard >/dev/null 2>&1 || { echo "callboard is not on your PATH" >&2; exit 1; }\n'
+               'exec callboard gate push\n')
+        _write(root, ".git/hooks/pre-push", old)
+        self.assertEqual(install.hook_state(root), "callboard")
+        self.assertIn("updated", install.install_hook(root))
+        self.assertEqual(_read(install.hook_path(root), encoding="utf-8"), install.hook())
+        self.assertIn(shlex.quote(os.path.join(install.HOME, "bin", "callboard")), install.hook())
+        self.assertIn("is callboard's already", install.install_hook(root))
+
     def test_init_and_remove_ask_before_what_cant_be_undone(self):
         from callboard import install, policy
         root = self.repo(**{"run.sh": "#!/bin/sh\necho hi\n"})
@@ -22785,6 +22821,43 @@ class RunSpeedTests(unittest.TestCase):
                 self.assertFalse(memo.command())
         finally:
             memo._SERVING[0] = was
+
+    def test_what_reading_the_code_works_out_is_kept_only_while_the_files_are_the_same(self):
+        """while_same: what's worked out is said again (a copy) while every file it names is the file it was; one
+        changed, gone or come, it's worked out again; what raises isn't kept. The scripts with texts to translate are
+        kept so (i18n.text_scripts), each script its own."""
+        from callboard import i18n, memo
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        a, b = os.path.join(folder, "a.txt"), os.path.join(folder, "b.txt")
+        _write(folder, "a.txt", "one")
+        asked: list[int] = []
+
+        def work() -> list[int]:
+            asked.append(1)
+            return [len(asked)]
+        key = ("tests.while_same", folder)
+        self.assertEqual((memo.while_same(key, [a, b], work), memo.while_same(key, [a, b], work)), ([1], [1]))
+        memo.while_same(key, [a, b], work).append(99)   # (the caller's own copy)
+        self.assertEqual(memo.while_same(key, [a, b], work), [1])
+        _write(folder, "a.txt", "one more")   # (changed)
+        self.assertEqual(memo.while_same(key, [a, b], work), [2])
+        _write(folder, "b.txt", "")   # (come)
+        self.assertEqual(memo.while_same(key, [a, b], work), [3])
+        os.remove(b)   # (gone)
+        self.assertEqual(memo.while_same(key, [a, b], work), [4])
+        self.assertEqual(memo.while_same(key, [a], work), [5])   # (other files named)
+
+        def broken() -> list[int]:
+            raise OSError("can't be read")
+        self.assertRaises(OSError, memo.while_same, ("tests.while_same", "broken"), [a], broken)
+        self.assertEqual(memo.while_same(("tests.while_same", "broken"), [a], work), [6])
+        _write(folder, "web/app.js", 'el.textContent = T("hello");\n')
+        _write(folder, "web/lib.js", "const x = 1;\n")
+        js = [os.path.join(folder, "web", n) for n in ("app.js", "lib.js")]
+        self.assertEqual(i18n.text_scripts(js), js[:1])
+        _write(folder, "web/app.js", "el.textContent = 'hello, there';\n")
+        _write(folder, "web/lib.js", 'el.title = T("lib");\n')
+        self.assertEqual(i18n.text_scripts(js), js[1:])
 
     def test_git_isnt_asked_what_nothing_reads(self):
         """A standard with no owners asks git for no remotes; a repository with no tags is asked for them once, not again

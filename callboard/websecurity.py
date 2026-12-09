@@ -45,6 +45,7 @@ what it used.
 
 from __future__ import annotations
 
+import glob
 import hashlib
 import importlib.util
 import json
@@ -55,7 +56,7 @@ import tomllib
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # (the callboard install: its ``callboard`` package is this folder)
 if HOME not in sys.path:
     sys.path.insert(0, HOME)
-from callboard import policy  # noqa: E402 — the rules (callboard.toml)
+from callboard import memo, policy  # noqa: E402 — what's kept while the files are the same, and the rules (callboard.toml)
 
 ID = "websecurity"   # (the catalogue's entry: callboard/catalog.toml's [websecurity])
 # The checks in settings, and in each setting in groups by what they guard, with what the page says of each: this
@@ -298,6 +299,28 @@ def writers(root: str) -> dict:
     path = os.path.join(folder, f"test_{WRITES}.py")
     if not os.path.isfile(path):
         return out
+    out["exceptions"] = memo.while_same(("websecurity.writers", root), _writes_read(root, folder, plan), lambda: _exceptions(root, folder, path, plan))
+    return out
+
+
+def _writes_read(root: str, folder: str, plan: dict) -> list[str]:
+    """Every file the copy of the safe writes reads to find the writes a read is let make: tests/safewrites.json, the
+    copy itself (its folder, and what it imports from there), and what the plan's "code" globs match, the copy's own
+    files among them (more than it reads, never less: what's kept is said again only while all of them are the same)."""
+    out = [os.path.join(root, "tests", f"{WRITES}.json")]
+    for dirpath, dirs, names in os.walk(folder):
+        dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+        out += [os.path.join(dirpath, n) for n in sorted(names)]
+    code = plan.get("code")
+    for pattern in code if isinstance(code, list) else []:
+        if isinstance(pattern, str):
+            out += sorted(glob.glob(os.path.join(root, pattern), recursive=True))
+    return out
+
+
+def _exceptions(root: str, folder: str, path: str, plan: dict) -> list[dict]:
+    """Every write the project's code lets a read make, as its copy of the safe writes finds them (writers'
+    "exceptions"); none where the copy can't be read."""
     was = list(sys.path)
     try:
         sys.path.insert(0, folder)
@@ -305,12 +328,12 @@ def writers(root: str) -> dict:
         if spec is not None and spec.loader is not None:
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
-            out["exceptions"] = [{k: e.get(k) for k in ("path", "line", "kind", "why")} for e in mod.exceptions(root, plan)]
+            return [{k: e.get(k) for k in ("path", "line", "kind", "why")} for e in mod.exceptions(root, plan)]
     except Exception:   # noqa: BLE001 — a copy that can't be read: its checks say so (code_checks); nothing to list here
         pass
     finally:
         sys.path[:] = was
-    return out
+    return []
 
 
 def policies(root: str) -> list[dict]:

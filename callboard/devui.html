@@ -3408,16 +3408,23 @@ addEventListener("pagehide", () => {
   try { sessionStorage.setItem("callboard.kept", JSON.stringify({open: OPEN, tset: TSET, gopen: DRAFT._gopen || {}, boxes: BOXES, scroll: Object.assign({}, KEPT.scroll, {[WHERE]: scrollY})})); } catch (e) { /* (not kept) */ }
   try { sessionStorage.removeItem("callboard.drawn"); if (VIEW) sessionStorage.setItem("callboard.drawn", JSON.stringify({view: VIEW, where: WHERE, detail: DETAILS[WHERE] || null})); } catch (e) { /* (not kept: the first poll draws it) */ }
 });
-(function scrollBack(y, left) {
-  if (!(y > 0) || left <= 0) return;
-  const stop = () => { left = 0; };
-  for (const ev of ["wheel", "touchstart", "keydown", "pointerdown"]) addEventListener(ev, stop, {once: true, passive: true});
-  (function tryIt() {
-    if (left-- <= 0) return;
-    if (document.scrollingElement.scrollHeight - innerHeight >= y) { scrollTo(0, y); return; }
-    setTimeout(tryIt, 100);
-  })();
-})((KEPT.scroll || {})[WHERE], 50);
+// (put back the moment the page is tall enough for it, and again whenever it's drawn anew and the place slipped — the
+// board drawn from what the tab kept, then the server's answer drawn over it, shorter a moment as a part of it is asked
+// for again — however long the server takes on a busy computer, never a few seconds' tries that give up first. Until
+// the person scrolls, clicks, types or goes to another page: then where they are is theirs)
+(function scrollBack(y) {
+  if (!(y > 0)) return;
+  const STOPS = ["wheel", "touchstart", "keydown", "pointerdown", "hashchange"];
+  let live = true, watch = null;
+  const done = () => { live = false; if (watch) watch.disconnect(); for (const ev of STOPS) removeEventListener(ev, done); };
+  const tryIt = () => {
+    if (live && Math.abs(scrollY - y) > 1 && document.scrollingElement.scrollHeight - innerHeight >= y) scrollTo(0, y);
+  };
+  for (const ev of STOPS) addEventListener(ev, done, {once: true, passive: true});
+  if (window.ResizeObserver) { watch = new ResizeObserver(tryIt); watch.observe(document.documentElement); watch.observe(document.body); }
+  else (function again() { tryIt(); if (live) setTimeout(again, 100); })();
+  tryIt();
+})((KEPT.scroll || {})[WHERE]);
 pickers();
 fitLogo(); if (document.fonts) document.fonts.ready.then(fitLogo);
 showProject();
