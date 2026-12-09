@@ -1659,6 +1659,21 @@ class UITests(unittest.TestCase):
         with open(os.path.join(folder, "state", "callboard", "runs", self.records(folder)[-1], "plan.json"), encoding="utf-8") as fh:
             plan = json.load(fh)
         self.assertEqual(([s["id"] for s in plan["sections"]], plan["kind"], plan["only"]), (["build"], "only", "build"))
+        # several at once, commas between: those blocks and no other, each with its own result line
+        rc, out = run("local", "--only", "build,types,unit")
+        self.assertEqual(rc, 1, out)   # (the build check fails)
+        self.assertIn("Local Copy · Dev Gate · Not a Git Checkout · 3 blocks again", out)
+        for said in ("3 tests passed", "0 errors", "2 ShellCheck findings"):
+            self.assertIn(said, out)
+        self.assertNotIn("DEPENDENCIES", out)   # (not among them: not asked)
+        record = os.path.join(folder, "state", "callboard", "runs", self.records(folder)[-1])
+        with open(os.path.join(record, "plan.json"), encoding="utf-8") as fh:
+            plan = json.load(fh)
+        self.assertEqual(([s["id"] for s in plan["sections"]], plan["kind"], plan["only"]), (["unit", "types", "build"], "only", "build,types,unit"))
+        with open(os.path.join(record, "state.json"), encoding="utf-8") as fh:
+            self.assertEqual({s["id"]: s["state"] for s in json.load(fh)["sections"]}, {"unit": "pass", "types": "pass", "build": "fail"})
+        rc, out = run("local", "--only", "unit,types")
+        self.assertEqual(rc, 0, out)   # (the build check isn't one of them)
         rc, out = run("local", "--sync-only")   # (a push's: callboard local only checks)
         self.assertEqual(rc, 1, out)
         self.assertIn("--sync-only goes with push", out)
@@ -1682,10 +1697,18 @@ class UITests(unittest.TestCase):
         rc, out = run("local", "--only", "nope")
         self.assertEqual(rc, 1)
         self.assertIn("--only nope: not an integration", out)
+        rc, out = run("local", "--only", "unit,nope,types")   # (one of several: that one named, nothing run)
+        self.assertEqual(rc, 1)
+        self.assertIn("--only nope: not an integration", out)
+        self.assertNotIn("3 tests passed", out)
+        for bad in ("unit,", ",unit", "unit,,types", "unit types"):
+            rc, out = run("local", "--only", bad)
+            self.assertEqual(rc, 1)
+            self.assertIn(f"--only {bad}: not a block", out)
         rc, out = run("push", "local", "--sync-only", "--checks-only")
         self.assertEqual(rc, 1)
         # the oldest records go
-        self.assertEqual(len(self.records(folder)), 3)
+        self.assertEqual(len(self.records(folder)), 5)
         rc, out = run("local", "--only", "types", CALLBOARD_KEEP_RUNS="2")
         self.assertEqual(rc, 0, out)
         self.assertEqual(len(self.records(folder)), 2)
@@ -2480,6 +2503,10 @@ class PolicyTests(unittest.TestCase):
         # --only one block, --skip-tests, --skip-future, --no-sample, a release's code, a gate in diff mode
         got, ids = plan.build(req | {"only": "types", "sync": None}, cfg)
         self.assertEqual(([s["id"] for s in got["sections"]], ids, got["kind"], got["header"]), (["types"], ["types"], "only", ["Local Copy · One block again"]))
+        got, ids = plan.build(req | {"only": "style,types,coverage,unit,upkeep", "sync": None}, cfg)   # (several: in the board's order, one that waits for another still does)
+        self.assertEqual(([s["id"] for s in got["sections"]], ids, got["kind"], got["header"]),
+                         (["unit", "coverage", "types", "upkeep", "style"], ["unit", "coverage", "types"], "only", ["Local Copy · 5 blocks again"]))
+        self.assertEqual((got["sections"][1]["after"], got["sections"][3]["then"]["after"]), (["unit"], ids))
         got, ids = plan.build(req | {"skip_tests": True, "sync": None}, cfg)
         self.assertEqual(([s["id"] for s in got["sections"]], ids), (["checks", "upkeep"], []))
         got, ids = plan.build(req | {"skip_future": True, "no_sample": True, "sync": None}, cfg)
@@ -11974,6 +12001,631 @@ class PreviewsTests(unittest.TestCase):
         bad = self.project(settings="workers = 4\n")
         with self.assertRaisesRegex(policy.ConfigError, "workers"):
             policy.rules("future", cfg=policy.Config(os.path.join(bad, "callboard.toml")))
+
+
+class PreviewsHomeAssistantTests(unittest.TestCase):
+    """Previews of a Home Assistant integration (callboard/previewsha.py): its tests on Home Assistant's newest release,
+    the beta ahead of it and the oldest it says it works with, each with the test kit made for it, then in Home
+    Assistant's own images, where it's started with the integration too. Nothing here asks PyPI or Docker."""
+
+    TEST = ("import unittest\nimport warnings\n\nfrom custom_components.demo import old\n\n\nclass T(unittest.TestCase):\n"
+            "    def test_fine(self):\n        self.assertEqual(1, 1)\n\n"
+            "    def test_its_own_deprecation(self):\n        old()\n\n"
+            "    def test_another_s_deprecation(self):\n        warnings.warn('not the integration', DeprecationWarning)\n")
+
+    def project(self, settings: str = "", least: str = "2024.11.0", **levels: str) -> str:
+        """A project with a Home Assistant integration (custom_components/demo), tests of it and a Previews integration."""
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        pkg = os.path.join(folder, "custom_components", "demo")
+        os.makedirs(os.path.join(folder, "tests"))
+        os.makedirs(pkg)
+        for rel, text in (("custom_components/__init__.py", ""), ("custom_components/demo/sensor.py", ""),
+                          ("custom_components/demo/__init__.py", "import warnings\n\n\ndef old():\n    warnings.warn('going away', DeprecationWarning, stacklevel=1)\n"),
+                          ("custom_components/demo/manifest.json", '{"domain": "demo", "name": "Demo", "version": "1.0.0"}'),
+                          ("tests/test_x.py", self.TEST), ("requirements_test.txt", "# the kit\npytest-homeassistant-custom-component\nfreezegun>=1.5  # time\n")):
+            with open(os.path.join(folder, rel), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        if least:
+            with open(os.path.join(folder, "hacs.json"), "w", encoding="utf-8") as fh:
+                json.dump({"name": "Demo", "homeassistant": least}, fh)
+        with open(os.path.join(folder, "callboard.toml"), "w", encoding="utf-8") as fh:
+            fh.write(f'[config]\nversion = 2\n\n[integrations.future]\ntitle = "Previews"\nkind = "previews"\ncmd = "callboard tool previews"\n\n[future]\n{settings}\n'
+                     "[future.dev]\n" + "".join(f'{k} = "{v}"\n' for k, v in {"failures": "fail", "warnings": "info", "skipped": "info", "missing": "warn", **levels}.items()))
+        subprocess.run(["git", "init", "-q"], cwd=folder, check=True)
+        return folder
+
+    @staticmethod
+    def pypi(core: dict[str, str], own: tuple[str, ...] = (), old: dict[str, str] | None = None):
+        """PyPI as these tests have it: homeassistant's releases and the Python each asks for, the versions Home
+        Assistant's own kit has, and the old kit's releases with the Home Assistant each pins — (files_of, pinned)."""
+        old = old or {}
+        files = {"homeassistant": {v: {"requires_python": need} for v, need in core.items()},
+                 "pytest-homeassistant": {v: {} for v in own},
+                 "pytest-homeassistant-custom-component": {v: {"upload_time_iso_8601": "2024-11-07T05:05:11.113115Z"} for v in old}}
+        return (lambda package: files[package]), (lambda kit: old[kit])
+
+    def test_versions_sort_as_home_assistant_s_do(self):
+        """A beta is before its release and a dev build before its betas; a release is told from both; the Python a
+        release asks for is the oldest its requires-python allows; a day after a moment of PyPI's is as pip takes it."""
+        from callboard import previewsha as ha
+        order = ["2024.11.0", "2026.12.0b3", "2026.12.0", "2026.12.1", "2027.1.0.dev202612090216", "2027.1.0b0", "2027.1.0"]
+        self.assertEqual(sorted(reversed(order), key=ha.key), order)
+        self.assertEqual([v for v in order if ha.released(v)], ["2024.11.0", "2026.12.0", "2026.12.1", "2027.1.0"])
+        self.assertEqual(ha.key("latest"), (0,))
+        self.assertEqual((ha.floor(">=3.14.2"), ha.floor(">=3.12.0,<3.14"), ha.floor("")), ("3.14", "3.12", ""))
+        self.assertEqual((ha.day_after("2024-11-07T05:05:11.113115Z"), ha.day_after("2024-11-07T05:05:11"), ha.day_after("soon")),
+                         ("2024-11-08T05:05:11Z", "2024-11-08T05:05:11Z", ""))
+
+    def test_the_rows_are_the_release_the_beta_ahead_of_it_and_the_minimum_the_project_names(self):
+        """PyPI's newest release, the newest pre-release while it's ahead of that, and hacs.json's "homeassistant" where
+        it's behind the release — each on the Python it asks for, with Home Assistant's own kit where it has that
+        version, else the old kit's release that pins it, taken as PyPI stood a day after that came out. A beta that
+        isn't ahead of the release is no row, nor a minimum that is the release."""
+        from callboard import previewsha as ha
+        folder = self.project()
+        files_of, pinned = self.pypi({"2024.11.0": ">=3.12.0", "2026.12.0b7": ">=3.14.2", "2026.12.1": ">=3.14.2", "2027.1.0b1": ">=3.14.2", "2027.1.0b0": ">=3.14.2"},
+                                     own=("2026.12.1", "2027.1.0b0", "2027.1.0b1"), old={"0.13.180": "2024.10.4", "0.13.181": "2024.11.0", "0.13.182": "2024.11.1", "0.13.375": "2026.10.4"})
+        with mock.patch.object(ha, "ROOT", folder), mock.patch.object(ha, "files_of", files_of), mock.patch.object(ha, "pinned", pinned):
+            got = ha.looked_up(folder)
+            self.assertEqual(ha.kit_for("2024.11.0", {}, files_of(ha.OLD_KIT), pinned), ("pytest-homeassistant-custom-component==0.13.181", "2024-11-08T05:05:11Z", "2024.11.0"))
+            self.assertEqual(ha.kit_for("2026.11.0", {}, files_of(ha.OLD_KIT), pinned), ("", "", ""))   # (past the old kit's last, and none of Home Assistant's own)
+        self.assertEqual(got, [ha.Row("stable", "2026.12.1", "pytest-homeassistant==2026.12.1", "3.14"),
+                               ha.Row("beta", "2027.1.0b1", "pytest-homeassistant==2027.1.0b1", "3.14"),
+                               ha.Row("minimum", "2024.11.0", "pytest-homeassistant-custom-component==0.13.181", "3.12", "2024-11-08T05:05:11Z")])
+        self.assertEqual([r.name for r in got], ["Home Assistant 2026.12.1 (stable)", "Home Assistant 2027.1.0b1 (beta)", "Home Assistant 2024.11.0 (minimum)"])
+        self.assertEqual(ha.Row("dev", "2027.2.0.dev1", tag="dev").name, "Home Assistant 2027.2.0.dev1 (dev image)")
+        files_of, pinned = self.pypi({"2026.12.0b7": ">=3.14.2", "2026.12.1": ">=3.14.2"}, own=("2026.12.1",))
+        same = self.project(least="2026.12.1")
+        with mock.patch.object(ha, "ROOT", same), mock.patch.object(ha, "files_of", files_of), mock.patch.object(ha, "pinned", pinned):
+            self.assertEqual([(r.kind, r.version) for r in ha.looked_up(same)], [("stable", "2026.12.1")])
+
+    def test_the_old_kit_for_a_version_is_found_by_halves(self):
+        """The old kit pins one Home Assistant a release, in order: the one for a version is the first whose pin isn't
+        behind it, found without asking PyPI for every release; none where every one is behind it."""
+        from callboard import previewsha as ha
+        pins = {f"0.13.{n}": f"2024.{1 + n // 10}.{n % 10}" for n in range(100)}
+        asked: list[str] = []
+
+        def pin(kit: str) -> str:
+            asked.append(kit)
+            return pins[kit]
+        self.assertEqual(ha.old_kit("2024.6.3", dict.fromkeys(pins, {}), pin), ("0.13.53", "2024.6.3"))
+        self.assertLess(len(asked), 10)
+        self.assertEqual(ha.old_kit("2024.6.30", dict.fromkeys(pins, {}), pin), ("0.13.60", "2024.7.0"))   # (none pins it: the next it has)
+        self.assertEqual(ha.old_kit("2030.1.0", dict.fromkeys(pins, {}), pin), ("", ""))
+
+    def test_the_rows_are_kept_for_the_day(self):
+        """The rows are asked of PyPI once a day: kept in the project's cache, asked again a day on, with --fresh, or
+        when the minimum the project names changes; PyPI not reached, the last answer stands, and with none to go by
+        the run says so."""
+        from callboard import previewsha as ha
+        folder = self.project()
+        asked = []
+
+        def looked_up(root: str = "") -> list:
+            asked.append(1)
+            if len(asked) == 5:
+                raise OSError("no route to host")
+            return [ha.Row("stable", f"2026.12.{len(asked)}", "pytest-homeassistant==x", "3.14")]
+        with mock.patch.object(ha, "ROOT", folder), mock.patch.object(ha, "looked_up", looked_up), \
+                mock.patch.object(ha.home, "cache", lambda root=None, own=True: os.path.join(folder, "cache")):
+            self.assertEqual([r.version for r in ha.rows(now=1000.0)], ["2026.12.1"])
+            self.assertEqual([r.version for r in ha.rows(now=1000.0 + 3600)], ["2026.12.1"])
+            self.assertEqual([r.version for r in ha.rows(now=1000.0 + ha.A_DAY + 1)], ["2026.12.2"])
+            self.assertEqual([r.version for r in ha.rows(fresh=True, now=1000.0 + ha.A_DAY + 2)], ["2026.12.3"])
+            with open(os.path.join(folder, "hacs.json"), "w", encoding="utf-8") as fh:
+                json.dump({"homeassistant": "2025.1.0"}, fh)
+            self.assertEqual([r.version for r in ha.rows(now=1000.0 + ha.A_DAY + 3)], ["2026.12.4"])
+            self.assertEqual([r.version for r in ha.rows(fresh=True, now=1000.0 + ha.A_DAY + 4)], ["2026.12.4"])   # (not reached: the last answer)
+            self.assertEqual(len(asked), 5)
+            os.remove(ha.kept_file())
+            with mock.patch.object(ha, "looked_up", mock.Mock(side_effect=OSError("no route to host"))), \
+                    self.assertRaisesRegex(LookupError, "PyPI couldn't be asked for Home Assistant's releases \\(no route to host\\)"):
+                ha.rows()
+
+    def test_what_the_project_s_own_requirements_give_a_row(self):
+        """A row installs its own Home Assistant and kit: the project's other requirements go with them, the kit it
+        names and homeassistant left out; the file that names the old kit is known (its own tests stay on that kit's
+        last Home Assistant); and the integration's modules are each named to Python, a deprecation in one an error."""
+        from callboard import previewsha as ha
+        folder = self.project()
+        with mock.patch.object(ha, "ROOT", folder), mock.patch("callboard.envcheck.dev_requirements", lambda: []):
+            self.assertEqual(ha.others(folder), ["freezegun>=1.5"])
+            self.assertEqual(ha.names_old_kit(folder), "requirements_test.txt")
+            self.assertEqual(ha.integration(folder), ("custom_components/demo", "demo"))
+            self.assertEqual(ha.minimum(folder), "2024.11.0")
+            self.assertEqual(ha.modules("custom_components/demo", folder), ["custom_components.demo", "custom_components.demo.sensor"])
+            self.assertEqual(ha.strict("custom_components/demo"),
+                             ("-W", "error::DeprecationWarning:custom_components.demo", "-W", "error::PendingDeprecationWarning:custom_components.demo",
+                              "-W", "error::DeprecationWarning:custom_components.demo.sensor", "-W", "error::PendingDeprecationWarning:custom_components.demo.sensor"))
+            with open(os.path.join(folder, "requirements_test.txt"), "w", encoding="utf-8") as fh:
+                fh.write("pytest-homeassistant\nhomeassistant==2026.12.1\n")
+            self.assertEqual((ha.others(folder), ha.names_old_kit(folder)), ([], ""))
+        self.assertEqual(ha.integration(self.plain()), ("", ""))
+
+    def plain(self) -> str:
+        """A project with no Home Assistant integration."""
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        os.makedirs(os.path.join(folder, "tests"))
+        return folder
+
+    def test_a_row_s_environment_is_made_in_steps_and_kept_for_the_day(self):
+        """A row's environment: a .venv of its own in the project's cache on the Python its Home Assistant asks for,
+        the kit and that Home Assistant installed with the project's other requirements — an old kit's as PyPI stood
+        when it came out, by a pip that can — each step said; kept for the day, made again with --fresh, and a step
+        that fails is why the row isn't run, the half-made environment gone."""
+        from callboard import previewsha as ha
+        folder = self.project()
+        ran: list[list[str]] = []
+        fail = [""]
+
+        def fake(cmd, **kw):
+            ran.append(cmd)
+            if fail[0] and fail[0] in cmd:
+                return subprocess.CompletedProcess(cmd, 1, "", "ERROR: No matching distribution found for homeassistant==2024.11.0\n")
+            if cmd[1:3] == ["-m", "venv"]:
+                os.makedirs(os.path.join(cmd[-1], "bin"), exist_ok=True)
+                with open(os.path.join(cmd[-1], "bin", "python"), "w", encoding="utf-8"):
+                    pass
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        said: list[str] = []
+        new = ha.Row("stable", "2026.12.1", "pytest-homeassistant==2026.12.1", "3.14")
+        old = ha.Row("minimum", "2024.11.0", "pytest-homeassistant-custom-component==0.13.181", "3.12", "2024-11-08T05:05:11Z")
+        with mock.patch.object(ha, "ROOT", folder), mock.patch.object(ha.subprocess, "run", fake), mock.patch.object(ha, "others", lambda root="": ["freezegun>=1.5"]), \
+                mock.patch.object(ha.home, "cache", lambda root=None, own=True: os.path.join(folder, "cache")), \
+                mock.patch.object(ha, "python_for", lambda row: (f"/usr/bin/python{row.python}", f"{row.python}.9", "")):
+            python, why = ha.environment(new, False, said.append)
+            where = os.path.join(folder, "cache", "previews", "ha-2026.12.1")
+            pip = [python, "-m", "pip", "install", "--quiet", "--disable-pip-version-check"]
+            self.assertEqual((python, why), (os.path.join(where, "bin", "python"), ""))
+            self.assertEqual(ran, [["/usr/bin/python3.14", "-m", "venv", "--clear", where], [*pip, "pytest-homeassistant==2026.12.1", "homeassistant==2026.12.1", "freezegun>=1.5"]])
+            self.assertEqual(said, ["making the environment for Home Assistant 2026.12.1 (stable) on Python 3.14.9", "installing Home Assistant 2026.12.1 (stable) and its test kit"])
+            self.assertEqual(ha.environment(new, False), (python, ""))   # (kept: nothing run)
+            self.assertEqual(len(ran), 2)
+            ha.environment(new, True)
+            self.assertEqual(len(ran), 4)
+            del ran[:]
+            python, why = ha.environment(old, False)
+            pip = [python, "-m", "pip", "install", "--quiet", "--disable-pip-version-check"]
+            self.assertEqual(ran[1:], [[*pip, "--upgrade", "pip"],
+                                       [*pip, "--uploaded-prior-to", "2024-11-08T05:05:11Z", "pytest-homeassistant-custom-component==0.13.181", "homeassistant==2024.11.0", "freezegun>=1.5"]])
+            fail[0] = "homeassistant==2024.11.0"
+            self.assertEqual(ha.environment(old, True), ("", "installing Home Assistant 2024.11.0 (minimum) and its test kit failed: ERROR: No matching distribution found for homeassistant==2024.11.0"))
+            self.assertFalse(os.path.exists(os.path.join(folder, "cache", "previews", "ha-2024.11.0")))
+        with mock.patch.object(ha, "python_for", lambda row: ("", "", "Python 3.12 isn't on this computer")):
+            self.assertEqual(ha.environment(old, False), ("", "Python 3.12 isn't on this computer"))
+
+    def test_a_row_runs_on_the_python_its_home_assistant_asks_for_or_the_next_here(self):
+        """The Python Home Assistant asks for where it's here (or uv fetches it); else the next one up on this
+        computer, no further than the one running this; none of them, and that's why the row isn't run."""
+        from callboard import previews
+        from callboard import previewsha as ha
+        here = sys.version_info
+        row = ha.Row("stable", "2026.12.1", "kit", f"{here[0]}.{here[1] - 1}")
+        with mock.patch.object(previews, "interpreter", lambda want: (f"/opt/python{want}", f"{want}.2", "")):
+            self.assertEqual(ha.python_for(row), (f"/opt/python{row.python}", f"{row.python}.2", ""))
+        with mock.patch.object(previews, "interpreter", lambda want: ("", "", f"Python {want} isn't on this computer")):
+            self.assertEqual(ha.python_for(row)[:1], (sys.executable,))
+            with mock.patch.object(previews, "version_of", lambda exe: ""):
+                self.assertEqual(ha.python_for(row), ("", "", f"Python {row.python} isn't on this computer"))
+
+    def run_tool(self, folder: str, *args: str, feed: bool = False, rows: list | None = None, path: str = "") -> tuple[int, list[str]]:
+        """callboard tool previews run in ``folder``, the day's rows and each one's environment already there (this
+        Python, by the name its row asks for): nothing asked of PyPI, nothing installed. ``path``: the PATH after
+        that Python's folder (the computer's where not said)."""
+        from callboard import previewsha as ha
+        here = f"{sys.version_info[0]}.{sys.version_info[1]}"
+        cache = os.path.join(folder, "cache")
+        made = os.path.join(cache, "callboard", "previews")
+        fake = os.path.join(folder, "fakebin")
+        os.makedirs(fake, exist_ok=True)
+        with open(os.path.join(fake, f"python{here}"), "w", encoding="utf-8") as fh:
+            fh.write(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
+        os.chmod(os.path.join(fake, f"python{here}"), 0o755)
+        version = subprocess.run([sys.executable, "-c", "import platform; print(platform.python_version())"], capture_output=True, text=True).stdout.strip()
+        listed = rows if rows is not None else [ha.Row("stable", "2026.12.1", "pytest-homeassistant==2026.12.1", here)]
+        least = ""
+        if os.path.isfile(os.path.join(folder, "hacs.json")):
+            with open(os.path.join(folder, "hacs.json"), encoding="utf-8") as fh:
+                least = json.load(fh)["homeassistant"]
+        os.makedirs(made, exist_ok=True)
+        with open(os.path.join(made, "homeassistant.json"), "w", encoding="utf-8") as fh:
+            json.dump({"rows": [ha.asdict(r) for r in listed], "at": time.time(), "minimum": least}, fh)
+        for r in listed:
+            if r.python != here:
+                continue
+            where = os.path.join(made, f"ha-{r.version}")
+            os.makedirs(os.path.join(where, "bin"), exist_ok=True)
+            shutil.copy(os.path.join(fake, f"python{here}"), os.path.join(where, "bin", "python"))
+            with open(os.path.join(where, "callboard-previews.json"), "w", encoding="utf-8") as fh:
+                json.dump({"sig": ha.signature(r, version, ["freezegun>=1.5"])}, fh)
+        env = bare_env()
+        env.update({"CALLBOARD_PROGRESS": "feed"} if feed else {})
+        env.update(XDG_CACHE_HOME=cache, PATH=fake + os.pathsep + (path or os.environ.get("PATH", "")))
+        got = subprocess.run([sys.executable, os.path.join(DEVLIB, "previews.py"), *args], cwd=folder, env=env, capture_output=True, text=True, timeout=300)
+        return got.returncode, (got.stdout + got.stderr).rstrip("\n").split("\n")
+
+    def test_the_tests_run_on_each_row_with_the_integration_s_own_deprecations_as_errors(self):
+        """The suite run for a row in its environment, by the Unit Tests' runner: a deprecation warning raised in the
+        integration's own module fails its test, one raised elsewhere doesn't; the failure is said with the Home
+        Assistant it's on, the result line names each row, and the project's requirements still asking for the old kit
+        is a note. strict = false: no deprecation is an error."""
+        folder = self.project()
+        rc, lines = self.run_tool(folder, "--row", "stable")
+        self.assertEqual(rc, 1, lines)
+        self.assertEqual(lines[-1].split(" (")[0] + " (stable)", "2 passed · 1 failed · 0 warnings · 3 total · Home Assistant 2026.12.1 (stable)")
+        self.assertTrue(any(x.endswith("test_its_own_deprecation (Home Assistant 2026.12.1 (stable))") for x in lines), lines)
+        self.assertTrue(any("DeprecationWarning: going away" in x for x in lines), lines)
+        self.assertFalse(any("not the integration" in x for x in lines), lines)
+        self.assertTrue(any(x.startswith("requirements_test.txt asks for pytest-homeassistant-custom-component, whose last release is for an older Home Assistant than 2026.12.1") for x in lines), lines)
+        rc, lines = self.run_tool(folder, "--row", "stable", feed=True)
+        from callboard.progress import FEED
+        issues = [json.loads(x[len(FEED):])["issue"] for x in lines if x.startswith(FEED) and '"issue"' in x]
+        self.assertEqual([(i["level"], "test_its_own_deprecation" in i["text"], i.get("where")) for i in issues if i["level"] == "error"],
+                         [("error", True, "Home Assistant 2026.12.1 (stable)")])
+        self.assertEqual([i["level"] for i in issues], ["error", "notice"])
+        loose = self.project(settings="strict = false\n")
+        rc, lines = self.run_tool(loose, "--row", "stable")
+        from callboard import policy
+        self.assertEqual((rc, lines[-1].split(" · Home")[0]), (policy.INFO, "3 passed · 0 failed · 2 warnings · 3 total"), lines)   # (each a warning, as [future] warnings holds them)
+
+    def test_a_row_that_can_t_be_set_up_is_not_run_and_held_as_missing(self):
+        """A row with no Python for it here isn't run: said, on the result line too, and held as a test missing what it
+        needs ([future] missing) — a warning beside rows that passed, never a pass; every row not run and nothing is
+        known (exit 5). A row PyPI has no kit for is the same. --row takes only the rows there are."""
+        from callboard import policy
+        from callboard import previewsha as ha
+        here = f"{sys.version_info[0]}.{sys.version_info[1]}"
+        none_yet = f"{sys.version_info[0]}.{sys.version_info[1] + 5}"   # (a Python that isn't here, and nothing on this PATH fetches)
+        system = os.pathsep.join(("/usr/bin", "/bin"))
+        folder = self.project(settings="strict = false\n")
+        rows = [ha.Row("stable", "2026.12.1", "pytest-homeassistant==2026.12.1", here), ha.Row("minimum", "2024.11.0", "pytest-homeassistant-custom-component==0.13.181", none_yet, "2024-11-08T05:05:11Z"),
+                ha.Row("beta", "2027.1.0b0", "", here)]
+        rc, lines = self.run_tool(folder, "--row", "stable", "--row=minimum", "--row", "beta", rows=rows, path=system)
+        self.assertEqual(rc, policy.WARN, lines)
+        gone = f"Home Assistant 2024.11.0 (minimum) not run: Python {none_yet} isn't on this computer"
+        none = "Home Assistant 2027.1.0b0 (beta) not run: there's no test kit for it on PyPI (pytest-homeassistant, or a pytest-homeassistant-custom-component that pins it)"
+        self.assertTrue(any(x.startswith(gone) for x in lines), lines)
+        self.assertIn(none, lines)
+        self.assertRegex(lines[-1], r"^3 passed · 0 failed · 2 warnings · 3 total · Home Assistant 2026\.12\.1 \(stable\) · Home Assistant 2024\.11\.0 \(minimum\) not run: ")
+        rc, lines = self.run_tool(folder, "--row", "minimum", rows=rows, path=system)
+        self.assertEqual(rc, policy.NOTRUN, lines)
+        self.assertTrue(lines[-1].startswith(f"Not run: Home Assistant 2024.11.0 (minimum) not run: Python {none_yet} isn't on this computer"), lines)
+        rc, lines = self.run_tool(folder, "--row", "nightly", rows=rows)
+        self.assertEqual((rc, lines), (policy.BROKEN, ["--row nightly: one of stable, beta, minimum, image, dev"]))
+
+    def test_a_previews_failure_is_held_as_each_gate_says(self):
+        """What fails on a release the project doesn't ship on yet is each gate's own to hold: a failure at dev, a
+        note at stable, a warning at release where the file says so — the project's own rule that its tests pass
+        (the baseline under its Unit Tests) is not laid under its Previews."""
+        from callboard import baseline, policy
+        folder = self.project()
+        with open(os.path.join(folder, "callboard.toml"), "a", encoding="utf-8") as fh:
+            fh.write('\n[gate.stable]\nbranches = ["main"]\n\n[gate.release]\ntags = ["release"]\n\n[tags]\nrelease = "v{version}"\n'
+                     '\n[future.stable]\nfailures = "info"\n\n[future.release]\nfailures = "warn"\n\n[integrations.unit]\ntitle = "Unit Tests"\nkind = "tests"\n'
+                     'cmd = "callboard tool unittests"\n\n[unit.dev]\nfailures = "fail"\n\n[unit.stable]\nfailures = "info"\n')
+        cfg = policy.Config(os.path.join(folder, "callboard.toml"))
+        cfg.check()
+        at = lambda gate: policy.Context(rules=gate)
+        self.assertEqual([cfg.rules("future", at(g)).level("failures") for g in ("dev", "stable", "release")], ["fail", "info", "warn"])
+        self.assertEqual((cfg.baseline("future"), baseline.rows(folder)["previews"]), ({}, []))
+        self.assertEqual((cfg.baseline("unit"), cfg.rules("unit", at("stable")).level("failures")), ({"failures": "fail"}, "fail"))   # (its own tests: never less than a failure)
+
+    def test_a_project_that_names_its_own_pre_releases_keeps_them(self):
+        """Home Assistant's rows are what an integration has when it names nothing: one whose Previews name their own
+        pre-releases, or whose product is an image, runs those as before; a project with no integration is never these."""
+        from callboard import previews, unittests
+        from callboard import previewsha as ha
+        folder = self.project(settings='prereleases = ["homeassistant"]\n')
+        fake = mock.Mock(return_value=7)
+        with mock.patch.object(ha, "main", fake), mock.patch.object(previews, "ROOT", folder), mock.patch.object(ha, "ROOT", folder), mock.patch.object(unittests, "BAR", unittests.BAR), \
+                mock.patch.object(previews, "rules", lambda: None), mock.patch.object(previews, "interpreter", lambda want: ("", "", "no such Python")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(previews.main([]), 7)   # (no rules: an integration here, Home Assistant's rows)
+            fake.assert_called_once_with([], None)
+            from callboard import policy
+            held = policy.rules("future", cfg=policy.Config(os.path.join(folder, "callboard.toml")))
+            with mock.patch.object(previews, "rules", lambda: held):
+                self.assertEqual(previews.main([]), policy.NOTRUN)   # (its own pre-releases: the environment of the next Python, as before)
+            with mock.patch.object(ha, "ROOT", self.plain()):
+                self.assertEqual(previews.main([]), policy.NOTRUN)
+            self.assertEqual(fake.call_count, 1)
+
+    LOG = ("s6-rc: info: service legacy-services: starting\n"
+           "\x1b[33m2026-12-09 20:05:40.401+00:00 WARNING (SyncWorker_0) [homeassistant.loader] We found a custom integration demo which has not been tested by Home Assistant. This component might cause stability problems\x1b[0m\n"
+           "\x1b[32m2026-12-09 20:05:41.737+00:00 INFO (MainThread) [homeassistant.setup] Setting up demo\x1b[0m\n"
+           "{setup}"
+           "\x1b[33m2026-12-09 20:05:41.900+00:00 WARNING (MainThread) [homeassistant.helpers.frame] Detected that custom integration 'demo' calls async_forward_entry_setup, which is deprecated and will stop working in Home Assistant 2027.6 at custom_components/demo/__init__.py, line 12\x1b[0m\n"
+           "\x1b[33m2026-12-09 20:05:41.950+00:00 WARNING (MainThread) [homeassistant.components.zeroconf] nothing to do with it\x1b[0m\n"
+           "{more}"
+           "\x1b[32m2026-12-09 20:05:42.681+00:00 INFO (MainThread) [homeassistant.bootstrap] Home Assistant initialized in 2.28s\x1b[0m\n")
+    SETUP = "\x1b[32m2026-12-09 20:05:41.738+00:00 INFO (MainThread) [homeassistant.setup] Setup of domain demo took 0.00 seconds\x1b[0m\n"
+    ERROR = ("\x1b[31m2026-12-09 20:05:42.100+00:00 ERROR (MainThread) [homeassistant.config_entries] Error setting up entry Demo for demo\n"
+             "Traceback (most recent call last):\n  File \"/config/custom_components/demo/__init__.py\", line 29, in async_setup_entry\n    hass.data[\"nope\"]\nKeyError: 'nope'\x1b[0m\n")
+
+    def test_what_home_assistant_s_log_says_of_the_integration(self):
+        """Home Assistant's log read for the integration: an error logged of it (with its traceback) is an error, a
+        warning naming it a warning — but the one every custom integration gets — another integration's isn't its; with
+        an entry to set up, a log that never says the integration was set up is an error too; and whether Home Assistant
+        started is its own line."""
+        from callboard import previewsha as ha
+        clean = self.LOG.format(setup=self.SETUP, more="")
+        errors, warnings_, up = ha.findings(clean, "demo", True)
+        self.assertEqual((errors, up), ([], True))
+        self.assertEqual(warnings_, ["WARNING [homeassistant.helpers.frame] Detected that custom integration 'demo' calls async_forward_entry_setup, which is deprecated "
+                                     "and will stop working in Home Assistant 2027.6 at custom_components/demo/__init__.py, line 12"])
+        errors, _, _ = ha.findings(self.LOG.format(setup=self.SETUP, more=self.ERROR), "demo", True)
+        self.assertEqual(errors, ["ERROR [homeassistant.config_entries] Error setting up entry Demo for demo\nTraceback (most recent call last):\n"
+                                  "  File \"/config/custom_components/demo/__init__.py\", line 29, in async_setup_entry\n    hass.data[\"nope\"]\nKeyError: 'nope'"])
+        self.assertEqual(ha.findings(self.LOG.format(setup="", more=""), "demo", True)[0], ["Home Assistant started, and never set up demo: its log says nothing of its setup"])
+        self.assertEqual(ha.findings(self.LOG.format(setup="", more=""), "demo", False)[0], [])   # (no entry: nothing was to set it up)
+        retry = "2026-12-09 20:05:42.100+00:00 WARNING (MainThread) [homeassistant.config_entries] Config entry 'Demo' for demo integration not ready yet: no answer; Retrying in background\n"
+        self.assertEqual(len(ha.findings(self.LOG.format(setup=self.SETUP, more=retry), "demo", True)[0]), 1)
+        self.assertEqual(ha.findings(clean.split("2026-12-09 20:05:42.681")[0], "demo", True)[2], False)
+        self.assertEqual(ha.findings(clean, "dem", True)[1], [])   # (a name is matched whole)
+        self.assertEqual([r[:2] for r in ha.records(clean)][:2], [("WARNING", "homeassistant.loader"), ("INFO", "homeassistant.setup")])
+
+    def test_home_assistant_s_config_is_written_with_the_integration_and_its_entry(self):
+        """What Home Assistant is started with: its log at info, the integration under custom_components (no
+        __pycache__), and the project's config entry as Home Assistant's first version of its file had them, which
+        every release since brings up to its own; without an entry, no such file."""
+        from callboard import previewsha as ha
+        folder = self.project()
+        os.makedirs(os.path.join(folder, "custom_components", "demo", "__pycache__"))
+        entry = {"title": "Demo", "unique_id": "one", "data": {"name": "Demo"}, "options": {"source": "sensor.x"}, "version": 2}
+        into = tempfile.mkdtemp(dir=TMP)
+        with mock.patch.object(ha, "ROOT", folder):
+            ha.config(into, "custom_components/demo", "demo", entry)
+            self.assertEqual(sorted(os.listdir(os.path.join(into, "custom_components", "demo"))), ["__init__.py", "manifest.json", "sensor.py"])
+            with open(os.path.join(into, "configuration.yaml"), encoding="utf-8") as fh:
+                self.assertTrue(fh.read().endswith("logger:\n  default: info\n"))
+            with open(os.path.join(into, ".storage", "core.config_entries"), encoding="utf-8") as fh:
+                got = json.load(fh)
+            self.assertEqual((got["version"], got["minor_version"], got["key"]), (1, 1, "core.config_entries"))
+            (one,) = got["data"]["entries"]
+            self.assertEqual({k: one[k] for k in ("domain", "title", "data", "options", "unique_id", "version", "source", "disabled_by")},
+                             {"domain": "demo", "title": "Demo", "data": {"name": "Demo"}, "options": {"source": "sensor.x"}, "unique_id": "one", "version": 2, "source": "user", "disabled_by": None})
+            bare = tempfile.mkdtemp(dir=TMP)
+            ha.config(bare, "custom_components/demo", "demo", None)
+            self.assertFalse(os.path.exists(os.path.join(bare, ".storage")))
+            # the entry's file: the one the settings name, else tests/fixtures/config_entry.json where it's there
+            from callboard import policy
+            self.assertEqual(ha.entry_file(None), "")
+            os.makedirs(os.path.join(folder, "tests", "fixtures"))
+            for rel in (ha.ENTRY, "tests/entry.json"):
+                with open(os.path.join(folder, rel), "w", encoding="utf-8") as fh:
+                    json.dump(entry, fh)
+            self.assertEqual(ha.entry_file(None), ha.ENTRY)
+            named = self.project(settings='entry = "tests/entry.json"\n')
+            held = policy.rules("future", cfg=policy.Config(os.path.join(named, "callboard.toml")))
+            self.assertEqual(ha.entry_file(held), "tests/entry.json")
+            with mock.patch.object(ha, "ROOT", named):
+                self.assertEqual(ha.entry_file(held), "")   # (named, and not there)
+
+    def docker(self, logs: str = "", fail: str = "", version: str = "2026.12.1", ids: list[str] | None = None):
+        """A docker that answers as these tests need: (what stands for previewsha.docker, the commands it was given)."""
+        ran: list[tuple[str, ...]] = []
+        ids = ids if ids is not None else ["sha256:one"]
+
+        def fake(*args: str, timeout: float = 0, **kw) -> subprocess.CompletedProcess:
+            ran.append(args)
+            if fail and args[0] == fail:
+                return subprocess.CompletedProcess(args, 1, "", "Error response from daemon: no such thing\n")
+            out = ""
+            if args[:2] == ("image", "inspect"):
+                out = (version if "io.hass.version" in args[3] else ids[0]) + "\n"
+                if not ids[0]:
+                    return subprocess.CompletedProcess(args, 1, "", "No such image")
+            elif args[0] == "pull" and len(ids) > 1:
+                del ids[0]
+            elif args[0] == "logs":
+                out = logs
+            elif args[0] == "inspect":
+                out = "true\n"
+            return subprocess.CompletedProcess(args, 0, out, "")
+        return fake, ran
+
+    def test_home_assistant_is_started_in_a_container_of_its_image_and_stopped(self):
+        """Home Assistant started as its image ships it: a container made, the config copied into it (nothing of this
+        computer mounted), started, its log read until it says it has started, then stopped and removed — the log is
+        what's returned; a step Docker refuses is why it couldn't be tried, the container removed all the same."""
+        from callboard import previewsha as ha
+        from callboard import previewsimage as pi
+        folder = self.project()
+        log = self.LOG.format(setup=self.SETUP, more="")
+        fake, ran = self.docker(logs=log)
+        name = f"{pi.NAME}-previews-{os.getpid()}-start-image"
+        with mock.patch.object(ha, "ROOT", folder), mock.patch.object(ha, "docker", fake):
+            self.assertEqual(ha.start("ghcr.io/home-assistant/home-assistant:beta", "start-image", "custom_components/demo", "demo", None), (log, ""))
+            self.assertEqual([c[0] for c in ran], ["create", "cp", "start", "logs", "stop", "logs", "rm"])
+            self.assertEqual((ran[0], ran[1][2], ran[4], ran[-1]),
+                             (("create", "--name", name, "ghcr.io/home-assistant/home-assistant:beta"), f"{name}:/config", ("stop", "--time", "20", name), ("rm", "-f", name)))
+            self.assertFalse(os.path.exists(ran[1][1].rstrip(".").rstrip("/")))   # (the config written for it: gone with the run)
+            self.assertNotIn(name, pi.UP)
+            fake, ran = self.docker(fail="cp")
+            with mock.patch.object(ha, "docker", fake):
+                self.assertEqual(ha.start("ha:beta", "start-image", "custom_components/demo", "demo", None),
+                                 ("", "Home Assistant couldn't be started in a container of ha:beta: Error response from daemon: no such thing"))
+                self.assertEqual([c[0] for c in ran], ["create", "cp", "rm"])
+
+    def test_home_assistant_started_is_one_more_test_of_the_run(self):
+        """What its start came to, in the run's tally: one test, failed with what its log says of the integration where
+        that's an error, each warning of it one of the run's, all said with the image they're on; no entry to set up is
+        a note; a Home Assistant that never started, with nothing of the integration in its log, is not run."""
+        from callboard import previewsha as ha
+        from callboard import unittests
+        folder = self.project()
+        os.makedirs(os.path.join(folder, "tests", "fixtures"))
+        with open(os.path.join(folder, ha.ENTRY), "w", encoding="utf-8") as fh:
+            json.dump({"title": "Demo", "data": {}}, fh)
+        row = ha.Row("image", "2026.12.1", tag="beta")
+
+        def started(log: str, entry: bool = True) -> tuple[str, Any, str]:
+            t = unittests.Tally()
+            out = io.StringIO()
+            with mock.patch.object(ha, "ROOT", folder), mock.patch.object(ha, "start", lambda *a, **kw: (log, "")), \
+                    mock.patch.object(ha, "entry_file", lambda held: ha.ENTRY if entry else ""), contextlib.redirect_stdout(out), \
+                    mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}):
+                return ha.started(t, row, "ha:beta", "custom_components/demo", "demo", None), t, out.getvalue()
+        from callboard.progress import FEED
+        why, t, out = started(self.LOG.format(setup=self.SETUP, more=""))
+        self.assertEqual((why, t.failed, t.warned, some(t.progress).done, t.ran), ("", 0, 1, 1, ["Home Assistant 2026.12.1 (beta image)"]))
+        warned = [json.loads(x[len(FEED):])["issue"] for x in out.split("\n") if x.startswith(FEED) and '"issue"' in x]   # (not splitlines: it splits at FEED too)
+        self.assertEqual([(i["level"], i["where"]) for i in warned], [("warning", "Home Assistant 2026.12.1 (beta image)")])
+        self.assertIn("started with demo, logged: WARNING [homeassistant.helpers.frame] Detected that custom integration 'demo'", warned[0]["text"])
+        why, t, out = started(self.LOG.format(setup=self.SETUP, more=self.ERROR))
+        self.assertEqual((why, t.failed), ("", 1))
+        self.assertEqual(t.failures[0]["test"], "Home Assistant starts with demo and sets up its entry (Home Assistant 2026.12.1 (beta image))")
+        self.assertIn("KeyError: 'nope'", t.failures[0]["text"])
+        why, t, out = started(self.LOG.format(setup="", more=""), entry=False)
+        self.assertEqual((why, t.failed), ("", 0))
+        self.assertIn("started and found demo, but nothing set it up: there's no config entry to start it with (tests/fixtures/config_entry.json, or [future] entry)", out)
+        why, t, out = started("s6-rc: info: service legacy-services: starting\n")
+        self.assertEqual((why, t.progress), ("Home Assistant 2026.12.1 (beta image) didn't start within 180 seconds, and its log says nothing of demo", None))
+
+    def test_an_image_is_pulled_once_a_day_and_yesterday_s_taken_away(self):
+        """Home Assistant's image at a tag: pulled where it isn't here, then once a day (or with --fresh); when the tag
+        has moved on, the image it was and the kit's image made of it are removed; a pull that fails leaves the one
+        here in use, and with none here is why the row isn't run. Its version is its label's."""
+        from callboard import previewsha as ha
+        folder = self.project()
+        with mock.patch.object(ha, "ROOT", folder), mock.patch.object(ha.home, "cache", lambda root=None, own=True: os.path.join(folder, "cache")):
+            fake, ran = self.docker(ids=["", "sha256:one"])
+            with mock.patch.object(ha, "docker", fake):
+                self.assertEqual(ha.pulled("beta", now=1000.0), ("ghcr.io/home-assistant/home-assistant:beta", ""))
+                self.assertEqual([c[0] for c in ran], ["image", "pull", "image"][:2])
+                self.assertEqual(ha.image_version("ghcr.io/home-assistant/home-assistant:beta"), "2026.12.1")
+            fake, ran = self.docker(ids=["sha256:one", "sha256:two"])
+            with mock.patch.object(ha, "docker", fake):
+                ha.pulled("beta", now=1000.0 + 3600)
+                self.assertEqual([c[0] for c in ran], ["image"])   # (the day's: not pulled again)
+                ha.pulled("beta", now=1000.0 + ha.A_DAY + 1)
+                self.assertEqual([c for c in ran if c[0] == "rmi"], [("rmi", ha.ready_name("beta")), ("rmi", "sha256:one")])
+            fake, ran = self.docker(fail="pull")
+            with mock.patch.object(ha, "docker", fake):
+                self.assertEqual(ha.pulled("beta", fresh=True), ("ghcr.io/home-assistant/home-assistant:beta", ""))
+            fake, ran = self.docker(fail="pull", ids=[""])
+            with mock.patch.object(ha, "docker", fake):
+                self.assertEqual(ha.pulled("dev", fresh=True), ("", "ghcr.io/home-assistant/home-assistant:dev couldn't be pulled: Error response from daemon: no such thing"))
+
+    def test_the_kit_is_added_to_an_image_and_its_tests_run_as_another_python_s(self):
+        """The kit for an image's Home Assistant is its own release for that version, or for a dev build the one on Home
+        Assistant's dev branch; it's added in an image of the project's, one build step Docker keeps (a dev kit's made
+        again each day); and the tests run in a container through a command that stands for its Python: the project
+        and the install mounted where they are, read only, the tests' events passed back out."""
+        from callboard import previewsha as ha
+        from callboard import previewsimage as pi
+        folder = self.project()
+        own = {"2026.12.1": {}}
+        self.assertEqual(ha.kit_of_image("2026.12.1", own), "pytest-homeassistant==2026.12.1")
+        self.assertEqual(ha.kit_of_image("2027.1.0.dev202612090216", own),
+                         "pytest-homeassistant @ https://github.com/home-assistant/core/archive/refs/heads/dev.tar.gz#subdirectory=packages/pytest-homeassistant")
+        self.assertEqual(ha.kit_of_image("2026.10.4", own), "")
+        built: list[tuple[str, str]] = []
+        fail = [False]
+
+        def build(name: str, text: str) -> subprocess.CompletedProcess:
+            built.append((name, text))
+            return subprocess.CompletedProcess([], 1 if fail[0] else 0, "", "#5 2.1 ERROR: No matching distribution found for x\nERROR: failed to build: failed to solve: process did not complete\n")
+        with mock.patch.object(ha, "_build", build):
+            self.assertEqual(ha.ready("ha:beta", "beta", "pytest-homeassistant==2026.12.1", ["freezegun>=1.5"]), (f"{pi.NAME}:previews-ha-beta", ""))
+            self.assertEqual(built[0][1], "FROM ha:beta\nRUN pip install --quiet --disable-pip-version-check --root-user-action ignore pytest-homeassistant==2026.12.1 'freezegun>=1.5'\n")
+            ha.ready("ha:dev", "dev", ha.kit_of_image("2027.1.0.dev1", own), [])
+            self.assertRegex(built[1][1], r"^FROM ha:dev\n# \d{4}-\d\d-\d\d\nRUN pip install ")
+            fail[0] = True
+            self.assertEqual(ha.ready("ha:beta", "beta", "x", []), ("", "the test kit couldn't be added to ha:beta: ERROR: No matching distribution found for x"))
+        kept = os.path.join(folder, "cache", "previews")
+        with mock.patch.object(ha, "ROOT", folder), mock.patch.object(pi, "KEPT", kept):
+            path = ha.wrapper("tests-image", "demo:previews-ha-beta")
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
+            name = f"{pi.NAME}-previews-{os.getpid()}-tests-image"
+            self.assertIn(name, pi.UP)
+            pi.stopped("tests-image")
+            self.assertTrue(os.access(path, os.X_OK))
+            self.assertIn(f"exec docker run --rm --init --name {name} -e CI=1 -e CALLBOARD_TESTS_FD=3 ", text)
+            self.assertIn(f"-v {folder}:{folder}:ro ", text)
+            self.assertIn(f"-v {CALLBOARD}:{CALLBOARD}:ro ", text)
+            self.assertTrue(text.endswith(f"-w {folder} --entrypoint sh demo:previews-ha-beta -c 'exec python \"$@\" 3>&1 1>&2' sh \"$@\" 2>&1 1>&\"$CALLBOARD_TESTS_FD\"\n"), text)
+
+    def test_the_images_rows_and_what_of_them_can_t_run(self):
+        """The images' rows: each image pulled, its version read, its kit added, the tests run in a container (one
+        worker, nothing written to the project) and Home Assistant started — a row for each. No Docker here, and each
+        is said as not run; an image that can't be pulled or has no kit, the same for that row; a kit that can't be
+        added leaves the tests not run and Home Assistant started all the same."""
+        from callboard import previewsha as ha
+        from callboard import previewsimage as pi
+        from callboard import unittests
+        folder = self.project()
+        ran: list[tuple] = []
+        versions = {"beta": "2026.12.1", "dev": "2027.1.0.dev202612090216"}
+
+        def images(kinds: list[str], no_kit: str = "", no_pull: str = "", up: str = "", has: bool = True) -> tuple[int, Any]:
+            t = unittests.Tally()
+            del ran[:]
+            with contextlib.ExitStack() as stack:
+                for name, fake in (("ROOT", folder), ("files_of", lambda package: {"2026.12.1": {}}), ("others", lambda root="": []),
+                                   ("pulled", lambda tag, fresh=False: ("", f"{tag} couldn't be pulled") if tag == no_pull else (f"ha:{tag}", "")),
+                                   ("image_version", lambda ref: versions[ref.split(":")[1]]),
+                                   ("ready", lambda ref, tag, kit, rest: ("", "pip said no") if tag == no_kit else (f"demo:{tag}", "")),
+                                   ("wrapper", lambda part, image: os.path.join(folder, part)),
+                                   ("run_tests", lambda t, row, exe, args, flags, n: ran.append(("tests", row.name, os.path.basename(exe), args, n))),
+                                   ("started", lambda t, row, ref, pkg, domain, held: ran.append(("start", row.name, ref)) or "")):
+                    stack.enter_context(mock.patch.object(ha, name, fake))
+                stack.enter_context(mock.patch.object(pi, "docker_up", lambda say=None: up))
+                stack.enter_context(mock.patch.object(pi, "sweep", lambda: []))
+                stack.enter_context(mock.patch.object(ha.shutil, "which", lambda name: "/usr/bin/docker" if has else None))
+                return ha.in_images(t, kinds, "custom_components/demo", "demo", None, ["-k", "x"], (), False), t
+        n, t = images(["image", "dev"])
+        self.assertEqual((n, t.notrun), (2, []))
+        self.assertEqual(ran, [("tests", "Home Assistant 2026.12.1 (beta image)", "tests-image", ["-k", "x", "-p", "no:cacheprovider"], 1), ("start", "Home Assistant 2026.12.1 (beta image)", "ha:beta"),
+                               ("tests", "Home Assistant 2027.1.0.dev202612090216 (dev image)", "tests-dev", ["-k", "x", "-p", "no:cacheprovider"], 1),
+                               ("start", "Home Assistant 2027.1.0.dev202612090216 (dev image)", "ha:dev")])
+        n, t = images(["image", "dev"], has=False)
+        self.assertEqual((n, ran, t.notrun), (0, [], ["Home Assistant beta (beta image) not run: Docker isn't on this computer (the images of Home Assistant run in it)",
+                                                      "Home Assistant dev (dev image) not run: Docker isn't on this computer (the images of Home Assistant run in it)"]))
+        n, t = images(["dev"], up="Docker's engine isn't running and didn't start: start Docker, then run this again.")
+        self.assertEqual((n, t.notrun), (0, ["Home Assistant dev (dev image) not run: Docker's engine isn't running and didn't start: start Docker, then run this again."]))
+        n, t = images(["image", "dev"], no_pull="beta", no_kit="dev")
+        self.assertEqual((n, [r[:2] for r in ran]), (1, [("start", "Home Assistant 2027.1.0.dev202612090216 (dev image)")]))
+        self.assertEqual(t.notrun, ["Home Assistant beta (beta image) not run: beta couldn't be pulled",
+                                    "Home Assistant 2027.1.0.dev202612090216 (dev image)'s tests not run: pip said no"])
+        versions["beta"] = "2026.10.4"   # (an image from before Home Assistant had a kit of its own)
+        n, t = images(["image"])
+        self.assertEqual((n, t.notrun), (0, ["Home Assistant 2026.10.4 (beta image) not run: there's no test kit for the Home Assistant in ha:beta (2026.10.4)"]))
+
+    def test_a_tally_says_what_its_tests_ran_on_and_what_wasn_t_run(self):
+        """The Unit Tests' tally for a run on more than one thing: a failure and a skip are kept with what they ran on,
+        and said with it on the board; a part of the run that couldn't be set up is held as a test missing what it
+        needs — the gate's rule for those — and is on the result line."""
+        from callboard import policy, unittests
+        folder = self.project(missing="fail")
+        held = policy.rules("future", cfg=policy.Config(os.path.join(folder, "callboard.toml")))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}), mock.patch.object(policy, "lit", lambda *a, **kw: None):
+            t = unittests.Tally()
+            t.where = "Home Assistant 2026.12.1 (stable)"
+            t.grow(2)
+            t.end("test_a", True, False, "Traceback\nValueError: no")
+            t.end("test_b", False, True, why="not here")
+            t.where = ""
+            t.notrun.append("Home Assistant dev (dev image) not run: no Docker")
+            rc = unittests.conclude(t, held, time.monotonic(), True)
+        from callboard.progress import FEED
+        self.assertEqual(rc, policy.FAIL)
+        self.assertEqual((t.failures[0]["test"], t.skips[0]["test"]), ("test_a (Home Assistant 2026.12.1 (stable))", "test_b (Home Assistant 2026.12.1 (stable))"))
+        recs = [json.loads(x[len(FEED):]) for x in out.getvalue().split("\n") if x.startswith(FEED)]   # (not splitlines: it splits at FEED too)
+        self.assertEqual([r["where"] for r in recs if "tell" in r], ["Home Assistant 2026.12.1 (stable)"])
+        found = [r["issue"] for r in recs if "issue" in r]
+        self.assertEqual([(i["level"], i["text"], i.get("where", "")) for i in found if "not run" in i["text"] or i["text"].startswith("FAIL")],
+                         [("error", "FAIL: test_a: ValueError: no", "Home Assistant 2026.12.1 (stable)"), ("error", "Home Assistant dev (dev image) not run: no Docker", "")])
+        self.assertTrue(next(r["said"] for r in recs if "said" in r).endswith("Home Assistant dev (dev image) not run: no Docker"))
+        with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(policy, "lit", lambda *a, **kw: None):
+            t = unittests.Tally()
+            t.grow(1)
+            t.end("test_a")
+            t.notrun.append("a row not run: no Docker")
+            self.assertEqual(unittests.conclude(t, policy.rules("future", cfg=policy.Config(os.path.join(self.project(), "callboard.toml"))), time.monotonic(), False), policy.WARN)
 
 
 class PreviewsImageTests(unittest.TestCase):

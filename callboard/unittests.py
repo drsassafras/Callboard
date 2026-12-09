@@ -330,6 +330,12 @@ class Tally:
         self.ids_run: set[str] = set()
         self.ids_failed: set[str] = set()
         self.followed = False   # (showing another run's bar, waiting its turn behind it: follow)
+        # (what the tests counting now run on, when the run has them on more than one thing — the previews of a Home
+        # Assistant integration, a row each: said with each failure and skip of theirs)
+        self.where = ""
+        # (parts of the run that couldn't be set up, as said — a row with no Python for it here, no Docker: each held as
+        # a test missing what it needs, never as passed)
+        self.notrun: list[str] = []
 
     def total(self) -> int:
         """The run's tests as expected now: each runner's as said, or as last run while it's under way or still to come."""
@@ -397,7 +403,7 @@ class Tally:
         if self.progress:
             self.progress.warned = self.warned
         if self.warn_level:
-            issue(self.warn_level, text or counted(n, "warning") + " printed by the tests, with nothing said of what")
+            issue(self.warn_level, text or counted(n, "warning") + " printed by the tests, with nothing said of what", where=getattr(self, "where", ""))
         self.early()
 
     def early(self) -> None:
@@ -421,20 +427,23 @@ class Tally:
         if part and skipped and not failed:   # (a part of a test, skipped: told and held, its test counted when it ends)
             self.parts += 1
             counted = False
+        where = getattr(self, "where", "")
+        on = f"{name} ({where})" if where else name   # (kept with what it ran on: the same test fails on one row and not another)
         self.failed += 1 if failed else 0
         self.skipped += 1 if skipped and not missing else 0
         if skipped and not missing:
-            self.skips.append({"test": name, "why": why})
+            self.skips.append({"test": on, "why": why})
         if skipped and missing:
             self.missing.setdefault(missing, []).append(name)
         why = cause(text) if failed else ""
         if failed and text:
-            self.failures.append({"test": name, "text": text})
+            self.failures.append({"test": on, "text": text})
             if why not in self.causes:   # (told in full once a cause: the next of it only in its log, its issue folded with the first's)
-                tell(f"{name}\n{text}")
+                tell(f"{name}\n{text}", where=where) if where else tell(f"{name}\n{text}")   # (said with what it ran on, where the run says)
         if failed:
-            issue("error", f"FAIL: {name}" + (f": {why}" if why else ""), fix=fix,
-                  log=f"{name}\n{text}" if text and why and why in self.causes else "")
+            log = f"{name}\n{text}" if text and why and why in self.causes else ""
+            said_as = f"FAIL: {name}" + (f": {why}" if why else "")
+            issue("error", said_as, fix=fix, where=where, log=log) if where else issue("error", said_as, fix=fix, log=log)
             if why:
                 self.causes.add(why)
         self.early()
@@ -2104,7 +2113,7 @@ def conclude(t: Tally, held: policy.Rules | None, started: float, feed: bool, wh
         said(result(why))
         return policy.BROKEN
     done, failed, warned, skipped = progress.done, t.failed, t.warned, t.skipped
-    missing = sum(len(v) for v in t.missing.values())
+    missing = sum(len(v) for v in t.missing.values()) + len(t.notrun)   # (a part not run: held as a test missing what it needs)
     if whole:   # (a whole run: what its tests were missing, kept for the Environment block and callboard install-missing)
         keep_missing(t.missing)
     if not feed and t.failures:
@@ -2122,8 +2131,13 @@ def conclude(t: Tally, held: policy.Rules | None, started: float, feed: bool, wh
             issue(SKIP_ISSUE.get(held.level("missing") if held else "warn", "") or "notice", line, log=line)
         else:
             print(line)
+    for line in t.notrun:   # (a part of the run that couldn't be set up: said as the tests missing what they need are)
+        if feed:
+            issue(SKIP_ISSUE.get(held.level("missing") if held else "warn", "") or "notice", line, log=line)
+        else:
+            print(line)
     gaps = [f"{counted(len(names), 'test')} {'needs' if len(names) == 1 else 'need'} {what.split(' ')[0].replace(',', ', ')}" for what, names in t.missing.items()]
-    line = result(tested(done, failed, warned, progress.total, feed=feed, skipped=t.whole_skipped()), *t.ran, *gaps, *t.broken)
+    line = result(tested(done, failed, warned, progress.total, feed=feed, skipped=t.whole_skipped()), *t.ran, *gaps, *t.notrun, *t.broken)
     print(line + timed(f"{took:.0f} s", *([counted(t.workers, "worker")] if t.workers > 1 else []), feed=feed))
     said(line)
     code, note = verdict(held, failed, warned, skipped, missing)

@@ -21,6 +21,11 @@ A project whose product is an image names its Dockerfile ([<id>] image): its pre
 next Python and its tools' newest pre-releases, the tests run inside it (callboard/previewsimage.py, which says the
 rest of its settings and its own options: --stable, --tag, --python, --verbose).
 
+A Home Assistant integration (a custom_components/<domain>/manifest.json) that names no pre-releases of its own has
+its previews on Home Assistant itself: its tests on the newest release, the beta ahead of it and the oldest it says it
+works with, each with the test kit made for it, then in Home Assistant's own beta and dev images, where Home Assistant
+is started with the integration too (callboard/previewsha.py, which says the rest: --row, and the ``entry`` setting).
+
 Its settings (callboard.toml's [<id>], the integration that runs it):
 
     interpreter    the Python it runs on: "next" (the minor after the one the project runs: the default), "current"
@@ -69,6 +74,8 @@ SCHEMA = Schema("previews", "Previews", {
     "interpreter": Setting("text", "the Python the tests run on: next (the minor after the project's: the default), current, or a version (3.16)", tool="previews"),
     "prereleases": Setting("list", "the packages taken at their newest pre-release, over the project's requirements", tool="previews", detect="prereleases"),
     "strict": Setting("toggle", "deprecation warnings are errors", tool="previews", on=True),
+    # (a Home Assistant integration: its previews are Home Assistant's own releases, beta and images — callboard/previewsha.py)
+    "entry": Setting("text", "the file of the config entry Home Assistant is started with in its images, for a Home Assistant integration (not set: tests/fixtures/config_entry.json)", tool="previews"),
     # (a project whose product is an image: its previews are that image built on what comes next — callboard/previewsimage.py)
     "image": Setting("text", "the Dockerfile the previews build the project's image from, on the next Python and each tool's newest pre-release, to run the tests in (not set: an environment on this computer)", tool="previews", detect="image"),
     "python_arg": Setting("text", "the Dockerfile's ARG that holds the Python image's tag (not set: PYTHON_TAG)", tool="previews", detect="python_arg"),
@@ -247,6 +254,11 @@ def main(argv: list[str] | None = None) -> int:
         # (the project's image built on what comes next, the tests run in it: callboard/previewsimage.py)
         from callboard import previewsimage
         return previewsimage.main(args, held)
+    if not (held is not None and "prereleases" in held.schema.settings and held.items("prereleases")):
+        # (a Home Assistant integration that names no pre-releases of its own: Home Assistant's releases, beta and images)
+        from callboard import previewsha
+        if previewsha.integration()[0]:
+            return previewsha.main(args, held)
     from callboard import unittests
     unittests.BAR = BAR   # (the tests' bar this block's own, after its environment's steps)
     fresh = "--fresh" in args
@@ -275,5 +287,5 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     from callboard import cli  # (callboard/cli.py: what every tool's command line does the same)
-    _rc = cli.front(sys.argv[1:], __doc__, "callboard tool previews", options=("--fresh", "--workers=", "--stable", "--verbose", "--tag=", "--python=", "--exclude="), runner=True)
+    _rc = cli.front(sys.argv[1:], __doc__, "callboard tool previews", options=("--fresh", "--workers=", "--stable", "--verbose", "--tag=", "--python=", "--exclude=", "--row="), runner=True)
     sys.exit(main() if _rc is None else _rc)

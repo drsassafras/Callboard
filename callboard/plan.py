@@ -12,7 +12,8 @@ put the same blocks on, with the same rules (callboard/policy.py). The request:
      "orig_args": ["dev", "--tests-first"],   # (what callboard was run with: the copy's own section runs it again)
      "env": {"CALLBOARD_RULES": "…", …},       # what every check is told (callboard/policy.py's context)
      "tty": true, "dry_run": false, "tests_first": false, "no_sample": false, "skip_tests": false, "skip_future": false,
-     "only": "", "sync": {…} | null, "sync_more": [{…}], "changes": 12, "passed": {"when": "4 minutes ago (…)", "last": {"unit": "…"}},
+     "only": "",                # (--only: the block's id, or several with commas between; "": every block)
+     "sync": {…} | null, "sync_more": [{…}], "changes": 12, "passed": {"when": "4 minutes ago (…)", "last": {"unit": "…"}},
      "future_passed": true, "label": "Local Copy on Dev", "commit": "a1b2c3d + uncommitted", "action": "check",
      "sync_only": false, "checks_only": false, "ui": {"cmd": "python3 …/devui.py", "cwd": "…"}}
 
@@ -172,6 +173,7 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
     broken = venv_broken(where) if where else ""
     env = activated(root, env)   # (callboard's bin next: callboard tool …, which by hand runs in it the same way: run_tool)
     only, tty = req.get("only") or "", bool(req.get("tty"))
+    chosen = set(only.split(",")) if only else set()   # (--only: the blocks the run is of alone; none: every one)
     # the code's context (the gate and whose rules, the branch): an integration that isn't for this branch, or isn't
     # at this gate (or, on GitHub, left out of the event), isn't part of the run
     ctx = policy.context(env=env, cfg=cfg) if env.get("CALLBOARD_CONTEXT") else policy.Context()
@@ -198,7 +200,7 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
     ids: list[str] = []
 
     def add(sec: dict):
-        if only and sec["id"] != only:
+        if chosen and sec["id"] not in chosen:
             return
         sections.append(sec)
 
@@ -278,8 +280,8 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
                  "info": "not set up"})
     elif skip_tests and not req.get("sync_only"):
         add({"id": "checks", "title": "Tests and checks", "cmd": "printf '%s\\n' 'None of the integrations was run (--skip-tests).'", "info": "skipped"})
-    if only:
-        ids = [i for i in ids if i == only]
+    if chosen:
+        ids = [i for i in ids if i in chosen]
     sync = req.get("sync")
     if sync:   # (first on the board: the copy, or how the NAS stands)
         sync = dict(sync)
@@ -292,14 +294,14 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
     more = [dict(s) for s in req.get("sync_more") or [] if isinstance(s, dict)]
     sections[1 if sync else 0:1 if sync else 0] = more   # (the Tour's other remotes, how each stands: after this run's own)
     upkeep = next((i for i in ints if i["kind"] == "upkeep"), None)
-    if upkeep and not req.get("sync_only") and (not only or only == upkeep["id"]):
+    if upkeep and not req.get("sync_only") and (not chosen or upkeep["id"] in chosen):
         # (in your folder, where its pins move; its CVEs are of the copy being checked: CALLBOARD_COPY, callboard/cves.py)
         e = dict(env, CALLBOARD_INTEGRATION=upkeep["id"], CALLBOARD_COPY=src)
         sections.append({"id": upkeep["id"], "title": upkeep["title"], "cmd": f"export CALLBOARD_UPKEEP=look; {upkeep['cmd']}", "cwd": root,
                          "env": e, "upkeep": True, **page(upkeep), **lit(upkeep),
                          "then": {"cmd": f"export CALLBOARD_UPKEEP=move; {upkeep['cmd']}", "after": list(ids)}})
     style = next((i for i in ints if i["kind"] == "style"), None)
-    if style and not skip_tests and want != "nothing" and (not only or only == style["id"]):
+    if style and not skip_tests and want != "nothing" and (not chosen or style["id"] in chosen):
         # the looks to approve, the last block: every time (it's quick, and approving them changes no code tested), on
         # their own — not a check the copy waits for, nor one whose warning fails the run
         cmd, e = style["cmd"], dict(env, CALLBOARD_INTEGRATION=style["id"])
@@ -340,8 +342,8 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
     if req.get("no_sample") and style:
         head += " · No sample"
     kind = "run"
-    if only:
-        head += " · One block again"
+    if chosen:
+        head += " · One block again" if len(chosen) == 1 else f" · {len(chosen)} blocks again"
         kind = "only"
     elif req.get("checks_only"):   # (nothing said of it: the header says when the code is copied, not when it isn't)
         kind = "checks"

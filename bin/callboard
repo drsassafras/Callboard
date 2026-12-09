@@ -50,7 +50,8 @@
 #                    rest is done (r makes the sample first then)
 #   --checks-only    the checks alone: nothing copied, no NAS asked (the UI's Run again)
 #   --only <id>      one block alone (an integration's id in callboard.toml: unit, future, dhtml, types, build, coverage,
-#                    audit, i18n, release, upkeep, style…), nothing copied (the UI's Run again on a block)
+#                    audit, i18n, release, upkeep, style…), or several at once, commas between (--only types,build,unit:
+#                    those blocks and no other), nothing copied (the UI's Run again on a block)
 #   --sync-only      with push: the push alone, no checks, no dependencies (the UI's Push button)
 #   --to <remote>    which of the project's remotes ([tour.remotes.<name>] in callboard.toml: callboard/tour.py), where
 #                    it names more than one: push, restart or status that one (--to nas2), several in turn (--to
@@ -250,7 +251,7 @@ while [ $# -gt 0 ]; do
         --no-sample)     NO_SAMPLE=1 ;;
         --checks-only)   CHECKS_ONLY=1 ;;
         --sync-only)     SYNC_ONLY=1; SKIP_TESTS=1; [ "$ACTION" = "push" ] || die "--sync-only goes with push: callboard push <code> --sync-only" ;;
-        --only)          [ -n "${2:-}" ] || die "--only takes a block's id (see callboard --help)"; ONLY="$2"; CHECKS_ONLY=1; shift ;;
+        --only)          [ -n "${2:-}" ] || die "--only takes a block's id, or several with commas between (see callboard --help)"; ONLY="$2"; CHECKS_ONLY=1; shift ;;
         --json)          STATUS_JSON=1 ;;
         --to)            [ -n "${2:-}" ] || misuse "--to takes a remote's name ([tour.remotes.<name>] in callboard.toml), several with commas between, or all"; TO="$2"; shift ;;
         --to=*)          TO="${1#--to=}"; [ -n "$TO" ] || misuse "--to takes a remote's name ([tour.remotes.<name>] in callboard.toml), several with commas between, or all" ;;
@@ -274,7 +275,7 @@ esac
 # callboard status: its answer the only thing on stdout (what it says as it goes, git's fetch say, to stderr)
 if [ "$ACTION" = "status" ] && [ -z "${CALLBOARD_STEP:-}" ]; then exec 3>&1 1>&2; fi
 if [ "$ACTION" = "restart" ] || [ "$ACTION" = "status" ]; then SKIP_TESTS=1; SYNC_ONLY=1; fi   # (no checks, no dependencies)
-[[ "$ONLY" =~ ^[a-z0-9_]*$ ]] || die "--only $ONLY: not a block (an integration's id in callboard.toml)"
+[[ "$ONLY" =~ ^([a-z0-9_]+(,[a-z0-9_]+)*)?$ ]] || die "--only $ONLY: not a block (an integration's id in callboard.toml; several: commas between)"
 case "$GATE" in ""|push|merge|release) ;; *) die "--gate $GATE: not a git event's run (push, merge, release)" ;; esac
 case "$FOCUS" in auto|dev|stable|release) ;; *) die "--focus $FOCUS: not a focus (dev, stable, release, or auto)" ;; esac
 [ -z "$GATE" ] || [ "$FOCUS" = "auto" ] || die "--gate and --focus can't go together: --gate $GATE is that gate's own run, --focus a run by hand coloured by a gate"
@@ -592,7 +593,7 @@ UPKEEP_OUT=""
 upkeep_banner() {
     local out status line lines=()
     [ -n "$UPKEEP_CMD" ] && [ "$UPKEEP_READY" = 1 ] || return 0
-    [ -z "$ONLY" ] || [ "$ONLY" = upkeep ] || return 0   # (one other block alone: the dependencies weren't asked)
+    [ -z "$ONLY" ] || [[ ",$ONLY," == *,upkeep,* ]] || return 0   # (other blocks alone: the dependencies weren't asked)
     UPKEEP_READY=0
     if [ -n "$UPKEEP_OUT" ]; then
         return 0   # (the board said it: in its block, and what more there was above the board)
@@ -734,16 +735,18 @@ policy_lines() {   # policy_lines <command> [args] — what callboard/policy.py 
     printf '%s\n' "$out"
 }
 load_integrations() {
-    local id title kind cmd found=0
+    local id title kind cmd on=","
     while IFS=$'\t' read -r id title _ kind _ cmd; do
         [ -n "$id" ] || continue
         INT_IDS+=("$id"); INT_TITLES+=("$title"); INT_KINDS+=("$kind"); INT_CMDS+=("$cmd")
         case "$kind" in tests|checks) HAS_TESTS=1 ;; esac
         case "$id" in future) FUTURE_CMD="$cmd" ;; esac
         case "$kind" in upkeep) UPKEEP_CMD="$cmd" ;; esac
-        [ "$id" != "$ONLY" ] || found=1
+        on="$on$id,"
     done < <(policy_lines integrations)
-    [ -z "$ONLY" ] || [ "$found" = 1 ] || die "--only $ONLY: not an integration that's on and set up in $ROOT/callboard.toml"
+    for id in ${ONLY//,/ }; do   # (--only: each of the blocks it names)
+        [[ "$on" == *",$id,"* ]] || die "--only $id: not an integration that's on and set up in $ROOT/callboard.toml"
+    done
 }
 CONTEXT_ENV=""; CONTEXT_SIG=""   # (the context, as JSON fields for each section's env)
 CONTEXT_HEAD=""  # ("Dev · freeze (v0.17.0-rc.2)")

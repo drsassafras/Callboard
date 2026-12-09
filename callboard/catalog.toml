@@ -118,7 +118,7 @@ langs = ["Python"]
 stop_with = ["unit"]
 slow = true
 network = true
-about = "Runs the project's tests on what comes next: the next Python, and the pre-releases of the packages you name, with every deprecation an error. A project whose product is an image names its Dockerfile (image): the image is built on the next Python and its tools' newest pre-releases, and the tests run inside it. A project with a route of its own runs that instead: callboard tool previews -- its command."
+about = "Runs the project's tests on what comes next: the next Python, and the pre-releases of the packages you name, with every deprecation an error. A project whose product is an image names its Dockerfile (image): the image is built on the next Python and its tools' newest pre-releases, and the tests run inside it. A Home Assistant integration has Home Assistant itself as what comes next: its tests on the newest release, the beta ahead of it and the oldest version it says it works with, then in Home Assistant's own beta and dev images, where Home Assistant is started with the integration too. A project with a route of its own runs that instead: callboard tool previews -- its command."
 why = "What the next release of Python, or of a library you build on, removes or breaks shows up here first, while there's time to fix it."
 
 [types]

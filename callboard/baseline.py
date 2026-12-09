@@ -3,7 +3,8 @@
 A project that had tests and checks before callboard has standards of its own: a failing test fails, coverage's
 ``fail_under``, pytest told to make a warning an error. callboard never holds the code to less: these are the floor
 under callboard.toml's rules (callboard/policy.py lays them under every gate an integration runs at), as
-callboard.toml's are the floor under callboard.local.toml's. Nothing here is set in callboard: a row goes when its
+callboard.toml's are the floor under callboard.local.toml's. The Previews have none: what fails on a release
+the project doesn't ship on yet is held as each gate's table says. Nothing here is set in callboard: a row goes when its
 tool, or the tool's setting, goes from the project.
 
     rows(root)   {kind: [{"name", "level", "n"?, "source", "tool"?, "unset"?}]}: by kind of integration, a row per rule the
@@ -139,7 +140,8 @@ def rows(root: str) -> dict[str, list[dict]]:
     if suites:   # (tests the project set up are its own rule: they have to pass)
         said = "the project's tests · " + ", ".join(x["what"] for x in suites.values())
         tests.append({"name": "failures", "level": "fail", "source": said})
-        out["previews"].append({"name": "failures", "level": "fail", "source": said})
+        # (nothing under the Previews: a test that fails on what comes next — a release the project doesn't ship on yet —
+        # is held as each gate says, a failure at one, a note at another; never the project's own rule that its tests pass)
     where = warnings_are_errors(root)
     if where:
         tests.append({"name": "warnings", "level": "fail", "source": f"{where} · filterwarnings = error"})

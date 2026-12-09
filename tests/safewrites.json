@@ -35,6 +35,7 @@
   "callboard/plan.py": "keeps the board's plan as read, in the cache",
   "callboard/policy.py": "callboard.toml itself: the one place a project's rules are saved",
   "callboard/previews.py": "runs the project's tests on what comes next, in scratch environments",
+  "callboard/previewsha.py": "runs a Home Assistant integration's tests on Home Assistant's releases and in containers of its images, its environments and the day's answers kept in the cache",
   "callboard/previewsimage.py": "builds the project's image for the previews and runs its tests in containers of it, its choices kept in the cache",
   "callboard/progress.py": "keeps how long each step took, for the progress bar",
   "callboard/release.py": "runs the release checks, and writes the release's own notes",
