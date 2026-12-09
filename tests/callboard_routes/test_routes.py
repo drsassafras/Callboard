@@ -507,7 +507,8 @@ class LibraryTests(unittest.TestCase):
                     with urllib.request.urlopen(req, timeout=10) as r:
                         return r.status, dict(r.headers), r.read()
                 except urllib.error.HTTPError as e:
-                    return e.code, dict(e.headers), e.read()
+                    with e:   # (its response closed: an error left open warns when it's dropped)
+                        return e.code, dict(e.headers), e.read()
             finally:
                 srv.shutdown()
                 srv.server_close()

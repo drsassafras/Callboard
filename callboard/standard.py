@@ -266,7 +266,7 @@ def shortfalls(data: dict, tables: dict) -> tuple[list[str], list[str]]:
             said = "doesn't set it" if was is None else f"says {_said(was)}"
             short.append(f"[{where.rsplit('.', 1)[0]}] {where.rsplit('.', 1)[-1]}: the project {said}, your standard asks {_said(now)}")
     for k, v in tables.items():
-        if k in ("integrations", "tour") or k not in have or not isinstance(v, dict):
+        if k in ("integrations", "tour", "ignored") or k not in have or not isinstance(v, dict):
             continue   # (rules of an integration the project hasn't got: that it's missing is said)
         walk(k, data.get(k), {key: raised.get(k, {}).get(key) for key in v})
     return short, missing
@@ -354,7 +354,7 @@ def page(cfg, std: dict) -> dict:
                      "where": "mine" if id_ in own else "everywhere", "asks": _asks(cfg.standard.get(id_)),
                      "state": ("off" if why.endswith("has it off") else "missing") if why else "here"})
     laid = [{"id": k, "title": str((known.get(k) or {}).get("title") or k), "asks": _asks(v)}
-            for k, v in (cfg.standard or {}).items() if k not in ("integrations", "tour") and k not in asks and isinstance(v, dict)]
+            for k, v in (cfg.standard or {}).items() if k not in ("integrations", "tour", "ignored") and k not in asks and isinstance(v, dict)]
     return {"kind": "mystandard", "path": cfg.standard_path, "owners": owners(std), "why": mine(cfg.root, std)[1],
             "requirements": reqs, "laid": [x for x in laid if x["asks"]]}
 

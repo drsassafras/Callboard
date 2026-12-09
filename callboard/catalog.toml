@@ -119,9 +119,9 @@ group = "analysis"
 cmd = "callboard tool typecheck"
 requires = ["python3", "npx"]
 langs = ["Python", "Go", "Java", "Kotlin", "C#", "Ruby", "PHP", "Rust", "Swift", "C/C++", "Perl", "Lua"]
-tools = ["pyright", "ruff", "mypy", "govet", "flake8", "pylint", "black", "isort", "pydocstyle", "bandit", "pmd", "ktlint", "dotnetformat", "rubocop", "phplint", "clippy", "swiftformat", "clangtidy", "perlwarn", "luacheck"]
+tools = ["pyright", "ruff", "mypy", "govet", "gosec", "flake8", "pylint", "black", "isort", "pydocstyle", "bandit", "pmd", "ktlint", "dotnetformat", "rubocop", "phplint", "clippy", "swiftformat", "clangtidy", "perlwarn", "luacheck"]
 letter = "v"
-about = "Reads the code without running it: pyright's types and Ruff's lint, mypy if you tick it, the PEP standards you hold the Python to, the project's own linters as it keeps them, go vet on Go code, and each other language's own linter (Clippy, RuboCop, PMD…). One bar for all of them."
+about = "Reads the code without running it: pyright's types and Ruff's lint, mypy if you tick it, the PEP standards you hold the Python to, the project's own linters as it keeps them, go vet and gosec's security scan on Go code, and each other language's own linter (Clippy, RuboCop, PMD…). One bar for all of them."
 why = "Catches wrong types, typos and dead code that the tests don't reach, in seconds."
 
 [types.runners.govet]   # (comes with Go: no pin, the project's own Go runs it)

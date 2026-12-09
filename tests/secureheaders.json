@@ -28,5 +28,13 @@
    "dionysus-decor": "the theme kit's decorations are drawn as SVG (the kit's decor.js)",
    "dionysus-theme": "the theme kit loads its decorations' script (the kit's theme.js)"
   }
+ },
+ "shells": {
+  "callboard/board.py": "the board runs the project's own steps: each line is a command written in the project's callboard.toml or in Callboard's own list of tools, and what the board adds to one (a folder, a page) it quotes. The board is a terminal program: no request reaches it",
+  "callboard/devui.py": "a tool's own page is started with that tool's command from the project's steps and arguments fixed in the code. A request says only which block (an id that's looked up, never put in the line)",
+  "callboard/upkeep.py": "the check a project writes for a pinned tool in its callboard.toml ([upkeep] also). The new version's number is put in quoted (shlex.quote)"
+ },
+ "evals": {
+  "callboard/coverage.py": "compiles the package's own .py files, read from the repo, only to list their code lines for the coverage count (the code is never run); no request or person writes those files"
  }
 }

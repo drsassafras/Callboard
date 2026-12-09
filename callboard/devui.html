@@ -31,7 +31,46 @@ const TOKEN = "__TOKEN__";
 // A script hands the page HTML only through this one Trusted Types policy: the page's Content-Security-Policy names it and
 // takes a string no other way (devpage.py's headers, POLICY), so the few places that do (a drawing's own markup: ico,
 // lockIcon, the identicon) are found by one name. A browser without Trusted Types takes the string as it is.
-const POLICY = window.trustedTypes && window.trustedTypes.createPolicy ? window.trustedTypes.createPolicy("callboard", {createHTML: (s) => s}) : null;
+// (what the policy lets through: the shared standard's one createHTML, word for word — secureheaders.STRICT_HTML —
+// which refuses HTML that could run a script; the secure headers' tests hold it to that: policies_strict)
+function strictHTML(s) {
+  s = String(s);
+  const no = function (why) { throw new TypeError("refused by the page's Trusted Types policy: HTML with " + why); };
+  const n = s.length;
+  for (let i = s.indexOf("<"); i !== -1; i = s.indexOf("<", i + 1)) {
+    let j = i + 1, c = s.charCodeAt(j);
+    if (c === 47) c = s.charCodeAt(++j);
+    if (!((c > 64 && c < 91) || (c > 96 && c < 123))) continue;
+    let k = j;
+    while (k < n && (c = s.charCodeAt(k)) > 32 && c !== 47 && c !== 62) k++;
+    const tag = s.slice(j, k).toLowerCase();
+    if (/^(script|iframe|frame|frameset|object|embed|base|style|link)$/.test(tag)) no("a <" + tag + "> in it");
+    while (k < n && s.charCodeAt(k) !== 62) {
+      while (k < n && ((c = s.charCodeAt(k)) <= 32 || c === 47)) k++;
+      let a = k;
+      while (k < n && (c = s.charCodeAt(k)) > 32 && c !== 61 && c !== 62 && c !== 47) k++;
+      const name = s.slice(a, k).toLowerCase();
+      while (k < n && s.charCodeAt(k) <= 32) k++;
+      let given = "";
+      if (s.charCodeAt(k) === 61) {
+        k++;
+        while (k < n && s.charCodeAt(k) <= 32) k++;
+        const q = s.charCodeAt(k);
+        if (q === 34 || q === 39) { a = k + 1; k = s.indexOf(s[k], a); if (k === -1) k = n; given = s.slice(a, k); k++; }
+        else { a = k; while (k < n && (c = s.charCodeAt(k)) > 32 && c !== 62) k++; given = s.slice(a, k); }
+      } else if (!name && k < n && s.charCodeAt(k) !== 62) k++;
+      if (name.charCodeAt(0) === 111 && name.charCodeAt(1) === 110) no("an " + name + " attribute in it");
+      if (name === "srcdoc" || name === "style") no("a " + name + " attribute in it");
+      if (name === "attributename" && /href/i.test(given)) no("an animation of a link's address in it");
+      if (/^(href|xlink:href|src|action|formaction|data|poster|background|ping|to|values|from|by)$/.test(name)) {
+        const start = given.replace(/[^!-￿]+/g, "").split(/[/?#]/)[0].toLowerCase();
+        if (start.indexOf("&") !== -1 || /^(javascript|vbscript|data):/.test(start)) no("a " + name + " that could run a script");
+      }
+    }
+  }
+  return s;
+}
+const POLICY = window.trustedTypes && window.trustedTypes.createPolicy ? window.trustedTypes.createPolicy("callboard", {createHTML: strictHTML}) : null;
 const trusted = (s) => POLICY ? POLICY.createHTML(s) : s;
 const PROJECT = /*PROJECT*/null || {name: "", icon: ""};   // (the project this page is for: devui.py's project)
 const STATES = {pass: "b-pass", warn: "b-warn", fail: "b-fail", running: "b-running", waiting: "b-waiting", stopped: "b-stopped",
@@ -43,6 +82,7 @@ let VIEW = null, WHERE = "hub", LOGS = {}, DETAILS = {}, TIMER = null, SHOWN = n
 // callboard.toml as the server reads it (/api/config: the Integrations page; null while asked), what
 // the Config tabs changed and haven't saved (by integration), and the Gates page's facts (/api/gates)
 let CONFIG = null, DRAFT = {}, GATES = null;
+let WSFILTER = "";   // (Web Security's checks shown: those that guard against this attack (a [threat] id of callboard/websecurity.toml), every one where it's "")
 const WSDRAFT = {};   // (Web Security's settings being changed and not yet saved: {setting: {off: Set of checks, why}} — what's off waits for its reason)
 const LEVELS = ["fail", "warn", "info", "off"];
 // Connected to: the code picked to push (the last run's until one is picked here), how the NAS stands beside each code
@@ -338,9 +378,10 @@ function renderNav() {
     h("span", {class: "icon"}, ico(id), dot ? h("span", {class: "dot " + dot}) : null), label);
   // the Hub's letter is the plan's (callboard/policy.py: the first free letter of its title, the menu's order), as the board's
   const on = WHERE;
-  const pick = (id, label, dot) => { const a = item(id, label, dot); a.className = "nav" + (on === id ? " on" : ""); return a; };
+  const pick = (id, label, dot, kid) => { const a = item(id, label, dot); a.className = "nav" + (kid ? " kid" : "") + (on === id ? " on" : ""); return a; };
+  // the Hub's checks under it, indented and a size smaller (devui.css: .nav.kid), so they read as the Hub's; the other pages after
   swap(nav, h("div", {}, pick("hub", lettered("Hub", VIEW.hub_key), VIEW.live ? "run" : "ok"),
-    ...VIEW.blocks.map(b => pick(b.id, lettered(b.title, b.page), DOTS[shownAs(b)] || "wait")),
+    h("div", {class: "kids"}, ...VIEW.blocks.map(b => pick(b.id, lettered(b.title, b.page), DOTS[shownAs(b)] || "wait", true))),
     pick("integrations", "Integrations", ""), pick("gates", "Gates", ""), pick("runs", "Runs", "")));
   const sub = document.getElementById("brandsub"), said = titleOf() || "the board, in the browser";
   if (sub.textContent !== said) sub.textContent = said;   // (set again only when it changes: text selected in it stays selected)
@@ -654,6 +695,9 @@ function download(name, text) {   // a file of the page's own making, saved by t
 function webSecurityTables(d, stood) {
   const rows = d.security || [], sets = d.settings || [], lets = d.let_in || [], many = (c, one, more) => c + " " + (c === 1 ? one : more || one + "s");
   const by = Object.fromEntries(rows.map(r => [r.id, r]));
+  // (the attacks the checks stop, each a chip that shows only its checks, in their usual places; the CWE numbers' names)
+  const threats = (d.threats || []).filter(t => rows.some(r => (r.guards || []).includes(t.id))), TH = Object.fromEntries(threats.map(t => [t.id, t])), named = d.cwe || {};
+  const only = TH[WSFILTER] ? WSFILTER : "", shows = (r) => !only || (r.guards || []).includes(only);
   const can = !stood && CONFIG && !CONFIG.error && !CONFIG.read_only;
   const STATE = {held: ["b-pass", "held"], not_held: ["b-fail", "not held"], left_out: ["b-info", "left out"], no_reason: ["b-fail", "no reason"], not_run: ["b-warn", "not run"], needs: ["b-info", "nothing to check"]};
   // (one word for how it stands; where that was looked at — the code as its files stand, or each page drawn in Chromium — on hover)
@@ -683,14 +727,17 @@ function webSecurityTables(d, stood) {
         can ? h("label", {class: "cbx"}, h("input", {type: "checkbox", id: "ws-" + r.id, checked: is ? true : null, disabled: ok ? null : true, onchange: () => flip([r.id], !is)}), h("span", {}, r.plain))
           : h("span", {class: "wssaid"}, h("span", {class: "wsmark" + (is ? " on" : ""), "aria-hidden": "true"}, is ? "✓" : ""), h("span", {}, r.plain)),
         h("span", {class: "wstag"}, r.looks_for),
+        (r.guards || []).length ? h("span", {class: "wsthrs"}, ...r.guards.map(g => h("span", {class: "tag t-plain wsthr"}, TH[g] ? TH[g].chip : g))) : null,
         stood ? stands(r) : null,
         can && !ok && !all ? gate() : null,
         can ? h("button", {type: "button", class: "revert wsrev", id: "ws-revert-" + r.id, disabled: off.has(r.id) ? null : true, "aria-label": "Revert " + r.plain, title: "Revert: on, as every project has it",
           onclick: () => { flip([r.id], true); refocus("ws-" + r.id); }}, "↺") : null);
       const found = stood && (r.found || []).length ? h("div", {class: "wsfound muted small"}, ...r.found.map(x => h("div", {}, x))) : null;
       return [withInfo(row, "ws:" + r.id, r.plain, ["Content", sentence(r.plain)], ["Why it matters", r.why], ["Reasons to leave it out", r.unless], ["Looks for", r.looks_for],
+        ["Guards against", (r.guards || []).map(g => !TH[g] ? g : TH[g].title === TH[g].chip ? TH[g].title : TH[g].title + " (" + TH[g].chip + ")").join(", ")],
+        ["CWE", (r.cwe || []).map(n => "CWE-" + n + (named[n] ? " " + named[n] : "")).join("; ")],
         ["Saved as", "callboard.toml [templates." + r.template + ".checks] " + r.id + ": the reason it's left out. Nothing where it's on."]), found]; };
-    const group = (g) => { const its = g.checks.map(id => by[id]).filter(Boolean), reach = its.filter(able), n = its.filter(live).length, state = n === its.length ? "on" : n ? "part" : "";
+    const group = (g) => { const its = g.checks.map(id => by[id]).filter(Boolean).filter(shows), reach = its.filter(able), n = its.filter(live).length, state = n === its.length ? "on" : n ? "part" : "";
       const head = h("span", {class: "wshead"}, h("span", {class: "wsmark " + state, "aria-hidden": "true"}, state === "part" ? "–" : state ? "✓" : ""),
         h("span", {}, h("b", {}, g.title), h("span", {class: "gsub wsline"}, g.line + (state === "on" ? "" : state ? " " + n + " of " + its.length + " checked." : " Not checked."))));
       return h("div", {class: "wsgroup " + state},
@@ -698,7 +745,9 @@ function webSecurityTables(d, stood) {
             title: reach.every(live) ? "Leave this whole group out" : "Put this whole group on", onclick: () => flip(reach.map(r => r.id), !reach.every(live))}, head) : head,
           can && its.length && !reach.length ? gate() : null),
         h("div", {class: "wschecks"}, ...its.map(r => check(r, !reach.length)))); };
-    const count = h("span", {class: "badge " + (low ? "b-warn" : "b-pass")}, on === mine.length ? "All " + many(mine.length, "check") + " on" : on + " of " + many(mine.length, "check") + " on");
+    const seen = mine.filter(shows).length;
+    const count = only ? h("span", {class: "badge b-info"}, seen + " of " + many(mine.length, "check"))
+      : h("span", {class: "badge " + (low ? "b-warn" : "b-pass")}, on === mine.length ? "All " + many(mine.length, "check") + " on" : on + " of " + many(mine.length, "check") + " on");
     const head = withInfo(h("div", {class: "wstitle"}, h("div", {class: "wsname"}, h("b", {}, st.title), h("span", {class: "wstag"}, st.of)), count,
         can ? h("button", {type: "button", class: "revert wsrev", id: "ws-revert-" + st.id, disabled: off.size ? null : true, "aria-label": "Revert " + st.title, title: "Revert: every check of it on, and no reason kept",
           onclick: () => save(new Set(), "")}, "↺") : null),
@@ -715,10 +764,23 @@ function webSecurityTables(d, stood) {
         ["Content", sentence("Why this project leaves these checks out. It is shown beside each left-out check in the Web Security results, so whoever reads them later knows what isn't protected here and why. The check fails until a reason is given")],
         ["Saved as", "callboard.toml [templates.<name>.checks]: the reason, beside each check left out"])
       : h("div", {class: "wswhy"}, h("b", {}, off.size === 1 ? "Why this check is left out: " : "Why these checks are left out: "), why || h("span", {class: "badge b-fail"}, "no reason"));
-    return h("section", {class: "wsset", "data-place": "ws:" + st.id}, head, h("p", {class: "wsabout"}, st.about), ...st.groups.map(group), reason);
+    return h("section", {class: "wsset", "data-place": "ws:" + st.id}, head, h("p", {class: "wsabout"}, st.about), ...st.groups.filter(g => g.checks.some(id => by[id] && shows(by[id]))).map(group), reason);
   };
+  // (the chips: every check, or those of one attack, never hidden without one picked; each with how many it has)
+  const pick = (id) => { WSFILTER = id; render(); refocus("ws-filter-" + (id || "all")); };
+  const filter = !threats.length ? null : h("div", {class: "wsfilter"}, h("span", {class: "wsfiltlab", id: "ws-filter-label"}, "Guards against"),
+    h("div", {class: "seg small", role: "tablist", "aria-labelledby": "ws-filter-label"},
+      h("button", {type: "button", role: "tab", id: "ws-filter-all", "aria-selected": String(!only), onclick: () => pick("")}, "All", h("span", {class: "count"}, rows.length)),
+      ...threats.map(t => h("button", {type: "button", role: "tab", id: "ws-filter-" + t.id, "aria-selected": String(only === t.id), title: t.title + ": " + t.plain + " (CWE-" + t.cwe.join(", CWE-") + ")",
+        onclick: () => pick(t.id)}, t.chip, h("span", {class: "count"}, rows.filter(r => (r.guards || []).includes(t.id)).length)))));
+  // (the settings under the page's headings, in their order; one no heading names, after them)
+  const placed = new Set((d.sections || []).flatMap(sc => sc.settings)), byId = Object.fromEntries(sets.map(st => [st.id, st]));
+  // (with an attack picked, a setting with none of its checks, and a heading left with no setting, aren't shown)
+  const any = (st) => st.groups.some(g => g.checks.some(id => by[id] && shows(by[id])));
+  const headed = [...(d.sections || []).map(sc => [sc, sc.settings.map(id => byId[id]).filter(Boolean)]), [null, sets.filter(st => !placed.has(st.id))]]
+    .map(([sc, its]) => [sc, its.filter(any)]).filter(([, its]) => its.length);
   return {
-    checks: !sets.length ? null : h("div", {class: "ws"}, ...sets.map(setting)),
+    checks: !sets.length ? null : h("div", {class: "ws"}, filter, ...headed.flatMap(([sc, its]) => [sc ? h("div", {class: "wssec"}, h("h3", {}, sc.title), h("p", {class: "hint"}, sc.line)) : null, ...its.map(setting)])),
     lets: !lets.length ? null : h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Let in"), h("th", {}, "Why"), h("th", {}, "Used by"))),
       h("tbody", {}, ...lets.map(a => h("tr", {}, h("td", {class: "mono"}, a.kind + " " + a.what), h("td", {}, a.why || h("span", {class: "badge b-fail"}, "no reason")),
         h("td", {}, a.all ? "Every page" : a.by.length ? a.by.slice(0, 4).join(", ") + (a.by.length > 4 ? " and " + (a.by.length - 4) + " more" : "")
@@ -726,22 +788,24 @@ function webSecurityTables(d, stood) {
 }
 const KINDS = {
   upkeep(d) {   // callboard/upkeep.py: each dependency as it stands, what moved and what's left to you, the CVEs as judged
-    const tone = {current: "ok", behind: "warn", cves: "warn", unknown: "fail"}[d.state] || "warn";
+    const tone = {current: "ok", behind: "warn", moved: "wait", cves: "warn", unknown: "fail"}[d.state] || "warn";   // (moved: notices only, grey as the board has a note)
     const deps = d.deps || [], news = d.news || [], j = d.cves;
     const STATE = {current: ["b-pass", "current"], held: ["b-info", "held by choice"], "for dev": ["b-info", "a major, for dev"], move: ["b-running", "moving"], moved: ["b-pass", "moved here"],
       failed: ["b-fail", "couldn't be moved"], report: ["b-warn", "to be moved"], behind: ["b-warn", "behind"]};
     const out = [h("div", {class: "banner bn-" + tone}, h("span", {class: "light l-" + tone}), (d.head || "").replace(/  -  /g, " · ") + (d.where ? " · on " + d.where : "") + (d.step === "look" ? " · looked, not moved yet (the checks first)" : "") + (d.stale ? " · upstream not reached now: the last look's answers" : ""))];
     if (!d.error) out.push(h("div", {class: "tiles rtiles"}, tile(deps.length, "dependencies"), tile(deps.filter(x => x.state === "current").length, "current", "r-ok"),
-      tile((d.moved || []).length, "moved here", (d.moved || []).length ? "r-ok" : ""), tile(news.filter(x => x.level !== "minor").length, "for you", news.some(x => x.level !== "minor") ? "r-warn" : ""),
-      tile(news.filter(x => x.level === "minor").length, "to move on " + (d.moves_on || "no branch")), tile(j ? j.shown : "—", j ? (j.shown === 1 ? "CVE to act on" : "CVEs to act on") : "CVEs not looked at", j && j.shown ? "r-warn" : j ? "r-ok" : "")));
+      tile((d.moved || []).length, "moved here", (d.moved || []).length ? "r-ok" : ""), tile(news.filter(x => !x.auto).length, "for you", news.some(x => !x.auto) ? "r-warn" : ""),
+      tile(news.filter(x => x.auto).length, "to be moved here"), tile((d.held || []).length, "held by choice"), tile(j ? j.shown : "—", j ? (j.shown === 1 ? "CVE to act on" : "CVEs to act on") : "CVEs not looked at", j && j.shown ? "r-warn" : j ? "r-ok" : "")));
     if (d.error) out.push(h("div", {class: "card"}, h("h2", {}, "Upstream not reached"), h("div", {class: "det"}, d.error)));
     if (deps.length) out.push(h("div", {class: "card"}, h("h2", {}, "Each dependency"),
       h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Dependency"), h("th", {}, "Pinned"), h("th", {}, "Newest"), h("th", {}, ""), h("th", {}, "Where"))),
         h("tbody", {}, ...deps.map(x => { const st = STATE[x.state] || ["b-info", x.state]; return h("tr", {}, h("td", {}, x.name), h("td", {class: "mono nw"}, x.have), h("td", {class: "mono nw"}, x.newest),
           h("td", {class: "nw"}, h("span", {class: "badge " + st[0]}, st[1] + (x.level === "major" && x.state !== "for dev" ? " (major)" : ""))), h("td", {class: "muted small"}, x.where)); }))))));
     if (d.bumped && d.bumped.length) out.push(h("div", {class: "card"}, h("h2", {}, "Moved here"), h("p", {class: "hint"}, "Run the tests, then commit them."), h("div", {class: "log"}, ...d.bumped.map(x => h("div", {}, x)))));
-    if (news.length) out.push(h("div", {class: "card"}, h("h2", {}, "What's new upstream"), ...news.map(x => h("div", {class: "row"}, h("span", {class: "badge " + (x.level === "minor" ? "b-info" : "b-warn")}, x.level === "minor" ? "moves by itself" : x.level === "major" ? "major" : "for you"),
+    if (news.length) out.push(h("div", {class: "card"}, h("h2", {}, "What's new upstream"), ...news.map(x => h("div", {class: "row"}, h("span", {class: "badge " + (x.auto ? "b-info" : "b-warn")}, x.auto ? "moves by itself" : x.level === "major" ? "major" : "for you"),
       h("div", {class: "grow"}, h("div", {class: "what"}, x.name + " " + x.have + " → " + x.newest), h("div", {class: "det"}, x.todo))))));
+    if ((d.held || []).length) out.push(h("div", {class: "card"}, h("h2", {}, "Held by choice"), h("p", {class: "hint"}, "Kept back by [upkeep] hold, at the level its Held packages rule says."),
+      ...d.held.map(x => h("div", {class: "row"}, h("span", {class: "badge b-info"}, "held"), h("div", {class: "grow"}, h("div", {class: "what"}, x.name + " " + x.have + " → " + x.newest), h("div", {class: "det"}, "Hold: " + x.hold))))));
     if (j) {
       const tally = [j.quiet ? j.quiet + " being fixed upstream" : "", j.debian ? j.debian + " Debian with no fix" : "", j.decided ? j.decided + " decided ([upkeep] decisions)" : ""].filter(Boolean).join(", ");
       out.push(h("div", {class: "card"}, h("h2", {}, "CVEs"), h("p", {class: "hint"}, "The CVE look (OSV, NVD, Trivy), judged against what's moving: a warning, never a prompt." + (tally ? " Left alone: " + tally + "." : "")),
@@ -1091,7 +1155,7 @@ function reattachInfo() {   // (the page is drawn again under an open bubble: it
 // the option is), then where they apply what a rule's finding counts as (Failure, Warning, Note or Off), which way is
 // stricter (Strictness) and where it's kept (Saved as). Every bubble is made here, from [label, ...words] parts: none
 // runs its parts together in one paragraph, and each sentence starts with a capital.
-const INFO_LABELS = ["Content", "Why it matters", "Reasons to leave it out", "Looks for", "Failure", "Warning", "Note", "Off", "Stricter", "Looser", "Held by", "Strictness", "Saved as"];
+const INFO_LABELS = ["Content", "Why it matters", "Reasons to leave it out", "Looks for", "Failure", "Warning", "Note", "Off", "Stricter", "Looser", "Held by", "Strictness", "Guards against", "CWE", "Saved as"];
 function sentence(t) { if (t && t.nodeType) return t; const s = String(t || "").trim(); return s ? s[0].toUpperCase() + s.slice(1) + (/[.!?]$/.test(s) ? "" : ".") : s; }   // (a sentence: its capital, its full stop)
 function infoParas(parts) {
   const has = (x) => x !== "" && x !== null && x !== undefined && x !== false;
@@ -1318,6 +1382,7 @@ function integrations() {
     : h("p", {class: "hint"}, "Tick one to put it on the board (saved to " + (CONFIG.local_only ? CONFIG.local_name : "callboard.toml") + " at once; unticked, it's kept there off, its rules with it). Open one for its settings. " +
       "The letters that open each page follow the menu: the first free letter of the title, Hub " + CONFIG.hub_key + " and Sync s first."),
     unsetBanner(),
+    foundBanner(),
     makeCard(),
     ...layerPick(CONFIG.local_only, CONFIG.local_name, CONFIG.defaults),
     ...(view ? [list] : [h("div", {class: "catbar"}, filter, search), list]));
@@ -2512,19 +2577,57 @@ function freeBar(s, level, o) {   // a number for a bar at ``level`` that ``o``,
   const top = s.kind === "threshold" && s.unit === "%" ? 100 : Infinity, n = Math.max(0, Math.min(top, o.n + (up ? 5 : -5)));
   return barsClash({level, n}, o, s.kind) ? undefined : n;
 }
+// The parts of a version (a rule with ``part``: callboard/upkeep.py's major, minor and patch), each with its example —
+// the part that changes in it a little bolder — and the integration's ``move``: none, patch, minor or major, each part
+// taking the ones under it ("all", as it was before the parts, is minor). A part's row says beside its level whether it
+// moves by itself at that gate (Auto-upgrade); its ✎ turns that on or off, never out of that order.
+const PARTS = ["patch", "minor", "major"], MOVES = ["none", "patch", "minor", "major"];
+const PART_WORDS = {patch: "Patch versions", minor: "Minor versions", major: "Major versions"};
+function reachOf(move) { return {patch: 1, minor: 2, all: 2, major: 3}[String(move || "").trim().toLowerCase()] || 0; }
+function partEg(part) {
+  const eg = {major: [["4"], ".26.1 → ", ["5"], ".0.0"], minor: ["4.", ["26"], ".1 → 4.", ["27"], ".0"], patch: ["4.26.", ["1"], " → 4.26.", ["2"]]}[part] || [];
+  return h("span", {class: "peg"}, "(", ...eg.map(t => Array.isArray(t) ? h("b", {}, t[0]) : t), ")");
+}
+// why opting out of git does nothing yet, and how to make it count ("" when it does): no git event runs the gates
+// here — GitHub off ([github] enabled, callboard.toml's: what a gate reads) and no pre-push hook of callboard's in this
+// checkout. Said in the rule's info bubble, after what opting out does
+function gitIdle() {
+  const C = CONFIG || {}, gh = (C.data || {}).github;
+  if ((gh && typeof gh === "object" && gh.enabled) || C.hook === "callboard") return "";
+  const why = C.hook === "nogit" ? "this folder isn't a git checkout, and GitHub is switched off for the project"
+    : C.hook === "own" ? "GitHub is switched off for the project, and the project's own pre-push hook doesn't run callboard"
+    : "GitHub is switched off for the project, and callboard's pre-push hook isn't installed on this computer";
+  const fix = C.hook === "nogit" ? "Put the project under git first, then on the Gates page, under Setup for this project, click Set up beside GitHub or Install beside Pre-push hook."
+    : "On the Gates page, under Setup for this project, either click Set up beside GitHub (then commit callboard.toml and .github/workflows/gates.yml, and push) or " + (C.hook === "own" ? "add a line running callboard gate push to the project's own pre-push hook." : "click Install beside Pre-push hook.");
+  return " The box is greyed out because it has nothing to opt out of yet: " + why + ", so no push, pull request or tag runs the gates. To make it count: " + fix;
+}
+function autoTag(on) { return h("span", {class: "tag auto" + (on ? "" : " none"), "aria-hidden": on ? null : "true"}, "Auto-upgrade"); }
+// whether a part's Auto-upgrade can be turned on (off) where the gate moves ``reach`` parts, and why not ("" when it can)
+function autoBlock(part, reach) {
+  const at = PARTS.indexOf(part) + 1, on = reach >= at;
+  if (on && reach > at) return PART_WORDS[PARTS[at]] + " auto-upgrade here, and take " + PART_WORDS[part].toLowerCase() + " with them";
+  if (!on && reach < at - 1) return PART_WORDS[PARTS[at - 2]] + " don't auto-upgrade here";
+  return "";
+}
 function ruleList(e, i, g, table, sch, key, base, opts) {
   opts = opts || {};
-  const ro = RO(), rows = viewRows(table, sch, opts.floor), gate = GATE_NAMES[g.id];
+  const ro = RO(), gate = GATE_NAMES[g.id];
+  const reach = opts.move !== undefined ? reachOf(opts.move) : -1, parted = reach >= 0 && Object.values(sch.settings).some(x => x.part);
+  // (a part not set at the start of the chain: shown all the same, off — its Auto-upgrade is still the gate's to say)
+  const rows = viewRows(table, sch, opts.floor).concat(parted && !opts.from && !opts.src ? Object.entries(sch.settings).filter(([n, x]) => x.part && !Object.prototype.hasOwnProperty.call(table, n)).map(([n, x]) => ({name: n, s: x, level: "off", synth: true})) : []);
+  if (parted) { const names = Object.keys(sch.settings); rows.sort((a, b) => names.indexOf(a.name) - names.indexOf(b.name)); }
   // (a floor's row is the table's once it differs)
-  const save = (now) => { putRules(table, sch, now.filter(r => !atFloor(r) || r.nogit)); if (opts.attach) opts.attach(); };   // (at its floor, but out of git: said, so git = false is)
+  const save = (now) => { putRules(table, sch, now.filter(r => !r.synth && (!atFloor(r) || r.nogit))); if (opts.attach) opts.attach(); };   // (at its floor, but out of git: said, so git = false is)
   const rid = (r) => key + "|" + r.name + (r.n !== undefined ? ":" + r.level : "");
   const ed = DRAFT._edit && DRAFT._edit.at === key ? DRAFT._edit : null;
-  const shown = ed && ed.row ? rows.concat([ed.row]) : rows;   // (a new rule's row, until it's saved)
+  // (a new rule's row, until it's saved: in the place of the part it opens, where it's one)
+  const shown = ed && ed.row ? (rows.some(x => x.synth && x.name === ed.row.name) ? rows.map(x => x.synth && x.name === ed.row.name ? ed.row : x) : rows.concat([ed.row])) : rows;
   const out = [];
   const focus = () => setTimeout(() => { const f = document.querySelector(".rule.editing select, .rule.editing input.num"); if (f) f.focus(); }, 0);
   const keep = () => !DRAFT._edit || !DRAFT._edit.commit || DRAFT._edit.commit(false);   // (the row open elsewhere kept first)
   const openEdit = (r) => {
     if (!keep()) return;
+    if (r.synth) { DRAFT._edit = {at: key, row: {name: r.name, s: r.s, level: "off"}, w: {nogit: false, level: "off"}}; render(); focus(); return; }   // (a part not set yet: opened as a new row)
     const was = r.level === "off" && opts.casc && base ? base.find(b => b.name === r.name && b.level !== "off") : null;   // (turned off here: its number as it was handed, to start from)
     const t = r.t || (was && was.t);
     DRAFT._edit = {at: key, id: rid(r), w: {nogit: !!r.nogit, level: r.level, n: r.n !== undefined ? r.n : was ? was.n : undefined, t: t ? Object.fromEntries(Object.entries(t).filter(([k]) => k !== "level")) : r.s.kind === "targets" ? {"*": 100} : undefined}};
@@ -2537,9 +2640,14 @@ function ruleList(e, i, g, table, sch, key, base, opts) {
   const handedSays = (name) => handed(name).map(b => LEVEL_NAMES[b.level].toLowerCase() + (b.n !== undefined ? (b.s.kind === "threshold" ? " below " : " above ") + b.n + unitOf(b.s)
     : b.t ? " below " + Object.entries(b.t).filter(([k]) => k !== "level").map(([k, v]) => v + "%" + (k === "*" ? "" : " (" + k + ")")).join(", ") : "")).join(" and a ");
   const fromName = opts.from ? GATE_NAMES[opts.from] : "";
+  let sec = "";
   for (const r of shown) {
     const s = r.s, isNew = !!(ed && ed.row === r), editing = !ro && ed && (isNew || ed.id === rid(r));
     if (r.ghost && !editing) continue;   // (the floor's, not this file's: on its own tab, and in In effect)
+    if (parted && sec !== (s.part ? "parts" : "rules")) {   // (the parts of a version together, under their heading; the other rules under theirs)
+      sec = s.part ? "parts" : "rules";
+      out.push(h("div", {class: "gsec"}, s.part ? "New versions upstream · by part of the version" : "Rules"));
+    }
     const others = rows.filter(x => x !== r), words = s.label || r.name.replace(/_/g, " "), unit = unitOf(s);
     const vs = opts.src ? opts.src.get(ruleKey(r)) : null;   // (In effect, Baseline: where this rule is from)
     const under = vs && opts.mode === "baseline" ? h("span", {class: "src"}, vs.unset && /^measured/.test(vs.source || "") ? "after its first run" : vs.source || "")
@@ -2547,14 +2655,15 @@ function ruleList(e, i, g, table, sch, key, base, opts) {
     if (editing) { out.push(editRow(r, isNew)); continue; }
     let line;
     const rkey = "r:" + key + ":" + ruleKey(r), mark = opts.casc && !opts.src ? casMark(r, base) : "", won = eff && r.level !== "off" ? lyrWon(now, r, eff) : null;
-    if (r.level === "off") line = [lv("off"), words];
+    if (s.part && parted) line = [lv(r.level), autoTag(reach > PARTS.indexOf(s.part)), words, partEg(s.part)];   // (its level, then whether it moves by itself: lined up)
+    else if (r.level === "off") line = [lv("off"), words];
     else if (s.kind === "level") line = [lv(r.level), words];
     else if (s.kind === "targets") {
       const named = Object.fromEntries((CONFIG.languages || []).map(l => [l.code, l.name]));
       const parts = Object.entries(r.t).filter(([k]) => k !== "level").map(([k, v]) => h("b", {class: "val"}, v + "%" + (k === "*" ? "" : " " + (named[k] || k))));
       line = [lv(r.level), words + " below", ...parts.flatMap((p, n) => n ? [h("span", {class: "muted"}, "·"), p] : [p])];
     } else line = [lv(r.level), words + (s.kind === "threshold" ? " below" : " above"), h("b", {class: "val"}, r.n + unit)];
-    const x = ro ? null : r.floor ? (atFloor(r) ? null : h("button", {class: "linkbtn reset", title: "Back to " + (r.floor.from === "Baseline" ? "the baseline's" : "the project's"), onclick: () => { save(others); render(); }}, "Reset"))
+    const x = ro || r.synth ? null : r.floor ? (atFloor(r) ? null : h("button", {class: "linkbtn reset", title: "Back to " + (r.floor.from === "Baseline" ? "the baseline's" : "the project's"), onclick: () => { save(others); render(); }}, "Reset"))
       : h("button", {class: "rx", title: handed(r.name).length ? "Back to what " + fromName + " hands it" : "Remove this rule", "aria-label": "Remove: " + ruleWords(r), onclick: () => { save(others); render(); }}, "×");
     const pen = ro || (r.level === "off" && !opts.casc) ? null : h("button", {class: "rx pen", title: "Change this rule", "aria-label": "Change: " + ruleWords(r), onclick: () => openEdit(r)}, "✎");
     // (a rule this gate says its own way: which way it went, as a pill — what it was handed is in the row's bubble)
@@ -2564,7 +2673,7 @@ function ruleList(e, i, g, table, sch, key, base, opts) {
     out.push(withInfo(h("div", {class: "rule"}, h("div", {}, h("div", {class: "lbl"}, ...line)),
       moved, h("span", {}), vs ? (opts.mode === "effect" ? h("span", {class: "lyr " + vs.from, title: "From " + LAYER_NAMES[vs.from]}, LAYER_NAMES[vs.from]) : basePill(vs))
         : eff && r.level !== "off" ? lyrPill(now, r, eff, rkey) : h("span", {}), h("span", {class: "racts"}, pen || h("span", {}), x || h("span", {}))),   // (two slots, so every row's ✎ and × line up)
-      "r:" + key + ":" + ruleKey(r), words, ["Content", sentence(s.doc), r.nogit ? " Opted out of git: no push, pull request or tag holds it, though it still holds when the checks run by hand or on the board." : ""], LEVEL_SAYS[r.level], ["Stricter", mark === "stricter" && "Than " + fromName + ". " + was], ["Looser", mark === "looser" && "Than " + fromName + ". " + was],
+      "r:" + key + ":" + ruleKey(r), words, ["Content", sentence(s.doc), r.nogit ? " Opted out of git: no push, pull request or tag holds it, though it still holds when the checks run by hand or on the board." + (r.level !== "off" ? gitIdle() : "") : ""], LEVEL_SAYS[r.level], ["Stricter", mark === "stricter" && "Than " + fromName + ". " + was], ["Looser", mark === "looser" && "Than " + fromName + ". " + was],
       ["Held by", won && LAYER_NAMES[won.from] + ", at " + ruleValue(won) + ": stricter than this file's " + ruleValue(r) + ", so that is what holds on this computer."],
       ["Saved as", h("span", {class: "mono"}, "[" + key + "] " + r.name)]));
   }
@@ -2579,7 +2688,7 @@ function ruleList(e, i, g, table, sch, key, base, opts) {
     const own = rows.filter(x => x !== r && x.name === r.name && x.level !== "off"), mates = () => own.concat(carried());
     const taken = (x) => s.kind !== "level" && s.kind !== "targets" && own.some(m => m.level === x);
     // (never under its floor; a cascade: Off is one more state of a rule the gate is handed: it's checked neither at this gate nor at the ones after it)
-    const levels = ["fail", "warn", "info"].filter(x => !r.floor || LEVELS.indexOf(x) <= LEVELS.indexOf(r.floor.level)).concat(opts.casc && !r.floor && handed(r.name).length ? ["off"] : []);
+    const levels = ["fail", "warn", "info"].filter(x => !r.floor || LEVELS.indexOf(x) <= LEVELS.indexOf(r.floor.level)).concat((opts.casc && !r.floor && handed(r.name).length) || (s.part && parted && !r.floor) ? ["off"] : []);
     const pick = h("select", {class: "lv lv-" + w.level, "aria-label": "what it counts as", onchange: (ev) => { const was = w.level; w.level = ev.target.value; ev.target.className = "lv lv-" + w.level; if ((was === "off") !== (w.level === "off")) { render(); focus(); } }},
       ...levels.map(x => h("option", {value: x, selected: w.level === x ? true : null, disabled: taken(x) && w.level !== x ? true : null},
         LEVEL_NAMES[x] + (taken(x) && w.level !== x ? " (set on another row)" : handed(r.name).some(b => b.level === x) ? " (as " + fromName + " hands it)" : ""))));
@@ -2598,7 +2707,7 @@ function ruleList(e, i, g, table, sch, key, base, opts) {
           h("option", {value: ""}, "+ A language with its own share…"), ...left.map(l => h("option", {value: l.code}, l.name + " (" + l.code + ")"))) : null);
     } else line = [pick, s.kind === "threshold" ? "below" : "above", num(w.n === undefined ? "" : w.n, (n) => { w.n = n; }, words), s.unit ? h("span", {class: "muted small"}, s.unit) : null];
     const why = () => {   // what's wrong with it as typed ("" when nothing)
-      if (w.level === "off") return r.level === "off" && !isNew ? "It's off here already: change its level, or cancel" : "";
+      if (w.level === "off") return r.level === "off" && !isNew && !(s.part && parted && w.auto !== undefined && w.auto !== reach > PARTS.indexOf(s.part)) ? "It's off here already: change its level, or cancel" : "";
       if (taken(w.level)) return "There's already a " + LEVEL_NAMES[w.level].toLowerCase() + " row for " + words + ": change that one";
       if (handed(r.name).length) {   // (a cascade: a gate never says again what it's handed)
         const one = s.kind === "level" || s.kind === "targets";
@@ -2623,6 +2732,8 @@ function ruleList(e, i, g, table, sch, key, base, opts) {
       if (DRAFT._edit !== ed) return true;
       const bad = why();
       if (bad) { toast(bad, true); return false; }
+      if (s.part && parted && w.auto !== undefined && w.auto !== reach > PARTS.indexOf(s.part) && opts.setMove) opts.setMove(s.part, w.auto);   // (Auto-upgrade: the gate's move, kept with the rest of its table)
+      if (w.level === "off" && isNew && r.level === "off" && s.part) { delete DRAFT._edit; if (opts.attach) opts.attach(); if (paint !== false) render(); return true; }   // (a part left off, its Auto-upgrade all that changed)
       if (w.level === "off") {   // (turned off: the whole rule, every bar of it)
         delete DRAFT._edit; save(rows.filter(x => x !== r && x.name !== r.name).concat([{name: r.name, s, level: "off"}])); if (paint !== false) render();
         return true;
@@ -2645,10 +2756,16 @@ function ruleList(e, i, g, table, sch, key, base, opts) {
     return withInfo(h("div", {class: "rule editing", onfocusout: left, onkeydown: (ev) => { if (ev.key === "Escape") { ev.preventDefault(); shut(); } else if (ev.key === "Enter" && ev.target.tagName !== "BUTTON") { ev.preventDefault(); done(); } }},
       h("div", {class: "ehead"}, words),   // (the rule's name over one line of what's changed: its level, its number, Save)
       h("div", {class: "eline"}, h("span", {class: "lbl"}, ...line),
+        s.part && parted ? (() => {   // (Auto-upgrade: on or off in order only — patch, then minor, then major — and why where it can't)
+          if (w.auto === undefined) w.auto = reach > PARTS.indexOf(s.part);
+          const no = autoBlock(s.part, reach);
+          return h("span", {class: "autobox"}, h("label", {class: "cbx" + (no ? " no" : "")}, h("input", {type: "checkbox", checked: w.auto ? true : null, disabled: no ? true : null, onchange: (ev) => { w.auto = ev.target.checked; }}), "Auto-upgrade"),
+            no ? h("span", {class: "autowhy"}, no) : null);
+        })() : null,
         h("span", {class: "efoot"}, r.floor ? h("span", {class: "pv"}, r.floor.from + ":", r.floor.n !== undefined ? h("b", {}, r.floor.n + unit) : lv(r.floor.level)) : null,
-          w.level === "off" || opts.layered ? null : h("label", {class: "cbx"}, h("input", {type: "checkbox", checked: w.nogit ? true : null, onchange: (ev) => { w.nogit = ev.target.checked; }}), "Opt out of git"),   // (no push, pull request or tag holds it: git = false)
+          w.level === "off" || opts.layered ? null : h("label", {class: "cbx" + (gitIdle() ? " no" : "")}, h("input", {type: "checkbox", checked: w.nogit ? true : null, disabled: gitIdle() ? true : null, onchange: (ev) => { w.nogit = ev.target.checked; }}), "Opt out of git"),   // (no push, pull request or tag holds it: git = false; greyed, kept as it is, while no git event runs the gates)
           h("button", {class: "btn sm", onclick: shut}, "Cancel"))), more),
-      "e:" + key + ":" + r.name, words, ["Content", sentence(s.doc), opts.layered ? "" : " Opt out of git, ticked: no push, pull request or tag holds it, though it still holds when the checks run by hand or on the board; a check whose every rule at a gate opts out isn't run at that gate's git events."],
+      "e:" + key + ":" + r.name, words, ["Content", sentence(s.doc), opts.layered ? "" : " Opt out of git, ticked: no push, pull request or tag holds it, though it still holds when the checks run by hand or on the board; a check whose every rule at a gate opts out isn't run at that gate's git events." + gitIdle()],
       ["Saved as", h("span", {class: "mono"}, "[" + e.id + "." + g.id + "] " + r.name), opts.layered ? "" : ", with git = false in its value when it opts out of git"]);
   }
   if (ro) return out.length ? out : [h("div", {class: "addr muted"}, "No rule set here.")];
@@ -2714,6 +2831,16 @@ function gateCard(e, i, draft, g, sch, floored) {
   const casc = !view, cw = casc ? gateWhole(draft, sch, g.id) : null;
   const handedRows = cw && cw.under ? ruleRows(cw.under, sch) : null;
   if (casc) { opts.casc = true; opts.from = cw.from; }
+  if (Object.values(sch.settings).some(x => x.part) && sch.settings.move) {   // (the parts of a version: what this gate moves by itself, as it's handed or says)
+    const handedMove = () => (cw && cw.under && cw.under.move !== undefined ? cw.under.move : draft.move) || "none";
+    opts.move = (cw ? cw.whole.move : table.move) !== undefined ? (cw ? cw.whole.move : table.move) : (draft.move || "none");
+    opts.setMove = view || ro ? null : (part, on) => {
+      const want = MOVES[PARTS.indexOf(part) + (on ? 1 : 0)];
+      if (reachOf(want) === reachOf(handedMove())) delete table.move; else table.move = want;
+      if (!draft[g.id] && Object.keys(table).length) draft[g.id] = table;
+      EDITED();
+    };
+  }
   const firstAt = () => CONFIG.gates.find(x => isT(draft[x.id]));
   if (stg && !view && !floored) {   // (a later gate's table is in the file only while it says something: it's handed the rest)
     opts.attach = () => { const first = firstAt(); if (Object.keys(table).length || (first && first.id === g.id)) draft[g.id] = table; else delete draft[g.id]; EDITED(); };
@@ -2767,6 +2894,13 @@ function gatesSec(e, i, draft, floored, layered) {
 // rules ([<id>]: the same at every gate). What's typed goes straight into the draft table; a blank removes the key.
 // Whether a command runs that tool of callboard's ("callboard tool <tool>", its arguments after it): policy.py's runs_tool.
 function runsTool(cmd, tool) { return new RegExp("(?:^|[\\s;&|(])callboard tool " + tool + "(?=$|[\\s;&|)])").test(cmd || ""); }
+// A setting's doc as its row says it: its first clause, never a bracket left open at the end ("… (found where it isn't
+// said" — the rest is the info button's)
+function shortDoc(doc) {
+  let first = String(doc || "").split(/[;:] /)[0];
+  for (let open = first.lastIndexOf("("); open >= 0 && first.indexOf(")", open) < 0; open = first.lastIndexOf("(")) first = first.slice(0, open).trimEnd();
+  return first;
+}
 function fields(table, sch, i) {
   const rows = [];
   const put = (k, v) => { if (v === "" || v === null || v === undefined) delete table[k]; else table[k] = v; EDITED(); };
@@ -2780,11 +2914,12 @@ function fields(table, sch, i) {
       const now = v === undefined || v === null ? !!s.on : !!v;
       field = h("label", {class: "chk"}, h("input", {type: "checkbox", checked: now ? true : null, onchange: (e) => put(name, e.target.checked === !!s.on ? "" : e.target.checked)}), now ? "on" : "off");
     }
+    else if (s.detect && foundOf(i ? i.id : "", name) && (s.kind === "list" || s.kind === "text") && !named(s)) field = pickField(name, s, v, put, foundOf(i ? i.id : "", name), i);   // (its values found in the project: picked)
     else if (s.kind === "list") field = h("input", {type: "text", value: Array.isArray(v) ? v.join(", ") : "", placeholder: "one, another", "aria-label": name, onchange: (e) => put(name, e.target.value.trim() ? e.target.value.split(",").map(x => x.trim()).filter(Boolean) : "")});
     else if (named(s)) field = choiceField(name, s, v, put, (i ? i.id : "") + ":" + name);
     else field = h("input", {type: "text", value: v === undefined ? "" : String(v), "aria-label": name, onchange: (e) => put(name, e.target.value.trim())});
     const said = s.label || name.replace(/_/g, " ");
-    rows.push(withInfo(h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, said), h("div", {class: "det"}, (s.doc || "").split(/[;:] /)[0])), field,
+    rows.push(withInfo(h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, said), h("div", {class: "det"}, shortDoc(s.doc))), field,
         named(s) ? inEffect(s, v, i ? i.id : "", name) : null), "f:" + (i ? i.id : "") + ":" + name, said,
       ["Content", sentence(s.doc || said)], ["Saved as", h("span", {class: "mono"}, (i ? "[" + i.id + "] " : "") + name)]));
   }
@@ -2821,6 +2956,142 @@ function inEffect(s, v, id, name) {   // (the project's stands; else the page's 
     : "from " + LAYER_NAMES[whose] + (whose === "project" ? " (callboard.toml)" : whose === "mine" ? " (" + CONFIG.local_name + ")" : "") + (c && c[3] ? " · " + c[0] + ": " + c[3] : "");
   return h("div", {class: "tfact"}, whose ? tdot(whose, true) : null, h("b", {}, settingWords(s, val)), h("span", {class: "from"}, why),
     mineHere && has(proj) && has(v) && String(v) !== String(proj) ? h("span", {class: "from"}, "· " + LAYER_NAMES[page] + " says " + settingWords(s, v) + ", and the project's stands") : null);
+}
+// A setting whose values callboard finds in the project (policy.py's Setting: detect; callboard/detect.py): picked, not
+// typed. One style for each of them: a list's values as chips — used ✓, new (found, not decided: Use or Ignore), found
+// and not used, ignored (struck through: brought back with ↺), used but no longer found — and its own beside them
+// (+ add); a text's a menu of what was found, Not set and Your own. What's ignored is saved in the file in hand
+// ([ignored.<id>]) and never raised again; what's new is raised at the top of the Integrations page (foundBanner).
+function foundOf(id, name) { return ((CONFIG.found || {})[id] || {})[name] || null; }
+function keyOf(item, match) { return match === "name" ? String(item).split(/[=:]/)[0].trim() : String(item).trim(); }
+function ignoredOf(id, name) {
+  const of = (d) => ((((d || {}).ignored || {})[id] || {})[name]) || [];
+  return [...new Set([...of(CONFIG.data), ...of(CONFIG.local)])];
+}
+// How each value found stands against the setting as it's said (``v``: the draft's): {used: [{item, key, stale}],
+// fresh: found and not decided (strong), offered: found and not used (weak), ignored, auto: nothing said, the unset in effect}
+function pickState(fd, v, id, name) {
+  const said = !(v === undefined || v === null || v === "" || (Array.isArray(v) && !v.length));
+  const items = said ? (Array.isArray(v) ? v : [v]).map(String) : (fd.unset || []);
+  const used = items.map(item => { const key = keyOf(item, fd.match); return {item, key, stale: said && !!fd.known && !fd.known.includes(key)}; });
+  const usedKeys = new Set(used.map(u => u.key)), ign = new Set(ignoredOf(id, name));
+  const left = (fd.found || []).filter(f => !usedKeys.has(f.value));
+  return {used, auto: !said, ignored: left.filter(f => ign.has(f.value)), fresh: left.filter(f => f.strong && !ign.has(f.value)),
+    offered: left.filter(f => !f.strong && !ign.has(f.value))};
+}
+// The settings with something new found, or a value no longer found, of the integrations on the board: [{e, name, fresh, stale}]
+function foundNews() {
+  const out = [];
+  for (const e of (CONFIG.catalog || []).filter(onBoard)) {
+    const draft = DRAFT[e.id] || CONFIG.data[e.id] || {};
+    for (const [name, fd] of Object.entries((CONFIG.found || {})[e.id] || {})) {
+      const st = pickState(fd, draft[name], e.id, name);
+      const stale = st.used.filter(u => u.stale).length;
+      if (st.fresh.length || stale) out.push({e, name, fresh: st.fresh.length, stale});
+    }
+  }
+  return out;
+}
+function foundBanner() {
+  if (viewing() || layer(CONFIG.local_only) === "standard") return null;
+  const news = foundNews();
+  if (!news.length) return null;
+  const fresh = news.filter(n => n.fresh).length, gone = news.filter(n => n.stale).length;
+  const byE = new Map();
+  for (const n of news) byE.set(n.e, [...(byE.get(n.e) || []), n.name.replace(/_/g, " ")]);
+  const show = () => {
+    const first = news[0];
+    OPEN = first.e.key; CATFILTER = "all"; CATQ = "";
+    (DRAFT._fold || (DRAFT._fold = {}))[first.e.id] = "settings";
+    render();
+    const at = document.querySelector('[data-place="' + CSS.escape("fold:" + first.e.id + ".settings") + '"]');
+    if (at) at.scrollIntoView({block: "start", behavior: "smooth"});
+  };
+  return h("div", {class: "note warnbox attn", role: "status"},
+    h("div", {class: "grow"}, h("b", {}, [fresh ? plural(fresh, "setting has", "settings have") + " something new found in the project." : "",
+      gone ? plural(gone, "setting names", "settings name") + " something the project no longer has." : ""].filter(Boolean).join(" ")),
+      " " + [...byE].map(([e, names]) => e.title + ": " + names.join(", ")).join(" · ") + (fresh ? ". Use each, or ignore it so it isn't raised again." : ".")),
+    h("button", {class: "btn sm", onclick: show}, "Show them"));
+  function plural(n, one, many) { return n + " " + (n === 1 ? one : many); }
+}
+// What's found and turned down, saved in the file in hand with the integration's draft (saveConfig)
+function setIgnored(i, name, value, on) {
+  const overlay = layer(CONFIG.local_only) === "mine" && !CONFIG.local_only;
+  const src = overlay ? (CONFIG.local || (CONFIG.local = {})) : CONFIG.data;
+  const all = src.ignored || (src.ignored = {}), t = all[i.id] || (all[i.id] = {}), had = t[name] || [];
+  t[name] = on ? [...new Set([...had, value])] : had.filter(x => x !== value);
+  if (!t[name].length) delete t[name];
+  if (!Object.keys(t).length) delete all[i.id];
+  if (!Object.keys(all).length) delete src.ignored;
+  saveConfig(i.id, overlay, (overlay ? "mine:" : "") + i.id, true).then(render, (err) => toast(err.message, true));
+  render();
+}
+function pickField(name, s, v, put, fd, i) {
+  const key = (i ? i.id : "") + ":" + name, ro = RO(), id = i ? i.id : "";
+  const st = pickState(fd, v, id, name);
+  const adding = DRAFT._adding || (DRAFT._adding = {}), more = DRAFT._more || (DRAFT._more = {});
+  const list = s.kind === "list";
+  const items = () => st.used.map(u => u.item);
+  const use = (f) => {   // (a value with more to it than its name — NAME=, an address to give — is put in the box to finish)
+    const t = f.use || f.value;
+    if (/<[^>]*>|[=:]\s*$/.test(t)) { adding[key] = t; render(); refocus("add-" + key); return; }
+    if (list) put(name, [...items(), t]); else put(name, t);
+    render();
+  };
+  const add = (text) => {
+    const t = String(text || "").trim();
+    delete adding[key];
+    if (t && list) put(name, [...items().filter(x => keyOf(x, fd.match) !== keyOf(t, fd.match)), t]);
+    else if (t) put(name, t);
+    render();
+  };
+  const drop = (item) => { const left = items().filter(x => x !== item); put(name, left.length ? left : (st.auto ? [] : "")); render(); };
+  const why = (f) => f.why + (f.strong ? "" : " (offered: never raised as new)");
+  const newChip = (f) => h("span", {class: "tchip new", says: "Found: " + f.why}, h("span", {class: "nd", "aria-hidden": "true"}), f.value,
+    ro ? null : h("button", {type: "button", class: "act", "aria-label": "Use " + f.value, onclick: () => use(f)}, "Use"),
+    ro ? null : h("button", {type: "button", class: "act ign", "aria-label": "Ignore " + f.value, onclick: () => setIgnored(i, name, f.value, true)}, "Ignore"));
+  const goneChip = (f) => h("span", {class: "tchip gone", says: "Ignored: it isn't raised as new. Found: " + f.why}, f.value,
+    ro ? null : h("button", {type: "button", class: "x", "aria-label": "Stop ignoring " + f.value, onclick: () => setIgnored(i, name, f.value, false)}, "↺"));
+  const offerChip = (f) => ro ? h("span", {class: "tchip", says: why(f)}, f.value)
+    : h("button", {type: "button", class: "tchip offer", says: why(f) + ". Click to use it.", onclick: () => use(f)}, f.value);
+  const box = adding[key] !== undefined && !ro ? h("input", {type: "text", class: "mini mono", id: "add-" + key, value: adding[key], "aria-label": name + ": a value of your own",
+    placeholder: list ? "a value of your own, then Enter" : "your own, then Enter",
+    onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); add(e.target.value); } else if (e.key === "Escape") { delete adding[key]; render(); } },
+    onblur: (e) => { if (e.target.value.trim() && e.target.value.trim() !== adding[key]) add(e.target.value); }}) : null;
+  const fresh = st.fresh.length, gone = st.used.filter(u => u.stale);
+  const line = h("div", {class: "dfound"}, fd.says ? h("b", {}, fd.says) : null,
+    st.auto && st.used.length ? h("span", {}, " · not set, so these are used as found") : null,
+    fresh ? h("span", {class: "w"}, " · " + fresh + " new") : null,
+    st.ignored.length ? h("span", {}, " · " + st.ignored.length + " ignored") : null,
+    gone.length ? h("span", {class: "b"}, " · " + gone.map(u => u.key).join(", ") + (gone.length === 1 ? " isn't" : " aren't") + " in the project any more") : null);
+  if (!list) {   // (a text: a menu of what was found, Not set, and Your own — its box beside)
+    const set = !st.auto, now = set ? String(v) : "", found = (fd.found || []).map(f => f.value);
+    const typed = DRAFT._typed || (DRAFT._typed = {});
+    const own = set && !found.includes(now) || typed[key];
+    const opts = [["", "Not set" + ((fd.unset || []).length ? ": " + fd.unset.join(", ") : "")], ...(fd.found || []).map(f => [f.value, f.value + "  · " + f.why]), ["#", "Your own…"]];
+    const sel = h("select", {"aria-label": name, disabled: ro ? true : null, onchange: (e) => {
+      typed[key] = e.target.value === "#";
+      if (e.target.value === "#") { render(); refocus("own-" + key); return; }
+      put(name, e.target.value); render(); }},
+      ...opts.map(([k, label]) => h("option", {value: k, selected: (own ? k === "#" : k === now) ? true : null}, label)));
+    return h("div", {class: "dpick"}, sel,
+      own ? h("input", {type: "text", class: "mini mono" + (gone.length ? " stale" : ""), id: "own-" + key, value: set && !found.includes(now) ? now : "", "aria-label": name + ": your own",
+        disabled: ro ? true : null, onchange: (e) => { put(name, e.target.value.trim()); if (!e.target.value.trim()) typed[key] = false; render(); }}) : null,
+      fresh || st.ignored.length ? h("div", {class: "dchips"}, ...st.fresh.map(newChip), ...st.ignored.map(goneChip)) : null, line);
+  }
+  const offered = st.offered, cut = more[key] ? offered.length : Math.min(offered.length, 6);
+  return h("div", {class: "dpick"},
+    h("div", {class: "dchips"},
+      ...st.used.map(u => h("span", {class: "tchip " + (u.stale ? "stale" : st.auto ? "held auto" : "held"),
+        says: u.stale ? u.key + " isn't in the project any more" : st.auto ? "Not set, so callboard uses what it found: take one out, or add one, to set the list yourself" : ((fd.found || []).find(f => f.value === u.key) || {}).why || "your own"},
+        u.stale || st.auto ? null : h("span", {class: "ok", "aria-hidden": "true"}, "✓"), u.item,
+        ro ? null : h("button", {type: "button", class: "x", "aria-label": "Take " + u.item + " out", onclick: () => drop(u.item)}, "×"))),
+      ...st.fresh.map(newChip),
+      ...offered.slice(0, cut).map(offerChip),
+      offered.length > cut ? h("button", {type: "button", class: "tchip offer", onclick: () => { more[key] = true; render(); }}, "+" + (offered.length - cut) + " found") : null,
+      ...st.ignored.map(goneChip),
+      ro || box ? null : h("button", {type: "button", class: "tchip add", onclick: () => { adding[key] = ""; render(); refocus("add-" + key); }}, "+ add your own")),
+    box, line);
 }
 // Where one of my standard's integrations applies, picked in its panel (saved with it): everywhere, or my projects alone
 function scopePick(id, tree, edited) {

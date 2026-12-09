@@ -2,18 +2,18 @@
  "about": "Secure headers: a copy of a shared test from your MyStandards, written by callboard. Never edit this folder by hand: say what's this project's in secureheaders.json, and leave a check out only in callboard.toml, with the reason.",
  "kind": "template",
  "name": "secureheaders",
- "version": 8,
+ "version": 18,
  "format": 2,
  "from": {
   "repo": "MyStandards"
  },
  "files": {
   "__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-  "cases.json": "0126de0e3e8714439bbed71fa570a2bc589c6666befb7adfc9257921b09f814d",
-  "secureheaders.go": "bfa07504021359b4ab11f79f774589f67b1260bd1469c6ebbeb34942c5c48367",
-  "secureheaders.py": "88ef122814588114893a3307fd6b465568caf6573827c5da71ed6687dcca1701",
-  "secureheaders_test.go": "8782e9971d09bc0c11042d02b295a99642cb0f52f336303f143ffe80fcef6e13",
-  "template.toml": "ec1f1d48713e5a6815d434b1be351101684491d4bc36be9aa561351e6d73f7f7",
-  "test_secureheaders.py": "488c580a875671caf883078eaeabbfc898befcb4b715ac802bf39ba0aa04218f"
+  "cases.json": "8998ef6e1da29d2426b50b71fe66fc1c3573cde3b5072621c7ed73751d296d0e",
+  "secureheaders.go": "4ccd211c9753d52cb51ef82ed19f949f74f1af5088b56300f66e204c5f7e976b",
+  "secureheaders.py": "3d9ce81678e382824218da6bcedfef7381a6faedd6bac3aa343b7323ea4d94d1",
+  "secureheaders_test.go": "d0d9feee014e1f80319a4045bd7743bdd269c678852350b04dbec428b3787b05",
+  "template.toml": "dbdeed5c40d7dde166c894cebb70687d3a8bced22e8357bc737cd6379520ee8b",
+  "test_secureheaders.py": "784af239d1d441808ea6ff547e829c82c4df451be10bc343503608acf4476889"
  }
 }

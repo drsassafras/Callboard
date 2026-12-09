@@ -3,6 +3,9 @@
 catalogue's Web Security, id ``websecurity``), held to the rules callboard.toml gives it at each gate like any check.
 
     callboard tool websecurity [check]     each web security check, as the project stands
+    callboard tool websecurity current     whether the page checks' kept run is of the code as it stands (exit 0), or
+                                           there's none or it's of other code (exit 1): asked by the board, to start
+                                           this block before the tests have ended
 
 Its checks are in settings (SETTINGS: where the headers come from, the instructions to the browser, what a page may
 load and run, the exceptions allowed, cookies and requests), each setting's in groups by what they guard. Every check
@@ -67,6 +70,12 @@ SETTINGS = tuple((st["id"], st["title"], st["of"], st["about"], st["why"], st["g
 # (each check: in plain words, the header or rule it looks for, why it matters, the reasons a project might leave it out)
 SAID = {check: (said["plain"], said["looks_for"], said["why"], said["unless"]) for check, said in _WORDS["check"].items()}
 PLACE = {check: (sid, n) for sid, _, _, _, _, _, groups in SETTINGS for n, (_, _, checks) in enumerate(groups) for check in checks}
+# (the page's headings: each section's id, title, line and the settings under it, in order)
+SECTIONS = tuple((sc["id"], sc["title"], sc["line"], tuple(sc["settings"])) for sc in _WORDS["section"])
+# (the attacks a check stops, by id: the filter's chip, its title, a sentence of it, its own CWE numbers)
+THREATS = {tid: (t["chip"], t["title"], t["plain"], tuple(t["cwe"])) for tid, t in _WORDS["threat"].items()}
+CWE = {int(n): name for n, name in _WORDS["cwe"].items()}   # (MITRE's name for each CWE number named here)
+TAGS = {check: (tuple(said["guards"]), tuple(said["cwe"])) for check, said in _WORDS["check"].items()}   # (each check: what it guards against, its CWEs)
 
 
 SCHEMA = policy.Schema("websecurity", "Web Security", {
@@ -83,7 +92,7 @@ MET = "web security checks held"
 HEADERS, WRITES, ROUTES, PAGES = "secureheaders", "safewrites", "routes", "pagechecks"
 CODE = (HEADERS, WRITES, ROUTES)
 NAMED = {HEADERS: "the secure headers", WRITES: "the safe writes", ROUTES: "the routes"}
-IN_CODE = ("runtime_copy", "only_source", "every_server", "allowances_explained", "policies_listed", "writers_declared", "writes_behind_writers", "exceptions_explained",
+IN_CODE = ("runtime_copy", "only_source", "every_server", "allowances_explained", "policies_listed", "policies_strict", "no_secrets_committed", "shells_declared", "no_code_from_data", "better_not_used", "servers_bounded", "containers_hardened", "workflows_hardened", "writers_declared", "writes_behind_writers", "exceptions_explained",
            "routes_declared", "inputs_through_door", "changes_said")
 SENT = tuple(c for c in PLACE if c not in IN_CODE)   # (the page checks' that are about security)
 RULE_OF = {"nothing_spare": "spare"}   # (a check's findings held by a rule of their own; the rest: not_held)
@@ -402,7 +411,7 @@ def rows(root: str, rec: dict | None = None, code: dict[str, dict[str, list[str]
     "reason" (why it's left out: None where it isn't, "" where no reason is recorded), "state" (held, not_held, left_out,
     no_reason, not_run, or needs: every check it needs is left out, so it has nothing to check), "setting" and "group"
     (where SETTINGS places it), "needs" (the checks it needs: any one will do), "plain", "looks_for", "why", "unless"
-    (what the page says of it: SAID), "pages" and "held" (the pages the record has, and how many it's held on: the page checks' only),
+    (what the page says of it: SAID), "guards" and "cwe" (the attacks it stops and its CWE numbers: TAGS), "pages" and "held" (the pages the record has, and how many it's held on: the page checks' only),
     "lines": [(what's wrong, its rule, its severity)]}."""
     from callboard import templates
     reg = templates.registry()
@@ -424,7 +433,8 @@ def rows(root: str, rec: dict | None = None, code: dict[str, dict[str, list[str]
             plain, looks_for, why, unless = SAID.get(check) or (about, "", "", "")
             row = {"id": check, "template": name, "of": t["title"], "about": about, "reason": None, "state": "held", "lines": [], "pages": 0, "held": 0,
                    "setting": setting, "group": group, "needs": [n.rpartition(".")[2] for n in (t.get("needs") or {}).get(check) or []],
-                   "plain": plain, "looks_for": looks_for, "why": why, "unless": unless}
+                   "plain": plain, "looks_for": looks_for, "why": why, "unless": unless,
+                   "guards": list(TAGS.get(check, ((), ()))[0]), "cwe": list(TAGS.get(check, ((), ()))[1])}
             whole, own = mine["opt_out"], mine["checks"].get(check)
             if whole or own:
                 row.update(reason=whole or own, state="left_out")
@@ -586,12 +596,15 @@ def set_checks(root: str, setting: str, off: list[str], why: str) -> str:
 
 def page(root: str, listed: list[dict], rec: dict | None) -> dict:
     """The Web Security block's page beyond its checks (checks.run's ``more``): how many pages conform, each check and
-    how it stands, what the project lets in, and the pages in groups."""
+    how it stands, its settings under the page's headings (SECTIONS), the attacks a check stops (THREATS: the filter's
+    chips) and the CWE numbers' names, what the project lets in, and the pages in groups."""
     found = groups(rec)
     return {"kind": "websecurity", "root": root, "at": rec.get("at") if rec else None,
             "pages": sum(len(g["pages"]) for g in found), "conforming": sum(g["conforming"] for g in found),
             "security": [{k: v for k, v in r.items() if k != "lines"} | {"found": [line for line, _, _ in r["lines"]]} for r in listed],
-            "settings": settings(root, listed),
+            "settings": settings(root, listed), "sections": [{"id": sid, "title": title, "line": line, "settings": list(sets)} for sid, title, line, sets in SECTIONS],
+            "threats": [{"id": tid, "chip": chip, "title": title, "plain": plain, "cwe": list(cwe)} for tid, (chip, title, plain, cwe) in THREATS.items()],
+            "cwe": {str(n): name for n, name in CWE.items()},
             "let_in": let_in(root, rec), "writes": writers(root), "policies": policies(root), "asked": asked(root, rec), "routes": list((rec or {}).get("routes") or []), "groups": found}
 
 
@@ -657,10 +670,21 @@ def check() -> int:
                       notes=dict.fromkeys(policy.LEVELS, "web security check not held"), more=page(root, listed, rec))
 
 
+def current(root: str) -> bool:
+    """Whether the page checks' run kept for the project at ``root`` is of the code as it stands (there is one, and it
+    isn't stale): what the board asks, to start this block without waiting for the tests to end — the run they'd keep
+    is this one, or they've just kept it (``callboard tool websecurity current``)."""
+    rec = record(root)
+    return rec is not None and isinstance(rec.get("served"), str) and bool(rec["served"]) and not stale(root, rec)
+
+
 def main(args: list[str]) -> int:
-    """``callboard tool websecurity [check]``."""
+    """``callboard tool websecurity [check | current]``."""
+    if args == ["current"]:   # (0: the page checks' kept run is of the code as it stands; 1: there's none, or it's of other code)
+        found = policy.find_file()
+        return 0 if found and current(os.path.dirname(os.path.realpath(found))) else 1
     if args and args != ["check"]:
-        print("usage: callboard tool websecurity [check]")
+        print("usage: callboard tool websecurity [check | current]")
         return 2
     try:
         return check()
@@ -672,5 +696,5 @@ def main(args: list[str]) -> int:
 
 if __name__ == "__main__":
     from callboard import cli  # (callboard/cli.py: what every tool's command line does the same)
-    _rc = cli.front(sys.argv[1:], __doc__, "callboard tool websecurity", options=(), commands=("check",))
+    _rc = cli.front(sys.argv[1:], __doc__, "callboard tool websecurity", options=(), commands=("check", "current"))
     sys.exit(main(sys.argv[1:]) if _rc is None else _rc)

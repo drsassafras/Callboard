@@ -112,20 +112,23 @@ TEXT_CALLS, MARKER_CALLS, PLURAL_CALLS, PYTHON_CALLS = ("T", "H"), ("N",), ("P",
 SOURCES: list[str] = []
 
 
-def sources(globs: list[str]) -> list[str]:
+def sources(globs: list[str], root: str = "", catalogs: str | None = None) -> list[str]:
     """The files the texts are read from (full paths, in order): what [i18n] sources' globs match; where it names none,
-    the scripts and pages in the folder the catalogs' folder is in, and the Python of the folder that one is in."""
+    the scripts and pages in the folder the catalogs' folder is in, and the Python of the folder that one is in
+    (``root``, ``catalogs``: another project's, its catalogs' folder as a full path; this one's where they aren't given)."""
     import glob
+    root = root or ROOT
+    catalogs = CATALOGS if catalogs is None else catalogs
     out: list[str] = []
     if globs:
         for g in globs:
-            out += sorted(p for p in glob.glob(os.path.join(ROOT, g), recursive=True) if os.path.isfile(p))
+            out += sorted(p for p in glob.glob(os.path.join(root, g), recursive=True) if os.path.isfile(p))
         return list(dict.fromkeys(out))
-    if not CATALOGS:
+    if not catalogs:
         return []
-    web = os.path.dirname(CATALOGS)
+    web = os.path.dirname(catalogs)
     out += [os.path.join(web, n) for n in sorted(os.listdir(web)) if n.endswith((".js", ".html"))]
-    pkg = os.path.dirname(web) if os.path.normpath(web) != os.path.normpath(ROOT) else web
+    pkg = os.path.dirname(web) if os.path.normpath(web) != os.path.normpath(root) else web
     for dirpath, dirs, files in os.walk(pkg):
         dirs[:] = [d for d in dirs if d not in SKIP]
         out += [os.path.join(dirpath, n) for n in sorted(files) if n.endswith(".py")]
@@ -318,25 +321,27 @@ def _skip_arg(toks, k):
     return k
 
 
-def from_js(path: str, problems: list | None = None):
-    """{key: None | one-form}, plus the token indexes of the literals that were used."""
+def from_js(path: str, problems: list | None = None, calls: tuple | None = None):
+    """{key: None | one-form}, plus the token indexes of the literals that were used (``calls``: the text, marker and
+    plural calls, each a tuple; the project's where they aren't given)."""
+    text_calls, marker_calls, plural_calls = calls or (TEXT_CALLS, MARKER_CALLS, PLURAL_CALLS)
     with open(path, encoding="utf-8") as fh:
         src = fh.read()
     toks = js_tokens(src)
     keys: dict[str, str | None] = {}
     used: set[int] = set()
     for k, (kind, v, pos) in enumerate(toks):
-        if kind != "id" or v not in (*TEXT_CALLS, *MARKER_CALLS, *PLURAL_CALLS) or k + 1 >= len(toks) or toks[k + 1][1] != "(":
+        if kind != "id" or v not in (*text_calls, *marker_calls, *plural_calls) or k + 1 >= len(toks) or toks[k + 1][1] != "(":
             continue
         if k > 0 and toks[k - 1][1] in (".", "function"):
             continue
         line = src.count("\n", 0, pos) + 1
-        if v in (*TEXT_CALLS, *MARKER_CALLS):
+        if v in (*text_calls, *marker_calls):
             got = _literal_chain(toks, k + 2)
             if got:
                 keys.setdefault(got[0], None)
                 used.update(got[2])
-            elif problems is not None and v not in MARKER_CALLS:
+            elif problems is not None and v not in marker_calls:
                 problems.append(f"{os.path.relpath(path, ROOT)}:{line}: {v}() of a variable (fine if its text is marked where it's written)")
         else:
             a = _skip_arg(toks, k + 2)
@@ -666,6 +671,12 @@ def save(code: str, cat: dict) -> None:
     with open(os.path.join(CATALOGS, code + ".json"), "w", encoding="utf-8") as fh:
         json.dump(cat, fh, ensure_ascii=False, indent=1, sort_keys=True)
         fh.write("\n")
+
+
+def text_scripts(files: list[str], calls: tuple | None = None) -> list[str]:
+    """The scripts among ``files`` that have texts to translate (``calls`` as from_js takes them): what leftovers looks
+    through where [i18n] leftover_scripts isn't said."""
+    return [p for p in files if p.endswith(".js") and from_js(p, calls=calls)[0]]
 
 
 def leftovers() -> list[str]:

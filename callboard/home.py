@@ -40,9 +40,48 @@ def version() -> str:
     return m.group(1) if m else ""
 
 
+GIT_SAYS_WHERE = ("GIT_DIR", "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM")   # (set, where a checkout is is git's own to say)
+
+
+def top_seen(here: str) -> str | None:
+    """The top of the checkout ``here`` is in, as the folders themselves show it (the nearest one up that holds a .git
+    folder with a HEAD), git not asked: the plain case, a call of git saved for every command and every test. None
+    where only git can say: a .git that is a file (a worktree, a submodule), inside a .git or a bare repository, a
+    folder that is another's or on another disk, git told where to look (GIT_SAYS_WHERE), or a folder that isn't
+    there. "" when no folder up to the root is a checkout."""
+    if any(k in os.environ for k in GIT_SAYS_WHERE):
+        return None
+    try:
+        at = os.path.realpath(here)
+        first = os.stat(at)
+        if not os.path.isdir(at):
+            return None
+        while True:
+            now = os.stat(at)
+            if now.st_dev != first.st_dev or now.st_uid != os.getuid():
+                return None
+            dot = os.path.join(at, ".git")
+            if os.path.basename(at) == ".git" or (os.path.isfile(os.path.join(at, "HEAD")) and os.path.isdir(os.path.join(at, "objects"))):
+                return None   # (inside a repository's own folder, or a bare one)
+            if os.path.lexists(dot):
+                if os.path.islink(dot) or not os.path.isdir(dot) or os.stat(dot).st_uid != os.getuid():
+                    return None
+                return at if os.path.isfile(os.path.join(dot, "HEAD")) and os.path.isdir(os.path.join(dot, "objects")) else None
+            up = os.path.dirname(at)
+            if up == at:
+                return ""
+            at = up
+    except OSError:
+        return None
+
+
 @memo.held
 def top_of(here: str) -> str:
-    """The top of the checkout ``here`` is in, as it really is; "" when it's in none (asked once a command: callboard/memo.py)."""
+    """The top of the checkout ``here`` is in, as it really is; "" when it's in none (asked once a command: callboard/memo.py).
+    Seen in the folders where that's plain (top_seen), git asked otherwise."""
+    seen = top_seen(here)
+    if seen is not None:
+        return seen
     try:
         got = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=here, capture_output=True, text=True, timeout=20)
     except (OSError, subprocess.TimeoutExpired):

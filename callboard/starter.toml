@@ -238,7 +238,10 @@ review_days = 182
 move = "none"
 
 [upkeep.dev]
-behind = "warn"
+major = "warn"
+minor = "info"
+patch = "info"
+held = "info"
 cves = "warn"
 
 [style.dev]

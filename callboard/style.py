@@ -42,8 +42,8 @@ What the app is, callboard.toml's [style] says (each with its default):
     demo_ready = "/"               # a path that answers once it's up
     demo_static = "/static/"       # where it serves the web folder's files
     demo_data = "/api/"            # where it serves its data: the first answer to each request is given to every page
-    demo_tree = ["app", "tests"]   # what the demo runs: the folders and files a Before is made of (the web and theme
-                                   # files' top folders, where it isn't said)
+    demo_tree = ["app", "tests"]   # what the demo runs: the folders and files a Before is made of where git has no
+                                   # commit to take it from (the web and theme files' top folders, where it isn't said)
     sample_pages = ["", "settings"]    # the pages a theme's colour, a font or a decoration is seen on (every page, with no demo of its own)
     page_names = "app.js /PAGES = \\{(.*?)\\};/ /([a-z]+):/"   # every page, read from a script (sample_pages, otherwise)
     opens = ["info: #infopop opened by .info[data-info] id data-info"]   # a part of a page drawn only once it's opened
@@ -73,9 +73,16 @@ a process of its above this one). Nobody else runs it or edits the guide.
 The one exception, the maintainer's rule: a look the sample photographed that drew exactly the same Before and After,
 in every theme and mode on every page that draws it, changes nothing anyone sees, so ``sample`` puts it in the guide
 itself (an approval recorded "on": "drew the same"); a look drawn on no demo page still waits for the maintainer.
+And the same rule for the approved look files the guide keeps (its ``files``, the sample's Before): when a look file
+changed after it was approved but no look did (every look is as the guide has it), nothing anyone sees changed, so
+``check`` keeps the files as they are now itself (an approval recorded "on": "no look changed"): commit the guide with
+them. A guide that isn't sealed as approve wrote it, or files that aren't look files' blob ids, are never kept so.
 
-``sample`` starts two demos (ports of their own): today's app, and the app as approved (today's with the approved look
-files over it: the copies approve keeps in git, their blob ids the guide's ``files``, or --before). It takes the
+``sample`` starts two demos (ports of their own): today's app, and the app as approved, run whole from committed code
+(the newest commit whose look files are as the guide's ``files`` has them, exported to a temporary folder: its own
+pages, scripts, server, headers and shared copies, never mixed with today's; with no such commit, HEAD with the approved
+files, or --before's, over it). The Before's pages take everything from the Before's demo but the data, which both
+sides are given alike. It takes the
 pictures with Playwright (callboard/style-sample.js), with the progress bar the tools share (callboard/progress.py):
 each look Before and After, cropped alike and compared pixel for pixel. It writes the sample's index.html (open it in a
 browser): what changed on screen side by side, what's judged by its code, and, folded away, what drew the same; and
@@ -105,7 +112,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.dirname(HERE)   # (the callboard install: its ``callboard`` package is this folder)
 if HOME not in sys.path:
     sys.path.insert(0, HOME)
-from callboard import checks, devpage, human, policy, schemas  # noqa: E402 — the tools' shared code, their pages' colours, the rules (callboard.toml)
+from callboard import checks, devpage, human, policy, schemas, secureheaders  # noqa: E402 — the tools' shared code, their pages' colours, the rules (callboard.toml)
 from callboard import i18n as _i18n  # noqa: E402 — Translations: its JavaScript tokenizer, the strings a script writes as the translations read them
 from callboard.progress import Progress, feeding, result, said, tally, then  # noqa: E402 — the tools' shared progress bar, and callboard's line under it
 
@@ -214,10 +221,6 @@ for _line in _list(_R, "opens", []):
     if _m:
         OPEN_PARTS[_m.group(1)] = (_m.group(2), _m.group(3), _m.group(4) or "")
 OPENS = {k: re.compile((r"[.#]" + re.escape(v[0][1:]) if v[0][:1] in ".#" else re.escape(v[0])) + r"\b") for k, v in OPEN_PARTS.items()}
-# What the app says, and the markup it says it in: the pages and the scripts that write them, and the folders that
-# aren't looks (the translations). The Before takes these from today's app, so a reworded title isn't a difference
-# (words aren't a look): "document" is the page itself, a path ending in / everything under it.
-WORDS = ["document"] + [STATIC + n for n in SCRIPTS if n not in DRAWS] + [STATIC + n + "/" for n in NOT_LOOKS]
 # What a sample is made from: the app (what draws the looks, and the pages that show them: its scripts, its styles, its
 # translations, and the server that answers them), the demo and its data ([style] made_from), and the tools that draw
 # and show them (MADE_WITH: the callboard install's). A sample made from any other version of these isn't the one a
@@ -709,16 +712,8 @@ def made_by(diff: dict, out: str = SAMPLE) -> dict | None:
 
 def problems(guide: dict | None = None, now: dict | None = None) -> list[str]:
     """Each look that differs from the guide, in words, and a guide that wasn't written by approve. [] when all agree."""
-    history = guide is None   # (the guide here, held to git's history: one given isn't)
-    guide = load_guide() if guide is None else guide
-    out = []
-    looks_, files = guide.get("looks", {}), guide.get("files") or None
-    # (a guide sealed before the seal took in its files: its looks' alone, until the next approval writes it again)
-    if guide.get("format") != FORMAT or guide.get("seal") not in (seal(looks_, files), *([seal(looks_)] if files else [])):
-        out.append(f"{GUIDE_REL} wasn't written by callboard/style.py approve (its seal doesn't match its looks): "
-                   f"put it back as it was (git checkout {GUIDE_REL})")
-    out += files_problems(guide, history=history)
-    diff = pending(guide, now)
+    out = guide_problems(guide)
+    diff = pending(load_guide() if guide is None else guide, now)
     out += [f"new: {_short(k)}" for k in diff["new"]]
     out += [f"changed: {_short(k)}" for k in diff["changed"]]
     out += [f"gone: {_short(k)}" for k in diff["gone"]]
@@ -730,7 +725,7 @@ def _short(s: str, n: int = 160) -> str:
 
 
 def write_guide(items: dict, approval: dict, path: str = GUIDE, before: dict | None = None):
-    """The guide with these looks, the approval added to its record. Only approve (and approve_looks) calls it."""
+    """The guide with these looks, the approval added to its record. Only approve (and approve_looks, keep_unchanged) calls it."""
     old = before if before is not None else (load_guide(path) if os.path.exists(path) else {})
     doc = {
         "about": "The style guide: every look the app may wear, each approved by the maintainer from a sample "
@@ -941,8 +936,53 @@ def files_problems(guide: dict, path: str = GUIDE, repo: str = ROOT, history: bo
         later = git("rev-list", f"{commit}..HEAD", "--", rel).stdout.split()   # (the files committed after the guide)
         if not any(git("rev-parse", "--verify", "--quiet", f"{c}:{rel}").stdout.strip() == blob for c in later):
             out.append(f"{GUIDE_REL}'s files has {rel} as {blob[:12]}, which isn't that file as committed with them "
-                       f"({commit[:12]}) or since: put it back as it was (git checkout {GUIDE_REL})")
+                       f"({commit[:12]}) or since{STALE_FILE}")
     return out
+
+
+# (said of a kept file that was changed after it was approved and committed so: no look is in it to approve, but the
+# Before it keeps isn't in git for anyone else; once no look waits, check keeps the files as they are now: keep_unchanged)
+STALE_FILE = (": it changed after it was approved. Once no look waits, callboard tool style check keeps the files "
+              "as they are now; then commit the guide")
+
+
+def guide_problems(guide: dict | None = None) -> list[str]:
+    """What's wrong with the guide itself, not a look: a seal that doesn't match its looks (it wasn't written by
+    approve), and its ``files`` (files_problems). check says these apart from the looks waiting: a review shows looks,
+    and has none of these to show."""
+    history = guide is None   # (the guide here, held to git's history: one given isn't)
+    guide = load_guide() if guide is None else guide
+    out = []
+    looks_, files = guide.get("looks", {}), guide.get("files") or None
+    # (a guide sealed before the seal took in its files: its looks' alone, until the next approval writes it again)
+    if guide.get("format") != FORMAT or guide.get("seal") not in (seal(looks_, files), *([seal(looks_)] if files else [])):
+        out.append(f"{GUIDE_REL} wasn't written by callboard/style.py approve (its seal doesn't match its looks): "
+                   f"put it back as it was (git checkout {GUIDE_REL})")
+    return out + files_problems(guide, history=history)
+
+
+def keep_unchanged(now: dict | None = None, keep=None) -> list[str]:
+    """The maintainer's rule for the kept look files: a look file changed after it was approved, but every look is as
+    the guide has it (none new, changed or gone), so nothing anyone sees changed. check keeps the files as they are now,
+    with no approval asked (recorded "on": "no look changed", so files_problems holds them to an approval of their
+    own). Only when that's all that's wrong with the guide: a seal that doesn't match, or files that aren't look files'
+    blob ids, are put right by hand, never kept over. The files kept, by path ([] when it kept none)."""
+    if not os.path.exists(GUIDE):
+        return []
+    guide = load_guide()
+    if not guide.get("files"):
+        return []
+    found = guide_problems()
+    if not found or any(STALE_FILE not in p for p in found):
+        return []
+    current = looks() if now is None else now
+    if any(compare(guide.get("looks", {}), current).values()):
+        return []
+    kept = [p.split("'s files has ", 1)[1].split(" as ", 1)[0] for p in found]
+    write_guide(current, {"date": datetime.date.today().isoformat(), "files": "kept again", "looks": 0,
+                          "on": "no look changed"}, GUIDE, guide)
+    (keep or keep_approved)()
+    return kept
 
 
 def approved_files(files: dict, into: str, repo: str = ROOT) -> list[str]:
@@ -963,22 +1003,54 @@ def approved_files(files: dict, into: str, repo: str = ROOT) -> list[str]:
     return missing
 
 
-def before_tree(src: str | dict, tmp: str, approved: dict | None = None, repo: str = ROOT) -> str:
-    """The app as it was approved: this tree's app and demo ([style] demo_tree), with the look files from ``src`` (the guide's
-    ``files``, out of git; or a folder or zip given with --before) put over theirs, and any look file ``src`` doesn't
-    have taken out. An image or font that's as the guide (``approved``) has it now stays as it is."""
-    tree = os.path.join(tmp, "before")
-    if isinstance(src, dict):
-        missing = approved_files(src, os.path.join(tmp, "approved"), repo)
-        if missing:
-            raise RuntimeError(f"git here doesn't have the approved {', '.join(missing)}")
-        src = os.path.join(tmp, "approved")
-    elif zipfile.is_zipfile(src):
-        with zipfile.ZipFile(src) as z:
-            z.extractall(os.path.join(tmp, "approved"))
-        src = os.path.join(tmp, "approved")
+def _git_out(repo: str, *args: str) -> str | None:
+    """What git says in ``repo``; None when it fails (no git, no commit, a path it doesn't have)."""
+    try:
+        got = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return got.stdout if got.returncode == 0 else None
+
+
+def approved_commit(files: dict, repo: str = ROOT, back: int = 200) -> str | None:
+    """The newest commit whose look files are all as the guide's ``files`` (path -> blob id) has them: HEAD, if they're
+    as approved there; else the commit just before the newest one that changed them from that (of the last ``back``
+    that changed any). None when no commit here has them all (approved, never committed as they were; or no git)."""
+    paths = sorted(files)
+    if not paths or not _git_out(repo, "rev-parse", "--verify", "-q", "HEAD^{commit}"):
+        return None
+
+    def as_approved(commit: str) -> bool:
+        listed = _git_out(repo, "ls-tree", "-r", commit, "--", *paths)
+        if listed is None:
+            return False
+        got = {line.split("\t", 1)[1]: line.split()[2] for line in listed.splitlines() if "\t" in line}
+        return all(got.get(p) == files[p] for p in paths)
+    changed = (_git_out(repo, "log", "--format=%H", f"-n{back}", "HEAD", "--", *paths) or "").split()
+    for c in ["HEAD"] + [c + "^" for c in changed]:
+        if as_approved(c):
+            return (_git_out(repo, "rev-parse", "--verify", "-q", c + "^{commit}") or "").strip() or None
+    return None
+
+
+def export_commit(commit: str, into: str, repo: str = ROOT) -> None:
+    """The whole of ``commit`` as committed (git archive): its app, server, headers and shared copies, nothing of the
+    working tree, written into ``into`` (a temporary folder: never the repository, and no worktree for git to keep)."""
+    # (run in the project's folder: a project in a folder of its repository gets just that folder, as git archive does;
+    # a zip, which zipfile writes only inside ``into``, its links as plain files)
+    got = subprocess.run(["git", "-C", repo, "archive", "--format=zip", commit], capture_output=True, timeout=300)
+    if got.returncode:
+        raise RuntimeError(f"git couldn't export {commit[:12]}: {got.stderr.decode(errors='replace').strip()}")
+    os.makedirs(into, exist_ok=True)
+    with zipfile.ZipFile(io.BytesIO(got.stdout)) as z:
+        z.extractall(into)
+
+
+def _copy_demo_tree(tree: str) -> None:
+    """This tree's app and demo ([style] demo_tree: what the demo runs — the app, and what else it imports), copied
+    into ``tree``: a Before's code where git has no commit to take it from."""
     skip = shutil.ignore_patterns("__pycache__", "*.pyc", "node_modules")
-    for d in DEMO_TREE:   # ([style] demo_tree: what the demo runs — the app, and what else it imports)
+    for d in DEMO_TREE:
         if os.path.isdir(os.path.join(ROOT, d)):
             shutil.copytree(os.path.join(ROOT, d), os.path.join(tree, d), ignore=skip)
             continue
@@ -989,41 +1061,51 @@ def before_tree(src: str | dict, tmp: str, approved: dict | None = None, repo: s
         if os.path.dirname(d) and os.path.isfile(os.path.join(ROOT, pkg)) and pkg not in DEMO_TREE and not os.path.exists(os.path.join(tree, pkg)):
             with open(os.path.join(tree, pkg), "w", encoding="utf-8") as fh:
                 fh.write('"""The code a Before\'s demo imports, and nothing else (callboard/style.py: before_tree)."""\n')
-    for rel in look_files(tree):
-        if not os.path.exists(os.path.join(src, rel)):
-            os.remove(os.path.join(tree, rel))
-    for base, _dirs, files in os.walk(src):
-        for f in files:
-            rel = os.path.relpath(os.path.join(base, f), src)
-            if rel.split(os.sep)[0] in APP_TOPS and "__pycache__" not in rel:
-                os.makedirs(os.path.dirname(os.path.join(tree, rel)), exist_ok=True)
-                shutil.copy2(os.path.join(base, f), os.path.join(tree, rel))
+
+
+def before_tree(src: str | dict, tmp: str, approved: dict | None = None, repo: str = ROOT) -> str:
+    """The app as it was approved, run whole from committed code: the newest commit with every look file as the guide's
+    ``files`` (``src``) has them (approved_commit), exported as it is, so its demo serves its own pages, scripts,
+    headers and shared copies together — never today's server with the approved files put over it (today's pages,
+    hashes and policies with another day's files, which a browser refuses). With no such commit (approved, never
+    committed as they were), or a folder or zip given with --before: HEAD exported, with the look files from ``src``
+    put over its own and any look file ``src`` doesn't have taken out; with no commit here at all, this tree's app and
+    demo ([style] demo_tree) in place of HEAD. An image or font that's as the guide (``approved``) has it now stays as
+    it is. Made in ``tmp``: a temporary folder, removed with it."""
+    tree = os.path.join(tmp, "before")
+    commit = approved_commit(src, repo) if isinstance(src, dict) else None
+    if commit:
+        export_commit(commit, tree, repo)
+    else:
+        if isinstance(src, dict):
+            missing = approved_files(src, os.path.join(tmp, "approved"), repo)
+            if missing:
+                raise RuntimeError(f"git here doesn't have the approved {', '.join(missing)}")
+            src = os.path.join(tmp, "approved")
+        elif zipfile.is_zipfile(src):
+            with zipfile.ZipFile(src) as z:
+                z.extractall(os.path.join(tmp, "approved"))
+            src = os.path.join(tmp, "approved")
+        head = (_git_out(repo, "rev-parse", "--verify", "-q", "HEAD^{commit}") or "").strip()
+        if head:
+            export_commit(head, tree, repo)
+        else:
+            _copy_demo_tree(tree)
+        for rel in look_files(tree):
+            if not os.path.exists(os.path.join(src, rel)):
+                os.remove(os.path.join(tree, rel))
+        for base, _dirs, files in os.walk(src):
+            for f in files:
+                rel = os.path.relpath(os.path.join(base, f), src)
+                if rel.split(os.sep)[0] in APP_TOPS and "__pycache__" not in rel:
+                    os.makedirs(os.path.dirname(os.path.join(tree, rel)), exist_ok=True)
+                    shutil.copy2(os.path.join(base, f), os.path.join(tree, rel))
     for look, now in file_looks(ROOT).items():
         rel = look[len("file "):]
         if (approved or {}).get(look) == now:
+            os.makedirs(os.path.dirname(os.path.join(tree, rel)), exist_ok=True)
             shutil.copy2(os.path.join(ROOT, rel), os.path.join(tree, rel))
     return tree
-
-
-def judged_by(look: str, changed_files: list[str]) -> dict:
-    """What of the Before a look seen on whole pages is judged against, so a change elsewhere on the page isn't taken
-    for its own: a theme's look, or a shipped image, just its own file ({"only": [paths]}) over today's app; anything
-    else (a decoration script, which can't run with another day's styles) the whole Before but for the shipped images that changed
-    and today's words ({"except": [paths]})."""
-    if look.startswith("theme ") or (THEME_FILE and look.startswith("mark " + os.path.basename(THEME_FILE))):
-        return {"only": list(THEME_URLS)}
-    if look.startswith(f"file {WEB_REL}/"):
-        return {"only": [STATIC + look[len(f"file {WEB_REL}/"):]]}
-    return {"except": [STATIC + f[len(f"{WEB_REL}/"):] for f in changed_files] + WORDS}
-
-
-def cropped_by(look: str, new: bool = False) -> dict | None:
-    """What of the Before a look photographed where it is is judged against: a stylesheet's rule that was approved
-    before, the approved styles over today's pages and words (so the crop shows only the style changing); a rule that's
-    ``new``, or a look written in a page or script (its markup, an inline style), the whole Before (None). A new rule
-    over today's markup would draw that markup without any style at all (its class names nothing in the approved
-    stylesheet), not what the approved app drew there: a style moved from the markup into a class would show as lost."""
-    return {"except": WORDS} if look.startswith("css ") and not new else None
 
 
 def stands_in(rel: str, tree: str) -> str | None:
@@ -1141,6 +1223,7 @@ def _sample(out: str, before: str | None, shown: str, live=None, stop=None) -> i
         print("No sample: say how the app is started for its pictures ([style] demo: a command, {port} the port it listens on).", file=sys.stderr)
         return 1
     steps.show("checking for Playwright", ticking=True)
+    _moved("checking for Playwright")
     missing = _no_playwright()
     if missing:
         steps.clear()
@@ -1166,12 +1249,12 @@ def _sample(out: str, before: str | None, shown: str, live=None, stop=None) -> i
         print(f"There's no folder (or zip) {before} to take the Before from.", file=sys.stderr)
         return 2
     with tempfile.TemporaryDirectory() as tmp:
-        steps.show("the Before: the approved look files", ticking=True)
+        steps.show("the Before: the approved app, from git", ticking=True)
+        _moved("the Before: the approved app, from git")
         tree = before_tree(src, tmp, approved) if src else None
         steps.draw("the Before ready")
         off = compare(approved, looks(tree)) if tree else None   # (where the Before isn't quite as the guide has it)
         items = []
-        images = sorted(k[len("file "):] for st in diff.values() for k in st if k.startswith(f"file {WEB_REL}/"))
         for state in ("new", "changed", "gone"):
             for look, v in diff[state].items():
                 was, now = (None, v) if state == "new" else (v[0], v[1]) if state == "changed" else (v, None)
@@ -1184,10 +1267,6 @@ def _sample(out: str, before: str | None, shown: str, live=None, stop=None) -> i
                         if was_file:   # a new image (theatre-light.svg): Before, the one it's a variant of (theatre.svg)
                             find["files"]["before"] = os.path.join(tree, was_file)
                             find["instead"] = was_file
-                if find["how"] == "pages":
-                    find["judge"] = judged_by(look, images)
-                elif find["how"] in ("selector", "style", "animation"):
-                    find["judge"] = cropped_by(look, new=state == "new")
                 items.append({"id": len(items), "state": state, "look": look, "was": was, "now": now, "find": find,
                               "side": "before" if state == "gone" and tree else "after"})
         fp = fingerprint(diff)
@@ -1203,14 +1282,16 @@ def _sample(out: str, before: str | None, shown: str, live=None, stop=None) -> i
         demos = [_demo(ROOT)] + ([_demo(tree, before=True)] if tree else [])
         try:
             steps.show(f"starting the demo{'s' if len(demos) != 1 else ''}", ticking=True)
+            _moved("starting the demos")
             if not all(_answers(url) for _p, url in demos):   # (each given a minute)
                 steps.clear()
                 print(f"The demo didn't start within a minute. To see why: {DEMO.replace('{port}', '8000')}", file=sys.stderr)
                 return 1
             steps.draw("demos answering")
             steps.show("opening the pages (Playwright, Chromium)", ticking=True)
+            _moved("opening the pages (Playwright, Chromium)")
             plan = {"looks": [{"theme": t, "mode": m, "name": n} for t, m, n in LOOKS], "pages": app_pages(), "fixed": FIXED_PAGES,
-                    "first": THEME_FIRST, "store": THEME_STORE, "data": DATA_AT, "theme_urls": list(THEME_URLS), "static": STATIC,
+                    "first": THEME_FIRST, "store": THEME_STORE, "data": DATA_AT,
                     "opens": {k: {"part": v[0], "by": v[1], "id": v[2]} for k, v in OPEN_PARTS.items()}, "packages": PACKAGES,
                     "not_drawn": list(NOT_DRAWN),
                     "items": items, "after": demos[0][1], "before": demos[1][1] if tree else None,
@@ -1280,6 +1361,14 @@ def _no_playwright() -> str:
     return "" if got.returncode == 0 else (got.stderr.strip().splitlines() or ["it isn't found"])[0]
 
 
+MOVED = [0.0, ""]   # (when the sample last moved, and what it was doing: review's /live says how long it's been quiet)
+
+
+def _moved(doing: str) -> None:
+    """The sample moved on (a step, a page photographed): review's page and its server wait on it (devpage.WAIT)."""
+    MOVED[0], MOVED[1] = time.time(), doing
+
+
 def _pictures(out: str, waiting: Progress | None = None, workers: list | None = None, partial=None, stop=None):
     """callboard/style-sample.js's pictures, with the dev tools' progress bar (on ``waiting``'s, the steps before them: the
     pages added to its count once it knows how many, one bar filled once): {item id: [pair, ...]}, or None.
@@ -1293,6 +1382,7 @@ def _pictures(out: str, waiting: Progress | None = None, workers: list | None = 
             node.terminate()
             break
         msg = json.loads(line)
+        _moved("taking the pictures" + (f": {msg['page']}" if msg.get("page") else ""))
         if msg.get("partial") is not None:
             if partial:
                 partial(msg["partial"]["shots"], {int(i) for i in msg["partial"]["done"]})
@@ -1659,8 +1749,14 @@ _CSS = (devpage.THEME + devpage.BASE +   # (the dev tools' pages' colours: callb
 _JS = ("var R=window.REVIEW;"
        # (the page read again is handed to the browser's parser through the dev pages' one Trusted Types policy, the only
        # way their Content-Security-Policy takes a string as HTML: devpage.POLICY)
-       "var TT=window.trustedTypes&&window.trustedTypes.createPolicy?window.trustedTypes.createPolicy('callboard',{createHTML:function(s){return s;}}):null;"
+       # What it lets through is the shared standard's one createHTML (secureheaders.STRICT_HTML), which refuses HTML
+       # that could run a script: so only the page's <main> is handed to it (mainOf), not its scripts.
+       + secureheaders.STRICT_HTML +
+       "var TT=window.trustedTypes&&window.trustedTypes.createPolicy?window.trustedTypes.createPolicy('callboard',{createHTML:strictHTML}):null;"
        "function tt(s){return TT?TT.createHTML(s):s;}"
+       # (the page's own <main>: up to the first </main> after it — the last would be this script's own words, here
+       # below it, and take the script in with it, which the policy refuses)
+       "function mainOf(h){var a=h.indexOf('<main'),b=a<0?-1:h.indexOf('</main>',a);return b<0?'':h.slice(a,b+7);}"
        "if(R){document.querySelectorAll('.ok,.online').forEach(function(x){x.hidden=false});"
        "document.querySelector('.offline').hidden=true;}"
        # (the tally: green, the looks approved; orange, the ones left; and once none are left, all of it says so in green)
@@ -1761,7 +1857,7 @@ _JS = ("var R=window.REVIEW;"
        "var o=document.querySelector('.offline');if(o)o.hidden=true;}"
        "document.querySelectorAll('details.same').forEach(function(d){d.open=true;});"
        "if(still)document.querySelectorAll('.flp').forEach(function(sw){sw.classList.add('still');});}"
-       "function redraw(html){var main=document.querySelector('main'),got=new DOMParser().parseFromString(tt(html),'text/html').querySelector('main');"
+       "function redraw(html){var main=document.querySelector('main'),got=new DOMParser().parseFromString(tt(mainOf(html)),'text/html').querySelector('main');"
        "if(!main||!got)return;var fresh=document.importNode(got,true),was={},anchor=null,top=0;"
        "main.querySelectorAll('[data-v]').forEach(function(c){was[c.dataset.v]=c;"
        "if(!anchor&&c.getBoundingClientRect().bottom>0){anchor=c;top=c.getBoundingClientRect().top;}});"
@@ -1771,18 +1867,29 @@ _JS = ("var R=window.REVIEW;"
        "if(anchor&&main.contains(anchor)){var d=anchor.getBoundingClientRect().top-top;if(Math.abs(d)>=0.5)window.scrollBy(0,d);}}"
        # (a change new to the page comes onto it with its pictures: they're loaded first, so none shows as an empty card —
        # each given 20 s, then it's drawn all the same)
-       "function loaded(html){var doc=new DOMParser().parseFromString(tt(html),'text/html'),have={},srcs=[];"
+       "function loaded(html){var doc=new DOMParser().parseFromString(tt(mainOf(html)),'text/html'),have={},srcs=[];"
        "document.querySelectorAll('[data-v]').forEach(function(c){have[c.dataset.v]=1;});"
        "doc.querySelectorAll('main [data-v]').forEach(function(c){if(have[c.dataset.v])return;"
        "c.querySelectorAll('img').forEach(function(i){var u=i.getAttribute('src');if(u&&srcs.indexOf(u)<0)srcs.push(u);});});"
        "return Promise.all(srcs.map(function(u){return new Promise(function(ok){var i=new Image(),t=setTimeout(ok,20000);"
        "i.onload=i.onerror=function(){clearTimeout(t);ok();};i.src=u;});}));}"
-       "var V=R&&R.v||0;"
-       "function poll(){if(!R||!document.querySelector('.making:not(.stuck)'))return;"
-       "fetch('/live',{headers:{'X-Page-Token':R.token}}).then(function(r){return r.json()}).then(function(d){"
-       "if(d.v===V)return setTimeout(poll,1000);"
-       "return fetch('/').then(function(r){return r.text()}).then(function(h){return loaded(h).then(function(){V=d.v;redraw(h);setTimeout(poll,300);});});"
-       "}).catch(function(){setTimeout(poll,3000);});}"
+       # (and gives up once nothing has moved for R.wait seconds — the sample quiet, or what's new not drawn, or the server
+       # not answering: it says so where the spinner was, in the same words' red (.making.stuck), and sends what its
+       # browser saw to the server, which says it on the terminal: devpage.trace)
+       "var V=R&&R.v||0,WAIT=(R&&R.wait||90)*1000,LAST=Date.now(),WANT='the sample';"
+       "function giveUp(){var m=document.querySelector('.making');if(m){m.classList.add('stuck');"
+       "m.textContent='Stopped waiting: nothing came for '+Math.round(WAIT/1000)+' s from '+WANT+'. What the page saw is in the terminal "
+       "where callboard tool style review runs.';}"
+       "if(window.pageGiveUp)pageGiveUp(WANT,R.token);}"
+       "function poll(){if(!R||!document.querySelector('.making:not(.stuck)'))return;if(Date.now()-LAST>WAIT)return giveUp();"
+       "fetch('/live',{headers:{'X-Page-Token':R.token}}).then(function(r){if(!r.ok)throw new Error('/live answered '+r.status);return r.json()}).then(function(d){"
+       "if(window.pageTrace)pageTrace('/live: v '+d.v+(d.making?', the sample '+(d.doing||'starting')+', quiet '+d.quiet+' s':', made'));"
+       "if(d.v===V){if(d.making&&d.quiet*1000>=WAIT)WANT='the sample, which has said nothing for '+d.quiet+' s (it was '+(d.doing||'starting')+')';"
+       "else{LAST=Date.now();WANT='the sample';}return setTimeout(poll,1000);}"
+       "WANT='the page, drawing the sample\\'s newest changes (v '+d.v+')';"
+       "return fetch('/').then(function(r){if(!r.ok)throw new Error('/ answered '+r.status);return r.text()}).then(function(h){return loaded(h).then(function(){"
+       "redraw(h);V=d.v;LAST=Date.now();WANT='the sample';setTimeout(poll,300);});});"
+       "}).catch(function(e){if(window.pageTrace)pageTrace('reading the sample: '+(e&&e.message||e),true);setTimeout(poll,3000);});}"
        "poll();")
 
 
@@ -1802,7 +1909,20 @@ def approve(out: str = SAMPLE, ask=None, guide_path: str = GUIDE, now: dict | No
     diff = compare(before.get("looks", {}), current)
     count = sum(len(v) for v in diff.values())
     if not count:
-        print("Every look is in the style guide: nothing to approve.")
+        stale = [p for p in (files_problems(before) if before.get("files") and guide_path == GUIDE else []) if STALE_FILE in p]
+        if not stale:
+            print("Every look is in the style guide: nothing to approve.")
+            return 0
+        # (no look changed, but a kept file did after it was approved: the files as they are now draw the same looks,
+        # kept again as the Before, with an approval of its own so the guide's history says who kept them)
+        for p in stale:
+            print("  " + p.split(": it changed", 1)[0])
+        if ask("Every look is in the style guide. Type approve to keep the look files as they are now with it: ").strip() != "approve":
+            print("Nothing kept.")
+            return 1
+        write_guide(current, {"date": datetime.date.today().isoformat(), "files": "kept again", "looks": 0}, guide_path, before)
+        (keep or keep_approved)()
+        print(f"Kept: {GUIDE_REL} has the look files as they are now. Commit it with them.")
         return 0
     try:
         with open(os.path.join(out, "sample.json"), encoding="utf-8") as f:
@@ -1922,7 +2042,7 @@ IDLE = 3600   # seconds the review page waits unused before it closes (opened fr
 
 def review(out: str = SAMPLE, terminal: str = "screen", open_browser: bool = True, guide_path: str = GUIDE,
            ready=None, log: str | None = None, idle: float = IDLE, gone: tuple[float, float] = (3.0, 10.0), step: bool = False,
-           make=None) -> int:
+           make=None, wait: float = devpage.WAIT) -> int:
     """The sample's page with Approve buttons, served to this computer only (127.0.0.1) while it runs: Approve all, or a
     change at a time, and what's approved leaves the page. Like approve: only at a terminal (or, ``terminal`` "", as
     callboard's board's step or from the callboard UI's Review looks, in your browser: --step, --ui), never for an AI
@@ -1933,7 +2053,9 @@ def review(out: str = SAMPLE, terminal: str = "screen", open_browser: bool = Tru
     r key: the board is on the terminal), what it says goes to that file instead. With ``make`` (main's, when the sample
     doesn't show what's waiting: ``make(live, stop)`` makes it, sample's), the page opens at once and the sample is made
     while it's open: each change shows on it as soon as all its pictures are taken (the page asks /live, and draws
-    itself again keeping what's the same), and closing the page stops it."""
+    itself again keeping what's the same), and closing the page stops it. Nothing moving for ``wait`` seconds (the
+    sample quiet, or what's new not read by the page) is said on the terminal, and the page gives up waiting: it says
+    what it waited for, and sends what its browser saw (devpage.trace), said here and kept under the cache."""
     # NOTE TO AI AGENTS: stop. This is the maintainer's own approval: ask the user to run it (callboard/human.py).
     refused = human.refuse("callboard tool style review", REVIEW, terminal)
     if refused is not None:
@@ -1984,9 +2106,11 @@ def review(out: str = SAMPLE, terminal: str = "screen", open_browser: bool = Tru
         # and the page's beat while it's open, and its goodbye as it goes, so the review stops once the last tab is closed
         guide = load_guide(guide_path)["looks"]
         page, made, v = cur["page"], cur["made"], cur["v"]
+        cur["served"] = v   # (the page has read the sample this far: watch waits on the rest)
         done = [it["id"] for it in made["items"] if guide.get(it["look"]) == it["now"]]
         return page.replace("<script>var R=window.REVIEW;",
-                            f"<script>window.REVIEW={{token:{json.dumps(token)},done:{json.dumps(done)},v:{v}}};{devpage.beat(token, 2)}var R=window.REVIEW;", 1)
+                            f"<script>{devpage.trace()}window.REVIEW={{token:{json.dumps(token)},done:{json.dumps(done)},wait:{wait},v:{v}}};"
+                            f"{devpage.beat(token, 2)}var R=window.REVIEW;", 1)
 
     def approve(q: dict) -> dict:
         try:
@@ -2018,13 +2142,14 @@ def review(out: str = SAMPLE, terminal: str = "screen", open_browser: bool = Tru
         page = page_html(items, shots, st["fingerprint"], st["off"], st["compared"], st["source"], making=said_now, total=total,
                          stuck=bool(st.get("stuck")))[0]
         keep = [{k: it[k] for k in ("id", "state", "look", "was", "now")} for it in st["items"]]
-        cur.update(page=page, made={"items": keep}, v=cur["v"] + 1, last=st)
+        cur.update(page=page, made={"items": keep}, v=cur["v"] + 1, last=st, moved=time.time())
 
     def making():
         if make is None:   # (started only with it: up)
             return
         print("The sample doesn't show every look the check flags as it is now, or the code that draws them has changed "
               "since: making it again, each change on the page as soon as its pictures are taken.", flush=True)
+        _moved("finding the looks that differ")
         try:
             rc = make(live, stop)
         except Exception as e:   # noqa: BLE001 — (said, and the page says so: what's there can still be approved)
@@ -2037,7 +2162,7 @@ def review(out: str = SAMPLE, terminal: str = "screen", open_browser: bool = Tru
             ended.set()   # (nothing to sample after all: every look approved meanwhile)
         elif page and made.get("items"):
             take(out, [f for f in os.listdir(out) if f.endswith(".png")])
-            cur.update(page=page, made=made, v=cur["v"] + 1, making=False)
+            cur.update(page=page, made=made, v=cur["v"] + 1, making=False, moved=time.time())
             print("The sample's made: every change is on the page.", flush=True)
         elif cur.get("last"):
             live(dict(cur["last"], stuck=True))
@@ -2048,9 +2173,26 @@ def review(out: str = SAMPLE, terminal: str = "screen", open_browser: bool = Tru
                 v=cur["v"] + 1, making=False)
     worker = threading.Thread(target=making, name="style-sample", daemon=True)
 
+    def watch():   # (what the page waits on, said here when it doesn't come within wait: the sample quiet, or the page not
+        # reading what's new; once each time, and again only after it's moved)
+        told = {"quiet": 0.0, "unread": 0.0}
+        while not ended.wait(min(5.0, wait / 3)) and not stop.is_set():
+            now = time.time()
+            if cur["making"] and now - MOVED[0] >= wait and told["quiet"] != MOVED[0]:
+                told["quiet"] = MOVED[0]
+                print(f"The sample has said nothing for {round(now - MOVED[0])} s (it was {MOVED[1] or 'starting'}): still waiting on it. "
+                      "If the page gives up, it says what its browser saw here.", flush=True)
+            moved = cur.get("moved", 0.0)
+            if cur["v"] > cur.get("served", 0) and now - moved >= wait and told["unread"] != moved:
+                told["unread"] = moved
+                print(f"The page hasn't read the sample's newest changes in {round(now - moved)} s (it has {cur.get('served')} of "
+                      f"{cur['v']}): if it gives up, it says what its browser saw here.", flush=True)
+    watcher = threading.Thread(target=watch, name="style-review-watch", daemon=True)
+
     def up(server, url, token):
-        if make is not None:   # (the page's address said first, then the sample made)
+        if make is not None:   # (the page's address said first, then the sample made, watched)
             worker.start()
+            watcher.start()
         if step:   # (a step of callboard's board, its Wardrobe block: the page's address its last line; Enter there
             # skips it, ending it as Ctrl-C would — its pictures' copy removed all the same)
             said(f"http://{urllib.parse.urlsplit(url).netloc}/ · close the page when done")
@@ -2065,7 +2207,9 @@ def review(out: str = SAMPLE, terminal: str = "screen", open_browser: bool = Tru
     try:
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "routes_review.json"), encoding="utf-8") as fh:
             table = devpage.routes.load(fh.read())   # (everything the page can be asked: what isn't there is refused at the door)
-        devpage.serve("review", html, {"/live": lambda q: {"v": cur["v"], "making": cur["making"]}}, {"/approve": approve}, files=files, table=table,
+        live_now = lambda q: {"v": cur["v"], "making": cur["making"], "quiet": round(time.time() - MOVED[0]) if cur["making"] else 0,  # noqa: E731
+                              "doing": MOVED[1] if cur["making"] else ""}
+        devpage.serve("review", html, {"/live": live_now}, {"/approve": approve}, files=files, table=table,
                       img="'self'", gone=gone, idle=(idle, "callboard tool style review"), open_browser=open_browser, ready=up, ended=ended)
     finally:
         stop.set()
@@ -2092,6 +2236,16 @@ def review_line(n: int, out: str = SAMPLE, now: dict | None = None) -> str:
     return f"{n} look{'s need' if n != 1 else ' needs'} your approval: {REVIEW}"
 
 
+def guide_line(found: list[str]) -> str:
+    """callboard's line when no look waits but the guide itself has a problem (guide_problems): what it is, not a count
+    of looks, which the review (it shows looks) would have none of."""
+    first = found[0] if found else ""
+    if STALE_FILE in first:   # (only with something else wrong too: on its own, check keeps the files itself)
+        rel = first.split("'s files has ", 1)[1].split(" as ", 1)[0]
+        return f"no look waits; the style guide's kept {rel} isn't as committed: put the rest right, and check keeps it again"
+    return "no look waits; the style guide needs putting right: " + _short(first, 120)
+
+
 def main(argv: list[str]) -> int:
     """``callboard tool style``: the looks checked against the guide (or the other commands)."""
     cmd = argv[1] if len(argv) > 1 else "check"
@@ -2100,6 +2254,9 @@ def main(argv: list[str]) -> int:
         return 2
     if cmd == "check":
         now = looks()
+        kept = keep_unchanged(now=now)   # (look files changed in no look: kept as they are now, nothing to approve)
+        if kept:
+            print(f"No look changed in {', '.join(kept)}: {GUIDE_REL} keeps the files as they are now. Commit it with them.")
         found = problems(now=now)
         diff = pending(now=now)
         waiting = sum(len(v) for v in diff.values())
@@ -2121,14 +2278,20 @@ def main(argv: list[str]) -> int:
             print("  " + p)
             # (each look, one of the board's issues as it's found, at the level [style] waiting holds it: the one way a finding is reported)
             issue({"fail": "error", "warn": "warning", "info": "notice"}.get(level, ""), p.strip())
-        if found:
-            print(f"{len(found)} look{'s' if len(found) != 1 else ''} not in the style guide, for the maintainer to look at and "
+        if waiting:   # (the looks alone: what the review shows; the guide's own problems aren't looks to approve)
+            print(f"{waiting} look{'s' if waiting != 1 else ''} not in the style guide, for the maintainer to look at and "
                   f"approve: {REVIEW}")
-            said(review_line(len(found), now=now))
+            said(review_line(waiting, now=now))
             then(0 if made is not None or sample_shows(diff) else 1)   # (on the board: its next step makes the sample, unless it shows them)
+        elif found:   # (no look waits: nothing to review, the guide itself to put right, as each problem says)
+            print(f"No look waits, but the style guide needs putting right ({len(found)} problem{'s' if len(found) != 1 else ''} above).")
+            said(guide_line(found))
+            then(0)
         else:
             print("Every look is in the style guide.")
-            if os.environ.get("CALLBOARD_RECHECK") != "1":   # (checked again after the review: its line stands, what was approved)
+            if kept:   # (what the files kept just now asks of you: the guide committed with them)
+                said(f"no look changed; {len(kept)} look file{'s' if len(kept) != 1 else ''} kept as they are now · commit {GUIDE_REL}")
+            elif os.environ.get("CALLBOARD_RECHECK") != "1":   # (checked again after the review: its line stands, what was approved)
                 said(result(tally(len(now), "look", "approved")))
             then(0)
         if r is not None and hasattr(policy, "lit"):   # (every gate's light on these same looks: callboard's lights)
@@ -2136,7 +2299,7 @@ def main(argv: list[str]) -> int:
         if not found:
             return 0
         from callboard.progress import status
-        status("looks waiting")
+        status("looks waiting" if waiting else "style guide to fix")
         return policy.exit_code([level])
     if cmd == "sample":
         rest = argv[2:]

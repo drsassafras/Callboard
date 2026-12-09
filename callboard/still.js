@@ -36,7 +36,12 @@ const SHOT = Object.freeze({ animations: "disabled", caret: "hide" });
 let DATA = "/api/";   // (where the app serves its data: dataAt, [style] demo_data)
 function dataAt(prefix) { if (prefix) DATA = prefix; }
 function isData(req) {
-  return req.method() === "GET" && new URL(req.url()).pathname.startsWith(DATA);
+  return req.method() === "GET" && ofData(req);
+}
+// Whether a request is to the app's data server at all, whatever its method: a page's POST there (a scan started, a
+// setting sent) goes to the one demo whose data every picture is given, never to another side's own.
+function ofData(req) {
+  return new URL(req.url()).pathname.startsWith(DATA);
 }
 
 function frozen(answers) {
@@ -160,4 +165,4 @@ function placed(sides) {
   }]));
 }
 
-module.exports = { SHOT, isData, dataAt, frozen, fontsFirst, settle, watch, unfinished, crops, placed };
+module.exports = { SHOT, isData, ofData, dataAt, frozen, fontsFirst, settle, watch, unfinished, crops, placed };

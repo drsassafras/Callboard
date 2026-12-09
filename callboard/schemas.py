@@ -9,7 +9,7 @@ here. These are as Plex Cache's tools have them, where they came from; a project
 
 import os
 
-from callboard import toolsettings
+from callboard import budget, toolsettings
 from callboard.policy import Schema, Setting
 
 TESTS = Schema("tests", "Tests", {
@@ -21,9 +21,9 @@ TESTS = Schema("tests", "Tests", {
     # the runners, one per language the tests are in (callboard/unittests.py): each on where the project has tests in
     # it, unless the file says; a project's own tests/run.py has none of them
     "python": Setting("toggle", "the Python tests: pytest where the project uses it, else unittest's discovery", tool="unittests", lang="python"),
-    "workers": Setting("text", "how many processes run the tests at once: a number, or auto (two per CPU core); not set: one, safe for tests that share "
+    "workers": Setting("text", "how many processes run the tests at once: a number, or auto (one and a half per CPU core); not set: one, safe for tests that share "
                        "files or ports (the Python tests split by class, each class whole on one; go test -p)", tool="unittests",
-                       choices=(("auto", "Auto", f"{2 * (os.cpu_count() or 1)} at once", f"two per CPU core, {os.cpu_count() or 1} cores on this computer"),),
+                       choices=(("auto", "Auto", f"{budget.each(budget.folder())} at once", f"one and a half per CPU core, {os.cpu_count() or 1} cores on this computer"),),
                        typed="A number", says="{} at once", unset="1 at a time"),   # (callboard/unittests.py's workers reads it)
     "go": Setting("toggle", "the Go tests: go test ./..., each test counted", tool="unittests", lang="go"),
     # (each runner's own settings, as callboard/toolsettings.py has them: shown under the runner, read layer by layer)
@@ -67,16 +67,16 @@ I18N = Schema("i18n", "Translations", {
                      "or a catalog for no language the app offers", label="Language code isn't BCP 47"),
     "quality": Setting("level", "a translation that differs from its English where it shouldn't: spaces at either end, a doubled space, line breaks, "
                        "the closing punctuation, the English left as it is, or far longer", label="Translation needs a look"),
-    "catalogs": Setting("text", "the folder of the catalogs, one <code>.json per language (found where it isn't said: a folder named i18n or locales)"),
+    "catalogs": Setting("text", "the folder of the catalogs, one <code>.json per language (found where it isn't said: a folder named i18n or locales)", detect="catalogs"),
     "sources": Setting("list", "the files the texts are read from, as globs from the project's root (where it isn't said: the scripts and pages beside the catalogs' folder, and the Python around them)"),
     "text_calls": Setting("list", "the calls a script passes a text through (T, H)"),
     "marker_calls": Setting("list", "the calls that mark a text for translating where it's written (N)"),
     "plural_calls": Setting("list", "the calls a script passes a plural's two forms through (P, PH)"),
     "python_calls": Setting("list", "the calls Python passes a text through (M)"),
-    "leftover_scripts": Setting("list", "the scripts looked through for English that isn't passed through a call (where it isn't said: every script that has texts)"),
+    "leftover_scripts": Setting("list", "the scripts looked through for English that isn't passed through a call (where it isn't said: every script that has texts)", detect="leftover_scripts"),
     "base": Setting("text", "the language the code is written in (en)"),
-    "variants": Setting("list", "catalogs that only hold the texts whose spelling differs from the base language's (its regions: en-US, en-GB)"),
-    "languages": Setting("list", "the languages the app offers, where that's more than its catalogs say"),
+    "variants": Setting("list", "catalogs that only hold the texts whose spelling differs from the base language's (its regions: en-US, en-GB)", detect="variants"),
+    "languages": Setting("list", "the languages the app offers, where that's more than its catalogs say", detect="languages"),
 }, "How far the translation catalogs are, and whether they're in step with the code.")
 
 RELEASE = Schema("release", "Release checks", {
@@ -87,7 +87,7 @@ RELEASE = Schema("release", "Release checks", {
     "looks": Setting("level", "every look approved into the style guide", label="Looks aren't approved"),
     "own": Setting("level", "each of the project's own release checks (own_checks) met", label="Release check of the project's own isn't met"),
     "own_checks": Setting("list", "the project's own release checks, each \"Name: command\": met where the command, run from the project's root, exits 0"),
-    "version_also": Setting("list", "other files that say the version themselves (a script run on its own): bump moves them too"),
+    "version_also": Setting("list", "other files that say the version themselves (a script run on its own): bump moves them too", detect="version_also"),
     "change_notes": Setting("level", "a change note (a file under notes_dir) written since the last release", label="Release has no change note"),
     "manual": Setting("level", "every manual release item (manual_items) ticked, on the UI's Gates page", label="Release item isn't ticked"),
     "manual_items": Setting("list", "what a person does for a release, each ticked in the UI before it goes"),
@@ -95,28 +95,36 @@ RELEASE = Schema("release", "Release checks", {
 }, "What has to be true before the code is released.")
 
 UPKEEP = Schema("upkeep", "Dependencies", {
-    "behind": Setting("level", "new versions upstream", label="New versions upstream"),
+    "major": Setting("level", "a new major version upstream (4.26.1 → 5.0.0): moved by itself where the gate's move takes majors, "
+                     "else left to you; the level says it either way, and nothing is said where it's off", label="Major versions", part="major"),
+    "minor": Setting("level", "a new minor version upstream (4.26.1 → 4.27.0): moved by itself where the gate's move takes minors, "
+                     "else left to you; the level says it either way, and nothing is said where it's off", label="Minor versions", part="minor"),
+    "patch": Setting("level", "a new patch version upstream (4.26.1 → 4.26.2): moved by itself where the gate's move takes patches, "
+                     "else left to you; the level says it either way, and nothing is said where it's off", label="Patch versions", part="patch"),
+    "held": Setting("level", "a package held by choice ([upkeep] hold) with a newer version out than the hold lets in", label="Held packages with a newer version out"),
     "cves": Setting("level", "CVEs to act on", label="CVEs to act on"),
     "stale_days": Setting("window", "days a CVE may go without a fix (or a fix without reaching us) before it's ours to act on", unit="days"),
     "dormant_days": Setting("window", "days without an upstream release: no fix is coming", unit="days"),
     "debian_grace_days": Setting("window", "days after a Debian fix before an image without it is shown", unit="days"),
     "review_days": Setting("window", "days a decision on a CVE stands before it's shown again", unit="days"),
-    "move": Setting("text", "what upkeep moves itself here: all, minor or none"),
+    "move": Setting("text", "what upkeep moves by itself here, each part with the ones under it: none, patch, minor or major (all: minor, "
+                    "as before); a gate's Major, Minor and Patch rows show it as Auto-upgrade"),
     "also": Setting("list", "dependencies it can't find by itself, a line each: \"<name>: <where its pin is> from <where its releases are>\" (callboard/upkeep.py says the line's form)"),
-    "hold": Setting("list", "dependencies meant to stay where they are, a line each: \"<name>: <the newest version the choice covers>\""),
+    "hold": Setting("list", "dependencies meant to stay where they are, a line each: \"<name>: <version> [why]\" — 4.x stays on major 4, "
+                    "4.17.x takes patches only, 4.17.21 stays until upstream passes it", detect="hold"),
     "decisions": Setting("list", "CVEs decided, a line each: \"<its ID>: <replace, patch, fork or not reachable>, <the date>, <why>\""),
     "images": Setting("list", "the image each branch publishes, a line each: \"<branch>: <image>\" (looked at when the project's own can't be built here)"),
-    "packages": Setting("list", "the package.json files kept (found by themselves when not named)"),
-    "requirements": Setting("list", "the files Python's pins are read from (requirements*.txt and pyproject.toml when not named)"),
-    "dockerfile": Setting("text", "the Dockerfile whose base images are kept (Dockerfile when not named)"),
+    "packages": Setting("list", "the package.json files kept (found by themselves when not named)", detect="package_files"),
+    "requirements": Setting("list", "the files Python's pins are read from (requirements*.txt and pyproject.toml when not named)", detect="requirements"),
+    "dockerfile": Setting("text", "the Dockerfile whose base images are kept (Dockerfile when not named)", detect="dockerfile"),
 }, "The dependencies: what's current, what's behind, and the CVEs.")
 
 STYLE = Schema("style", "Wardrobe", {
     "waiting": Setting("level", "looks not in the style guide, waiting for approval", label="Looks waiting for approval"),
-    "web": Setting("text", "the folder of the app's web files (found where it isn't said: the nearest folder with a stylesheet and a page)"),
-    "stylesheets": Setting("list", "its stylesheets, the app's own first (every .css of the folder)"),
-    "scripts": Setting("list", "the scripts that write the pages (every .js of the folder)"),
-    "pages": Setting("list", "the pages (every .html of the folder)"),
+    "web": Setting("text", "the folder of the app's web files (found where it isn't said: the nearest folder with a stylesheet and a page)", detect="web"),
+    "stylesheets": Setting("list", "its stylesheets, the app's own first (every .css of the folder)", detect="stylesheets"),
+    "scripts": Setting("list", "the scripts that write the pages (every .js of the folder)", detect="scripts"),
+    "pages": Setting("list", "the pages (every .html of the folder)", detect="pages"),
     "not_looks": Setting("list", "folders of the web folder whose files aren't looks (the translations, say)"),
     "draws": Setting("list", "scripts that are all decoration, a line each: \"<script>: <command>\" — the command ({file}: the script) prints what it draws as JSON, and that is the look"),
     "guide": Setting("text", "the style guide's file (style-guide.json)"),
@@ -139,7 +147,7 @@ STYLE = Schema("style", "Wardrobe", {
     "opens": Setting("list", "parts of a page drawn only once opened, a line each: \"<name>: <the part> opened by <what opens it> id <the attribute naming each opener>\""),
     "not_drawn": Setting("list", "what a page of the app says until it's drawn (\"Loading…\"): a picture still showing it, or with something the page's security policy blocked, is taken again, then said to have failed, never compared as a change"),
     "made_from": Setting("list", "what else the sample's pictures depend on (the demo's data, say): a change to any of it makes the sample out of date"),
-    "packages": Setting("text", "the folder whose node_modules has Playwright (the project's own, found by itself)"),
+    "packages": Setting("text", "the folder whose node_modules has Playwright (the project's own, found by itself)", detect="playwright"),
 }, "The looks the app wears, against the style guide.")
 
 BY_KIND = {s.kind: s for s in (TESTS, AUDIT, I18N, RELEASE, UPKEEP, STYLE)}

@@ -28,7 +28,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { createRequire } = require("module");
-const { SHOT, isData, dataAt, frozen, fontsFirst, settle, watch, unfinished, crops } = require("./still.js");
+const { SHOT, isData, ofData, dataAt, frozen, fontsFirst, settle, watch, unfinished, crops } = require("./still.js");
 
 const [OUT] = process.argv.slice(2);
 const plan = JSON.parse(fs.readFileSync(path.join(OUT, "plan.json"), "utf-8"));
@@ -39,17 +39,22 @@ const { chromium } = (() => {
 dataAt(plan.data);
 const say = (o) => process.stdout.write(JSON.stringify(o) + "\n");
 const lookName = (l) => l.name || (l.theme + " " + l.mode);
-const STATIC = plan.static || "/", THEME_URLS = plan.theme_urls || [], PARTS = plan.opens || {};
+const PARTS = plan.opens || {};
 const WAIT = 2000;   // the page's first draw and its decorations (a decoration script paints on the next frames)
 const SIDES = plan.before ? ["before", "after"] : ["after"];
 const AFTER = new URL(plan.after).origin;
 const NOT_DRAWN = plan.not_drawn || [];   // ([style] not_drawn: what a page says before it's drawn, "Loading…")
 
-// side "before": the approved app's files over today's data (judge.only: just those paths of it; judge.except: all
-// but those: "document" the page itself, a path ending in / all under it). {ctx, p, failed}: failed, why the page
-// didn't finish drawing (still.js unfinished), when it still hadn't the second time it was opened ("" when it had).
+// side "before": the approved app whole (its pages, scripts, styles, themes and its server's headers, all from the
+// Before demo: callboard/style.py before_tree, committed code run as it is) over today's data — never part of one with
+// part of the other, which a browser refuses (a page's integrity hashes and nonces are its own server's). Everything
+// asked of the data's path goes to the After's demo, whatever its method: a GET given the answer every picture is
+// (frozen), a POST (a scan the page starts, say) sent there too — sent to the Before's own demo, the page would
+// wait on a scan of that server's while being shown the other's state, and draw "Scanning…". {ctx, p,
+// failed}: failed, why the page didn't finish drawing (still.js unfinished), when it still hadn't the second time it
+// was opened ("" when it had).
 const ANSWERS = new Map();   // the app's data, as first answered: every page of the sample is given the same (still.js)
-async function open(browser, look, page, width, side, judge, media, again) {
+async function open(browser, look, page, width, side, media, again) {
   const ctx = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 2, colorScheme: look.mode, ...(media || {}) });
   await ctx.clock.setFixedTime(plan.time);
   // the theme, put on as the app keeps it ([style] theme_store: its localStorage key); with none, the browser's light or dark alone
@@ -60,18 +65,10 @@ async function open(browser, look, page, width, side, judge, media, again) {
   await ctx.route("**/*", async (route) => {
     const req = route.request(), u = new URL(req.url());
     if (u.origin !== AFTER) return route.continue();
-    if (side === "before") {
-      const app = (STATIC !== "/" && u.pathname.startsWith(STATIC)) || THEME_URLS.includes(u.pathname)
-        || (STATIC === "/" && /\.(css|js|svg|png|jpe?g|gif|webp|ico|woff2?|ttf|otf)$/.test(u.pathname));
-      const j = judge || {};
-      const doc = req.resourceType() === "document";
-      const kept = (j.except || []).some((e) => (e === "document" ? doc : e.endsWith("/") ? u.pathname.startsWith(e) : u.pathname === e));
-      const mine = j.only ? j.only.includes(u.pathname) : (app || doc) && !kept;
-      if (mine) {
-        try {
-          return await route.fulfill({ response: await route.fetch({ url: plan.before + u.pathname + u.search }) });
-        } catch { return route.abort(); }
-      }
+    if (side === "before" && !ofData(req)) {
+      try {
+        return await route.fulfill({ response: await route.fetch({ url: plan.before + u.pathname + u.search }) });
+      } catch { return route.abort(); }
     }
     return isData(req) ? data(route) : route.continue();
   });
@@ -82,7 +79,7 @@ async function open(browser, look, page, width, side, judge, media, again) {
   const failed = await unfinished(p, NOT_DRAWN);
   if (failed && !again) {   // (once more, given longer: a page caught before it was drawn, or a policy changed meanwhile)
     await ctx.close();
-    return open(browser, look, page, width, side, judge, media, true);
+    return open(browser, look, page, width, side, media, true);
   }
   return { ctx, p, failed: failed ? (side === "before" ? "Before: " : "After: ") + failed : "" };
 }
@@ -475,7 +472,7 @@ async function drained() {
           if (it.find.how !== "pages") continue;
           const m = /^theme (\w+)(?:\/(\w+))? /.exec(it.look);   // a theme's look: only in that theme (and mode)
           if (m && m[1] !== "font" && (m[1] !== look.theme || (m[2] && m[2] !== look.mode))) continue;
-          const b = x.pair[JSON.stringify(it.find.judge)];
+          const b = x.pair;
           add(it.id, { label: lookName(look) + " · /" + x.pg, before: b.before, after: x.after, same: b.same, diff: b.diff, px: b.px, areas: b.areas,
             ...(b.failed ? { failed: b.failed } : {}) });
         }
@@ -510,7 +507,7 @@ async function drained() {
       for (const sd of sides) for (const id of found[settled][sd]) if (!(id in where)) where[id] = pg;
       for (const it of items) {
         if (where[it.id] !== pg) continue;
-        const key = pg + " " + (it.find.width || 1280) + " " + JSON.stringify([it.find.judge || null, it.find.media || null]);   // (one Before per kind)
+        const key = pg + " " + (it.find.width || 1280) + " " + JSON.stringify(it.find.media || null);   // (one per width and media)
         (groups[key] = groups[key] || []).push(it);
       }
       for (const [key, list] of Object.entries(groups)) for (const look of plan.looks) shootPage(settled, pg, key, list, look);
@@ -529,9 +526,9 @@ async function drained() {
     shot.push(null);
     queue(at, async () => {
       const [, width, ...rest] = key.split(" ");
-      const [judge, media] = JSON.parse(rest.join(" "));
+      const media = JSON.parse(rest.join(" "));
       const open_ = {};
-      for (const side of SIDES) open_[side] = await open(browser, look, pg, Number(width), side, judge, media);
+      for (const side of SIDES) open_[side] = await open(browser, look, pg, Number(width), side, media);
       const failed = failures(open_);
       const got = [];
       for (const it of list) {
@@ -606,9 +603,7 @@ async function drained() {
       settle();
     }));
   }
-  // Each look seen on whole pages is judged against a Before of its own (item.find.judge: callboard/style.py judged_by).
-  const variants = {};
-  for (const it of plan.items) if (it.find.how === "pages") variants[JSON.stringify(it.find.judge)] = it.find.judge;
+  // Each look seen on whole pages: the page Before (the approved app, whole) and After, once for all of them.
   for (const look of plan.looks) {
     const tag = look.theme + "-" + look.mode;
     if (!pages) continue;
@@ -616,25 +611,23 @@ async function drained() {
       const n = fixed.length;
       fixed.push(null);
       queue(Infinity, async () => {
-        const file = (side, v) => "page-" + pg + "-" + tag + "-" + side + (v ? "-" + v : "") + ".png";
+        const file = (side) => "page-" + pg + "-" + tag + "-" + side + ".png";
         const after = file("after");
         let ctx, p, failed;
         ({ ctx, p, failed } = await open(browser, look, pg, 1280, "after"));
         const afterFailed = failed;
         await p.screenshot({ ...SHOT, path: path.join(OUT, after) });
         await ctx.close();
-        const pair = {};
-        let v = 0;
-        for (const [key, judge] of Object.entries(variants)) {
-          if (!plan.before) { pair[key] = { before: null, same: false, diff: null, ...(afterFailed ? { failed: { after: afterFailed } } : {}) }; continue; }
-          const k = String(++v);
-          let before = file("before", k);
-          ({ ctx, p, failed } = await open(browser, look, pg, 1280, "before", judge));
+        let pair;
+        if (!plan.before) pair = { before: null, same: false, diff: null, ...(afterFailed ? { failed: { after: afterFailed } } : {}) };
+        else {
+          let before = file("before");
+          ({ ctx, p, failed } = await open(browser, look, pg, 1280, "before"));
           try { await p.screenshot({ ...SHOT, path: path.join(OUT, before), timeout: 15000 }); } catch { before = null; }   // (it couldn't draw)
           await ctx.close();
           const bad = failures({ before: { failed }, after: { failed: afterFailed } });
-          const c = bad ? { same: false } : await compared(before, after, file("diff", k));
-          pair[key] = { before, same: c.same, diff: c.diff || null, px: c.px || 0, areas: c.areas || 0, ...(bad ? { failed: bad } : {}) };
+          const c = bad ? { same: false } : await compared(before, after, file("diff"));
+          pair = { before, same: c.same, diff: c.diff || null, px: c.px || 0, areas: c.areas || 0, ...(bad ? { failed: bad } : {}) };
         }
         say({ page: lookName(look) + ": " + pg, busy: busy });
         fixed[n] = { look, pg, after, pair };

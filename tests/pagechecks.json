@@ -11,7 +11,8 @@
     "callboard/devui.py",
     "callboard/devpage.py"
    ],
-   "table": "callboard/routes_devui.json"
+   "table": "callboard/routes_devui.json",
+   "sign_in": "No sign-in: the page is opened by a one-time link from the terminal and answers this computer only."
   }
  },
  "pages": [
@@ -85,6 +86,18 @@
    "server": "ui",
    "path": "/#dhtml",
    "label": "dhtml",
+   "scheme": "light"
+  },
+  {
+   "server": "ui",
+   "path": "/#upkeep",
+   "label": "upkeep",
+   "scheme": "light"
+  },
+  {
+   "server": "ui",
+   "path": "/#browsernews",
+   "label": "browsernews",
    "scheme": "light"
   }
  ],

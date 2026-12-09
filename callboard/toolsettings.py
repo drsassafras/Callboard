@@ -215,6 +215,19 @@ OPTIONS: dict[str, list[dict]] = {
          "info": "Go build tags the code is vetted with (integration, e2e): files that are only built under a tag are "
                  "only checked when it's named. It's go vet's -tags flag."},
     ],
+    "gosec": [
+        {"name": "gosec_exclude", "key": "exclude", "label": "Rules to leave out", "sub": "gosec's rule ids", "kind": "list", "rule": "skips", "flag": "-exclude={}",
+         "info": "Security rules gosec doesn't run, by id (G104 errors not checked, G304 a file opened by a name from a variable). Each finding "
+                 "names its id. It's gosec's -exclude flag."},
+        {"name": "gosec_severity", "key": "severity", "label": "Lowest severity reported", "sub": "how serious a finding has to be", "kind": "choice", "rule": "ladder", "default": "low", "flag": "-severity={}",
+         "choices": [["high", "High only"], ["medium", "Medium"], ["low", "Low"]],
+         "info": "The least serious finding gosec still reports. High only says the least; Low, what gosec does when nothing is set, "
+                 "reports everything. It's gosec's -severity flag."},
+        {"name": "gosec_confidence", "key": "confidence", "label": "Lowest confidence reported", "sub": "how sure gosec has to be", "kind": "choice", "rule": "ladder", "default": "low", "flag": "-confidence={}",
+         "choices": [["high", "High only"], ["medium", "Medium"], ["low", "Low"]],
+         "info": "How sure gosec has to be of a finding to report it. High only leaves out its guesses; Low, what gosec does when nothing "
+                 "is set, reports them all. It's gosec's -confidence flag."},
+    ],
     "mypy": [
         {"name": "mypy_strict", "key": "strict", "label": "Strict mode", "sub": "every optional check on", "kind": "toggle", "rule": "toggle",
          "undo": ["disable_error_code", "allow_untyped_defs", "allow_untyped_calls", "allow_any_generics", "ignore_errors"],
@@ -338,13 +351,13 @@ HOMES = {
 YAML_FILE = {"hadolint": ".hadolint.yaml"}   # (and actionlint's: actionlint_file)
 # (a tool with no settings file of its own, only flags: its settings are kept in callboard's files at every layer —
 # the Project tab's in callboard.toml — and passed to it as flags)
-HELD = {"govet", "axe", "go"}
+HELD = {"govet", "gosec", "axe", "go"}
 # Whose settings a tool's are, where the tool is named for more than the one that has them: Python's are pytest's.
 NAMED = {"python": "pytest", "go": "go test"}
 BY_NAME = {o["name"]: (tool, o) for tool, options in OPTIONS.items() for o in options}
 DROPS = {o["name"] + "_drop": o["name"] for options in OPTIONS.values() for o in options if o["rule"] == "skips"}   # (each skips list's other name in a layer over the project's: what it takes away)
 PACKAGE_KEY = {"stylelint": "stylelint", "eslint": "eslint", "htmlvalidate": "htmlvalidate"}   # (as callboard/webcheck.py reads them)
-RUNNER = {"stylelint": "webcheck", "eslint": "webcheck", "htmlvalidate": "webcheck", "typescript": "webcheck", "axe": "webcheck", "pages": "webcheck", "ruff": "typecheck", "pyright": "typecheck", "shellcheck": "buildcheck", "actionlint": "buildcheck", "govet": "typecheck", "hadolint": "buildcheck",
+RUNNER = {"stylelint": "webcheck", "eslint": "webcheck", "htmlvalidate": "webcheck", "typescript": "webcheck", "axe": "webcheck", "pages": "webcheck", "ruff": "typecheck", "pyright": "typecheck", "shellcheck": "buildcheck", "actionlint": "buildcheck", "govet": "typecheck", "gosec": "typecheck", "hadolint": "buildcheck",
           **{t: "typecheck" for t in HOMES}, "python": "unittests", "go": "unittests"}   # (the callboard tool that runs each)
 
 
@@ -513,7 +526,7 @@ def files(root: str, package: tuple[str, dict] | None = None) -> dict[str, tuple
             else:
                 said.setdefault(keys[0], {})[keys[1]] = got
     out["actionlint"] = (said or None, rel)
-    out["govet"] = out["axe"] = out["go"] = (None, "")
+    out["govet"] = out["gosec"] = out["axe"] = out["go"] = (None, "")
     rel = tsconfig(root, folder)
     out["typescript"] = (_jsonc(root, rel), rel)
     out["pages"] = (_jsonc(root, PAGES_FILE), PAGES_FILE)

@@ -176,15 +176,23 @@ def refuse(what: str, command: str, terminal: str = "ask") -> int | None:
 
 def ask(prompt: str) -> str:
     """The person's answer to ``prompt``, typed at the terminal (/dev/tty, not stdin: what's piped in isn't an answer)
-    after it was asked: what was typed before is thrown away, and an answer back sooner than QUICK is no answer ("")."""
+    after it was asked: what was typed before is thrown away, and an answer back sooner than QUICK is no answer ("").
+    The terminal is read and written as it is, unbuffered (a terminal can't seek, so it isn't a text file's "r+")."""
     import termios
-    with open("/dev/tty", "r+", encoding="utf-8", errors="replace") as tty:
-        termios.tcflush(tty.fileno(), termios.TCIFLUSH)   # (typed, or sent, before the question: not its answer)
-        tty.write(prompt)
-        tty.flush()
+    fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
+    try:
+        termios.tcflush(fd, termios.TCIFLUSH)   # (typed, or sent, before the question: not its answer)
+        os.write(fd, prompt.encode("utf-8"))
         asked = time.monotonic()
-        answer = tty.readline()
+        got = b""
+        while not got.endswith(b"\n"):   # (a line: the terminal hands it over as Enter is pressed)
+            chunk = os.read(fd, 1024)
+            if not chunk:   # (the terminal closed: no answer)
+                break
+            got += chunk
         if time.monotonic() - asked < QUICK:
-            tty.write("That was answered before it could be read: nothing done.\n")
+            os.write(fd, b"That was answered before it could be read: nothing done.\n")
             return ""
-    return answer
+        return got.decode("utf-8", errors="replace")
+    finally:
+        os.close(fd)

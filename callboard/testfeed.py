@@ -11,16 +11,20 @@ with commas between) are neither run nor counted: pytest's deselected, unittest'
 (``--only <Class>``: CALLBOARD_TESTS_ONLY) the same way: every other class left out.
 """
 
+import contextlib
 import json
 import os
 import sys
 import time
 import unittest
+from collections.abc import Iterator
 
 # (taken as the runner starts, before a test module is imported, and out of the environment: a suite that clears
 # callboard's variables for its tests, as callboard's own does, still reports; a test that starts a runner of its own
 # doesn't report into this one)
 _FD = os.environ.pop("CALLBOARD_TESTS_FD", "")
+PYC_VAR = "CALLBOARD_TESTS_PYC"   # (the run's: a folder of callboard's own cache, for the test modules as Python compiled them; taken as the FD is)
+_PYC = os.environ.pop(PYC_VAR, "")
 _OUT = None
 # (a run of several workers: the folder their queue is kept in, callboard/unittests.py's, this worker's number, and the
 # file of how long each group took last time; taken as the FD is, so a runner a test starts runs its whole suite)
@@ -178,6 +182,18 @@ def queue(keys: list[str], alone: set[str] | frozenset[str] = frozenset(), sizes
 def _counts() -> bool:
     """Whether this worker says the suite's total: the only one or the first of several (each finds the whole suite)."""
     return _WORKER in ("", "0")
+
+
+def over(rc: object) -> int:
+    """The run's result, said to the runner as this worker's last word before its Python ends (its tests done, its
+    coverage written): a Python that then doesn't end — a thread or a lock a test left — is the runner's to stop, with
+    this as its result (callboard/unittests.py's LINGER). The result, as given."""
+    code = int(rc) if isinstance(rc, int) else 0 if rc is None else 1
+    say(over=code)
+    for stream in (sys.stdout, sys.stderr):
+        with contextlib.suppress(OSError, ValueError):
+            stream.flush()
+    return code
 
 
 def _alone(cls: object) -> bool:
@@ -515,6 +531,23 @@ def _swapped(owner, name: str, value):
     return swap()
 
 
+@contextlib.contextmanager
+def compiled_kept() -> Iterator[None]:
+    """While the test modules are loaded: where the run's Python writes no bytecode (the board's blocks: nothing put in
+    the project), what it compiles of them is kept in callboard's own cache instead (PYC_VAR, sys.pycache_prefix) and
+    read from there the next time — a big test file isn't compiled again by every worker of every run. Only for the
+    loading: the tests themselves run as the run's Python was started, and nothing is written in the project."""
+    where = _PYC
+    if not where or not sys.dont_write_bytecode or sys.pycache_prefix is not None:
+        yield
+        return
+    sys.pycache_prefix, sys.dont_write_bytecode = where, False
+    try:
+        yield
+    finally:
+        sys.pycache_prefix, sys.dont_write_bytecode = None, True
+
+
 def named(start: str, names: list[str]) -> unittest.TestSuite:
     """The tests ``names`` say, each as a failure names it (test_a.Class.test_it, from the folder discovery starts in:
     a test alone, a class, a module), as python -m unittest <name> finds them with that folder on the path."""
@@ -541,7 +574,8 @@ def run_unittest(start: str, args: list[str] | None = None) -> int:
     warnings.showwarning = showwarning
     if args:
         try:
-            suite = named(start, args)
+            with compiled_kept():
+                suite = named(start, args)
         except (ImportError, AttributeError, ValueError, TypeError) as e:   # (no such test: said, nothing run)
             print(f"no test named as asked ({' '.join(args)}): {e}")
             return 2
@@ -550,7 +584,8 @@ def run_unittest(start: str, args: list[str] | None = None) -> int:
             print(f"no test named {getattr(broken[0], '_testMethodName', '') or ' '.join(args)}: nothing run")
             return 2
     else:
-        suite = unittest.defaultTestLoader.discover(start)   # (as python -m unittest discover -s <start> finds them)
+        with compiled_kept():
+            suite = unittest.defaultTestLoader.discover(start)   # (as python -m unittest discover -s <start> finds them)
     if _LEFT_OUT:   # (--exclude: those classes' tests out of the suite, the rest in the order they were found)
         suite = unittest.TestSuite(t for t in _flat(suite) if type(t).__name__ not in _LEFT_OUT)
     if _ONLY:   # (--only: those classes' tests alone)

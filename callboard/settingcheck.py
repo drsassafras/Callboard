@@ -30,7 +30,7 @@ from callboard import toolsettings
 # Each tool with settings of its own, by the name its checks give it: the one name a finding, a run and a pin share.
 # (A tool here and not in toolsettings.OPTIONS, or there and not here, fails the suite: no tool is left out.)
 NAMES = {"stylelint": "Stylelint", "eslint": "ESLint", "htmlvalidate": "html-validate", "ruff": "Ruff", "pyright": "pyright",
-         "shellcheck": "ShellCheck", "actionlint": "actionlint", "govet": "go vet", "mypy": "mypy", "flake8": "flake8",
+         "shellcheck": "ShellCheck", "actionlint": "actionlint", "govet": "go vet", "gosec": "gosec", "mypy": "mypy", "flake8": "flake8",
          "pylint": "pylint", "black": "black", "isort": "isort", "pydocstyle": "pydocstyle", "bandit": "bandit",
          "hadolint": "hadolint", "typescript": "TypeScript", "axe": "axe-core", "pages": "Page checks", "python": "pytest", "go": "go test"}
 WHERE = {"project": "callboard.toml", "standard": "my standard", "mine": "callboard.local.toml"}

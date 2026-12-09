@@ -7,7 +7,20 @@
    "serves": "the page itself; with its one-time code, the way in"
   },
   "GET /ping.png": {
-   "serves": "a one-pixel picture: how the opener knows the page is up"
+   "query": {
+    "t": "int 0..9999999999999"
+   },
+   "serves": "a one-pixel picture: how the opener knows the page is up (t: the time it's asked, so no browser answers it from a picture kept)"
+  },
+  "POST /csp-report": {
+   "body": "any",
+   "max": 16384,
+   "changes": "says on the terminal what the page's browser reports its policy stopped"
+  },
+  "POST /stuck": {
+   "body": "any",
+   "max": 16384,
+   "changes": "says on the terminal why the page stopped waiting (its last steps, failed requests, script errors, what its policy stopped), and keeps it in a log under the cache"
   },
   "POST /alive": {
    "query": {

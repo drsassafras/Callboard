@@ -15,6 +15,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,7 @@ import time
 import tomllib
 import types
 import unittest
+import warnings
 from typing import Any, cast
 from unittest import mock
 
@@ -51,6 +53,21 @@ tempfile.tempdir = TMP
 os.environ["TMPDIR"] = TMP
 os.environ["CALLBOARD_STANDARD"] = os.path.join(TMP, "no-standard.toml")   # (never the person's own standard: a test sets its own)
 os.environ["CALLBOARD_MYSTANDARDS"] = ""   # (nor their MyStandards checkout's templates)
+
+
+def each(cls: type, base: str, keys: list[str]) -> None:
+    """A test of ``cls`` for each of ``keys`` (test_<base>_<key>, running cls.<base>(key)): what a single test did for
+    every tool in turn, one after another on one worker for minutes while the rest of the run waited on it, is a test
+    for each, shared out among the run's workers and each skipped or failed by its own name. The keys are read where
+    the code keeps them (the tools pinned, the settings offered), so a new one has its test the day it's added."""
+    for key in keys:
+        def test(self, key=key):
+            getattr(self, base)(key)
+        test.__name__ = f"test_{base}_{re.sub(r'[^A-Za-z0-9]+', '_', key)}"
+        test.__qualname__ = f"{cls.__qualname__}.{test.__name__}"
+        test.__doc__ = getattr(cls, base).__doc__
+        assert not hasattr(cls, test.__name__), test.__name__
+        setattr(cls, test.__name__, test)
 
 
 def bare_env() -> dict[str, str]:
@@ -452,6 +469,38 @@ class BoardTests(unittest.TestCase):
         self.assertEqual({k: res[k] for k in ("tests", "reads", "waits", "alone")}, {"tests": "fail", "reads": "pass", "waits": "skipped", "alone": "pass"}, got.stdout + got.stderr)
         self.assertEqual(_read(res["reads_log"], encoding="utf-8"), "drawn\n0 findings\n")   # (it read what the tests kept: it started after them)
 
+    def test_a_section_starts_before_the_one_it_follows_has_ended_once_what_it_reads_is_kept(self):
+        """One that reads what another keeps ("follows": Web Security) and can say when that's kept already ("sooner":
+        the page checks' record, of the code as it stands) starts as soon as it says so — the moment this run keeps it,
+        the rest of the tests still running — asked only when its file is written. What an earlier run kept is never
+        asked about (what's read is this run's own): that one, one that never says so, one with no file yet, or whose
+        command fails, waits for the other's end, as ever."""
+        import subprocess
+        folder = tempfile.mkdtemp(dir=TMP)
+        kept, old, asked = (os.path.join(folder, n) for n in ("kept", "old", "asked"))
+        _write(folder, "old", "of the code as it stands\n")
+        stamp = f"date +%s.%N > {folder}/$0.at"
+        plan = [{"id": "tests", "title": "Tests", "cmd": f"sleep 1; echo drawn > {kept}; sleep 3; {stamp.replace('$0', 'tests')}; echo 3 tests passed"},
+                {"id": "mid", "title": "Mid", "cmd": f"{stamp.replace('$0', 'mid')}; cat {kept}; echo 0 findings", "follows": ["tests"],
+                 "sooner": {"file": kept, "cmd": f"echo x >> {asked}; grep -q drawn {kept}"}},
+                {"id": "early", "title": "Early", "cmd": f"{stamp.replace('$0', 'early')}; echo 0 findings", "follows": ["tests"], "sooner": {"file": old, "cmd": f"echo x >> {asked}.old; true"}},
+                {"id": "never", "title": "Never", "cmd": f"{stamp.replace('$0', 'never')}; echo 0 findings", "follows": ["tests"], "sooner": {"file": kept, "cmd": "false"}},
+                {"id": "nofile", "title": "No File", "cmd": f"{stamp.replace('$0', 'nofile')}; echo 0 findings", "follows": ["tests"],
+                 "sooner": {"file": os.path.join(folder, "none"), "cmd": "true"}}]
+        _write(folder, "plan.json", json.dumps(plan))
+        results = os.path.join(folder, "results")
+        began = time.time()
+        got = subprocess.run([sys.executable, os.path.join(DEVLIB, "board.py"), os.path.join(folder, "plan.json"), results],
+                             capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        res = dict(line.split("=", 1) for line in _read(results, encoding="utf-8").splitlines())
+        self.assertEqual({k: res[k] for k in ("tests", "mid", "early", "never", "nofile")}, dict.fromkeys(("tests", "mid", "early", "never", "nofile"), "pass"), got.stdout + got.stderr)
+        at = {k: float(_read(os.path.join(folder, f"{k}.at"), encoding="utf-8")) for k in ("tests", "mid", "early", "never", "nofile")}
+        self.assertTrue(began + 1 <= at["mid"] < at["tests"] - 1, (began, at))   # (as soon as this run kept it: the tests still running)
+        self.assertEqual(_read(res["mid_log"], encoding="utf-8"), "drawn\n0 findings\n")
+        self.assertGreaterEqual(min(at["early"], at["never"], at["nofile"]), at["tests"])   # (kept by an earlier run, or never said so: once the tests ended)
+        self.assertFalse(os.path.exists(asked + ".old"))   # (what an earlier run kept: not even asked about)
+        self.assertEqual(len(_read(asked, encoding="utf-8").split()), 1)   # (asked when its file was written, not at every turn)
+
     def test_the_board_stops_what_waits_on_a_suite_at_its_first_failing_test(self):
         """A suite's first failing test (its bar's failure count above 0) is enough: what stops with it ("stop_with": the
         future tests) is stopped and what waits on it ("after": the copy with --tests-first) isn't run, there and then,
@@ -602,6 +651,7 @@ class BoardTests(unittest.TestCase):
         self.assertEqual((s.state, s.lines(60)[0].startswith(board.MEH)), ("warn", True))
         self.assertIn("LOOKS WAITING FOR YOUR APPROVAL", s.lines(60)[0])
         for first, colour, note in (("current", board.GOOD, "UP TO DATE"), ("behind", board.MEH, "NEW VERSIONS UPSTREAM"),
+                                    ("moved", board.GREY, "NEW VERSIONS · NOTHING TO DO"),   # (only notices: a note, never yellow)
                                     ("cves", board.MEH, "UP TO DATE · CVES TO ACT ON"), ("unknown", board.GREY, "NOT CHECKED")):
             s = section(upkeep=True)
             s.state = "running"
@@ -1083,12 +1133,15 @@ class UITests(unittest.TestCase):
         from callboard import devpage, secureheaders, style
         nonce = "n" * 24
         for sent in (devpage.headers(nonce), devpage.headers(), devpage.headers(nonce, img="'self'")):
-            self.assertEqual(secureheaders.problems(sent), [])
+            self.assertEqual(secureheaders.problems([*sent, ("Content-Type", "text/html; charset=utf-8")]), [])   # (a page's)
             self.assertEqual(dict(sent)["Cache-Control"], "no-store")
+        answer = devpage.headers(page=False)   # (what isn't a page: sandboxed)
+        self.assertEqual(secureheaders.problems([*answer, ("Content-Type", "application/json")]), [])
+        self.assertTrue(dict(answer)["Content-Security-Policy"].endswith("; sandbox"))
         self.assertEqual(dict(devpage.headers(nonce))["Content-Security-Policy"],
                          f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; img-src data:; font-src 'self'; "
                          "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; "
-                         "require-trusted-types-for 'script'; trusted-types callboard dionysus-decor dionysus-theme")
+                         "require-trusted-types-for 'script'; trusted-types callboard dionysus-decor dionysus-theme; report-uri /csp-report")
         self.assertIn("script-src 'none'; style-src 'none';", dict(devpage.headers())["Content-Security-Policy"])   # (a page with no script of its own: none runs)
         self.assertIn("img-src 'self' data:;", dict(devpage.headers(nonce, img="'self'"))["Content-Security-Policy"])
         with self.assertRaises(ValueError):   # (a loose value is never sent)
@@ -1117,7 +1170,7 @@ class UITests(unittest.TestCase):
         for given in handed:
             self.assertTrue(given.startswith("trusted("), given[:80])
         self.assertNotRegex(page, r"insertAdjacentHTML\(|document\.write\(|\beval\(|new Function\(")
-        self.assertEqual((style._JS.count("createPolicy('callboard'"), style._JS.count("parseFromString(tt(html),"), style._JS.count("parseFromString(")), (1, 2, 2))
+        self.assertEqual((style._JS.count("createPolicy('callboard'"), style._JS.count("parseFromString(tt(mainOf(html)),"), style._JS.count("parseFromString(")), (1, 2, 2))
         self.assertEqual(devpage.POLICY, "callboard")
 
     def test_the_menu_shows_the_logo_not_the_bare_name(self):
@@ -2467,6 +2520,39 @@ class PolicyTests(unittest.TestCase):
                              env=dict(os.environ, CALLBOARD_CONFIG=os.path.join(folder, "none"), XDG_STATE_HOME=os.path.join(folder, "state")))
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
         self.assertIn(f"Unit Tests: PASSED ({os.path.join(folder, '.venv')})", got.stdout + got.stderr)
+
+    def test_a_tool_run_by_hand_runs_in_the_projects_environment_too(self):
+        """callboard tool <name> by hand: in the project's .venv where it has one, as the board runs it (plan.activated,
+        the one code for both): its python3 runs the tool, VIRTUAL_ENV said, its bin first once (a run the board started
+        doesn't put it first twice). Where there's none, the python3 on the PATH, as before."""
+        import subprocess
+
+        from callboard import plan
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        script = [os.path.join(CALLBOARD, "bin", "callboard"), "tool", "plan", "--version"]
+        env = {k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "CALLBOARD_PROJECT", "CALLBOARD_CONFIG")}
+        env["CALLBOARD_PROJECT"] = folder
+        got = subprocess.run(script, cwd=folder, env=env, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        self.assertEqual((got.returncode, got.stdout.split()[:2]), (0, ["callboard", "plan"]), got.stderr)   # (none: the PATH's python3)
+        self.assertIs(plan.activated(folder, env), env)
+        # a .venv whose python3 says it ran (and what it was told), then is the Python the tool runs in
+        bin_dir = os.path.join(folder, ".venv", "bin")
+        os.makedirs(bin_dir)
+        with open(os.path.join(folder, ".venv", "pyvenv.cfg"), "w", encoding="utf-8") as fh:
+            fh.write(f"home = {os.path.dirname(sys.executable)}\n")
+        with open(os.path.join(bin_dir, "python3"), "w", encoding="utf-8") as fh:
+            fh.write(f'#!/bin/sh\nprintf "%s\\n%s\\n" "$VIRTUAL_ENV" "$PATH" > "{folder}/ran"\nexec {sys.executable} "$@"\n')
+        os.chmod(os.path.join(bin_dir, "python3"), 0o755)
+        got = subprocess.run(script, cwd=folder, env=env, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        self.assertEqual((got.returncode, got.stdout.split()[:2]), (0, ["callboard", "plan"]), got.stderr)
+        with open(os.path.join(folder, "ran"), encoding="utf-8") as fh:
+            said, path = fh.read().splitlines()
+        self.assertEqual((said, path.split(os.pathsep)[0]), (os.path.join(folder, ".venv"), bin_dir))
+        got = subprocess.run([*script[:3], "--no-such-option"], cwd=folder, env=env, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        self.assertEqual(got.returncode, 2, got.stderr)   # (the tool's exit code is the command's)
+        again = plan.activated(folder, plan.activated(folder, env))
+        self.assertEqual(again["PATH"].split(os.pathsep).count(bin_dir), 1)
+        self.assertEqual(plan.activated(folder, dict(env, VIRTUAL_ENV="/elsewhere"))["VIRTUAL_ENV"], "/elsewhere")   # (one activated by hand kept)
 
     def test_a_command_an_integration_requires_and_isnt_installed_is_said(self):
         """[integrations.<id>] requires: the commands its cmd runs (go, npm, pytest…). One that isn't on this computer is
@@ -3827,7 +3913,7 @@ class TemplateTests(unittest.TestCase):
             fh.write('[config]\nversion = 2\n\n[templates.pagechecks.checks]\nsteady_clicks = "nothing on the page opens or closes"\nnot_a_check = "x"\n')
         st = templates.state(root, "pagechecks")
         self.assertEqual(st["state"], "current")
-        self.assertEqual(len(st["unexplained"]), 53)   # (51 left out by its probes, info_popovers by its skip — steady_clicks has its reason — and a check it hasn't got)
+        self.assertEqual(len(st["unexplained"]), 83)   # (81 left out by its probes, info_popovers by its skip — steady_clicks has its reason — and a check it hasn't got)
         self.assertIn("tests/pagechecks.json leaves info_popovers out (skip) with no reason: say why in callboard.toml [templates.pagechecks.checks]", st["unexplained"])
         self.assertNotIn("steady_clicks", " ".join(st["unexplained"][:-1]))
         self.assertIn("[templates.pagechecks.checks] not_a_check: Page checks has no such check", st["unexplained"][-1])
@@ -3881,6 +3967,36 @@ class TemplateTests(unittest.TestCase):
             self.skipTest(f"the page checks couldn't run here: {said}")
         self.assertEqual([[f["code"] for f in x["findings"]] for x in said], [["keeps_typing"], []])
 
+    def test_the_place_scrolled_to_is_waited_for_after_a_reload(self):
+        """survives_reload waits a few seconds for the place scrolled to to come back (a page can scroll back only once
+        it's drawn tall enough again, slow on a busy computer), so a page that scrolls back late passes; one that never
+        scrolls back is still said."""
+        from callboard import checks, templates
+        root = tempfile.mkdtemp(dir=TMP)
+        js = os.path.join(templates.spec("pagechecks")["source"], "pagechecks.js")
+        pages = []
+        for name, back in (("late", "setTimeout(() => scrollTo(0, y), 1500);"), ("never", "")):
+            page = os.path.join(root, name + ".html")
+            with open(page, "w", encoding="utf-8") as fh:
+                fh.write('<!doctype html><title>t</title><main><h1>t</h1><div style="height:6000px"></div></main><script>'
+                         'history.scrollRestoration = "manual";'
+                         'addEventListener("scroll", () => sessionStorage.setItem("y", String(scrollY)));'
+                         f'const y = Number(sessionStorage.getItem("y") || 0); if (y) {{ {back} }}</script>')
+            pages.append({"url": "file://" + page, "label": name})
+        plan = os.path.join(root, "plan.json")
+        with open(plan, "w", encoding="utf-8") as fh:
+            json.dump({"pages": pages, "probes": ["survives_reload"], "live_wait": 200}, fh)
+        env, folder = dict(os.environ), checks.packages("pages")[0]
+        if folder:   # (callboard's pinned Playwright; else NODE_PATH's)
+            env["NODE_PATH"] = os.pathsep.join(p for p in (os.path.join(folder, "node_modules"), env.get("NODE_PATH", "")) if p)
+        run = subprocess.run(["node", js, plan, "--json"], capture_output=True, text=True, timeout=300, env=env, cwd=root)
+        said = json.loads(run.stdout)
+        if "error" in said:
+            self.skipTest(f"the page checks couldn't run here: {said}")
+        # (read once, with no wait, it said both: "…, on late, never")
+        self.assertEqual([(f["code"], f["message"]) for f in said["findings"]],
+                         [("survives_reload", "the place scrolled to was lost on a reload, on never")])
+
     def test_the_page_checks_are_a_test_a_page(self):
         """Each page the project's pagechecks.json names is a test of its own in the project's suite (test_page_<n>_<page>),
         every check of the template's own list (the same as pagechecks.js's) run on it; a check left out with its reason
@@ -3913,7 +4029,7 @@ class TemplateTests(unittest.TestCase):
         self.assertEqual(run(), {"00_plan": "FAIL", "page_1_x": "FAIL", "page_2_y": "FAIL", "pages_together": "FAIL",   # (the rest left out by its probes, with no reason)
                                  "left_out_steady_clicks": "skipped 'opted out in callboard.toml: nothing opens or closes'",
                                  # (and the checks of a table of routes: a project with no copy of the routes has none to hold)
-                                 **{f"left_out_{c}": "skipped 'opted out in callboard.toml: needs routes_declared, left out here'" for c in ("undeclared_refused", "limits_held", "asks_as_declared")}})
+                                 **{f"left_out_{c}": "skipped 'opted out in callboard.toml: needs routes_declared, left out here'" for c in ("undeclared_refused", "limits_held", "malformed_no_fault", "outside_files_kept", "no_fetch_on_read", "no_command_on_read", "no_open_redirect", "asks_as_declared")}})
         with open(os.path.join(root, "callboard.toml"), "w", encoding="utf-8") as fh:
             fh.write('[config]\nversion = 2\n\n[templates.pagechecks]\nopt_out = "a command-line tool"\n')
         said = run()
@@ -4069,7 +4185,7 @@ class WebSecurityTests(unittest.TestCase):
         folder = self._project()
         got = self._run(folder)
         self.assertEqual(got.returncode, 4, got.stdout + got.stderr)
-        lines = _assert_standard_block(self, got.stdout, got.returncode, total=39, title="Web Security")
+        lines = _assert_standard_block(self, got.stdout, got.returncode, total=64, title="Web Security")
         self.assertIn("web security checks held", lines[1])
         self.assertIn("no run of the page checks to go by", got.stdout)
         self.assertIn("Not held: the page checks' last run", lines[2])   # (which isn't held, by name: the bar has the count)
@@ -4077,8 +4193,8 @@ class WebSecurityTests(unittest.TestCase):
         self._record(folder)
         got = self._run(folder)
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
-        lines = _assert_standard_block(self, got.stdout, got.returncode, total=38, title="Web Security")
-        self.assertIn("38 web security checks held", lines[2])
+        lines = _assert_standard_block(self, got.stdout, got.returncode, total=63, title="Web Security")
+        self.assertIn("63 web security checks held", lines[2])
         self.assertIn("3 of 3 pages conform", lines[2])
         self._record(folder, [self._finding("cookies_httponly", 'the cookie "seen" (no HttpOnly) is set without what keeps it from scripts', "login")])
         got = self._run(folder)
@@ -4128,6 +4244,26 @@ class WebSecurityTests(unittest.TestCase):
         self.assertIn("Not held: the page checks' last run", got.stdout)
         keep(websecurity.served(folder))   # (drawn again, from the code as it is)
         self.assertIn("2 of 3 pages conform", self._run(folder).stdout)
+
+    def test_the_board_is_told_when_the_page_checks_kept_run_is_of_the_code_as_it_stands(self):
+        """``callboard tool websecurity current`` says (exit 0) that the page checks' kept run is of the code as it
+        stands — what lets the board start Web Security without waiting for the tests to end — and (exit 1) that there's
+        none, that it's of other code, or that it carries no fingerprint to know it by; and the plan gives the block
+        that question with the record's file, only where it follows the tests."""
+        from callboard import plan, websecurity
+        folder = self._project()
+        self.assertEqual(self._run(folder, "current").returncode, 1)   # (no run kept)
+        rec = self._record(folder, [])
+        self.assertEqual(self._run(folder, "current").returncode, 1)   # (kept with no fingerprint: nothing to know it by)
+        with mock.patch.dict(os.environ, {"CALLBOARD_CACHE": os.path.join(folder, ".cache")}):
+            kept = websecurity.record_file(folder)
+        _write(os.path.dirname(kept), os.path.basename(kept), json.dumps(dict(rec, served=websecurity.served(folder))))
+        got = self._run(folder, "current")
+        self.assertEqual((got.returncode, got.stdout), (0, ""), got.stderr)
+        _write(folder, "callboard.toml", _read(os.path.join(folder, "callboard.toml"), encoding="utf-8") + "\n# changed\n")
+        self.assertEqual(self._run(folder, "current").returncode, 1)   # (drawn from other code than there is now)
+        self.assertEqual(self._run(tempfile.mkdtemp(dir=TMP), "current").returncode, 1)   # (no project here)
+        self.assertIn('sec["sooner"] = {"file": websecurity.record_file(src), "cmd": "callboard tool websecurity current"}', _read(plan.__file__, encoding="utf-8"))
 
     def test_the_result_line_names_the_checks_not_held_the_first_few_and_how_many_more(self):
         """The result line says which checks aren't held, by name (the bar already counts them): the first few, then
@@ -4204,16 +4340,16 @@ class WebSecurityTests(unittest.TestCase):
             self.assertTrue(all(isinstance(x, str) and x.strip() for x in said), check)
             self.assertGreater(len(said[2]), 120, check)   # (why it matters: a short paragraph, never a word)
             self.assertNotRegex(said[3], r"(?i)^(almost )?never\.?$", check)   # (the reasons to leave it out: said, never waved off)
-        self.assertEqual([sid for sid, *_ in websecurity.SETTINGS], ["library", "headers", "content_policy", "let_in", "outside_text", "requests", "asked"])
+        self.assertEqual([sid for sid, *_ in websecurity.SETTINGS], ["library", "headers", "content_policy", "let_in", "outside_text", "requests", "signing_in", "asked", "run"])
         folder = self._project()
         rec = self._record(folder, [self._finding("trusted_types_named", "a Content-Security-Policy with no trusted-types", "login")])
         with mock.patch.dict(os.environ, {"CALLBOARD_MYSTANDARDS": ""}):
             listed = websecurity.rows(folder, rec)
             sets = {st["id"]: st for st in websecurity.settings(folder, listed)}
         # (callboard's own templates alone here: the secure headers', MyStandards', aren't in this registry)
-        self.assertEqual(list(sets), ["headers", "content_policy", "let_in", "outside_text", "requests", "asked"])
-        self.assertEqual((sets["content_policy"]["state"], sets["content_policy"]["on"], sets["content_policy"]["checks"], sets["headers"]["state"]), ("not_held", 13, 13, "held"))
-        self.assertEqual([g["title"] for g in sets["content_policy"]["groups"]], ["A working list on every page", "No inline code", "Refuse by default"])
+        self.assertEqual(list(sets), ["headers", "content_policy", "let_in", "outside_text", "requests", "signing_in", "asked", "run"])
+        self.assertEqual((sets["content_policy"]["state"], sets["content_policy"]["on"], sets["content_policy"]["checks"], sets["headers"]["state"]), ("not_held", 17, 17, "held"))
+        self.assertEqual([g["title"] for g in sets["content_policy"]["groups"]], ["A working list on every page", "No inline code", "Refuse by default", "A refusal is heard of"])
         self.assertEqual(self._run(folder).returncode, 1)
         with mock.patch.dict(os.environ, {"CALLBOARD_MYSTANDARDS": ""}):
             with self.assertRaises(ValueError):
@@ -4224,7 +4360,7 @@ class WebSecurityTests(unittest.TestCase):
             self.assertIn('trusted_types_named = "the setup page still makes its markup outside a policy"', text)
             listed = websecurity.rows(folder, rec)
             st = {x["id"]: x for x in websecurity.settings(folder, listed)}["content_policy"]
-        self.assertEqual((st["on"], st["checks"], st["reason"], st["state"]), (11, 13, "the setup page still makes its markup outside a policy", "held"))
+        self.assertEqual((st["on"], st["checks"], st["reason"], st["state"]), (15, 17, "the setup page still makes its markup outside a policy", "held"))
         got = self._run(folder)
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)   # (what was found of a check left out isn't held)
         self.assertIn("2 left out, callboard.toml says why", got.stdout)
@@ -4265,6 +4401,38 @@ class WebSecurityTests(unittest.TestCase):
         self.assertIn('"/api/websecurity": data.websecurity', _read(os.path.join(DEVLIB, "devui.py"), encoding="utf-8"))
         self.assertIn('["Why it matters", r.why], ["Reasons to leave it out", r.unless], ["Looks for", r.looks_for]', html)
 
+
+    def test_every_check_says_what_it_guards_against_and_each_setting_has_its_heading(self):
+        """Every check says the attacks it stops (guards: the [threat] ids the page's filter chips are) and the CWE
+        numbers it addresses, each named in [cwe] (callboard/websecurity.toml): none untagged, so a chip never
+        undercounts; every attack is guarded against by one check at least, and every CWE named is used. The page's
+        headings (its sections) hold every setting once, and the page hands them on with the attacks and the names."""
+        from callboard import websecurity
+        for check, (guards, cwe) in websecurity.TAGS.items():
+            self.assertTrue(guards, check)
+            self.assertLessEqual(set(guards), set(websecurity.THREATS), check)
+            self.assertEqual(len(set(guards)), len(guards), check)
+            self.assertTrue(cwe, check)
+            self.assertLessEqual(set(cwe), set(websecurity.CWE), check)
+        self.assertEqual(set(websecurity.TAGS), set(websecurity.SAID))
+        self.assertEqual({g for guards, _ in websecurity.TAGS.values() for g in guards}, set(websecurity.THREATS))
+        for tid, (chip, title, plain, cwe) in websecurity.THREATS.items():
+            self.assertTrue(chip.strip() and title.strip() and plain.strip() and cwe, tid)
+            self.assertLessEqual(set(cwe), set(websecurity.CWE), tid)
+        named = {n for _, cwe in websecurity.TAGS.values() for n in cwe} | {n for *_, cwe in websecurity.THREATS.values() for n in cwe}
+        self.assertEqual(named, set(websecurity.CWE))   # (every name used: none left over)
+        placed = [sid for *_, sets in websecurity.SECTIONS for sid in sets]
+        self.assertEqual(sorted(placed), sorted(sid for sid, *_ in websecurity.SETTINGS))   # (every setting under one heading)
+        folder = self._project()
+        rec = self._record(folder, [])
+        with mock.patch.dict(os.environ, {"CALLBOARD_MYSTANDARDS": ""}):
+            listed = websecurity.rows(folder, rec)
+            out = websecurity.page(folder, listed, rec)
+        self.assertTrue(listed)
+        self.assertTrue(all(r["guards"] and r["cwe"] for r in listed))
+        self.assertEqual([sc["id"] for sc in out["sections"]], ["browser", "server", "kept"])
+        self.assertEqual([t["chip"] for t in out["threats"]][:3], ["XSS", "CSRF", "Clickjacking"])
+        self.assertEqual(out["cwe"]["79"], "Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')")
     def test_a_check_with_nothing_to_check_goes_with_the_one_it_needs(self):
         """A check that has nothing to check without another (the shared tests' template.toml's [needs]: the checks
         about the Content-Security-Policy need there to be one; an unused allowance needs one declared) goes with it:
@@ -4283,11 +4451,11 @@ class WebSecurityTests(unittest.TestCase):
             sets = {st["id"]: st for st in websecurity.settings(folder, listed)}
         idle = sorted(r["id"] for r in listed if r["state"] == "needs")
         self.assertEqual(idle, sorted(c for c, of in needs.items() if of in (["csp_one"], ["routes.routes_declared"])))   # (nothing_spare: two of the three it needs are still on; the checks of a table of routes: this project's standard has none)
-        self.assertEqual(len(idle), 15)
+        self.assertEqual(len(idle), 24)
         self.assertEqual((sets["content_policy"]["on"], sets["content_policy"]["state"], sets["let_in"]["on"]), (0, "off", 3))
         got = self._run(folder)
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)   # (what was found of base-uri: nothing to hold it to)
-        self.assertIn("15 with nothing to check, the check they need being left out", got.stdout)
+        self.assertIn("24 with nothing to check, the check they need being left out", got.stdout)
         spec = importlib.util.spec_from_file_location("_needing_pagechecks", os.path.join(ROOT, "tests", "callboard_pagechecks", "test_pagechecks.py"))
         assert spec is not None and spec.loader is not None
         mod = importlib.util.module_from_spec(spec)
@@ -4314,9 +4482,9 @@ class WebSecurityTests(unittest.TestCase):
         self.assertEqual({r["id"] for r in page["security"]}, set(websecurity.SENT))
         html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
         self.assertIn("websecurity(d) {", html)
-        self.assertEqual([st["id"] for st in page["settings"]], ["headers", "content_policy", "let_in", "outside_text", "requests", "asked"])
+        self.assertEqual([st["id"] for st in page["settings"]], ["headers", "content_policy", "let_in", "outside_text", "requests", "signing_in", "asked", "run"])
         # (what can be asked: nothing declared here — no table of routes — so its routes are the ones found, and the checks of a table have nothing to hold)
-        self.assertEqual((page["asked"]["level"], page["asked"]["tables"], page["settings"][-1]["state"], page["settings"][-1]["on"]), ("found", [], "off", 0))
+        self.assertEqual((page["asked"]["level"], page["asked"]["tables"], page["settings"][-2]["state"], page["settings"][-2]["on"]), ("found", [], "off", 0))
         # (callboard's own: declared — a table for each of its two pages, every route of them listed with what it takes and changes)
         mine = websecurity.asked(ROOT)
         self.assertEqual((mine["level"], [t["file"] for t in mine["tables"]]), ("declared", ["callboard/routes_devui.json", "callboard/routes_review.json"]))
@@ -4444,6 +4612,47 @@ class WebSecurityTests(unittest.TestCase):
         finally:
             proc.kill()
             proc.wait()
+
+    def test_the_page_checks_close_the_runs_output_once_its_read(self):
+        """The run's stdout and stderr are closed as soon as each is read to its end, never left to be collected: a pipe
+        left open is a ResourceWarning, and the Previews run every warning as one (two of them told there, of these)."""
+        import importlib.util
+        spec = some(importlib.util.spec_from_file_location("_closed_pagechecks", os.path.join(DEVLIB, "templates", "pagechecks", "test_pagechecks.py")))
+        mod = importlib.util.module_from_spec(spec)
+        some(spec.loader).exec_module(mod)
+        said = json.dumps({"pages": 0, "findings": [], "security": None}) + "\n"
+        proc = subprocess.Popen([sys.executable, "-c", f"import sys; sys.stderr.write('a word\\n'); sys.stdout.write({said!r})"],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        with mock.patch.dict(os.environ, {"PAGECHECKS_RECORD": ""}), mock.patch.object(mod, "_plan", lambda: {"pages": []}), \
+                warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            stream = mod._Stream(proc)
+            with stream.cond:
+                self.assertTrue(stream.cond.wait_for(lambda: stream.kept, 10.0))
+            out, err = some(proc.stdout), some(proc.stderr)
+            until = time.monotonic() + 10
+            while not (out.closed and err.closed) and time.monotonic() < until:   # (each closed by its reader, just after)
+                time.sleep(0.01)
+            self.assertEqual((out.closed, err.closed), (True, True))
+            proc.wait()
+        self.assertEqual((stream.end, stream.err), ({"pages": 0, "findings": [], "security": None}, ["a word\n"]))
+        self.assertEqual([w for w in caught if issubclass(w.category, ResourceWarning)], [])
+        # (its output failing part way: the run settled at once, its pipes closed — never a page waited for to TIMEOUT)
+
+        class Broken(io.StringIO):
+            def __iter__(self):
+                raise OSError("the pipe broke")
+        out, err = Broken(), io.StringIO("node: killed\n")
+        broken = types.SimpleNamespace(stdout=out, stderr=err, wait=lambda *_: 0, poll=lambda: 0, kill=lambda: None)
+        started, raised = time.monotonic(), threading.Event()
+        with mock.patch.dict(os.environ, {"PAGECHECKS_RECORD": ""}), mock.patch.object(mod, "_plan", lambda: {"pages": []}), \
+                mock.patch.object(threading, "excepthook", lambda args: raised.set()):   # (the reader's own error: its thread's, not printed here)
+            stream = mod._Stream(broken)
+            got = stream.page(0)
+            self.assertTrue(raised.wait(10))
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual(got, {"fail": "the page checks didn't run: node: killed"})
+        self.assertEqual((out.closed, err.closed), (True, True))
 
     def test_it_sits_with_security_waits_on_nothing_and_its_options_are_on_integrations(self) -> None:
         """Web Security is one of "Security and dependencies", beside the audit. It waits on no other block: it reads
@@ -4856,8 +5065,15 @@ class StagedGateTests(unittest.TestCase):
             self.assertNotIn(gone, html)
         for said in ('"Opt out of git"', 'h("span", {class: "tag cas"}, "Git opted out")', "if (nogit) b.git = false;", "table[name] = nogit ? {level: r.level, git: false} : r.level;"):
             self.assertIn(said, html)   # (the open row's box, the row's pill, and git = false as the file says it)
+        idle = html[html.index("function gitIdle("):html.index("function autoTag(")]   # (no git event runs the gates: GitHub off, no hook of callboard's)
+        self.assertIn('if ((gh && typeof gh === "object" && gh.enabled) || C.hook === "callboard") return "";', idle)
+        for said in ("greyed out because", "To make it count: ", "click Set up beside GitHub", "click Install beside Pre-push hook"):
+            self.assertIn(said, idle)   # (what's wrong, and how to put it right, in the bubble)
+        for said in ('h("label", {class: "cbx" + (gitIdle() ? " no" : "")}', 'disabled: gitIdle() ? true : null', 'isn\'t run at that gate\'s git events." + gitIdle()]',
+                     '(r.level !== "off" ? gitIdle() : "")'):
+            self.assertIn(said, html)   # (the box greyed and kept, the reason in the rule's info bubble, editing or not)
         rules = html[html.index("function ruleList("):html.index("function gateCard(")]
-        self.assertIn('.concat(opts.casc && !r.floor && handed(r.name).length ? ["off"] : [])', rules)   # (Off: a level of the rule's own row)
+        self.assertIn('.concat((opts.casc && !r.floor && handed(r.name).length) || (s.part && parted && !r.floor) ? ["off"] : [])', rules)   # (Off: a level of the rule's own row)
         self.assertIn(".gitm th:not(:first-child),.gitm td:not(:first-child){text-align:center}", _read(os.path.join(DEVLIB, "devui.css"), encoding="utf-8"))
 
 
@@ -6707,7 +6923,7 @@ class UnitTestsToolTests(unittest.TestCase):
         from callboard import testfeed, unittests
         self.assertEqual(unittests.workers(None, ["-k", "x"]), (1, ["-k", "x"]))   # (no file, no flag: one)
         self.assertEqual(unittests.workers(None, ["--workers", "3", "tests"]), (3, ["tests"]))
-        self.assertEqual(unittests.workers(None, ["--workers=auto"])[0], 2 * (os.cpu_count() or 1))   # (two a core: most tests wait more than they compute)
+        self.assertEqual(unittests.workers(None, ["--workers=auto"])[0], max(1, int(1.5 * (os.cpu_count() or 1))))   # (one and a half a core: what one tool has at most, budget.each)
         self.assertEqual(unittests.workers(None, ["--workers", "lots"])[0], 1)   # (not a number: the safe default)
         # (a class that asks to go first, the page checks' minutes, does; then the longest last time, the rest as found)
         self.assertEqual(testfeed.order(["A", "A", "B", "C", "D"]), ["A", "B", "C", "D"])
@@ -6840,6 +7056,45 @@ class UnitTestsToolTests(unittest.TestCase):
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
         self.assertRegex(got.stdout.rstrip().splitlines()[-1], r"^2 passed · 0 failed · 0 warnings · 2 total")
 
+    def test_a_run_that_writes_no_bytecode_keeps_the_test_modules_compiled_in_its_own_cache(self):
+        """A board's blocks write no bytecode (nothing put in the project), so every worker of every run compiled the
+        test modules again; the run keeps them in callboard's own cache instead, for the loading alone: the next run
+        reads them there, nothing is written in the project, and the tests run as the run's Python was started. And
+        the board compiles the install's own changed modules once, before its blocks start, not each tool for itself."""
+        import subprocess
+
+        from callboard import board
+        folder = self.project("import sys\nimport unittest\n\nclass T(unittest.TestCase):\n    def test_a(self):\n"
+                              "        self.assertEqual((sys.dont_write_bytecode, sys.pycache_prefix), (True, None))\n")
+        cache = os.path.join(TMP, os.path.basename(folder) + "-cache")
+        env = bare_env() | {"XDG_CACHE_HOME": cache, "PYTHONDONTWRITEBYTECODE": "1"}
+        tool = os.path.join(DEVLIB, "unittests.py")
+        for workers in ("1", "2"):
+            got = subprocess.run([sys.executable, tool, "--fresh", "--workers", workers], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
+            self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        kept = [os.path.join(d, f) for d, _, files in os.walk(cache) for f in files if f.startswith("test_x.") and f.endswith(".pyc")]
+        self.assertEqual(len(kept), 1, kept)
+        self.assertIn(os.sep + "pyc" + os.sep, kept[0])
+        self.assertEqual([d for d, dirs, _ in os.walk(os.path.join(folder, "tests")) if "__pycache__" in dirs], [])   # (nothing in the project)
+        env.pop("PYTHONDONTWRITEBYTECODE")   # (a run that may write it: Python's own way, in the project, as by hand)
+        got = subprocess.run([sys.executable, tool, "--fresh", "--exclude", "T"], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
+        self.assertTrue(os.path.isdir(os.path.join(folder, "tests", "__pycache__")), got.stdout + got.stderr)
+        # the install's own: compiled where it changed, left alone where it didn't, and never an error where it can't be
+        lib = tempfile.mkdtemp(dir=TMP)
+        with open(os.path.join(lib, "one.py"), "w", encoding="utf-8") as fh:
+            fh.write("x = 1\n")
+        self.assertTrue(board.compiled(lib))
+        made = [os.path.join(lib, "__pycache__", f) for f in os.listdir(os.path.join(lib, "__pycache__"))]
+        self.assertEqual(len(made), 1)
+        at = os.stat(made[0]).st_mtime_ns
+        self.assertTrue(board.compiled(lib))
+        self.assertEqual(os.stat(made[0]).st_mtime_ns, at)
+        with open(os.path.join(lib, "two.py"), "w", encoding="utf-8") as fh:
+            fh.write("x = (\n")
+        self.assertFalse(board.compiled(lib))   # (a module that can't be compiled, mid-edit: said by the tool that runs it, not here)
+        with mock.patch("compileall.compile_dir", side_effect=OSError("read-only")):
+            self.assertFalse(board.compiled(lib))
+
     def test_the_tests_python_starts_with_the_runs_own_options(self):
         """The Python the tests run in is started with the -W and -X options the run's own was: a run started with
         every deprecation an error holds its tests to that, in each worker (GitHub's run, the previews in an image) —
@@ -6932,6 +7187,40 @@ class UnitTestsToolTests(unittest.TestCase):
         self.assertTrue([r["tell"] for r in recs if r and "tell" in r][0].startswith("tests/test_x.py::test_bad\n"))
         self.assertRegex([r["said"] for r in recs if r and "said" in r][-1], r"^Python \S+ · pytest \d")
 
+
+    def test_gosec_scans_the_go_where_there_is_some(self):
+        """gosec ([types] gosec, on where the project has Go code, as go vet is): through checks.command at its pin, its JSON issues findings by
+        severity (high an error, medium a warning, low information), a range of lines its first, paths from the root;
+        nothing found is nothing printed, and that's a pass; code it can't read, or no answer, is said, not a pass."""
+        from callboard import checks, typecheck
+        said = {"Golang errors": {}, "Issues": [
+            {"severity": "HIGH", "confidence": "MEDIUM", "rule_id": "G404", "details": "Use of weak random number generator", "file": os.path.join(typecheck.ROOT, "internal", "a.go"), "line": "12", "column": "7"},
+            {"severity": "MEDIUM", "confidence": "HIGH", "rule_id": "G304", "details": "Potential file inclusion via variable", "file": "b.go", "line": "3-5", "column": "2"},
+            {"severity": "LOW", "confidence": "HIGH", "rule_id": "G104", "details": "Errors unhandled", "file": "c.go", "line": "9", "column": ""}]}
+        self.assertEqual([(f.tool, f.path, f.line, f.col, f.severity, f.message, f.code) for f in typecheck.gosec_findings(said)],
+                         [("gosec", os.path.join("internal", "a.go"), 12, 7, "error", "Use of weak random number generator", "G404"),
+                          ("gosec", "b.go", 3, 2, "warning", "Potential file inclusion via variable", "G304"), ("gosec", "c.go", 9, 0, "information", "Errors unhandled", "G104")])
+        self.assertEqual(typecheck.gosec_findings({}), [])
+        asked = []
+
+        def answers(got, run):
+            def json_out(cmd, **kw):
+                asked.append(cmd)
+                return got, run
+            return mock.patch.object(checks, "json_out", json_out)
+        here = mock.patch.object(checks, "command", lambda key, *a: (["gosec"], ""))
+        with here, mock.patch.object(checks, "version", lambda k: "2.0"), answers(said, subprocess.CompletedProcess([], 1, "{}", "")):
+            got = typecheck.gosec(["-severity=high"])
+        self.assertEqual((got.tool, got.version, len(got.findings or []), asked[-1]), ("gosec", "2.0", 3, ["gosec", "-quiet", "-fmt=json", "-severity=high", "./..."]))
+        with here, mock.patch.object(checks, "version", lambda k: "2.0"), answers(None, subprocess.CompletedProcess([], 0, "", "")):
+            self.assertEqual(typecheck.gosec().findings, [])
+        with here, mock.patch.object(checks, "version", lambda k: "2.0"), answers(None, subprocess.CompletedProcess([], 2, "", "flag provided but not defined: -nope\n")):
+            self.assertEqual(typecheck.gosec().why, "gosec didn't run: flag provided but not defined: -nope")
+        broke = {"Golang errors": {"x.go": [{"line": 3, "column": 1, "error": "undefined: y"}]}, "Issues": []}
+        with here, mock.patch.object(checks, "version", lambda k: "2.0"), answers(broke, subprocess.CompletedProcess([], 1, "{}", "")):
+            self.assertEqual(typecheck.gosec().why, "gosec couldn't read the code: undefined: y")
+        with mock.patch.object(checks, "command", lambda key, *a: (None, "gosec isn't here")):
+            self.assertEqual((typecheck.gosec().findings, typecheck.gosec().why), (None, "gosec isn't here"))
 
     def test_go_vet_runs_beside_the_others(self):
         """go vet ([types] govet, on where there's a go.mod): through checks.command, at the project's Go (no pin), its
@@ -7766,6 +8055,39 @@ class EnvironmentTests(unittest.TestCase):
         with mock.patch.object(checks.shutil, "which", {"luarocks": "/opt/homebrew/bin/luarocks"}.get), mock.patch.object(checks, "LUAS", (brew,)):
             self.assertEqual((checks.prerequisite("luacheck"), checks.lua_command(lua)), ("", os.path.join(brew, f"lua{lua}")))
 
+    def test_a_tool_npx_runs_is_started_by_node_itself_where_its_package_is_here_at_its_pin(self):
+        """A tool npx runs whose package is on this computer at its pin (where npx keeps it, or in the global tree beside
+        node) is run by node, the script its package.json names: npx's own start isn't paid for. At another version,
+        with no command of its name, or with no such script, it's npx's to run as ever."""
+        from callboard import checks
+        tool = checks.tools()["pyright"]
+        asked = ["npx", "--yes", f"pyright@{tool['version']}"]
+        top, npm = tempfile.mkdtemp(dir=TMP), tempfile.mkdtemp(dir=TMP)
+        node = _write(top, "bin/node", "")
+        beside = os.path.join(top, "lib", "node_modules", "pyright")
+        have = {"node": node, "npx": os.path.join(top, "bin", "npx")}
+
+        def package(folder: str, version: str, named: object) -> None:
+            _write(folder, "package.json", json.dumps({"name": "pyright", "version": version, "bin": named}))
+        with mock.patch.object(checks.shutil, "which", have.get), mock.patch.dict(os.environ, {"npm_config_cache": npm}):
+            self.assertEqual(checks.command("pyright"), (asked, ""))   # (not here: npx fetches it)
+            package(beside, tool["version"], {"pyright": "index.js", "pyright-langserver": "langserver.index.js"})
+            self.assertEqual(checks.command("pyright"), (asked, ""))   # (the script it names isn't there)
+            script = _write(beside, "index.js", "")
+            self.assertEqual(checks.command("pyright"), ([node, script], ""))
+            package(beside, tool["version"], "index.js")   # (a package of one command: named outright)
+            self.assertEqual(checks.command("pyright"), ([node, script], ""))
+            package(beside, tool["version"], {"other": "index.js"})
+            self.assertEqual(checks.command("pyright"), (asked, ""))
+            package(beside, "0.0.1", {"pyright": "index.js"})
+            self.assertEqual(checks.command("pyright"), (asked, ""))   # (another version: not the pin's)
+            kept = os.path.join(npm, "_npx", "0a1b2c", "node_modules", "pyright")   # (where npx keeps it, at the pin)
+            package(kept, tool["version"], {"pyright": "index.js"})
+            script = _write(kept, "index.js", "")
+            self.assertEqual(checks.command("pyright"), ([node, script], ""))
+            del have["node"]
+            self.assertEqual(checks.command("pyright"), (asked, ""))
+
     def test_setup_installs_what_a_tool_needs_first_and_never_asks_twice_for_what_didnt_work(self):
         """A tool the tests were missing that needs a command first (luacheck: luarocks) has that installed before it, by
         Homebrew. A step that didn't work is remembered with why: the next dry run (the board's question) doesn't offer it
@@ -8154,7 +8476,7 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual((audit["cmd"], audit["can"], audit["needs"], audit["group"]), ("callboard tool audit", True, "", "security"))
         # the tools Python Validation runs: their pins, and each one's toggle (pyright and Ruff on unless set, mypy off)
         self.assertEqual([(t["id"], t["option"], t["default"]) for t in got["types"]["tools"]],
-                         [("pyright", "pyright", True), ("ruff", "ruff", True), ("mypy", "mypy", False), ("govet", "govet", False),
+                         [("pyright", "pyright", True), ("ruff", "ruff", True), ("mypy", "mypy", False), ("govet", "govet", False), ("gosec", "gosec", False),
                       *[(t, t, False) for t in ("flake8", "pylint", "black", "isort", "pydocstyle", "bandit", "pmd", "ktlint", "dotnetformat", "rubocop", "phplint", "clippy", "swiftformat", "clangtidy", "perlwarn", "luacheck")]])   # (go vet: on with a go.mod; the linters where kept; each language's where its tests are)
         self.assertEqual([t["option"] for t in got["catalog:build"]["tools"]], ["", "", ""])   # (always run: no toggle)
         # Unit Tests' runners: a toggle each, on where the project has tests in that language; one whose toolchain isn't here, said
@@ -8210,7 +8532,7 @@ class CatalogTests(unittest.TestCase):
             cfg = policy.Config(os.path.join(repo, "callboard.toml"), local=False)
             got = {e["key"]: e for e in catalog.entries(cfg, repo)}
             self.assertEqual(got["types"]["to_fetch"], ["pyright", "Ruff"])   # (mypy off: not fetched, not said; go vet comes with Go)
-            self.assertEqual([(t["id"], t["fetched"]) for t in got["types"]["tools"]], [("pyright", False), ("ruff", False), ("mypy", False), ("govet", True),
+            self.assertEqual([(t["id"], t["fetched"]) for t in got["types"]["tools"]], [("pyright", False), ("ruff", False), ("mypy", False), ("govet", True), ("gosec", False),
                           *[(t, False) for t in ("flake8", "pylint", "black", "isort", "pydocstyle", "bandit")],
                           *[(t, t in checks.TOOLCHAIN) for t in ("pmd", "ktlint", "dotnetformat", "rubocop", "phplint", "clippy", "swiftformat", "clangtidy", "perlwarn", "luacheck")]])   # (a toolchain's own: always here)
             # (only a tool with something here to run on: no shell script, workflow or Dockerfile, nothing waits; with a
@@ -8735,7 +9057,7 @@ class CatalogTests(unittest.TestCase):
         (a label of their own); the page checks' template holds every project's bubbles to the same (info_paragraphs)."""
         html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
         css = _read(os.path.join(DEVLIB, "devui.css"), encoding="utf-8")
-        labels = ["Content", "Why it matters", "Reasons to leave it out", "Looks for", "Failure", "Warning", "Note", "Off", "Stricter", "Looser", "Held by", "Strictness", "Saved as"]
+        labels = ["Content", "Why it matters", "Reasons to leave it out", "Looks for", "Failure", "Warning", "Note", "Off", "Stricter", "Looser", "Held by", "Strictness", "Guards against", "CWE", "Saved as"]
         self.assertIn("const INFO_LABELS = " + json.dumps(labels) + ";", html)
         self.assertIn('h("p", {class: "ipara"}, h("b", {class: "ilabel"}, label + ":"), " ", ...words.filter(has))', html)
         self.assertIn("INFO.set(key, infoParas(parts));", html)
@@ -8846,6 +9168,103 @@ class CatalogTests(unittest.TestCase):
         self.assertIn('the label "Content" with no colon', found["Colonless"]["message"])
         self.assertIn("runs a second part on", found["Twice"]["message"])
         self.assertIn('starts the "Content:" sentence with a small letter', found["Small"]["message"])
+
+    def test_a_page_that_cannot_be_checked_fails_alone_and_the_rest_are_checked(self):
+        """A page the checks can't draw (its address refuses them; a page that never loads in time is the same) fails that
+        page alone: its line says why, with its label, and the pages after it are checked all the same — one page after
+        another here, so the one after it is checked after it failed. The pages together are left unchecked with it, and
+        the run as a whole fails at the end (exit 2), naming the page it couldn't check."""
+        import socket
+        needs(command="node")()
+        needs(tool="pages")()
+        from callboard import checks
+        folder, why = checks.packages("pages")
+        if folder is None:
+            self.fail(f"the page checks didn't run: {why}")
+        with socket.create_server(("127.0.0.1", 0)) as freed:   # (an address nothing answers on: a port let go of)
+            refused = f"http://127.0.0.1:{freed.getsockname()[1]}/"
+        with tempfile.TemporaryDirectory() as tmp:
+            _write(tmp, "page.html", '<!doctype html><html lang="en"><title>t</title><body><p>a page</p></body></html>')
+            good = "file://" + os.path.join(tmp, "page.html")
+            _write(tmp, "plan.json", json.dumps({"pages": [{"url": good, "label": "first"}, {"url": refused, "label": "refused"}, {"url": good, "label": "after"}],
+                                                 "probes": ["info_paragraphs"]}))
+            env = dict(os.environ, PAGECHECKS_WORKERS="1", NODE_PATH=os.pathsep.join(p for p in (os.path.join(folder, "node_modules"), os.environ.get("NODE_PATH", "")) if p))
+            got = subprocess.run(["node", os.path.join(DEVLIB, "templates", "pagechecks", "pagechecks.js"), os.path.join(tmp, "plan.json"), "--stream"],
+                                 capture_output=True, text=True, timeout=300, env=env, cwd=tmp)
+        lines = [json.loads(line) for line in got.stdout.splitlines() if line.strip()]
+        self.assertEqual([(x.get("page"), x.get("label")) for x in lines[:-1]], [(0, "first"), (1, "refused"), (2, "after"), (3, "the pages together")], got.stdout)
+        self.assertEqual([("error" in x) for x in lines[:3]], [False, True, False], got.stdout)   # (the page after it checked, and passed)
+        self.assertTrue(lines[1]["error"].startswith("page.goto: net::ERR_"), lines[1])
+        self.assertEqual(lines[3].get("error"), "not checked: 1 of 3 pages couldn't be checked")
+        self.assertEqual(set(lines[-1]), {"error"}, lines[-1])
+        self.assertTrue(lines[-1]["error"].startswith("1 of 3 pages couldn't be checked: refused: "), lines[-1])
+        self.assertEqual(got.returncode, 2, got.stderr)
+
+    def test_the_pages_at_once_are_as_many_as_its_file_says_as_it_goes(self):
+        """pagechecks.js draws as many pages at once as its file says (PAGECHECKS_PAGES_FILE: what runs it borrowed of
+        the computer's workers), read again as it goes, never more than PAGECHECKS_WORKERS: one at a time while it says
+        one — no page's requests while another's are going — and, said more as the first page is drawn, the rest side
+        by side."""
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        needs(command="node")()
+        needs(tool="pages")()
+        from callboard import checks
+        folder, why = checks.packages("pages")
+        if folder is None:
+            self.fail(f"the page checks didn't run: {why}")
+        seen: list[tuple[str, float]] = []
+        grow: list[str] = []
+
+        class Page(BaseHTTPRequestHandler):
+            def log_message(self, *_args: Any, **_kwargs: Any) -> None:
+                pass
+
+            def do_GET(self) -> None:
+                name = self.path.strip("/").split("?")[0]
+                if name.startswith("p"):
+                    seen.append((name, time.monotonic()))
+                    if grow and name == "p0":
+                        _write(os.path.dirname(grow[0]), os.path.basename(grow[0]), "4")
+                    time.sleep(0.3)   # (a page that takes a moment to come)
+                body = f'<!doctype html><html lang="en"><title>{name}</title><body><p>{name}</p></body></html>'.encode()
+                self.send_response(200 if name.startswith("p") else 404)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Page)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        at = f"http://127.0.0.1:{server.server_address[1]}/"
+
+        def spans() -> list[tuple[float, float]]:
+            got: dict[str, list[float]] = {}
+            for name, t in seen:
+                got.setdefault(name, []).append(t)
+            return [(min(ts), max(ts) + 0.3) for _, ts in sorted(got.items())]
+
+        def most_at_once() -> int:
+            ends = spans()
+            return max(sum(1 for a, b in ends if a <= t < b) for t, _ in ends)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _write(tmp, "plan.json", json.dumps({"pages": [{"url": f"{at}p{n}", "label": f"p{n}"} for n in range(4)], "probes": ["info_paragraphs"]}))
+            _write(tmp, "pages", "1")
+            env = dict(os.environ, PAGECHECKS_WORKERS="4", PAGECHECKS_PAGES_FILE=os.path.join(tmp, "pages"),
+                       NODE_PATH=os.pathsep.join(p for p in (os.path.join(folder, "node_modules"), os.environ.get("NODE_PATH", "")) if p))
+            run = ["node", os.path.join(DEVLIB, "templates", "pagechecks", "pagechecks.js"), os.path.join(tmp, "plan.json"), "--json"]
+            one = subprocess.run(run, capture_output=True, text=True, timeout=300, env=env, cwd=tmp)
+            self.assertNotIn("error", json.loads(one.stdout), one.stdout)
+            self.assertEqual((len(spans()), most_at_once()), (4, 1), seen)   # (one at a time)
+            seen.clear()
+            _write(tmp, "pages", "1")
+            grow.append(os.path.join(tmp, "pages"))   # (said four as the first page is drawn)
+            more = subprocess.run(run, capture_output=True, text=True, timeout=300, env=env, cwd=tmp)
+            self.assertNotIn("error", json.loads(more.stdout), more.stdout)
+            self.assertEqual(len(spans()), 4, seen)
+            self.assertGreater(most_at_once(), 1, seen)
 
     def test_the_page_checks_hold_a_server_to_what_it_declares_and_how_it_answers(self):
         """The Web security checks, on a server made here, drawn in Chromium: what its headers let in and the project
@@ -9064,6 +9483,625 @@ ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
                                  ("text_stays_text", "what was put in the page's address (in <div#found>, with it in the address)", "the page"),
                                  ("text_stays_text", "what was typed in a input (in <p#o>, while the page updated)", "the page")], said)
         self.assertEqual({k: v["injected"] for k, v in said["security"]["pages"].items()}, {"the page": 1, "the safe page": 1})   # (a number takes none of it)
+
+    def test_the_page_checks_find_a_read_that_reaches_outside_the_server(self):
+        """What a reading route reaches (outside_files_kept, no_fetch_on_read) and what it answers with (text_stays_text:
+        the marker sent to each input, found in the page that answers with its tags as they were sent), on a server made here with a table of
+        routes: a file made outside the server's folders is named to each input that takes words and asked for by
+        steps up under an address that serves all below it, and the route that hands it out is found, by how it was
+        named; each input is handed a listener's address, and the route that calls it is found. The routes that keep
+        to their own folder and call nothing have nothing found."""
+        needs(command="node")()
+        needs(tool="pages")()
+        from callboard import checks
+        folder, why = checks.packages("pages")
+        if folder is None:
+            self.fail(f"the page checks didn't run: {why}")
+        server = r"""
+import html
+import os
+import sys
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+HERE = os.path.dirname(os.path.abspath(__file__))
+OWN = os.path.join(HERE, "own")
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def out(self, code, body, ctype="text/plain"):
+        self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def read(self, name):
+        try:
+            with open(name, "rb") as fh: return self.out(200, fh.read())
+        except OSError: return self.out(404, b"")
+    def do_GET(self):
+        u = urllib.parse.urlsplit(self.path); q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
+        if u.path == "/": return self.out(200, b"<!doctype html><html lang=en><title>t</title><body><p>a page</p></body></html>", "text/html; charset=utf-8")
+        if u.path == "/api/file": return self.read(q.get("path", "").removeprefix("file://"))
+        if u.path == "/api/kept":
+            name = os.path.realpath(os.path.join(OWN, q.get("path", "")))
+            return self.read(name) if name.startswith(OWN + os.sep) else self.out(400, b"")
+        if u.path.startswith("/static/"): return self.read(os.path.join(OWN, urllib.parse.unquote(u.path[len("/static/"):])))
+        if u.path.startswith("/safe/"):
+            name = os.path.realpath(os.path.join(OWN, urllib.parse.unquote(u.path[len("/safe/"):])))
+            return self.read(name) if name.startswith(OWN + os.sep) else self.out(404, b"")
+        if u.path == "/api/fetch":
+            try: urllib.request.urlopen(q.get("from", ""), timeout=5).read()
+            except (OSError, ValueError): pass
+            return self.out(200, b"{}", "application/json")
+        if u.path == "/api/quiet": return self.out(200, b"{}", "application/json")
+        if u.path == "/api/echo": return self.out(200, ("<!doctype html><p>no %s here</p>" % q.get("q", "")).encode(), "text/html; charset=utf-8")
+        if u.path == "/api/told": return self.out(200, ("<!doctype html><p>no %s here</p>" % html.escape(q.get("q", ""))).encode(), "text/html; charset=utf-8")
+        if u.path == "/api/json": return self.out(200, ('{"q": "%s"}' % q.get("q", "")).encode(), "application/json")
+        self.out(404, b"")
+ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+"""
+        table = {"routes": {"GET /": {"serves": "the page"}, "GET /static/*": {"serves": "its files"}, "GET /safe/*": {"serves": "its files"},
+                            "GET /api/file": {"query": {"path": "text 4096"}}, "GET /api/kept": {"query": {"path": "text 4096"}},
+                            "GET /api/fetch": {"query": {"from": "text 400"}}, "GET /api/quiet": {"query": {"from": "url", "n": "int 0..9"}},
+                            "GET /api/echo": {"query": {"q": "text 200"}}, "GET /api/told": {"query": {"q": "text 200"}}, "GET /api/json": {"query": {"q": "text 200"}}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            _write(tmp, "server.py", server)
+            _write(tmp, "own/a.txt", "its own")
+            _write(tmp, "routes.json", json.dumps(table))
+            _write(tmp, "plan.json", json.dumps({"servers": {"app": {"cmd": [sys.executable, os.path.join(tmp, "server.py"), "{port}"], "ready": "/", "table": "routes.json"}},
+                                                 "pages": [{"server": "app", "path": "/", "label": "the page"}],
+                                                 "probes": ["outside_files_kept", "no_fetch_on_read", "text_stays_text"], "live_wait": 500}))
+            env = dict(os.environ, NODE_PATH=os.pathsep.join(p for p in (os.path.join(folder, "node_modules"), os.environ.get("NODE_PATH", "")) if p))
+            js = os.path.join(DEVLIB, "templates", "pagechecks", "pagechecks.js")
+            got = subprocess.run(["node", js, os.path.join(tmp, "plan.json"), "--json"], capture_output=True, text=True, timeout=300, env=env, cwd=tmp)
+        said = json.loads(got.stdout)
+        self.assertNotIn("error", said, got.stdout + got.stderr)
+        found = sorted((f["code"], re.split(r",? (?:handed out|made the server|was drawn as HTML)", f["message"])[0]) for f in said["findings"])
+        self.assertEqual(found, sorted([("text_stays_text", "what was sent as q to GET /api/echo (in the page that answered it)"),   # (the one that escapes it, and JSON: not found)
+                                        ("no_fetch_on_read", "GET /api/fetch with from the address of a listener"),
+                                 ("outside_files_kept", "GET /api/file with path naming a file outside the server's, by a file:// address"),
+                                 ("outside_files_kept", "GET /api/file with path naming a file outside the server's, by its whole path"),
+                                 ("outside_files_kept", "GET /api/file with path naming a file outside the server's, by steps up to it (../)"),
+                                 ("outside_files_kept", "GET /static/* asked for a file outside it by steps up (%2e%2e/)"),
+                                 ("outside_files_kept", "GET /static/* asked for a file outside it by steps up (../)"),
+                                 ("outside_files_kept", "GET /static/* asked for a file outside it by steps up (..%2f)")]), said)
+
+    def test_the_page_checks_try_a_servers_sign_in(self):
+        """A server's sign-in, tried (signin_needed, session_renewed, session_ends, signed_out_ends, signout_clears,
+        wrong_passwords_held, secrets_unsaid), on two servers made here that say how they're signed in to: the careless one gives what's
+        behind its sign-in to anyone, keeps a cookie held beforehand as the session's, sets it for a year, forgets
+        nothing when signed out of, answers every wrong password at once, says a wrong password back and prints it and
+        each session, and each is found; the careful one has
+        nothing found. A third says neither how nor why not, and that's a warning (signin_said)."""
+        needs(command="node")()
+        needs(tool="pages")()
+        from callboard import checks
+        folder, why = checks.packages("pages")
+        if folder is None:
+            self.fail(f"the page checks didn't run: {why}")
+        server = r"""
+import json
+import secrets
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+CARE = sys.argv[2] == "careful"
+LIVE, FAILS = set(), [0]
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def out(self, code, body=b"{}", more=()):
+        self.send_response(code); self.send_header("Content-Type", "application/json" if body[:1] == b"{" else "text/html; charset=utf-8"); self.send_header("Content-Length", str(len(body)))
+        for k, v in more: self.send_header(k, v)
+        self.end_headers(); self.wfile.write(body)
+    def held(self):
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == "sid": return v
+        return ""
+    def do_GET(self):
+        if self.path == "/": return self.out(200, b"<!doctype html><html lang=en><title>t</title><body><p>a page</p></body></html>")
+        if self.path == "/api/mine": return self.out(200 if not CARE or self.held() in LIVE else 401)
+        self.out(404)
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        if self.path == "/login":
+            if body.get("password") != "right-word":
+                FAILS[0] += 1
+                if CARE and FAILS[0] > 5: return self.out(429)
+                if not CARE: print("wrong password:", body.get("password"), flush=True)
+                return self.out(401, b"{}" if CARE else json.dumps({"error": "not " + str(body.get("password"))}).encode())
+            sid = secrets.token_hex(16) if CARE else (self.held() or "s1-" + secrets.token_hex(8))
+            if not CARE: print("signed in:", sid, file=sys.stderr, flush=True)
+            LIVE.add(sid)
+            return self.out(200, more=[("Set-Cookie", "sid=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=%d" % (sid, 86400 * (30 if CARE else 365)))])
+        if self.path == "/logout":
+            if CARE: LIVE.discard(self.held())
+            return self.out(200, more=[("Set-Cookie", "sid=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")] + ([("Clear-Site-Data", '"cache", "cookies"')] if CARE else []))
+        self.out(404)
+ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+"""
+        how = {"path": "/login", "body": {"username": "me", "password": "right-word"}, "wrong": {"password": "cb-wrong"}, "out": "/logout", "behind": "/api/mine"}
+        with tempfile.TemporaryDirectory() as tmp:
+            _write(tmp, "server.py", server)
+            cmd = [sys.executable, os.path.join(tmp, "server.py"), "{port}"]
+            _write(tmp, "plan.json", json.dumps({"servers": {"careless": {"cmd": [*cmd, "careless"], "ready": "/", "sign_in": how}, "careful": {"cmd": [*cmd, "careful"], "ready": "/", "sign_in": how},
+                                                             "unsaid": {"cmd": [*cmd, "careful"], "ready": "/"}, "none": {"cmd": [*cmd, "careful"], "ready": "/", "sign_in": "a code made for one browser: no password"}},
+                                                 "pages": [{"server": n, "path": "/", "label": n} for n in ("careless", "careful", "unsaid", "none")],
+                                                 "probes": ["signin_said", "signin_needed", "session_renewed", "session_ends", "signed_out_ends", "signout_clears", "wrong_passwords_held", "secrets_unsaid"], "live_wait": 500}))
+            env = dict(os.environ, NODE_PATH=os.pathsep.join(p for p in (os.path.join(folder, "node_modules"), os.environ.get("NODE_PATH", "")) if p))
+            js = os.path.join(DEVLIB, "templates", "pagechecks", "pagechecks.js")
+            got = subprocess.run(["node", js, os.path.join(tmp, "plan.json"), "--json"], capture_output=True, text=True, timeout=300, env=env, cwd=tmp)
+        said = json.loads(got.stdout)
+        self.assertNotIn("error", said, got.stdout + got.stderr)
+        found = sorted((f["code"], f["severity"], f["message"].split(", where ")[0].split(" doesn't say")[0], f["message"].rsplit(", on ", 1)[1]) for f in said["findings"])
+        self.assertEqual(found, sorted([
+            ("signin_needed", "error", "GET /api/mine was answered 200 to one who hadn't signed in", "careless"),
+            ("session_renewed", "error", "a cookie held before signing in was kept as the session's", "careless"),
+            ("session_ends", "error", "the cookie sid lasts 365 days", "careless"),
+            ("signout_clears", "error", "signing out (POST /logout) said no Clear-Site-Data", "careless"),
+            ("signed_out_ends", "error", "GET /api/mine was still answered to the session after it was signed out of", "careless"),
+            ("wrong_passwords_held", "error", "20 wrong sign-ins one after another were each answered at once", "careless"),
+            ("secrets_unsaid", "error", "the password sent to the sign-in was said back in the answer to POST /login", "careless"),
+            ("secrets_unsaid", "error", "the password sent to the sign-in is in what the server printed", "careless"),
+            ("secrets_unsaid", "error", "a session's cookie is in what the server printed", "careless"),
+            ("signin_said", "warning", "the server unsaid", "careless")]), said)   # (every server's sign-in tried with the first page's: said of it)
+
+    def test_the_page_checks_hand_each_policy_what_it_must_refuse(self):
+        """A Trusted Types policy that hands the page HTML, tried as the page makes it (policies_refuse): a page here
+        makes one that hands back what it's handed, and each of the seven things it must refuse is found; a page whose
+        policy is the shared standard's (secureheaders.STRICT_HTML) has nothing found, and neither has one whose policy
+        makes no HTML."""
+        needs(command="node")()
+        needs(tool="pages")()
+        from callboard import checks, secureheaders
+        folder, why = checks.packages("pages")
+        if folder is None:
+            self.fail(f"the page checks didn't run: {why}")
+        page = "<!doctype html><html lang=en><title>t</title><body><p>a page</p><script>%s</script></body></html>"
+        pages = {"loose": 'trustedTypes.createPolicy("loose", {createHTML: (s) => s});',
+                 "strict": secureheaders.STRICT_HTML + '\ntrustedTypes.createPolicy("strict", {createHTML: strictHTML});',
+                 "files": 'trustedTypes.createPolicy("files", {createScriptURL: (u) => u});'}
+        server = r"""
+import json
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+PAGES = json.load(open(sys.argv[2], encoding="utf-8"))
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        body = PAGES.get(self.path.strip("/"), "").encode()
+        self.send_response(200 if body else 404); self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Content-Length", str(len(body)))
+        self.end_headers(); self.wfile.write(body)
+ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            _write(tmp, "server.py", server)
+            _write(tmp, "pages.json", json.dumps({name: page % js for name, js in pages.items()}))
+            _write(tmp, "plan.json", json.dumps({"servers": {"s": {"cmd": [sys.executable, os.path.join(tmp, "server.py"), "{port}", os.path.join(tmp, "pages.json")], "ready": "/strict"}},
+                                                 "pages": [{"server": "s", "path": "/" + n, "label": n} for n in pages], "probes": ["policies_refuse"], "live_wait": 500}))
+            env = dict(os.environ, NODE_PATH=os.pathsep.join(p for p in (os.path.join(folder, "node_modules"), os.environ.get("NODE_PATH", "")) if p))
+            js = os.path.join(DEVLIB, "templates", "pagechecks", "pagechecks.js")
+            got = subprocess.run(["node", js, os.path.join(tmp, "plan.json"), "--json"], capture_output=True, text=True, timeout=300, env=env, cwd=tmp)
+        said = json.loads(got.stdout)
+        self.assertNotIn("error", said, got.stdout + got.stderr)
+        found = sorted((f["code"], f["message"].split(" in it")[0], f["message"].rsplit(", on ", 1)[1]) for f in said["findings"])
+        self.assertEqual(found, sorted(("policies_refuse", f'the Trusted Types policy "loose" handed back HTML with {what}', "loose")
+                                       for what in ("a <script> tag", "an on… attribute", "a javascript: address", "a frame",
+                                                    "a <style> tag", "a stylesheet <link>", "a style attribute")), said)
+
+    def test_the_page_checks_find_a_server_that_says_what_serves_it(self):
+        """What a server's answers give away (software_unnamed, errors_stay_plain), on two servers made here: the
+        loud one is http.server as it comes (a Server header with Python's version, its stock error page) and answers
+        an address that's no route with a traceback; the quiet one says its own bare name and one plain line. Each
+        thing the loud one gives away is found, and nothing of the quiet one's."""
+        needs(command="node")()
+        needs(tool="pages")()
+        from callboard import checks
+        folder, why = checks.packages("pages")
+        if folder is None:
+            self.fail(f"the page checks didn't run: {why}")
+        server = r"""
+import sys
+import traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+QUIET = sys.argv[2] == "quiet"
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def out(self, code, body, kind="text/html; charset=utf-8"):
+        self.send_response(code); self.send_header("Content-Type", kind); self.send_header("Content-Length", str(len(body)))
+        if not QUIET: self.send_header("X-Powered-By", "cb-engine")
+        self.end_headers(); self.wfile.write(body)
+    def do_GET(self):
+        if self.path == "/": return self.out(200, b"<!doctype html><html lang=en><title>t</title><body><p>a page</p></body></html>")
+        if QUIET: return self.out(404, b"not found\n", "text/plain; charset=utf-8")
+        try:
+            raise KeyError(self.path)
+        except KeyError:
+            self.out(500, traceback.format_exc().encode(), "text/plain; charset=utf-8")
+    do_POST = do_GET
+if QUIET:
+    H.server_version, H.sys_version, H.version_string = "MyApp", "", lambda self: "MyApp"
+    H.error_message_format, H.error_content_type = "%(code)d %(message)s\n", "text/plain; charset=utf-8"
+ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            _write(tmp, "server.py", server)
+            cmd = [sys.executable, os.path.join(tmp, "server.py"), "{port}"]
+            _write(tmp, "plan.json", json.dumps({"servers": {"loud": {"cmd": [*cmd, "loud"], "ready": "/"}, "quiet": {"cmd": [*cmd, "quiet"], "ready": "/"}},
+                                                 "pages": [{"server": n, "path": "/", "label": n} for n in ("loud", "quiet")],
+                                                 "probes": ["software_unnamed", "errors_stay_plain"], "live_wait": 500}))
+            env = dict(os.environ, NODE_PATH=os.pathsep.join(p for p in (os.path.join(folder, "node_modules"), os.environ.get("NODE_PATH", "")) if p))
+            js = os.path.join(DEVLIB, "templates", "pagechecks", "pagechecks.js")
+            got = subprocess.run(["node", js, os.path.join(tmp, "plan.json"), "--json"], capture_output=True, text=True, timeout=300, env=env, cwd=tmp)
+        said = json.loads(got.stdout)
+        self.assertNotIn("error", said, got.stdout + got.stderr)
+        import http.server
+        stock = http.server.BaseHTTPRequestHandler
+        python = f"{stock.server_version} {stock.sys_version}"   # (what http.server says of itself, as it comes)
+        found = sorted((f["code"], re.split(r",? (?:names the software|was answered with more)", f["message"])[0], f["message"].rsplit(", on ", 1)[1]) for f in said["findings"])
+        self.assertEqual(found, sorted([
+            ("software_unnamed", f"the server loud, whose answers say Server: {python}", "loud"),
+            ("software_unnamed", "the server loud, whose answers say X-Powered-By: cb-engine", "loud"),
+            ("errors_stay_plain", "loud asked for a body that isn't JSON, sent to no route (a Python traceback)", "loud"),
+            ("errors_stay_plain", "loud asked for an address that's no route (a Python traceback)", "loud"),
+            ("errors_stay_plain", "loud asked for a method there's none of (BREW) (Python's stock error page)", "loud"),
+            ("errors_stay_plain", "loud asked for a first line that isn't HTTP (Python's stock error page)", "loud"),
+            ("errors_stay_plain", "loud asked for an address that can't be read (%zz) (a Python traceback)", "loud")]), said)
+
+    def test_the_page_checks_find_what_a_server_leaves_readable(self):
+        """What a server leaves on a disk for others to read (secrets_owner_only, data_not_stored), on two servers
+        made here: the loose one keeps a secret in a file every user of the computer can read, a token its group
+        can, and answers its data with a Cache-Control a browser may keep it by; the tight one keeps them to itself
+        (and one of any mode in a folder nobody else can enter) and says no-store. Each thing the loose one leaves
+        is found (a file with no secret in it, a secret declared as meant and a JSON file by its name aside), and
+        nothing of the tight one's."""
+        needs(command="node")()
+        needs(tool="pages")()
+        from callboard import checks
+        folder, why = checks.packages("pages")
+        if folder is None:
+            self.fail(f"the page checks didn't run: {why}")
+        server = r"""
+import os
+import sys
+import tempfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+LOOSE = sys.argv[2] == "loose"
+kept = os.path.join(tempfile.gettempdir(), "state")
+os.makedirs(os.path.join(kept, "closed"), exist_ok=True)
+os.chmod(kept, 0o755); os.chmod(os.path.join(kept, "closed"), 0o700)
+for name, mode in (("session.json", 0o644 if LOOSE else 0o600), ("closed/any.json", 0o644), ("history.json", 0o644), ("meant/token", 0o640), ("api-token", 0o640 if LOOSE else 0o600)):
+    os.makedirs(os.path.dirname(os.path.join(kept, name)), exist_ok=True)
+    with open(os.path.join(kept, name), "w") as fh: fh.write('{"seen": 3}' if name == "history.json" else "0123456789abcdef0123456789abcdef" if "token" in name else '{"session_secret": "' + "Ab3" * 12 + '"}')
+    os.chmod(os.path.join(kept, name), mode)
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def out(self, body, kind, cache):
+        self.send_response(200); self.send_header("Content-Type", kind); self.send_header("Content-Length", str(len(body))); self.send_header("Cache-Control", cache)
+        self.end_headers(); self.wfile.write(body)
+    def do_GET(self):
+        if self.path == "/api/data": return self.out(b'{"a": 1}', "application/json", "private, max-age=60" if LOOSE else "no-store")
+        if self.path == "/static/words.json": return self.out(b'{"a": 1}', "application/json", "no-cache")
+        self.out(b"<!doctype html><html lang=en><title>t</title><body><p>a page</p><script>fetch('/api/data'); fetch('/static/words.json');</script></body></html>", "text/html; charset=utf-8", "no-store")
+ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            _write(tmp, "server.py", server)
+            cmd = [sys.executable, os.path.join(tmp, "server.py"), "{port}"]
+            _write(tmp, "plan.json", json.dumps({"servers": {n: {"cmd": [*cmd, n], "ready": "/"} for n in ("loose", "tight")},
+                                                 "pages": [{"server": n, "path": "/", "label": n} for n in ("loose", "tight")],
+                                                 "probes": ["secrets_owner_only", "data_not_stored"], "readable_secrets": {"state/meant/token": "the helper beside it, in its group, reads it"}, "live_wait": 500}))
+            env = dict(os.environ, NODE_PATH=os.pathsep.join(p for p in (os.path.join(folder, "node_modules"), os.environ.get("NODE_PATH", "")) if p))
+            js = os.path.join(DEVLIB, "templates", "pagechecks", "pagechecks.js")
+            got = subprocess.run(["node", js, os.path.join(tmp, "plan.json"), "--json"], capture_output=True, text=True, timeout=300, env=env, cwd=tmp)
+        said = json.loads(got.stdout)
+        self.assertNotIn("error", said, got.stdout + got.stderr)
+        found = sorted((f["code"], re.split(r",? (?:is kept|was sent)", f["message"])[0], f["message"].rsplit(", on ", 1)[1]) for f in said["findings"])
+        self.assertEqual(found, sorted([
+            ("secrets_owner_only", "{tmp}/state/session.json, which holds a secret (by what's in it) and its group and every user of the computer can read (its mode: 644)", "loose"),
+            ("secrets_owner_only", "{tmp}/state/api-token, which holds a secret (by its name) and its group can read (its mode: 640)", "loose"),
+            ("data_not_stored", "Cache-Control: private, max-age=60 on JSON (GET /api/data)", "loose")]), said)
+
+    def test_the_page_checks_find_a_server_a_sender_can_hold(self):
+        """Whether a sender can hold a server (slow_senders_dropped, connections_capped), on two servers made here:
+        the open one is http.server as it comes, which waits on a sender for as long as the sender likes and takes
+        every connection made; the held one is the secure headers' bounded server. Each way the open one is held is
+        found, and nothing of the held one's."""
+        needs(command="node")()
+        needs(tool="pages")()
+        from callboard import checks
+        folder, why = checks.packages("pages")
+        if folder is None:
+            self.fail(f"the page checks didn't run: {why}")
+        server = r"""
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+sys.path.insert(0, sys.argv[3])
+from callboard import secureheaders
+class H(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def log_message(self, *a): pass
+    def do_GET(self):
+        body = b"<!doctype html><html lang=en><title>t</title><body><p>a page</p></body></html>"
+        self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Content-Length", str(len(body)))
+        self.end_headers(); self.wfile.write(body)
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0)); self.do_GET()
+made = secureheaders.bounded(ThreadingHTTPServer, seconds=2, most=8) if sys.argv[2] == "held" else ThreadingHTTPServer
+made.daemon_threads = True
+made(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            _write(tmp, "server.py", server)
+            cmd = [sys.executable, os.path.join(tmp, "server.py"), "{port}"]
+            _write(tmp, "plan.json", json.dumps({"servers": {n: {"cmd": [*cmd, n, CALLBOARD], "ready": "/", "patience": 2, "connections": 8} for n in ("open", "held")},
+                                                 "pages": [{"server": n, "path": "/", "label": n} for n in ("open", "held")],
+                                                 "probes": ["slow_senders_dropped", "connections_capped"], "live_wait": 500}))
+            env = dict(os.environ, NODE_PATH=os.pathsep.join(p for p in (os.path.join(folder, "node_modules"), os.environ.get("NODE_PATH", "")) if p))
+            js = os.path.join(DEVLIB, "templates", "pagechecks", "pagechecks.js")
+            got = subprocess.run(["node", js, os.path.join(tmp, "plan.json"), "--json"], capture_output=True, text=True, timeout=300, env=env, cwd=tmp)
+        said = json.loads(got.stdout)
+        self.assertNotIn("error", said, got.stdout + got.stderr)
+        found = sorted((f["code"], f["message"].split(", where ")[0]) for f in said["findings"])
+        self.assertEqual(found, sorted([
+            ("slow_senders_dropped", "the server open, which still held a connection that sent nothing after 7 seconds"),
+            ("slow_senders_dropped", "the server open, which still held a connection whose request's head came a byte at a time after 7 seconds"),
+            ("slow_senders_dropped", "the server open, which still held a connection whose request's body stopped arriving after 7 seconds"),
+            ("connections_capped", "the server open, which held 28 connections at once (its most: 8)")]), said)
+
+    def test_the_page_checks_find_a_reading_route_that_hands_its_input_to_a_shell(self):
+        """Whether what a reading route is sent reaches a shell (no_command_on_read), on a server made here: each
+        field that takes words is sent the words of a command in every way that would start one, each to make a
+        file of its own. The route that puts its input in a shell's line is found, by each way that ran; the one
+        that runs the same program with its input as one argument isn't."""
+        needs(command="node")()
+        needs(tool="pages")()
+        from callboard import checks
+        folder, why = checks.packages("pages")
+        if folder is None:
+            self.fail(f"the page checks didn't run: {why}")
+        server = r"""
+import subprocess
+import sys
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def out(self, code, body, ctype="text/plain"):
+        self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def do_GET(self):
+        u = urllib.parse.urlsplit(self.path); q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
+        if u.path == "/": return self.out(200, b"<!doctype html><html lang=en><title>t</title><body><p>a page</p></body></html>", "text/html; charset=utf-8")
+        if u.path == "/api/shelled": return self.out(200, subprocess.run("echo " + q.get("q", ""), shell=True, capture_output=True, stdin=subprocess.DEVNULL).stdout)
+        if u.path == "/api/listed": return self.out(200, subprocess.run(["echo", q.get("q", "")], capture_output=True, stdin=subprocess.DEVNULL).stdout)
+        self.out(404, b"")
+ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+"""
+        table = {"routes": {"GET /": {"serves": "the page"}, "GET /api/shelled": {"query": {"q": "text 4096"}}, "GET /api/listed": {"query": {"q": "text 4096"}}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            _write(tmp, "server.py", server)
+            _write(tmp, "routes.json", json.dumps(table))
+            _write(tmp, "plan.json", json.dumps({"servers": {"app": {"cmd": [sys.executable, os.path.join(tmp, "server.py"), "{port}"], "ready": "/", "table": "routes.json"}},
+                                                 "pages": [{"server": "app", "path": "/", "label": "the page"}], "probes": ["no_command_on_read"], "live_wait": 500}))
+            env = dict(os.environ, NODE_PATH=os.pathsep.join(p for p in (os.path.join(folder, "node_modules"), os.environ.get("NODE_PATH", "")) if p))
+            js = os.path.join(DEVLIB, "templates", "pagechecks", "pagechecks.js")
+            got = subprocess.run(["node", js, os.path.join(tmp, "plan.json"), "--json"], capture_output=True, text=True, timeout=300, env=env, cwd=tmp)
+        said = json.loads(got.stdout)
+        self.assertNotIn("error", said, got.stdout + got.stderr)
+        self.assertEqual({f["code"] for f in said["findings"]}, {"no_command_on_read"}, said)
+        # (the quote and the || don't run here: echo's own line ends in an open quote, and echo doesn't fail)
+        self.assertEqual(sorted(f["message"].split(", which ran,")[0] for f in said["findings"]),
+                         sorted(f"GET /api/shelled with q sent the words of a command {how}" for how in ("after a ;", "in $( )", "in backticks", "on a line of its own", "after &&")), said)
+
+    def test_the_page_checks_find_a_reading_route_that_redirects_where_its_told(self):
+        """Whether a reading route sends the browser on to an address it's handed (no_open_redirect), on a server made
+        here: each field that takes words is given another site's address, whole, as //host and as /\\host. The route
+        that redirects to whatever it's given is found by each way, and so is the one that sends it on in a Refresh
+        header (a browser takes //host and /\\host there to the other site as well); the one that only ever sends the
+        browser to its own paths isn't."""
+        needs(command="node")()
+        needs(tool="pages")()
+        from callboard import checks
+        folder, why = checks.packages("pages")
+        if folder is None:
+            self.fail(f"the page checks didn't run: {why}")
+        server = r"""
+import sys
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def out(self, code, body=b"", ctype="text/plain", **more):
+        self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body)))
+        for k, v in more.items(): self.send_header(k, v)
+        self.end_headers(); self.wfile.write(body)
+    def do_GET(self):
+        u = urllib.parse.urlsplit(self.path); q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
+        if u.path == "/": return self.out(200, b"<!doctype html><html lang=en><title>t</title><body><p>a page</p></body></html>", "text/html; charset=utf-8")
+        if u.path == "/api/go": return self.out(302, Location=q.get("to", "/"))
+        if u.path == "/api/later": return self.out(200, Refresh="0; url=" + q.get("to", "/"))
+        if u.path == "/api/home": return self.out(302, Location="/" if not q.get("to", "").startswith("/") or q.get("to", "").startswith(("//", "/\\")) else q["to"])
+        self.out(404)
+ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+"""
+        table = {"routes": {"GET /": {"serves": "the page"}, "GET /api/go": {"query": {"to": "text 2048"}}, "GET /api/later": {"query": {"to": "url"}},
+                            "GET /api/home": {"query": {"to": "text 2048"}}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            _write(tmp, "server.py", server)
+            _write(tmp, "routes.json", json.dumps(table))
+            _write(tmp, "plan.json", json.dumps({"servers": {"app": {"cmd": [sys.executable, os.path.join(tmp, "server.py"), "{port}"], "ready": "/", "table": "routes.json"}},
+                                                 "pages": [{"server": "app", "path": "/", "label": "the page"}], "probes": ["no_open_redirect"], "live_wait": 500}))
+            env = dict(os.environ, NODE_PATH=os.pathsep.join(p for p in (os.path.join(folder, "node_modules"), os.environ.get("NODE_PATH", "")) if p))
+            js = os.path.join(DEVLIB, "templates", "pagechecks", "pagechecks.js")
+            got = subprocess.run(["node", js, os.path.join(tmp, "plan.json"), "--json"], capture_output=True, text=True, timeout=300, env=env, cwd=tmp)
+        said = json.loads(got.stdout)
+        self.assertNotIn("error", said, got.stdout + got.stderr)
+        self.assertEqual({f["code"] for f in said["findings"]}, {"no_open_redirect"}, said)
+        self.assertEqual(sorted(f["message"].split(" sent the browser there")[0] for f in said["findings"]),
+                         sorted([f"GET {route} with to given another site's address ({how})" for route in ("/api/go", "/api/later")
+                                 for how in ("whole", "as //host", "as /\\host")]), said)
+
+    def test_the_page_checks_find_an_answer_another_site_may_read(self):
+        """Whether another site's page may read the server's answers (cors_closed), on a server made here: the page
+        reads three addresses as it's drawn. The one that copies back whatever Origin it's asked with is found, and
+        the one that says * to everyone; the one that says nothing isn't, nor the page."""
+        needs(command="node")()
+        needs(tool="pages")()
+        from callboard import checks
+        folder, why = checks.packages("pages")
+        if folder is None:
+            self.fail(f"the page checks didn't run: {why}")
+        server = r"""
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+PAGE = b"<!doctype html><html lang=en><title>t</title><body><p>a page</p><script src=/a.js></script></body></html>"
+JS = b"for (const a of ['/api/echo', '/api/star', '/api/own']) fetch(a);"
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def out(self, code, body=b"", ctype="application/json", **more):
+        self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body))); self.send_header("Cache-Control", "no-store")
+        for k, v in more.items(): self.send_header(k, v)
+        self.end_headers(); self.wfile.write(body)
+    def do_GET(self):
+        if self.path == "/": return self.out(200, PAGE, "text/html; charset=utf-8")
+        if self.path == "/a.js": return self.out(200, JS, "text/javascript")
+        if self.path == "/api/echo": return self.out(200, b"{}", **({"Access-Control-Allow-Origin": self.headers["Origin"]} if self.headers.get("Origin") else {}))
+        if self.path == "/api/star": return self.out(200, b"{}", **{"Access-Control-Allow-Origin": "*"})
+        if self.path == "/api/own": return self.out(200, b"{}")
+        self.out(404)
+ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            _write(tmp, "server.py", server)
+            _write(tmp, "plan.json", json.dumps({"servers": {"app": {"cmd": [sys.executable, os.path.join(tmp, "server.py"), "{port}"], "ready": "/"}},
+                                                 "pages": [{"server": "app", "path": "/", "label": "the page"}], "probes": ["cors_closed"], "live_wait": 800}))
+            env = dict(os.environ, NODE_PATH=os.pathsep.join(p for p in (os.path.join(folder, "node_modules"), os.environ.get("NODE_PATH", "")) if p))
+            js = os.path.join(DEVLIB, "templates", "pagechecks", "pagechecks.js")
+            got = subprocess.run(["node", js, os.path.join(tmp, "plan.json"), "--json"], capture_output=True, text=True, timeout=300, env=env, cwd=tmp)
+        said = json.loads(got.stdout)
+        self.assertNotIn("error", said, got.stdout + got.stderr)
+        self.assertEqual({f["code"] for f in said["findings"]}, {"cors_closed"}, said)
+        text = "\n".join(f["message"] for f in said["findings"])
+        self.assertIn("GET /api/echo, asked as another site's page would ask, said Access-Control-Allow-Origin: https://another-site.example", text)
+        self.assertIn("Access-Control-Allow-Origin: *", text)
+        self.assertNotIn("/api/own", text)
+
+    def test_the_page_checks_find_a_route_that_fails_on_input_it_cant_read(self):
+        """What a server does with input it can't read (malformed_no_fault), on a server made here: each field of a
+        reading route is sent words for a number, a number with no end, bytes that are no text, a NUL, an escape
+        that's none and the field twice, and each route that needs a field of its body one that can't be read — as
+        the page sends its own requests (its own header, here a token). The route that answers with a fault, the
+        one that answers nothing, the one that shows a trace and the one behind the token that fails are each found;
+        the routes that answer 400 aren't, and a route that needs nothing of its body is never sent any of it."""
+        needs(command="node")()
+        needs(tool="pages")()
+        from callboard import checks
+        folder, why = checks.packages("pages")
+        if folder is None:
+            self.fail(f"the page checks didn't run: {why}")
+        server = r"""
+import json
+import os
+import sys
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+HERE = os.path.dirname(os.path.abspath(__file__))
+PAGE = b"<!doctype html><html lang=en><title>t</title><body><p>a page</p><script>fetch('/api/count?n=1', {headers: {'X-Token': 'tok'}})</script></body></html>"
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def out(self, code, body=b"", ctype="text/plain"):
+        self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def do_GET(self):
+        u = urllib.parse.urlsplit(self.path)
+        if u.path == "/": return self.out(200, PAGE, "text/html; charset=utf-8")
+        n = urllib.parse.parse_qs(u.query).get("n", [])
+        if u.path == "/api/count":
+            try: return self.out(200, str(int(n[0]) if len(n) == 1 and len(n[0]) < 10 else int("x")).encode())
+            except ValueError: return self.out(400, b"n is a small whole number")
+        if u.path == "/api/crash": return self.out(500 if n == ["cb-words"] else 400)
+        if u.path == "/api/drop": return self.connection.close() if n == ["1e999"] else self.out(400)
+        if u.path == "/api/trace": return self.out(400, b'Traceback (most recent call last):\n  File "app.py", line 3' if len(n) == 2 else b"no")
+        self.out(404)
+    def do_POST(self):
+        try: raw = self.rfile.read(max(0, int(self.headers.get("Content-Length") or 0)))
+        except ValueError: return self.out(400)
+        if self.headers.get("X-Token") != "tok": return self.out(403)
+        if self.path == "/api/act":
+            open(os.path.join(HERE, "acted"), "w").close()
+            return self.out(200)
+        try: json.loads(raw.decode())["name"]
+        except (ValueError, TypeError, KeyError, RecursionError): return self.out(500 if self.path == "/api/save" and raw == b"{bad" else 400)
+        self.out(200)
+ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+"""
+        table = {"routes": {"GET /": {"serves": "the page"}, **{f"GET /api/{n}": {"query": {"n": "int 0..9"}} for n in ("count", "crash", "drop", "trace")},
+                            "POST /api/save": {"body": {"name!": "text 10"}, "changes": "saves a name"}, "POST /api/kept": {"body": {"name!": "text 10"}, "changes": "keeps a name"},
+                            "POST /api/act": {"body": {"name": "text 10"}, "changes": "acts, with a name or none"}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            _write(tmp, "server.py", server)
+            _write(tmp, "routes.json", json.dumps(table))
+            _write(tmp, "plan.json", json.dumps({"servers": {"app": {"cmd": [sys.executable, os.path.join(tmp, "server.py"), "{port}"], "ready": "/", "table": "routes.json"}},
+                                                 "pages": [{"server": "app", "path": "/", "label": "the page"}], "probes": ["malformed_no_fault"], "live_wait": 500}))
+            env = dict(os.environ, NODE_PATH=os.pathsep.join(p for p in (os.path.join(folder, "node_modules"), os.environ.get("NODE_PATH", "")) if p))
+            js = os.path.join(DEVLIB, "templates", "pagechecks", "pagechecks.js")
+            got = subprocess.run(["node", js, os.path.join(tmp, "plan.json"), "--json"], capture_output=True, text=True, timeout=300, env=env, cwd=tmp)
+            acted = os.path.exists(os.path.join(tmp, "acted"))
+        said = json.loads(got.stdout)
+        self.assertNotIn("error", said, got.stdout + got.stderr)
+        self.assertEqual(sorted(f["message"].split(" where input that can't be read")[0] for f in said["findings"]), sorted([
+            "GET /api/crash sent words for n (answered 500)",
+            "GET /api/drop sent a number with no end for n (no answer)",
+            "GET /api/trace sent n twice (answered 400, with a Python traceback)",
+            "POST /api/save sent a body that isn't JSON (answered 500)"]), said)   # (behind the token: sent with the page's own header)
+        self.assertEqual({f["code"] for f in said["findings"]}, {"malformed_no_fault"})
+        self.assertFalse(acted, "a route that needs nothing of its body was sent one, and acted")
+
+    def test_the_page_checks_hear_whether_a_server_takes_its_pages_reports(self):
+        """What a page's policy stops is reported to its own server (csp_reports, reports_arrive), on four servers made
+        here: one takes the report its policy asks for; one's policy asks for it and nothing is there to take it; one
+        asks for none; one sends them to another site. A page of each is made to break a rule, and each server that
+        wouldn't hear of it is found."""
+        needs(command="node")()
+        needs(tool="pages")()
+        from callboard import checks
+        folder, why = checks.packages("pages")
+        if folder is None:
+            self.fail(f"the page checks didn't run: {why}")
+        server = r"""
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+HOW = sys.argv[2]
+REPORT = {"takes": "; report-uri /csp-report", "deaf": "; report-uri /csp-report", "silent": "", "away": "; report-uri https://reports.example/csp; report-to csp"}[HOW]
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def out(self, code, body):
+        self.send_response(code); self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Security-Policy", "default-src 'none'" + REPORT)
+        self.end_headers(); self.wfile.write(body)
+    def do_GET(self):
+        self.out(200 if self.path == "/" else 404, b"<!doctype html><html lang=en><title>t</title><body><p>a page</p></body></html>")
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        self.out(204 if HOW == "takes" and self.path == "/csp-report" else 404, b"")
+ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            _write(tmp, "server.py", server)
+            cmd = [sys.executable, os.path.join(tmp, "server.py"), "{port}"]
+            names = ("takes", "deaf", "silent", "away")
+            _write(tmp, "plan.json", json.dumps({"servers": {n: {"cmd": [*cmd, n], "ready": "/"} for n in names},
+                                                 "pages": [{"server": n, "path": "/", "label": n} for n in names],
+                                                 "probes": ["csp_reports", "reports_arrive", "nothing_blocked"], "live_wait": 500}))
+            env = dict(os.environ, NODE_PATH=os.pathsep.join(p for p in (os.path.join(folder, "node_modules"), os.environ.get("NODE_PATH", "")) if p))
+            js = os.path.join(DEVLIB, "templates", "pagechecks", "pagechecks.js")
+            got = subprocess.run(["node", js, os.path.join(tmp, "plan.json"), "--json"], capture_output=True, text=True, timeout=300, env=env, cwd=tmp)
+        said = json.loads(got.stdout)
+        self.assertNotIn("error", said, got.stdout + got.stderr)
+        found = sorted((f["code"], re.split(r",? (?:was sent, where|where a server takes)", f["message"])[0], f["message"].rsplit(", on ", 1)[1]) for f in said["findings"])
+        none = "whose page broke a rule (a picture asked of another address) and no report of it was sent to /csp-report and answered"
+        self.assertEqual(found, sorted([
+            ("reports_arrive", "the server deaf, which answered its browser's report of a rule broken (/csp-report) with 404", "deaf"),
+            ("csp_reports", "a Content-Security-Policy with no report-uri (every response)", "silent"),
+            ("reports_arrive", f"the server silent, {none}", "silent"),
+            ("csp_reports", "a Content-Security-Policy with report-uri https://reports.example/csp (every response)", "away"),
+            ("csp_reports", "a Content-Security-Policy with report-to csp and no Reporting-Endpoints, over plain HTTP (every response)", "away"),
+            ("reports_arrive", f"the server away, {none}", "away")]), said)   # (and the rule broken on purpose is no finding of nothing_blocked's)
 
     def test_a_tools_own_settings_are_set_layer_by_layer(self):
         """A tool's own settings (callboard/toolsettings.py): each one of the tool's real settings. The project's are
@@ -9308,7 +10346,7 @@ ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
         for held in ("axe_standard", "gotest_race"):   # (no file of their own)
             with self.assertRaises(ValueError):
                 toolsettings.write(repo, "", held, None if held == "axe_standard" else True)
-        self.assertEqual(toolsettings.HELD, {"govet", "axe", "go"})
+        self.assertEqual(toolsettings.HELD, {"govet", "gosec", "axe", "go"})
         # a runner's settings are said as its own (pytest's, on the row named Python)
         self.assertEqual(toolsettings.NAMED, {"python": "pytest", "go": "go test"})
         self.assertIn("const whose = t.settings_of || t.name", _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8"))
@@ -9974,8 +11012,7 @@ if what == "settings":
                       "first": style.THEME_FIRST, "guide": style.GUIDE_REL, "sample": os.path.relpath(style.SAMPLE, style.ROOT), "demo": style.DEMO,
                       "env": [style.DEMO_ENV, style.BEFORE_ENV], "ready": style.READY, "static": style.STATIC, "data": style.DATA_AT, "tree": style.DEMO_TREE,
                       "fixed": style.FIXED_PAGES, "every": style.app_pages(), "opens": {k: [*style.OPEN_PARTS[k], v.pattern] for k, v in style.OPENS.items()},
-                      "words": style.WORDS, "made_from": style.MADE_FROM, "store": style.THEME_STORE, "urls": style.THEME_URLS,
-                      "judged": [style.judged_by(x, [style.WEB_REL + "/new.svg"]) for x in sys.argv[3:]],
+                      "made_from": style.MADE_FROM, "store": style.THEME_STORE, "urls": style.THEME_URLS,
                       "look_file": [style.look_file(x) for x in sys.argv[3:]], "find": style.finder("css #pop .x", "color:red")}))
 if what == "looks":
     print(json.dumps(style.looks()))
@@ -10024,7 +11061,7 @@ if what == "before":
         self.assertEqual((got["web"], got["stylesheets"], got["scripts"], got["pages"]), ("site", ["main.css"], ["main.js"], ["index.html"]))
         self.assertEqual((got["guide"], got["sample"], got["looks"]), ("style-guide.json", "style-sample", [["default", "light", "As it comes"]]))
         self.assertEqual((got["demo"], got["fixed"], got["every"], got["static"]), ("python3 -m http.server {port} --bind 127.0.0.1 --directory site", ["index.html"], ["index.html"], "/"))
-        self.assertEqual((got["tree"], got["made_from"], got["words"]), (["site"], ["site"], ["document", "/main.js"]))
+        self.assertEqual((got["tree"], got["made_from"]), (["site"], ["site"]))
         rc, out = self.drive(folder, env, "tool", "check")
         self.assertEqual(rc, policy.WARN, out)
         for line in ("new: css .btn:hover", "new: css body", "new: inline margin:0", "new: scripted color", "4 looks not in the style guide", "callboard tool style review"):
@@ -10079,10 +11116,6 @@ if what == "before":
         self.assertEqual((got["demo"], got["env"], got["ready"], got["static"], got["data"]), ("python3 demo.py {port}", [{"SHOW": "1"}, {"OLD": "1"}], "/api/state", "/static/", "/data/"))
         self.assertEqual((got["tree"], got["made_from"], got["fixed"], got["every"]), (["app", "dev/cli.py"], ["app", "demo.py"], ["home", "tools"], ["home", "tools", "about"]))
         self.assertEqual((got["opens"], got["find"].get("open")), ({"info": ["#pop", ".info[data-info]", "data-info", "[.#]pop\\b"]}, "info"))
-        # words aren't a look: the Before takes the pages, the scripts that write them and the translations from today's app
-        self.assertEqual(got["words"], ["document", "/static/app.js", "/static/i18n/"])
-        # a theme's look is judged on the theme alone, a shipped image on itself, anything else on the whole Before
-        self.assertEqual(got["judged"][:3], [{"only": ["/theme.css"]}, {"only": ["/static/logo.svg"]}, {"except": ["/static/new.svg", "document", "/static/app.js", "/static/i18n/"]}])
         self.assertEqual(got["look_file"][3:], [True, True, False, False])
         looks = json.loads(self.drive(folder, env, "looks")[1])
         for look, value in {"css body": "color:#111", "css extra.css | .x": None, "theme classic/light bg": "#fff", "theme classic/dark bg": "#000", "theme night/dark bg": "#012",
@@ -10096,9 +11129,9 @@ if what == "before":
         self.assertEqual([k for k in looks if k.startswith("file ")], ["file app/web/logo.svg"])
 
     def test_the_before_is_the_demos_tree_with_the_approved_files_over_it(self):
-        """The sample's Before: what the demo runs ([style] demo_tree: folders whole, a single file with an empty
-        __init__.py standing in for its package's own), with the approved look files put over today's and a look file
-        the approved app hadn't taken out."""
+        """The sample's Before where git has no commit to take it from: what the demo runs ([style] demo_tree: folders
+        whole, a single file with an empty __init__.py standing in for its package's own), with the approved look files
+        put over today's and a look file the approved app hadn't taken out."""
         settings = '[style]\nweb = "app/web"\ndemo = "python3 demo.py {port}"\ndemo_tree = ["app", "dev/cli.py"]\n'
         files = {"app__web__app.css": "body{color:#222}\n", "app__web__index.html": "<html></html>\n", "app__web__new.svg": "<svg/>", "app__server.py": "# today's\n",
                  "dev/__init__.py": "import callboard\n", "dev__cli.py": "# cli\n", "dev__other.py": "# not the demo's\n",
@@ -10122,10 +11155,12 @@ if what == "before":
             self.assertNotIn(word, js, word)
             self.assertNotIn(word, still, word)
         self.assertEqual([w for w in ("plexcache", "dionysus", "pc-theme", "infopop") if w in src.split('"""', 2)[2]], [])
-        for key in ("plan.store", "plan.first", "plan.static", "plan.theme_urls", "plan.opens", "plan.packages", "plan.data"):
+        for key in ("plan.store", "plan.first", "plan.opens", "plan.packages", "plan.data"):
             self.assertIn(key, js, key)
-        for key in ('"store": THEME_STORE', '"first": THEME_FIRST', '"static": STATIC', '"theme_urls"', '"opens"', '"packages": PACKAGES', '"data": DATA_AT'):
+        for key in ('"store": THEME_STORE', '"first": THEME_FIRST', '"opens"', '"packages": PACKAGES', '"data": DATA_AT'):
             self.assertIn(key, src, key)
+        for key in ("plan.static", "plan.theme_urls", "judge.only", "j.except"):   # (the Before is the approved app whole: no path of it taken from today's)
+            self.assertNotIn(key, js, key)
         self.assertIn('MADE_WITH = (devpage.__file__, os.path.abspath(__file__), os.path.join(HERE, "style-sample.js"), os.path.join(HERE, "still.js"))', src)
         for name in ("style-sample.js", "still.js"):
             got = subprocess.run(["node", "--check", os.path.join(DEVLIB, name)], capture_output=True, text=True, timeout=60)
@@ -10174,7 +11209,7 @@ const doc = (...els) => ({ body: { querySelectorAll: () => els } });
             ["/static/theme.js (script-src-elem)", "trusted-types-sink (require-trusted-types-for, from app.js:12)"]])
         # (style-sample.js asks it of every page it opens, opens one that hasn't finished once more, and compares none that still hasn't)
         js = _read(os.path.join(DEVLIB, "style-sample.js"), encoding="utf-8")
-        for bit in ("await watch(ctx);", "const failed = await unfinished(p, NOT_DRAWN);", "return open(browser, look, page, width, side, judge, media, true);",
+        for bit in ("await watch(ctx);", "const failed = await unfinished(p, NOT_DRAWN);", "return open(browser, look, page, width, side, media, true);", 'if (side === "before" && !ofData(req)) {',
                     'const c = failed ? { same: false } : await compared(before, after, tag + "-diff.png");', "plan.not_drawn"):
             self.assertIn(bit, js, bit)
 
@@ -10293,6 +11328,37 @@ class CVETests(unittest.TestCase):
     def test_the_same_cve_twice_is_one(self):
         v = self.vuln(published=self.NOW - 100 * self.DAY)
         self.assertEqual(len(self.judged(v, v).act), 1)
+
+    def test_a_go_projects_modules_and_its_go_are_looked_up(self):
+        from callboard import cves, upkeep
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(upkeep.go_modules(tmp), [])   # (no go.mod: not a Go project)
+            with open(os.path.join(tmp, "go.mod"), "w", encoding="utf-8") as fh:
+                fh.write("module example.com/app\n\ngo 1.24\n\ntoolchain go1.24.3\n\nrequire github.com/one/two v1.2.3\n\n"
+                         "require (\n\tgolang.org/x/sys v0.30.0 // indirect\n\t// github.com/not/this v9.9.9\n"
+                         "\tgithub.com/pre/release v0.0.0-20240101000000-abcdefabcdef\n)\n\nreplace github.com/a/b v1.0.0 => ../b\n")
+            got = upkeep.go_modules(tmp)
+            self.assertEqual(got, [("github.com/one/two", "Go", "github.com/one/two", "1.2.3"),
+                                   ("golang.org/x/sys", "Go", "golang.org/x/sys", "0.30.0"),   # (one another brings in: built in all the same)
+                                   ("github.com/pre/release", "Go", "github.com/pre/release", "0.0.0-20240101000000-abcdefabcdef"),
+                                   (upkeep.GO_STDLIB, "Go", "stdlib", "1.24.3")])   # (Go itself: the toolchain's release)
+            with open(os.path.join(tmp, "go.mod"), "w", encoding="utf-8") as fh:
+                fh.write("module example.com/app\n\ngo 1.24\n")
+            self.assertEqual(upkeep.go_modules(tmp), [])   # ("go 1.24" names no release to look up)
+            with open(os.path.join(tmp, "go.mod"), "w", encoding="utf-8") as fh:
+                fh.write("module example.com/app\n\ngo 1.24.1\n")
+            self.assertEqual(upkeep.go_modules(tmp), [(upkeep.GO_STDLIB, "Go", "stdlib", "1.24.1")])
+            self.assertIn((upkeep.GO_STDLIB, "Go", "stdlib", "1.24.1"), upkeep.inventory(tmp)["osv"])   # (so the look asks OSV about it)
+        # a fix in a module go.mod pins, or in Go itself: shown at once, with how it moves (upkeep moves neither)
+        j = self.judged(self.vuln(package="golang.org/x/sys", dep="golang.org/x/sys", version="0.30.0", kind="pin", fixed="0.31.0"))
+        self.assertEqual(j.act, [("CVE-1 in golang.org/x/sys 0.30.0", "Fixed in 0.31.0: yours to move, with go get golang.org/x/sys@v0.31.0.")])
+        j = self.judged(self.vuln(package=upkeep.GO_STDLIB, dep=upkeep.GO_STDLIB, version="1.24.1", kind="pin", fixed="1.24.2"))
+        self.assertEqual(j.act, [("CVE-1 in Go's standard library 1.24.1", "Fixed in 1.24.2: yours to move, with a newer Go in go.mod (its go or toolchain line).")])
+        # Go fixes each line it still keeps up: the fix named is the one above what's pinned, not the first listed
+        adv = {"affected": [{"package": {"ecosystem": "Go", "name": "stdlib"},
+                             "ranges": [{"events": [{"introduced": "0"}, {"fixed": "1.23.8"}, {"introduced": "1.24.0-0"}, {"fixed": "1.24.2"}]}]}]}
+        self.assertEqual((cves._osv_fixed(adv, "Go", "stdlib", "1.24.1"), cves._osv_fixed(adv, "Go", "stdlib", "1.22.0"), cves._osv_fixed(adv, "Go", "stdlib")),
+                         ("1.24.2", "1.23.8", "1.23.8"))
 
     def test_what_pulls_a_package_in(self):
         from callboard import cves
@@ -10450,6 +11516,47 @@ class CVETests(unittest.TestCase):
             self.assertEqual(len(asked), n)   # (the day's answers: nothing asked)
             cves.look(dict(inv, cpe=[("ffmpeg", "ffmpeg", "ffmpeg", "8.1")]))
             self.assertGreater(len(asked), n)   # (a pin moved: asked again)
+
+    def test_an_image_made_of_the_same_is_not_built_again_the_same_day(self):
+        """The copy's image is built for the CVEs' look once a day while its Dockerfile and the files that name its
+        packages stay as they are (the project's own code changing builds nothing: it carries no packages); one of
+        them changed, a day gone by, or a fresh look, and it's built again."""
+        from callboard import cves
+        d, src = tempfile.mkdtemp(dir=TMP), tempfile.mkdtemp(dir=TMP)
+        subprocess.run(["git", "init", "-q", src], check=True)
+        for name, text in (("Dockerfile", "FROM python:3\n"), ("requirements.txt", "flask==3.0.0\n"), ("app.py", "x = 1\n")):
+            with open(os.path.join(src, name), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        inv = {"locks": [], "osv": [], "cpe": [], "repos": {}, "tags": {}, "pypi": [], "dockerfile": os.path.join(src, "Dockerfile")}
+        builds, scans = [], []
+
+        def build(source, dockerfile, status=None):
+            builds.append(dockerfile)
+            return f"sha256:{len(builds)}", ""
+        with mock.patch.object(cves, "_saved", lambda name: os.path.join(d, name)), mock.patch.object(cves, "source", lambda: src), \
+                mock.patch.object(cves, "build_local", build), mock.patch.object(cves, "scan", lambda image, local=False: scans.append(image) or []), \
+                mock.patch.object(cves, "get_json", lambda *a, **k: {"vulnerabilities": [], "results": []}), mock.patch.object(cves.time, "sleep"):
+            steps: list[str] = []
+            self.assertEqual(cves.look(inv, step=steps.append)[2], [])
+            self.assertEqual((len(builds), len(scans)), (1, 1))
+            with open(os.path.join(src, "app.py"), "w", encoding="utf-8") as fh:
+                fh.write("x = 2\n")   # (the project's own code: no package of the image's)
+            again: list[str] = []
+            self.assertEqual(cves.look(inv, step=again.append)[2], [])
+            self.assertEqual((len(builds), len(scans), len(again)), (1, 1, len(steps)))   # (nothing built, nothing scanned, the bar's steps all told)
+            cves.look(inv, fresh=True)
+            self.assertEqual(len(builds), 2)   # (a fresh look builds)
+            with open(os.path.join(src, "requirements.txt"), "w", encoding="utf-8") as fh:
+                fh.write("flask==3.1.0\n")
+            cves.look(inv)
+            self.assertEqual(len(builds), 3)   # (a package named anew: built again)
+            cves.look(inv)
+            self.assertEqual(len(builds), 3)
+            later = time.time() + cves.DAY + 5
+            with mock.patch.object(cves.time, "time", lambda: later):
+                cves.look(inv)
+            self.assertEqual(len(builds), 4)   # (a day on: built again)
+            self.assertEqual(cves.made_of(os.path.join(src, "nonesuch")), "")   # (no Dockerfile to read: nothing stands for it)
 
 
 class PreviewsTests(unittest.TestCase):
@@ -10810,21 +11917,24 @@ class PreviewsImageTests(unittest.TestCase):
                 return True
             with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}), mock.patch.object(sys, "stdout", out), \
                     mock.patch.object(pi, "TESTS", [520]), mock.patch.object(pi, "build_image", side_effect=build), \
-                    mock.patch.object(pi, "docker_cpus", return_value=4), mock.patch.object(pi, "fetch_node", return_value=None), \
+                    mock.patch.object(pi, "docker_cpus", return_value=4) as cpus, mock.patch.object(pi, "fetch_node", return_value=None), \
                     mock.patch.object(pi, "install_web", return_value=[]), mock.patch.object(pi.budget, "each", return_value=16), \
                     mock.patch.object(pi.subprocess, "Popen", Proc), mock.patch.object(pi.subprocess, "run", return_value=mock.Mock(returncode=0)) as ran:
                 rc = pi.parallel_route("3.16.0a1-slim-trixie", [], [], None, ["StyleGuideTests"])
+            self.assertEqual(cpus.call_count, 1)   # (Docker asked once for both containers' workers)
             image_name, kept = pi.IMAGE, pi.KEPT
         self.assertEqual(rc, 1)
-        self.assertIn(["docker", "run", "--rm", "--entrypoint", "python", image_name, "-c", "import compression.zstd"], [c[0][0] for c in ran.call_args_list])
+        self.assertIn(["docker", "run", "--rm", "--name", f"{pi.NAME}-previews-{os.getpid()}-imports", "--entrypoint", "python", image_name, "-c", "import compression.zstd"],
+                      [c[0][0] for c in ran.call_args_list])   # (named for this run: stopped with it)
         # (both parts run at once, so which one's docker run starts first is a race: each found by its image)
         self.assertEqual(sorted(image for image, _ in runs), sorted(["python:3.16.0a1-slim-trixie", image_name]))
         cmds = dict(runs)
         plain_cmd, image_cmd = cmds["python:3.16.0a1-slim-trixie"][-1], cmds[image_name][-1]
         runner = "python -X dev -W error::DeprecationWarning -W error::PendingDeprecationWarning -W error::SyntaxWarning /callboard/callboard/unittests.py "   # (callboard's own, as the Unit Tests block runs it: every warning an error)
-        self.assertIn(runner + "--exclude StyleGuideTests --exclude OptimizerTests --workers 16", plain_cmd)   # (the tools' tests left for the image; as many workers as one tool has)
-        self.assertTrue(image_cmd.endswith(runner + "--only OptimizerTests --workers 16"), image_cmd)   # (only those in it: nothing the run leaves out is among them)
+        self.assertIn(runner + "--exclude StyleGuideTests --exclude OptimizerTests --workers 6", plain_cmd)   # (the tools' tests left for the image; as many workers as Docker's 4 cores can use)
+        self.assertTrue(image_cmd.endswith(runner + "--only OptimizerTests --workers 6"), image_cmd)   # (only those in it: nothing the run leaves out is among them)
         self.assertTrue(all("playwright install-deps chromium" in c for c in (plain_cmd, image_cmd)))   # (Chromium's libraries in each)
+        self.assertTrue(all("--init" in cmds[image][:cmds[image].index("--entrypoint")] for image in cmds))   # (an init as pid 1 in each: what ends is reaped)
         for name, cmd in (("plain", cmds["python:3.16.0a1-slim-trixie"]), ("image", cmds[image_name])):
             # (its place among the computer's workers: a folder of the run's, mounted in and named to its runner; gone after)
             lent_at = os.path.join(kept, f"lent-{os.getpid()}-{name}")
@@ -10896,6 +12006,7 @@ class PreviewsImageTests(unittest.TestCase):
             rc = pi.image_route("3.16", "3.16.0a1-slim-trixie", ["test_x.A.test_b"], False, True, False)
         self.assertEqual(rc, 0)
         self.assertTrue(runs[-1][-1].endswith("/callboard/callboard/unittests.py test_x.A.test_b"), runs[-1][-1])
+        self.assertIn("--init", runs[-1][:runs[-1].index("--entrypoint")])   # (an init as pid 1: the runner's workers reaped as they end)
         self.assertIn("Python 3.16.0a1-slim-trixie, inside the image: clean.", shown.getvalue())
 
     def test_the_suite_in_the_container_is_held_to_this_blocks_rules(self):
@@ -11063,6 +12174,115 @@ class PreviewsImageTests(unittest.TestCase):
         self.assertEqual((rc, runs), (1, []))
         self.assertIn("The image's Python lacks compression.zstd, which the project needs of it ([future] image_imports).", out.getvalue())
 
+    def test_a_runs_containers_stop_with_it_however_it_ends(self):
+        """Every container a run starts is named for it (the project, the run's pid, the part) and stopped with the run:
+        killed at its end, and on the signal that stops it (SIGTERM, the board's to a block's group; SIGHUP) before
+        the signal's own end — a docker run's client killed doesn't stop its container. One whose docker run has
+        returned isn't killed again; a signal that was ignored stays so, and every signal is given back as it was."""
+        from callboard import previewsimage as future
+        killed: list[list[str]] = []
+        sent: list[tuple[int, int]] = []
+        sessions: list[object] = []
+
+        class Kill:
+            def __init__(self, cmd, **kw):
+                killed.append(cmd)
+                sessions.append(kw.get("start_new_session"))
+
+            def wait(self, timeout=None):
+                return 0
+        prefix = f"{future.NAME}-previews-{os.getpid()}"
+        term, hup = signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGHUP)
+        with mock.patch.object(future.subprocess, "Popen", Kill), mock.patch.object(future, "UP", set()):
+            self.assertEqual(future.container("plain"), ["--name", f"{prefix}-plain"])
+            with future.stopping():
+                self.assertEqual(future.container("image"), ["--name", f"{prefix}-image"])
+                future.container("web")
+                future.stopped("web")   # (its docker run returned: nothing to stop)
+            self.assertEqual(killed, [["docker", "kill", f"{prefix}-image", f"{prefix}-plain"]])
+            self.assertEqual((future.UP, signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGHUP)), (set(), term, hup))
+            # stopped by the board: SIGTERM — its containers killed, in a session of their own (the group's SIGKILL
+            # spares the kill), then the signal's own end
+            killed.clear()
+            with mock.patch.object(future.os, "kill", side_effect=lambda pid, sig: sent.append((pid, sig))), future.stopping():
+                future.container("image")
+                handler = signal.getsignal(signal.SIGTERM)
+                if not callable(handler):
+                    self.fail(f"the run took no SIGTERM of its own: {handler!r}")
+                handler(signal.SIGTERM, None)
+                self.assertEqual((killed, sent), ([["docker", "kill", f"{prefix}-image"]], [(os.getpid(), signal.SIGTERM)]))
+                self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
+            self.assertEqual(killed, [["docker", "kill", f"{prefix}-image"]])   # (killed once: none left at the end)
+            self.assertEqual(signal.getsignal(signal.SIGTERM), term)
+            # a SIGHUP that's ignored (nohup) stays ignored: the run goes on
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
+            try:
+                with future.stopping():
+                    self.assertIs(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
+            finally:
+                signal.signal(signal.SIGHUP, hup)
+            # where nothing was started, nothing is asked of Docker
+            killed.clear()
+            with future.stopping():
+                pass
+            self.assertEqual(killed, [])
+        self.assertEqual(sessions, [True, True])   # (each kill in a session of its own)
+
+    def test_a_run_killed_outright_leaves_its_containers_to_the_next(self):
+        """A run killed outright (SIGKILL: nothing of it runs to stop them) leaves its containers running; the next run
+        takes away every one of this project's whose run is gone, by the pid in its name — never a living run's, its
+        own, or another project's."""
+        from callboard import previewsimage as future
+        ran: list[list[str]] = []
+        me = os.getpid()
+        names = [f"{future.NAME}-previews-111-plain", f"{future.NAME}-previews-111-image", f"{future.NAME}-previews-222-image",
+                 f"{future.NAME}-previews-{me}-web", f"other-{future.NAME}-previews-111-plain", f"{future.NAME}-previews-x-plain"]
+
+        def run(cmd, **kw):
+            ran.append(cmd)
+            return mock.Mock(returncode=0, stdout="\n".join(names) + "\n")
+        kept = tempfile.mkdtemp(dir=TMP)   # (its lent folders: none here — test_a_dead_runs_lent_folders_go_with_it)
+        with mock.patch.object(future.subprocess, "run", side_effect=run), mock.patch.object(future, "KEPT", kept):
+            gone = future.sweep(alive=lambda pid: pid == 222)
+        self.assertEqual(gone, [f"{future.NAME}-previews-111-plain", f"{future.NAME}-previews-111-image"])
+        self.assertEqual(ran[0], ["docker", "ps", "-a", "--filter", f"name=^{future.NAME}-previews-", "--format", "{{.Names}}"])
+        self.assertEqual(ran[1:], [["docker", "rm", "-f", *gone]])
+        # none gone, or Docker not answering: nothing taken away
+        ran.clear()
+        with mock.patch.object(future.subprocess, "run", side_effect=run), mock.patch.object(future, "KEPT", kept):
+            self.assertEqual(future.sweep(alive=lambda pid: True), [])
+        self.assertEqual(len(ran), 1)
+        with mock.patch.object(future.subprocess, "run", return_value=mock.Mock(returncode=1, stdout="")), mock.patch.object(future, "KEPT", kept):
+            self.assertEqual(future.sweep(alive=lambda pid: False), [])
+        with mock.patch.object(future.subprocess, "run", side_effect=OSError("no docker")), mock.patch.object(future, "KEPT", kept):
+            self.assertEqual(future.sweep(), [])
+        # a process of this computer's is alive; one that isn't, isn't
+        self.assertTrue(future._alive(me))
+        with mock.patch.object(future.os, "kill", side_effect=ProcessLookupError):
+            self.assertFalse(future._alive(111))
+        with mock.patch.object(future.os, "kill", side_effect=PermissionError):
+            self.assertTrue(future._alive(111))   # (another user's: may be a run of theirs)
+        with mock.patch.object(future.os, "kill", side_effect=OSError("no such pid here")):
+            self.assertFalse(future._alive(-5))
+
+    def test_a_dead_runs_lent_folders_go_with_it(self):
+        """A run killed outright never closes its lender, so its lent folders (lent-<pid>-<part>, in the previews cache)
+        stay; the next run's sweep takes away every one whose run is gone, by the pid in its name — never a living
+        run's, its own, or anything else kept there — and does so even where Docker doesn't answer."""
+        from callboard import previewsimage as future
+        me = os.getpid()
+        with self.image() as (pi, folder):
+            for name in ("lent-111-image", "lent-111-plain", "lent-222-image", f"lent-{me}-web", "node", "lent-x-image"):
+                os.makedirs(os.path.join(pi.KEPT, name))
+            _write(pi.KEPT, "lent-333-image", "a file, not a run's folder")
+            with mock.patch.object(future.subprocess, "run", side_effect=OSError("no docker")):
+                self.assertEqual(future.sweep(alive=lambda pid: pid == 222), [])
+            self.assertEqual(sorted(os.listdir(pi.KEPT)), sorted(["lent-222-image", "lent-333-image", f"lent-{me}-web", "lent-x-image", "node"]))   # (in any pid's order)
+            self.assertEqual(future.sweep_lent(alive=lambda pid: pid == 222), [])   # (none of a run that's gone left: nothing more)
+            self.assertEqual(future.sweep_lent(alive=lambda pid: False), ["lent-222-image"])   # (that run gone too: its folder with it)
+            shutil.rmtree(pi.KEPT)
+            self.assertEqual(future.sweep_lent(), [])   # (no cache yet: nothing to sweep)
+
     def test_the_previews_page_has_each_containers_own_account(self):
         """The run's page in the callboard UI: the channels' choices, the build, and from each container the suite's own
         account (callboard's runner's detail, written to a folder mounted in), gone once the page is written."""
@@ -11182,6 +12402,7 @@ class PreviewsImageTests(unittest.TestCase):
                 mounts = pi.install_web(picks, "python:3.16.0a1-slim-trixie", ["-v", "/n.tar.xz:/node.tar.xz:ro"])
             (cmd,) = runs
             self.assertEqual(cmd[:2], ["docker", "run"])
+            self.assertIn("--init", cmd[:cmd.index("--entrypoint")])   # (what npm and Playwright's installer leave, reaped)
             self.assertIn("python:3.16.0a1-slim-trixie", cmd)
             self.assertIn(f"{pi.WEB_VOLUME}:/web/node_modules", cmd)
             self.assertIn(f"{pi.BROWSERS_VOLUME}:/browsers", cmd)
@@ -11462,8 +12683,8 @@ class PreviewsImageTests(unittest.TestCase):
         """A run of tests in a container can't see the computer's other runs (another system's files and locks), so its
         place among them is kept outside by what started it (budget.Lender) and told through a folder both reach: how
         many of its workers may work now, read by the runner there (budget.Lent, where CALLBOARD_LENT names the
-        folder), and how many do, which the computer's other runs are told. Its workers: two a core Docker has, never
-        more than one tool has."""
+        folder), and how many do, which the computer's other runs are told. Its workers: as many as one tool has on the
+        computer, never more than Docker's cores can use (one and a half a core, a part of one counted as one)."""
         from callboard import budget
         from callboard import previewsimage as pi
         where = os.path.realpath(tempfile.mkdtemp(dir=TMP))
@@ -11509,8 +12730,14 @@ class PreviewsImageTests(unittest.TestCase):
         self.assertIsInstance(own, budget.Among)
         own.close()
         self.assertEqual(budget.Lent(4, os.path.join(where, "gone")).allowed(), 4)   # (nothing said yet: all it asked for)
-        with mock.patch.object(pi, "docker_cpus", return_value=4), mock.patch.object(pi.budget, "each", return_value=16):
-            self.assertEqual((pi.workers(), pi.workers(3)), (16, 3))   # (as many as one tool has, whatever Docker's cores: the pool says how many work at once)
+        for cpus, asked, want in ((4, 0, 6), (8, 0, 12), (0, 0, 12), (4, 16, 16), (4, 3, 3), (1, 0, 2)):
+            with mock.patch.object(pi, "docker_cpus", return_value=cpus) as told, mock.patch.object(pi.budget, "each", return_value=12):
+                self.assertEqual(pi.workers(asked), want, (cpus, asked))   # (one tool's 12, no more than Docker's cores can use; 0: Docker doesn't say)
+            self.assertEqual(told.call_count, 0 if asked else 1)   # (--workers as asked: Docker not asked)
+        with mock.patch.object(pi, "docker_cpus", return_value=1), mock.patch.object(pi.budget, "each", return_value=1):
+            self.assertEqual(pi.workers(), 1)   # (never more than one tool has, never none)
+        with mock.patch.object(budget, "PER_TOOL", 1.5):
+            self.assertEqual([budget.per_tool(n) for n in (0, 1, 3, 4, 8)], [1, 2, 5, 6, 12])   # (a part of a core counted as one; never none)
 
     def test_docker_is_asked_what_it_builds_with(self):
         """What Docker is asked before a build: how many cores its builds get (docker info's NCPU: 0 when it doesn't
@@ -12852,6 +14079,8 @@ P_ORDERED = 'package x\n\nimport "testing"\n\nvar n int\n\n' + "".join(f"func Te
 P_TAGGED = '//go:build integration\n\npackage x\n\nimport "testing"\n\nfunc TestB(t *testing.T) { t.Fatal("integration") }\n'
 P_ONCE = 'package x\n\nimport (\n\t"os/exec"\n\t"testing"\n)\n\nfunc TestA(t *testing.T) {\n\tif exec.Command("sh", "-c", "test -e MARK").Run() == nil {\n\t\tt.Fatal("second run")\n\t}\n\t_ = exec.Command("sh", "-c", "touch MARK").Run()\n}\n'
 P_VET = 'package x\n\nimport "fmt"\n\n// F prints.\nfunc F() { fmt.Printf("%d\\n", "x") }\n'
+P_SEC = 'package x\n\nimport "math/rand"\n\n// N is a number.\nfunc N() int { return rand.Int() }\n'
+P_SECLOW = 'package x\n\nimport "os"\n\n// Gone takes a file away.\nfunc Gone() { os.Remove("x") }\n'
 P_VETTAG = '//go:build integration\n\npackage x\n\nimport "fmt"\n\n// G prints.\nfunc G() { fmt.Printf("%d\\n", "x") }\n'
 SETTING_PROOFS += [
     # (S404, an import of subprocess: a rule Ruff holds in preview at this pin — once it's settled, pick another that is)
@@ -12864,6 +14093,10 @@ SETTING_PROOFS += [
     ("gotest_fresh", "go", {"go.mod": P_GOMOD, "x_test.go": P_ONCE}, {}, {"gotest_fresh": True}),
     ("govet_skip", "govet", {"go.mod": P_GOMOD, "x.go": P_VET}, {"govet_skip": ["printf"]}, {"govet_skip_drop": ["printf"]}),
     ("govet_tags", "govet", {"go.mod": P_GOMOD, "x.go": "package x\n\n// X is one.\nconst X = 1\n", "y.go": P_VETTAG}, {}, {"govet_tags": ["integration"]}),
+    # (G404, a number from math/rand: high severity, medium confidence; G104, an error nobody reads: low severity, high confidence)
+    ("gosec_exclude", "gosec", {"go.mod": P_GOMOD, "x.go": P_SEC}, {"gosec_exclude": ["G404"]}, {"gosec_exclude_drop": ["G404"]}),
+    ("gosec_severity", "gosec", {"go.mod": P_GOMOD, "x.go": P_SECLOW}, {"gosec_severity": "high"}, {"gosec_severity": "low"}),
+    ("gosec_confidence", "gosec", {"go.mod": P_GOMOD, "x.go": P_SEC}, {"gosec_confidence": "high"}, {"gosec_confidence": "low"}),
 ]
 
 # Each key of a tool's own file that may undo what a stricter page sets (an option's "undo"): the same case as its
@@ -12900,7 +14133,7 @@ class ToolSettingsAtPinTests(unittest.TestCase):
     SAMPLES: dict[str, object] = {
         "stylelint_skip": ["vendor/**"], "ruff_rules": ["E", "F", "I"], "ruff_line": 100, "ruff_skip": ["build"],
         "pyright_skip": ["build"], "shellcheck_disable": ["SC2086"], "shellcheck_enable": ["require-variable-braces"],
-        "actionlint_runners": ["gpu"], "actionlint_variables": ["DEPLOY_ENV"], "govet_skip": ["composites"],
+        "actionlint_runners": ["gpu"], "actionlint_variables": ["DEPLOY_ENV"], "govet_skip": ["composites"], "gosec_exclude": ["G104"],
         "govet_tags": ["integration"], "flake8_line": 100, "flake8_ignore": ["E203"], "flake8_skip": ["build"], "flake8_complexity": 15,
         "pylint_disable": ["missing-module-docstring"], "pylint_line": 100, "pylint_score": 5, "black_line": 100, "isort_line": 100,
         "isort_skip": ["build/*"], "pydocstyle_ignore": ["D100"], "bandit_skips": ["B101"], "hadolint_ignored": ["DL3008"],
@@ -12918,7 +14151,7 @@ class ToolSettingsAtPinTests(unittest.TestCase):
         "python": ("pytest_ignores", ["ignore::NoSuchWarning"], "crash"), "go": ("gotest_race", "yes", "left out"),
         "ruff": ("ruff_rules", ["E", "NOPE999"], "crash"), "pyright": ("pyright_mode", "nosuch", "left out"),
         "shellcheck": ("shellcheck_shell", "nosuch", "left out"), "actionlint": ("actionlint_runners", "gpu", "left out"),
-        "govet": ("govet_skip", ["nosuchanalyzer"], "crash"), "mypy": ("mypy_strict", "yes", "left out"),
+        "govet": ("govet_skip", ["nosuchanalyzer"], "crash"), "gosec": ("gosec_severity", "nosuch", "left out"), "mypy": ("mypy_strict", "yes", "left out"),
         "flake8": ("flake8_line", "abc", "left out"), "pylint": ("pylint_line", "abc", "left out"), "black": ("black_line", "abc", "left out"),
         "isort": ("isort_profile", "nosuch", "left out"), "pydocstyle": ("pydocstyle_convention", "nosuch", "left out"),
         "bandit": ("bandit_skips", "B101", "left out"), "hadolint": ("hadolint_ignored", "DL3008", "left out"),
@@ -12934,10 +14167,11 @@ class ToolSettingsAtPinTests(unittest.TestCase):
              "actionlint": {".github/workflows/ci.yml": "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n"},
              "hadolint": {"Dockerfile": "FROM debian:12\nRUN echo hi\n"},
              "govet": {"go.mod": "module example.com/x\n\ngo 1.22\n", "x.go": "package x\n\n// X is one.\nconst X = 1\n"},
+             "gosec": {"go.mod": "module example.com/x\n\ngo 1.22\n", "x.go": "package x\n\n// X is one.\nconst X = 1\n"},
              "python": {"pytest.ini": "[pytest]\n", "tests/test_a.py": "def test_a():\n    assert True\n"},
              "go": {"go.mod": "module example.com/x\n\ngo 1.22\n", "x_test.go": "package x\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) {}\n"}}
     PY = {"pkg/__init__.py": '"""A package."""\n\nX = 1\n'}
-    NEEDS = {"pyright": "node", "stylelint": "node", "eslint": "node", "htmlvalidate": "node", "govet": "go", "typescript": "node", "axe": "node", "pages": "node", "go": "go"}
+    NEEDS = {"pyright": "node", "stylelint": "node", "eslint": "node", "htmlvalidate": "node", "govet": "go", "gosec": "go", "typescript": "node", "axe": "node", "pages": "node", "go": "go"}
 
     def project(self, tool: str, values: dict[str, object] | None = None, own: dict[str, object] | None = None, local: dict[str, object] | None = None,
                 files: dict[str, str] | None = None, rules: bool = False) -> str:
@@ -13041,10 +14275,10 @@ class ToolSettingsAtPinTests(unittest.TestCase):
         self.assertIn("trial = trial or try_pin", pins_)
         self.assertTrue(checks.tools())
 
-    def test_every_pin_starts_alone(self):
+    def every_pin_starts_alone(self, key: str):
         """Every pinned tool (callboard/tools.toml), started alone at its pin as a new pin with nothing of a project's to
         try it with is (pins._start): fetched as a run fetches it, its sha256 checked, asked its version. A tool added
-        to the pins that _start can't start fails here."""
+        to the pins that _start can't start fails here. (A test for each tool, test_every_pin_starts_alone_<tool>: ``each``.)"""
         from callboard import checks, pins
         text = _read(os.path.join(DEVLIB, "tools.toml"), encoding="utf-8")
 
@@ -13052,11 +14286,10 @@ class ToolSettingsAtPinTests(unittest.TestCase):
             os.makedirs(os.path.join(scratch, "dev"))
             with open(os.path.join(scratch, "dev", "tools.toml"), "w", encoding="utf-8") as fh:
                 fh.write(text)
-        for key, tool in checks.tools().items():
-            with self.subTest(tool=key):
-                for k in [str(b) for b in tool.get("beside") or []] or [key]:   # (the browser data: in the tools it's installed beside)
-                    self.needs_tool(k)
-                self.assertEqual(pins._start(key, pinned), "", key)
+        tool = checks.tools()[key]
+        for k in [str(b) for b in tool.get("beside") or []] or [key]:   # (the browser data: in the tools it's installed beside)
+            self.needs_tool(k)
+        self.assertEqual(pins._start(key, pinned), "", key)
 
     def test_every_setting_has_a_sample(self):
         from callboard import toolsettings
@@ -13197,10 +14430,7 @@ class ToolSettingsAtPinTests(unittest.TestCase):
         """Every setting that can be made stricter (a switch, a ladder, a list that adds, a list that leaves out), at its
         tool's pin: the project as it is says nothing of the sample; with the stricter value laid over from
         callboard.local.toml, the real tool reports it. None is left out: a setting with no proof fails here."""
-        import concurrent.futures
-
         from callboard import toolsettings
-        from callboard.needs import reason
         proven = {c[0] for c in self.PROOFS}
         for tool, options in toolsettings.OPTIONS.items():
             for o in options:
@@ -13213,24 +14443,24 @@ class ToolSettingsAtPinTests(unittest.TestCase):
                 self.assertGreater(toolsettings.rank(o, local[name]), toolsettings.rank(o, own.get(name, toolsettings.default(o))), name)
             else:
                 self.assertIn(name + (toolsettings.DROP if o["rule"] == "skips" else ""), local, name)
-        ready = []
-        for case in self.PROOFS:
-            try:
-                self.needs_tool(case[1])
-                ready.append(case)
-            except unittest.SkipTest as e:
-                with self.subTest(setting=case[0]):
-                    raise e
-        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-            for case, (was, now) in zip(ready, pool.map(lambda c: self.pair(c, twice=c[0] == "gotest_fresh"), ready), strict=True):
-                with self.subTest(setting=case[0]):
-                    for got in (was, now):
-                        if not got["ran"] and "Chromium won't start" in (got["why"] or ""):
-                            raise unittest.SkipTest(reason("chromium", "command"))
-                    self.assertTrue(was["ran"], was["why"])
-                    self.assertTrue(now["ran"] or toolsettings.RUNNER[case[1]] == "unittests", now["why"])
-                    self.assertEqual([f for f in now["findings"] if f.get("code") == "settings"], [], case[0])   # (laid over, never left out)
-                    self.assertTrue(self.says(now) - self.says(was), f"{case[0]}: the stricter page changed nothing ({sorted(self.says(was))} both times)")
+        self.assertEqual({c[1] for c in self.PROOFS} - set(toolsettings.OPTIONS), set())   # (each proof's tool has its test below: ``each``)
+
+    def a_stricter_page_makes_the_tool_say_more(self, tool: str):
+        """A tool's proofs run (test_a_stricter_page_makes_each_tool_say_more: a test for each tool, so they're shared
+        out among the run's workers and none waits on them all, test_a_stricter_page_makes_the_tool_say_more_<tool>)."""
+        from callboard import toolsettings
+        from callboard.needs import reason
+        self.needs_tool(tool)
+        for case in [c for c in self.PROOFS if c[1] == tool]:
+            was, now = self.pair(case, twice=case[0] == "gotest_fresh")
+            with self.subTest(setting=case[0]):
+                for got in (was, now):
+                    if not got["ran"] and "Chromium won't start" in (got["why"] or ""):
+                        raise unittest.SkipTest(reason("chromium", "command"))
+                self.assertTrue(was["ran"], was["why"])
+                self.assertTrue(now["ran"] or toolsettings.RUNNER[case[1]] == "unittests", now["why"])
+                self.assertEqual([f for f in now["findings"] if f.get("code") == "settings"], [], case[0])   # (laid over, never left out)
+                self.assertTrue(self.says(now) - self.says(was), f"{case[0]}: the stricter page changed nothing ({sorted(self.says(was))} both times)")
 
     def test_a_key_that_may_undo_a_stricter_page_is_proven_and_said(self):
         """Each key of a tool's own file that the page says may undo a stricter page's setting (an option's "undo": "May
@@ -13341,43 +14571,31 @@ class ToolSettingsAtPinTests(unittest.TestCase):
             return ([*cast(list, self.SAMPLES[name]), "ghcr.io"], ["ghcr.io"]) if o.get("open") else (self.SAMPLES[name], self.SAMPLES[name])
         return None, (o["choices"][0][0] if o["kind"] == "choice" else self.SAMPLES[name])
 
-    def test_every_setting_at_its_pin(self):
+    def every_setting_at_its_pin(self, tool: str):
         """Every setting callboard offers, run at its tool's pin: written into the tool's own file (the Project tab's;
         callboard.toml for what has no place in one), each choice in turn, and laid over the project's from
         callboard.local.toml (as the tool's flags, or a settings file of the run's), each one stricter than the
-        project's. A pin moved to a version that no longer takes one fails here, said as that setting."""
-        import concurrent.futures
-
+        project's. A pin moved to a version that no longer takes one fails here, said as that setting. (A test for each
+        tool, test_every_setting_at_its_pin_<tool>: shared out among the run's workers, ``each``.)"""
         from callboard import toolsettings
         from callboard.needs import reason
+        options = toolsettings.OPTIONS[tool]
         jobs = []
-        for tool, options in toolsettings.OPTIONS.items():
-            rounds = max([len(o["choices"]) for o in options if o["kind"] == "choice"] or [1])
-            for n in range(rounds):
-                values = {o["name"]: o["choices"][n % len(o["choices"])][0] if o["kind"] == "choice" else (n % 2 == 0) if o["kind"] == "toggle" else self.SAMPLES[o["name"]] for o in options}
-                jobs.append((tool, n, "its own file", values, {}))
-            both = {o["name"]: self.over(o) for o in options}
-            jobs.append((tool, 0, "laid over", {k: v[0] for k, v in both.items() if v[0] is not None},
-                         {k + (toolsettings.DROP if toolsettings.BY_NAME[k][1]["rule"] == "skips" else ""): v[1] for k, v in both.items()}))
-
-        def one(job):
-            tool, _n, _where, own, local = job
-            return job, self.run_tool(self.project(tool, own=own, local=local), tool)
-        ready = []
-        for job in jobs:
-            try:
-                self.needs_tool(job[0])
-                ready.append(job)
-            except unittest.SkipTest as e:
-                with self.subTest(tool=job[0], round=job[1], saved=job[2]):
-                    raise e
-        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-            for (tool, n, where, own, local), got in pool.map(one, ready):
-                with self.subTest(tool=tool, round=n, saved=where):
-                    if not got["ran"] and "Chromium won't start" in (got["why"] or ""):   # (axe-core and the page checks draw the page: no browser here)
-                        raise unittest.SkipTest(reason("chromium", "command"))
-                    self.assertTrue(got["ran"], f"{tool} with {own} in {where}, {local} laid over: {got['why']}")
-                    self.assertEqual([f["message"] for f in got["findings"] if f["code"] == "settings"], [], (own, local))
+        rounds = max([len(o["choices"]) for o in options if o["kind"] == "choice"] or [1])
+        for n in range(rounds):
+            values = {o["name"]: o["choices"][n % len(o["choices"])][0] if o["kind"] == "choice" else (n % 2 == 0) if o["kind"] == "toggle" else self.SAMPLES[o["name"]] for o in options}
+            jobs.append((n, "its own file", values, {}))
+        both = {o["name"]: self.over(o) for o in options}
+        jobs.append((0, "laid over", {k: v[0] for k, v in both.items() if v[0] is not None},
+                     {k + (toolsettings.DROP if toolsettings.BY_NAME[k][1]["rule"] == "skips" else ""): v[1] for k, v in both.items()}))
+        self.needs_tool(tool)
+        for n, where, own, local in jobs:
+            got = self.run_tool(self.project(tool, own=own, local=local), tool)
+            with self.subTest(tool=tool, round=n, saved=where):
+                if not got["ran"] and "Chromium won't start" in (got["why"] or ""):   # (axe-core and the page checks draw the page: no browser here)
+                    raise unittest.SkipTest(reason("chromium", "command"))
+                self.assertTrue(got["ran"], f"{tool} with {own} in {where}, {local} laid over: {got['why']}")
+                self.assertEqual([f["message"] for f in got["findings"] if f["code"] == "settings"], [], (own, local))
 
     def test_every_tool_has_a_bad_setting_said(self):
         """Every tool, run with a setting it doesn't take (BAD): said as that setting and its fix — the tool's own words
@@ -13487,6 +14705,16 @@ class ToolSettingsAtPinTests(unittest.TestCase):
             fh.write(before["ruff.toml"].replace(', "NOPE999"', ""))
         self.assertEqual(pins.try_pin(folder, "ruff", version, lambda scratch: None), "")
 
+
+
+def _each_tool() -> None:
+    from callboard import checks, toolsettings
+    each(ToolSettingsAtPinTests, "every_pin_starts_alone", list(checks.tools()))
+    each(ToolSettingsAtPinTests, "a_stricter_page_makes_the_tool_say_more", list(dict.fromkeys(c[1] for c in ToolSettingsAtPinTests.PROOFS)))
+    each(ToolSettingsAtPinTests, "every_setting_at_its_pin", list(toolsettings.OPTIONS))
+
+
+_each_tool()
 
 
 class LanguageTests(unittest.TestCase):
@@ -14079,6 +15307,19 @@ class LanguageLintTests(unittest.TestCase):
                 self.assertEqual(got.why, f"{name} needs {checks.TOOLCHAIN[key]['requires']}, which isn't installed")
                 self.assertEqual(checks.tool_key(name), key)
 
+    def test_a_toolchain_that_doesnt_answer_its_version_is_said_never_a_crash(self):
+        # (php -r 'echo PHP_VERSION;' past its time on a busy Mac: the version's blank, and php -l stuck as well says it didn't run)
+        from callboard import checks, typecheck
+
+        def stuck(cmd, **kw):
+            raise subprocess.TimeoutExpired(cmd, kw.get("timeout") or 60, output="60 seconds")
+        with mock.patch.object(shutil, "which", lambda n: "/usr/bin/" + n), mock.patch.object(checks, "call", stuck), \
+                mock.patch.object(typecheck, "phplint_files", lambda: ["bad.php"]):
+            self.assertEqual(checks.version("phplint"), "")
+            got = typecheck.phplint()
+        self.assertIsNone(got.findings)
+        self.assertEqual(got.why, "php -l didn't run on bad.php: no answer within 60 seconds")
+
     def test_a_linter_that_couldnt_run_is_said(self):
         from callboard import checks, typecheck
         broke = subprocess.CompletedProcess([], 101, "", "error: could not find `Cargo.toml`\n")
@@ -14134,9 +15375,10 @@ class LanguageLintTests(unittest.TestCase):
         with mock.patch.object(checks, "CACHE", cache):
             self.assertEqual(checks.command("clangtidy"), ([exe, "-c", "import sys; from clang_tidy import clang_tidy; sys.exit(clang_tidy())"], ""))
 
-    def test_each_linter_on_a_project_of_its_language(self):
+    def each_linter_on_a_project_of_its_language(self, key: str):
         """Each linter run for real where its toolchain is here (and a pinned one's fetched: callboard install-missing), on a file
-        with a finding of its kind: what it says is a finding at that line."""
+        with a finding of its kind: what it says is a finding at that line. (A test for each linter,
+        test_each_linter_on_a_project_of_its_language_<linter>: ``each``.)"""
         from callboard import checks, home, typecheck
         bad = {"clippy": ({"Cargo.toml": '[package]\nname = "m"\nversion = "0.1.0"\nedition = "2021"\n', "src/lib.rs": "pub fn f(v: &Vec<i32>) -> usize {\n    v.len()\n}\n"}, "src/lib.rs", 1),
                "phplint": ({"bad.php": "<?php\nfunction f( {\n"}, "bad.php", 2),
@@ -14150,22 +15392,29 @@ class LanguageLintTests(unittest.TestCase):
                                  "M.cs": "public static class M {   public static int A() { return 1; } }\n"}, "M.cs", 1),
                "swiftformat": ({"M.swift": "func f() {\n      return\n}\n"}, "M.swift", 2)}   # (over-indented: swift-format's default is 2 spaces)
         cache = os.path.join(home.cache(TMP, own=False), "tools")
-        for key, _name, run, _ in typecheck.LANG_LINTERS:
-            with self.subTest(tool=key):
-                if key in checks.TOOLCHAIN:
-                    needs(command=checks.TOOLCHAIN[key]["requires"])()
-                else:
-                    needs(tool=key, cache=cache)()
-                files, path, line = bad[key]
-                folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
-                for rel, text in files.items():
-                    os.makedirs(os.path.dirname(os.path.join(folder, rel)) or folder, exist_ok=True)
-                    with open(os.path.join(folder, rel), "w", encoding="utf-8") as fh:
-                        fh.write(text)
-                with mock.patch.object(typecheck, "ROOT", folder), mock.patch.object(checks, "ROOT", folder), mock.patch.object(checks, "CACHE", cache):
-                    got = run()
-                self.assertIsNotNone(got.findings, got.why)
-                self.assertIn((path, line), [(f.path, f.line) for f in got.findings or []], [checks.say(f) for f in got.findings or []])
+        run = next(run for k, _name, run, _ in typecheck.LANG_LINTERS if k == key)
+        if key in checks.TOOLCHAIN:
+            needs(command=checks.TOOLCHAIN[key]["requires"])()
+        else:
+            needs(tool=key, cache=cache)()
+        files, path, line = bad[key]
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        for rel, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(folder, rel)) or folder, exist_ok=True)
+            with open(os.path.join(folder, rel), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        with mock.patch.object(typecheck, "ROOT", folder), mock.patch.object(checks, "ROOT", folder), mock.patch.object(checks, "CACHE", cache):
+            got = run()
+        self.assertIsNotNone(got.findings, got.why)
+        self.assertIn((path, line), [(f.path, f.line) for f in got.findings or []], [checks.say(f) for f in got.findings or []])
+
+
+def _each_linter() -> None:
+    from callboard import typecheck
+    each(LanguageLintTests, "each_linter_on_a_project_of_its_language", [k for k, _name, _run, _ in typecheck.LANG_LINTERS])
+
+
+_each_linter()
 
 
 @contextlib.contextmanager
@@ -14499,11 +15748,11 @@ class ShippedPageChecksTests(unittest.TestCase):
         def popen(cmd, **_kw):
             if ran is not None:
                 ran.append(cmd)
-            return types.SimpleNamespace(stdout=iter(lines), stderr=iter([err] if err else []), wait=lambda *_: 0, poll=lambda: 0, kill=lambda: None)
+            return types.SimpleNamespace(stdout=io.StringIO("".join(lines)), stderr=io.StringIO(err), wait=lambda *_: 0, poll=lambda: 0, kill=lambda: None)   # (its pipes as Popen's are: files)
         return popen
 
     # (the checks of a table of routes: a project with no copy of the routes has no table to hold, so they go with it)
-    NEEDS = {c: "needs routes_declared, left out here" for c in ("undeclared_refused", "limits_held", "asks_as_declared")}
+    NEEDS = {c: "needs routes_declared, left out here" for c in ("undeclared_refused", "limits_held", "malformed_no_fault", "outside_files_kept", "no_fetch_on_read", "no_command_on_read", "no_open_redirect", "asks_as_declared")}
 
     def test_what_a_project_leaves_out_needs_its_reason(self):
         mod, _ = self.shipped('[templates.pagechecks]\nopt_out = "no pages: a command line tool"\n')
@@ -14570,7 +15819,7 @@ class ShippedPageChecksTests(unittest.TestCase):
             mod.PageChecks.setUpClass()
             got = unittest.TestResult()
             unittest.defaultTestLoader.loadTestsFromTestCase(mod.PageChecks).run(got)
-        self.assertEqual(got.testsRun, 9)   # (the plan's, a page's each, the pages together's — passed: a warning isn't its failure — the one left out, and the three with no table of routes to hold)
+        self.assertEqual(got.testsRun, 14)   # (the plan's, a page's each, the pages together's — passed: a warning isn't its failure — the one left out, and the eight with no table of routes to hold)
         self.assertEqual([(t.id().rsplit(".", 1)[1], why) for t, why in got.skipped],
                          sorted([("test_left_out_focus_holds", "opted out in callboard.toml: the search box takes the focus on purpose"),
                                  *((f"test_left_out_{c}", f"opted out in callboard.toml: {why}") for c, why in self.NEEDS.items())]))
@@ -14591,6 +15840,33 @@ class ShippedPageChecksTests(unittest.TestCase):
                 mock.patch.object(mod, "needs", lambda **_kw: lambda: None), mock.patch.object(mod.checks, "own_packages", return_value=root):
             self.assertIn("the page checks didn't run: node: bad option", self.outcome(mod, "test_page_2_y")[1])
 
+    def test_a_page_that_could_not_be_checked_fails_its_own_test_alone(self):
+        """A page pagechecks.js couldn't check (its line says "error": a page that never loaded in time on a busy
+        machine) fails that page's test alone, with its label, why, and what was found on it before; the pages checked
+        after it pass or fail on their own findings, and the pages together, left unchecked with it, fail saying so. A
+        run with a page not checked keeps no record: the last whole one stands."""
+        mod, root = self.shipped("", {"pages": [{"url": "x", "label": "/x"}, {"url": "y", "label": "/y"}, {"url": "z", "label": "/z"}]})
+        os.makedirs(os.path.join(root, "node_modules", "playwright"))
+        _write(root, "package.json", '{"devDependencies": {"playwright": "1.0.0"}}')
+        record = os.path.join(root, "kept.json")
+        lines = [json.dumps({"page": 0, "label": "/x", "findings": []}) + "\n",
+                 json.dumps({"page": 1, "label": "/y", "error": "page.goto: Timeout 30000ms exceeded.",
+                             "findings": [{"code": "stays_open", "severity": "error", "message": "the menu closed on a redraw, on /y"}]}) + "\n",
+                 json.dumps({"page": 2, "label": "/z", "findings": [{"code": "search_holds", "severity": "warning", "message": "slow to redraw"}]}) + "\n",
+                 json.dumps({"page": 3, "label": "the pages together", "findings": [], "error": "not checked: 1 of 3 pages couldn't be checked"}) + "\n",
+                 json.dumps({"error": "1 of 3 pages couldn't be checked: /y: page.goto: Timeout 30000ms exceeded."})]
+        with mock.patch.object(mod.subprocess, "Popen", self.node(lines)), mock.patch.object(mod, "needs", lambda **_kw: lambda: None), \
+                mock.patch.object(mod.checks, "own_packages", return_value=root), mock.patch.dict(os.environ, {"PAGECHECKS_RECORD": record}):
+            mod.PageChecks.setUpClass()
+            got = unittest.TestResult()
+            unittest.defaultTestLoader.loadTestsFromTestCase(mod.PageChecks).run(got)
+            mod.PageChecks.tearDownClass()
+        failed = {t.id().rsplit(".", 1)[1]: why for t, why in got.failures}
+        self.assertEqual((sorted(failed), got.errors), (["test_page_2_y", "test_pages_together"], []))   # (/x and /z, checked before and after it: passed)
+        self.assertIn("/y couldn't be checked: page.goto: Timeout 30000ms exceeded.\nthe menu closed on a redraw, on /y", failed["test_page_2_y"])
+        self.assertIn("the pages together couldn't be checked: not checked: 1 of 3 pages couldn't be checked", failed["test_pages_together"])
+        self.assertFalse(os.path.exists(record))
+
     def test_the_run_finds_playwright_or_says_it_cannot(self):
         """No Playwright of the project's own: callboard's, at its pin — and where that can't be had, said. Run with no
         callboard at all (a project's tests by hand): Node is all it asks for."""
@@ -14606,6 +15882,96 @@ class ShippedPageChecksTests(unittest.TestCase):
         with mock.patch.object(mod, "needs", lambda **_kw: lambda: None), \
                 mock.patch.object(mod.subprocess, "Popen", self.node(['{"error": "pagechecks.json isn\'t JSON"}'])):
             self.assertEqual(mod._launch()["pages"](0), {"fail": "the page checks didn't run: pagechecks.json isn't JSON"})
+
+    def test_the_run_draws_the_pages_it_borrows_and_gives_them_back(self):
+        """The one run of pagechecks.js draws as many pages at once as it borrowed of the computer's workers
+        (budget.Borrowed: asked for as many as it's told, else the plan's "workers", else pagechecks.js's own guess): the
+        most it may (PAGECHECKS_WORKERS) and how many now (a file of its own, PAGECHECKS_PAGES_FILE), and gives them back
+        once it has ended — or couldn't be started."""
+        mod, root = self.shipped(plan={"pages": [{"url": "x", "label": "/x"}], "workers": 5})
+        lent: list[list] = []
+
+        class Held:
+            def __init__(self, asked: int) -> None:
+                self.asked, self.count, self.closed = asked, 2, False
+                lent.append([asked, self])
+
+            def close(self) -> None:
+                self.closed = True
+
+        envs: list[dict] = []
+        now: list[str] = []
+
+        def popen(cmd, **kw):
+            envs.append(kw["env"])
+            now.append(_read(kw["env"]["PAGECHECKS_PAGES_FILE"], encoding="utf-8"))
+            return self.node([json.dumps({"pages": 1, "findings": []})])(cmd)
+
+        for told, asked in (({"PAGECHECKS_WORKERS": "9"}, 9), ({}, 5)):
+            with mock.patch.object(mod, "needs", lambda **_kw: lambda: None), mock.patch.object(mod.checks, "own_packages", return_value=root), \
+                    mock.patch.object(mod.budget, "Borrowed", Held), mock.patch.object(mod.subprocess, "Popen", popen), mock.patch.dict(os.environ, told):
+                if not told:
+                    os.environ.pop("PAGECHECKS_WORKERS", None)
+                got = mod._launch()
+                self.assertEqual(got["pages"](0), {"fail": "the page checks ended with this page not checked"})
+                got["stop"]()
+            until = time.monotonic() + 10   # (given back as its reading ends, once the run has: a moment after its last line)
+            while not lent[-1][1].closed and time.monotonic() < until:
+                time.sleep(0.01)
+            self.assertEqual((lent[-1][0], envs[-1]["PAGECHECKS_WORKERS"], now[-1], lent[-1][1].closed), (asked, str(asked), "2", True))
+            self.assertFalse(os.path.exists(envs[-1]["PAGECHECKS_PAGES_FILE"]))   # (its file gone with it)
+        with mock.patch.object(mod, "needs", lambda **_kw: lambda: None), mock.patch.object(mod.checks, "own_packages", return_value=root), \
+                mock.patch.object(mod.budget, "Borrowed", Held), mock.patch.object(mod.subprocess, "Popen", side_effect=OSError("no node")):
+            with self.assertRaises(OSError):
+                mod._launch()
+        self.assertTrue(lent[-1][1].closed)
+
+    def test_the_pages_at_once_are_asked_again_as_the_pages_are_done(self):
+        """While the run goes, the pages it may draw now are asked of the computer's workers again every so often
+        (budget.Borrowed.again), as many as there are pages not done yet — more as the run's other workers are done,
+        fewer as its pages run out — and said to pagechecks.js in its file; once it's over, given back and asked no more.
+        A callboard that can't ask again leaves it what it had at the start."""
+        mod, _ = self.shipped(plan={"pages": [{"url": "x"}]})
+        asked: list[int] = []
+
+        class Held:
+            def __init__(self) -> None:
+                self.asked, self.count, self.closed = 6, 1, False
+
+            def again(self, wanted: int) -> int:
+                asked.append(wanted)
+                return min(wanted, 4)
+
+            def close(self) -> None:
+                self.closed = True
+
+        stream = types.SimpleNamespace(cond=threading.Condition(), done={})
+        held = Held()
+        with mock.patch.object(mod._Pages, "EVERY", 0.01):
+            pages = mod._Pages(held, 5)
+            self.assertEqual(_read(pages.file, encoding="utf-8"), "1")   # (what it has at the start)
+            pages.follow(stream)
+
+            def says(n: str) -> bool:
+                until = time.monotonic() + 10
+                while time.monotonic() < until:
+                    if os.path.exists(pages.file) and _read(pages.file, encoding="utf-8") == n:
+                        return True
+                    time.sleep(0.01)
+                return False
+            self.assertTrue(says("4"))   # (five pages to do: four free)
+            with stream.cond:
+                stream.done.update({0: {}, 1: {}, 2: {}, 5: {}})   # (three of its pages done; and the pages together's line, not one of them)
+            self.assertTrue(says("2"))
+            self.assertIn(2, asked)
+            pages.close()
+            seen = len(asked)
+            time.sleep(0.1)
+        self.assertEqual((held.closed, os.path.exists(pages.folder), len(asked) - seen <= 1), (True, False, True))   # (asked no more)
+        old = mod._Pages(types.SimpleNamespace(asked=6, count=2, close=lambda: None), 5)
+        old.follow(stream)   # (no again: nothing started)
+        self.assertEqual(_read(old.file, encoding="utf-8"), "2")
+        old.close()
 
 
 class TranslationsEdgeTests(unittest.TestCase):
@@ -15448,9 +16814,6 @@ class WardrobeLooksTests(unittest.TestCase):
         for sel, want in ((".card:hover .btn", (".card", ["hover"])), ("a", None), (":hover", ("body", ["hover"])), (".a:not(.b:checked) .c", (".a:not(.b) .c", [])),
                           ("input:disabled:focus-visible", ("input", ["disabled", "focus-visible"]))):
             self.assertEqual(style._state_target(sel), want, sel)
-        self.assertEqual(style.cropped_by("css .a"), {"except": style.WORDS})
-        self.assertIsNone(style.cropped_by("css .a", new=True))
-        self.assertIsNone(style.cropped_by("inline color:red"))
 
     def test_only_a_change_the_pictures_can_show_is_taken_as_drawing_the_same(self):
         from callboard import style
@@ -15478,6 +16841,27 @@ class WardrobeLooksTests(unittest.TestCase):
         self.assertEqual([len(g["pairs"]) for g in style.sort_looks(items, shots, False)["seen"]], [2, 1, 1])   # (with no Before, drawn at all is seen)
         self.assertEqual((style._overlap(None, clip(0, 0, 1, 1)), style._overlap(clip(0, 0, 10, 10), clip(20, 20, 5, 5)), style._overlap(clip(0, 0, 10, 10), clip(5, 0, 10, 10))),
                          (0.0, 0.0, 0.5))
+
+    @unittest.skipUnless(shutil.which("node"), "no node here")
+    def test_the_review_page_read_again_hands_its_policy_only_its_main(self):
+        """While the sample's made, the review page reads itself again and hands its <main> to the Trusted Types policy
+        (secureheaders.STRICT_HTML), which refuses a <script>. Its own script says '</main>' too, below the main: what's
+        taken is up to the first </main> after <main>, never the last, else every read is refused and the page stays on
+        "the demos are starting" for ever."""
+        from callboard import secureheaders, style
+        m = re.search(r"function mainOf\(h\)\{[^{}]*\}", style._JS)
+        self.assertIsNotNone(m)
+        item = {"id": 0, "state": "changed", "look": "css .a", "was": "color:red", "now": "color:blue", "find": {"how": "selector"}}
+        pages = [style.page_html([], {}, "", None, True, None, total=0, making="Making the sample: the demos are starting.")[0],
+                 style.page_html([item], {"0": [{"label": "Light · home", "before": "0b.png", "after": "0a.png"}]}, "f" * 64, None, True, None,
+                                 making="Making the sample: 1 of 2 looks ready.", total=2)[0]]
+        js = (secureheaders.STRICT_HTML + "\n" + some(m).group(0) + "\nconst pages = JSON.parse(require('fs').readFileSync(0, 'utf-8'));\n"
+              "console.log(JSON.stringify(pages.map(function (h) { const got = mainOf(h); strictHTML(got); "
+              "return [got.startsWith('<main'), got.endsWith('</main>'), got.includes('<script')]; })));")
+        got = subprocess.run(["node", "-e", js], input=json.dumps(pages), capture_output=True, text=True, timeout=60)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual(json.loads(got.stdout), [[True, True, False]] * 2)
+        self.assertTrue(all(p.count("</main>") > 1 for p in pages))   # (the page's own script says it too: the case this holds)
 
     def test_the_review_page_shows_each_change_as_it_can_be_judged(self):
         from callboard import style
@@ -15591,7 +16975,6 @@ class WardrobeEdgeTests(unittest.TestCase):
             "theme classic font body": "Inter", "theme classic decor vines": "true", "theme night decor stars": "3", "theme font Inter": "Inter, sans-serif"})
         self.assertEqual(looks["mark themes.py css"], 'def css(theme): return "body{}"')
         self.assertEqual((style.OPEN_PARTS, style.finder("css #pop .x", "color:red").get("open")), ({"info": ("#pop", ".info[data-info]", "data-info")}, "info"))
-        self.assertEqual(style.judged_by("mark themes.py css", []), {"only": ["/theme.css"]})
         # (a theme file that isn't the plain data it's read as, or a link to somewhere else: said, never read)
         _write(folder, "app/themes.py", 'BUILT_IN = [{"id": "classic", "light": {}}]\n')   # (a look with no colours)
         with self.at(folder, style), self.assertRaisesRegex(RuntimeError, "couldn't read the themes of"):
@@ -15632,6 +17015,79 @@ class WardrobeEdgeTests(unittest.TestCase):
         folder, style = self.app(f'[style]\nweb = "app/web"\ndraws = ["app.js: {python} draws.py"]\n', **{"draws.py": "import sys\nsys.exit('no canvas: ' + sys.argv[1][-6:])\n"})
         with self.at(folder, style), self.assertRaisesRegex(RuntimeError, r"\[style\] draws couldn't run app.js: no canvas: app.js"):
             style.looks()
+
+    def test_a_kept_file_changed_after_approval_is_no_look_waiting(self):
+        """A look file changed after it was approved, in no look (a comment), and committed with the guide: its kept copy
+        isn't in git. Nothing anyone sees changed, so it's no look to approve: approve still keeps the files when asked,
+        and check keeps them itself (the maintainer's rule, "no look changed"), saying to commit the guide."""
+        folder, style = self.app()
+        with self.at(folder, style):
+            style.write_guide(style.looks(), {"date": "2026-01-01", "on": "test"})
+            style.keep_approved()
+        with open(os.path.join(folder, "app/web/app.js"), "a", encoding="utf-8") as fh:
+            fh.write("// a note, after the approval\n")
+        _git_in(folder, "add", "-A")
+        _git_in(folder, "commit", "-q", "-m", "approved, and a note")
+        blob = _git_in(folder, "hash-object", "app/web/app.js").strip()
+        with self.at(folder, style):
+            self.assertEqual(style.pending(), {"new": {}, "changed": {}, "gone": {}})
+            got = style.problems()
+            self.assertEqual(len(got), 1, got)
+            self.assertIn("files has app/web/app.js as", got[0])
+            self.assertIn("it changed after it was approved", got[0])
+            # (approve, with no look waiting: the kept files again, only once the maintainer types approve)
+            with _person(style):
+                self.assertEqual(_told(style.approve, ask=lambda q: "no")[0], 1)
+                self.assertEqual(len(style.problems()), 1)
+            # (check: kept as they are now, no approval asked, and said so: commit the guide)
+            lines: list = []
+            with mock.patch.object(style, "said", lines.append), mock.patch.object(style, "then", lambda *a: None), \
+                    mock.patch.dict(os.environ, {"CALLBOARD_SAMPLE": "0"}):
+                rc, out = _told(style.main, ["style", "check"])
+            self.assertEqual(rc, 0, out)
+            self.assertNotIn("approval", " ".join(lines))
+            self.assertIn("No look changed in app/web/app.js", out)
+            self.assertEqual(lines, [f"no look changed; 1 look file kept as they are now · commit {style.GUIDE_REL}"])
+            guide = style.load_guide()
+            self.assertEqual({k: guide["approvals"][-1][k] for k in ("files", "looks", "on")},
+                             {"files": "kept again", "looks": 0, "on": "no look changed"})
+            self.assertEqual(guide["files"]["app/web/app.js"], blob)
+            self.assertEqual(style.problems(), [])
+            self.assertEqual(style.keep_unchanged(), [])   # (nothing more to keep)
+        _git_in(folder, "commit", "-qam", "kept again")
+        with self.at(folder, style):
+            self.assertEqual(style.problems(), [])
+            with _person(style):
+                self.assertIn("nothing to approve", _told(style.approve, ask=lambda q: "approve")[1])
+
+    def test_kept_files_are_kept_by_check_only_when_no_look_waits(self):
+        """check keeps changed look files itself only when every look is as the guide has it and nothing else is wrong
+        with the guide: a look waiting, or a guide not sealed as approve wrote it, keeps nothing."""
+        folder, style = self.app()
+        with self.at(folder, style):
+            style.write_guide(style.looks(), {"date": "2026-01-01", "on": "test"})
+            style.keep_approved()
+        with open(os.path.join(folder, "app/web/app.js"), "a", encoding="utf-8") as fh:
+            fh.write("// a note, after the approval\n")
+        _git_in(folder, "add", "-A")
+        _git_in(folder, "commit", "-q", "-m", "approved, and a note")
+        with self.at(folder, style):
+            files = style.load_guide()["files"]
+            # (a look waiting: nothing kept, the look and the file both still said)
+            now = dict(style.looks(), **{"css .new-look": "color: red"})
+            kept: list = []
+            self.assertEqual(style.keep_unchanged(now=now, keep=lambda: kept.append(1)), [])
+            self.assertEqual((kept, style.load_guide()["files"]), ([], files))
+            # (a guide whose seal doesn't match: put right by hand, never kept over)
+            guide = style.load_guide()
+            with open(style.GUIDE, "w", encoding="utf-8") as fh:
+                json.dump(dict(guide, seal="0" * 64), fh)
+            self.assertEqual(style.keep_unchanged(keep=lambda: kept.append(1)), [])
+            self.assertEqual(kept, [])
+            with open(style.GUIDE, "w", encoding="utf-8") as fh:
+                json.dump(guide, fh)
+            # (only the changed file: kept)
+            self.assertEqual(style.keep_unchanged(), ["app/web/app.js"])
 
     def test_the_approved_files_are_held_to_gits_history(self):
         folder, style = self.app()
@@ -15698,6 +17154,56 @@ class WardrobeEdgeTests(unittest.TestCase):
             tree = style.before_tree(os.path.join(folder, "old"), os.path.join(folder, "tmp2"))
             self.assertEqual(sorted(os.listdir(os.path.join(tree, "app"))), ["web"])   # (nothing but the app's own folders from the Before, no __pycache__)
 
+    def test_the_before_is_the_approving_commit_run_whole(self):
+        """The sample's Before is committed code run whole: the newest commit with every look file as approved (not
+        HEAD, when a look file changed since; HEAD, when they're as approved there), its server and the rest as committed
+        then, nothing of the working tree; exported into the temporary folder it's given, never a worktree of the
+        repository, and gone with that folder. With no commit that has them all, HEAD with the approved files over it."""
+        folder, style = self.app(**{"app__server.py": "# the approved day's server\n", "tests__shared.py": "# the approved day's shared copy\n"})
+        self.approved(folder, style)
+        approving = _git_in(folder, "rev-parse", "HEAD").strip()
+        with self.at(folder, style):
+            files = style.load_guide()["files"]
+            approved = style.load_guide()["looks"]
+            self.assertEqual(style.approved_commit(files), approving)   # (HEAD, as approved)
+        _write(folder, "app/web/app.css", "body{color:#222}\n")
+        _write(folder, "app/server.py", "# a later server, its new headers\n")
+        _git_in(folder, "commit", "-qam", "a look changed, not yet approved")
+        _write(folder, "app/server.py", "# today's, not committed\n")
+        _write(folder, "app/web/new.svg", "<svg new/>")
+        with self.at(folder, style), tempfile.TemporaryDirectory(dir=TMP) as tmp:
+            self.assertEqual(style.approved_commit(files), approving)   # (the commit before the look changed)
+            self.assertEqual(style.approved_commit({**files, "app/web/app.css": "0" * 40}), None)
+            self.assertEqual(style.approved_commit(files, back=0), None)
+            tree = style.before_tree(files, tmp, approved)
+            self.assertEqual(os.path.commonpath([tree, tmp]), tmp)
+            self.assertEqual((_read(os.path.join(tree, "app/server.py"), encoding="utf-8"), _read(os.path.join(tree, "tests/shared.py"), encoding="utf-8"),
+                              _read(os.path.join(tree, "app/web/app.css"), encoding="utf-8")),
+                             ("# the approved day's server\n", "# the approved day's shared copy\n", self.FILES["app/web/app.css"]))
+            self.assertFalse(os.path.exists(os.path.join(tree, "app/web/new.svg")))   # (nothing of the working tree)
+            self.assertFalse(os.path.exists(os.path.join(tree, ".git")))
+            # (no commit has the approved files: HEAD, with them put over its own)
+            _write(folder, "app/web/app.js", 'el.style.color = "blue";\n')
+            kept = dict(files, **{"app/web/app.js": _git_in(folder, "hash-object", "-w", "app/web/app.js").strip()})
+            tree = style.before_tree(kept, os.path.join(tmp, "again"), approved)
+            self.assertEqual((_read(os.path.join(tree, "app/server.py"), encoding="utf-8"), _read(os.path.join(tree, "app/web/app.js"), encoding="utf-8"),
+                              _read(os.path.join(tree, "app/web/app.css"), encoding="utf-8")),
+                             ("# a later server, its new headers\n", 'el.style.color = "blue";\n', self.FILES["app/web/app.css"]))
+        self.assertFalse(os.path.exists(tmp))
+        self.assertEqual(len(_git_in(folder, "worktree", "list").splitlines()), 1)   # (no worktree of the repository made or left)
+        self.assertEqual(_git_in(folder, "status", "--porcelain").split(), ["M", "app/server.py", "M", "app/web/app.js", "??", "app/web/new.svg"])
+        # (a project in a folder of its repository: that folder of the commit)
+        outer = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        shutil.copytree(folder, os.path.join(outer, "proj"), ignore=shutil.ignore_patterns(".git"))
+        _git_in(outer, "init", "-q", "-b", "dev")
+        _git_in(outer, "add", "-A")
+        _git_in(outer, "commit", "-qm", "the project in a folder")
+        with tempfile.TemporaryDirectory(dir=TMP) as tmp:
+            style.export_commit("HEAD", tmp, os.path.join(outer, "proj"))
+            self.assertEqual(_read(os.path.join(tmp, "app/server.py"), encoding="utf-8"), "# today's, not committed\n")
+            with self.assertRaisesRegex(RuntimeError, "git couldn't export nothere"):
+                style.export_commit("nothere", tmp, outer)
+
     def sampled(self, folder: str, style: Any, shots=None, **kw) -> tuple[int, str, list]:
         """A sample made of what waits (the demo answering, the pictures ``shots`` says); what it said, and the plans it gave."""
         plans: list = []
@@ -15739,8 +17245,8 @@ class WardrobeEdgeTests(unittest.TestCase):
         self.assertEqual({k: (v["state"], v["find"]["how"], v["side"]) for k, v in by.items()}, {
             "css .new": ("new", "selector", "after"), "css .same": ("new", "selector", "after"), "css body": ("changed", "selector", "after"),
             "css .btn": ("gone", "selector", "before"), "theme classic/dark bg": ("changed", "pages", "after"), "file app/web/logo-dark.svg": ("new", "image", "after")})
-        self.assertEqual((by["file app/web/logo-dark.svg"]["find"]["instead"], by["theme classic/dark bg"]["find"]["judge"], by["css body"]["find"]["judge"], by["css .new"]["find"]["judge"]),
-                         ("app/web/logo.svg", {"only": ["/theme.css"]}, {"except": ["document", "/app.js"]}, None))
+        self.assertEqual(by["file app/web/logo-dark.svg"]["find"]["instead"], "app/web/logo.svg")
+        self.assertFalse(any("judge" in it["find"] for it in plan["items"]))   # (every look's Before is the approved app whole)
         self.assertEqual((plan["looks"][1], plan["first"], plan["pages"], plan["opens"]["info"]["by"], bool(plan["before"])),
                          ({"theme": "classic", "mode": "dark", "name": "Classic dark"}, "classic/light", ["index.html"], ".info[data-info]", True))
         for line in ("1 look drew exactly the same before and after: into the style guide, no approval needed.", "The sample of 6 looks: style-sample/index.html",
@@ -16013,7 +17519,7 @@ class WardrobeEdgeTests(unittest.TestCase):
             cast(Any, signal.getsignal(signal.SIGTERM))(signal.SIGTERM, None)
         self.assertEqual((rc, seen.get("error")), (0, None), seen)
         self.assertIn("window.REVIEW={token:", seen["page"])
-        self.assertEqual((seen["live"], seen["picture"], seen["bad"][0]), ({"v": 0, "making": False}, 200, 400))
+        self.assertEqual((seen["live"], seen["picture"], seen["bad"][0]), ({"v": 0, "making": False, "quiet": 0, "doing": ""}, 200, 400))
         self.assertEqual((seen["one"], seen["again"]), ({"approved": [0], "refused": {"99": "not in this sample"}}, {"approved": [0], "refused": {}}))
         self.assertIn("done:[0]", seen["after"])
         self.assertEqual((seen["all"]["approved"], any(left.values())), ([1, 2, 3, 4, 5], False))
@@ -16104,6 +17610,124 @@ class WardrobeEdgeTests(unittest.TestCase):
             return 0
         seen, out = reviewed(approved_meanwhile, None)
         self.assertIn("Every look is in the style guide.", out)
+
+    @unittest.skipUnless(shutil.which("node"), "no node here")
+    def test_the_befores_requests_to_the_data_go_to_the_after_demo_whatever_their_method(self):
+        """A Before page's request of the data's path ([style] demo_data) goes to the After's demo, a POST as well as a
+        GET (still.js ofData; only a GET is kept and given to every picture: isData). A page that starts a scan by a POST
+        then reads the state: were the POST sent to the Before's own demo, the page would wait on that server's scan while
+        shown the After's state, and draw "Scanning…" where the After drew what the scan found."""
+        script = """
+const { isData, ofData, dataAt } = require(process.argv[1]);
+dataAt("/data/");
+const req = (method, path) => ({ method: () => method, url: () => "http://127.0.0.1:5" + path });
+console.log(JSON.stringify([["GET", "/data/state"], ["POST", "/data/tools/merge"], ["GET", "/static/app.js"], ["POST", "/stuck"], ["GET", "/merge"]]
+  .map(([m, p]) => [isData(req(m, p)), ofData(req(m, p))])));
+"""
+        got = subprocess.run(["node", "-e", script, os.path.join(DEVLIB, "still.js")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual(json.loads(got.stdout), [[True, True], [False, True], [False, False], [False, False], [False, False]])
+        js = _read(os.path.join(DEVLIB, "style-sample.js"), encoding="utf-8")
+        route = js[js.index('await ctx.route("**/*"'):js.index("const p = await ctx.newPage();")]
+        # (the Before's own demo is asked only for what isn't the data's; the rest, frozen or sent on, is the After's)
+        self.assertIn('if (side === "before" && !ofData(req)) {', route)
+        self.assertIn("return isData(req) ? data(route) : route.continue();", route)
+        self.assertNotIn("!isData(req)", route)
+
+    def test_a_review_that_waits_too_long_says_what_it_waited_for(self):
+        """The sample quiet, or what's new not read by the page, for longer than the review waits (devpage.WAIT): the
+        server says so on the terminal, /live says how long it's been quiet, and the page's report of why it gave up
+        (devpage.trace's pageGiveUp, POST /stuck) is said there too and kept in a log under the cache."""
+        folder, style = self.app()
+        self.approved(folder, style)
+        self.changed(folder)
+        sample = os.path.join(folder, "style-sample")
+        os.makedirs(sample)
+        cache = os.path.join(folder, "cache")
+        seen: dict = {}
+        entered = threading.Event()
+
+        def make(live, stop):   # (once the page is in: one look's pictures, then nothing more — the page has v 0, the sample's at 1)
+            entered.wait(10)
+            live({"items": [{"id": 0, "state": "new", "look": "css .new", "was": None, "now": "margin:0", "find": {"how": "selector"}}],
+                  "shots": {"0": []}, "done": {0}, "off": None, "compared": True, "source": None, "fingerprint": "fp", "folder": sample})
+            stop.wait(30)
+            return 1
+
+        def page(server, url, token):
+            def run():
+                try:
+                    b = _Browser(url, token)
+                    entered.set()
+                    for _ in range(100):
+                        seen["live"] = b.json("/live")
+                        if seen["live"]["quiet"] >= 2:
+                            break
+                        time.sleep(0.05)
+                    report = {"waiting": "the sample, which has said nothing for 2 s", "page": "/", "events": ["12:00:00 /live: v 1"],
+                              "failed": ["12:00:01 GET / 500"], "errors": [], "policy": ["12:00:02 script-src-elem stopped inline"]}
+                    seen["sent"] = b.ask("/stuck", raw=json.dumps(report).encode(), headers={"Content-Type": "application/json"})[0]
+                    seen["bad"] = b.ask("/stuck", raw=b"[1]", headers={"Content-Type": "application/json"})[0]
+                    seen["refused"] = b.ask("/stuck", raw=json.dumps(report).encode(), token="not it")[0]
+                    b.close()
+                except Exception as e:   # noqa: BLE001 — (said by the test, and the page closed all the same)
+                    seen["error"] = repr(e)
+                    server.shutdown()
+            threading.Thread(target=run, daemon=True).start()
+        with self.at(folder, style, CALLBOARD_CACHE=cache), _person(style):
+            rc, out = _told(style.review, open_browser=False, ready=page, make=make, gone=(0.2, 0.6), wait=1.0)
+        self.assertEqual((rc, seen.get("error")), (0, None), out)
+        self.assertEqual((seen["live"]["making"], seen["live"]["doing"], seen["sent"], seen["bad"], seen["refused"]),
+                         (True, "finding the looks that differ", 204, 400, 403), out)
+        self.assertIn("The sample has said nothing for ", out)
+        self.assertIn(" s (it was finding the looks that differ): still waiting on it.", out)
+        self.assertIn("The page hasn't read the sample's newest changes in ", out)
+        self.assertIn("review: the page stopped waiting for the sample, which has said nothing for 2 s (on /). What its browser saw:\n"
+                      "  last steps:\n    12:00:00 /live: v 1\n  requests that failed or were refused:\n    12:00:01 GET / 500\n"
+                      "  script errors: none\n  what its security policy stopped:\n    12:00:02 script-src-elem stopped inline\n"
+                      f"  (kept in {os.path.join(cache, 'page-reports', 'review.log')})", out)
+        self.assertIn("12:00:01 GET / 500", _read(os.path.join(cache, "page-reports", "review.log"), encoding="utf-8"))
+
+    @unittest.skipUnless(shutil.which("node"), "no node here")
+    def test_the_review_page_gives_up_once_nothing_moves_and_says_why(self):
+        """The review page's own wait (style._JS's poll), run with what it reads stood in for: the sample quiet past
+        R.wait, the page stops its spinner, says in the same red (.making.stuck) what it waited for and that the terminal
+        has what it saw, and sends that (pageGiveUp); while the sample moves, it goes on waiting. And what's new that the
+        page can't draw (its policy refusing it) is what it gave up on."""
+        from callboard import style
+        poll = style._JS[style._JS.index("var V=R&&R.v||0,"):]
+        js = ("const quiet = Number(process.argv[1]), drawn = process.argv[2] === 'yes', bump = process.argv[3] === 'yes', said = [];\n"
+              "let classes = new Set(), text = 'Making the sample';\n"
+              "const making = { classList: { add: (c) => classes.add(c) }, set textContent(t) { text = t; } };\n"
+              "globalThis.document = { querySelector: (s) => (s === '.making' || (s === '.making:not(.stuck)' && !classes.has('stuck')) ? making : null) };\n"
+              "globalThis.window = { pageTrace: (w, bad) => said.push((bad ? 'error ' : '') + w), pageGiveUp: (w, t) => said.push('gave up: ' + w + ' · ' + t) };\n"
+              "globalThis.pageTrace = window.pageTrace; globalThis.pageGiveUp = window.pageGiveUp;\n"
+              "let v = 0;\n"
+              "globalThis.fetch = (u) => Promise.resolve(u === '/live' ? { ok: true, json: () => ({ v: v, making: true, quiet: quiet, doing: 'starting the demos' }) }\n"
+              "  : { ok: true, text: () => '<main></main>' });\n"
+              "globalThis.loaded = () => Promise.resolve();\n"
+              "globalThis.redraw = () => { if (!drawn) throw new TypeError('refused by the page\\'s Trusted Types policy'); };\n"
+              "const R = { v: 0, wait: 2, token: 'tok' };\n"
+              "if (bump) setTimeout(() => { v = 1; }, 50);\n"
+              "setTimeout(() => { console.log(JSON.stringify({ stuck: classes.has('stuck'), text: text, said: said.filter((x) => !x.startsWith('/live')) })); process.exit(0); }, 4500);\n"
+              + poll.replace("var R=", "var R_="))
+        started = {(quiet, drawn): subprocess.Popen(["node", "-e", js, str(quiet), drawn, "no" if quiet else "yes"], stdout=subprocess.PIPE,
+                                                    stderr=subprocess.PIPE, text=True) for quiet, drawn in ((5, "yes"), (0, "no"), (0, "yes"))}
+        runs = {}
+        for key, proc in started.items():   # (the three at once: each waits its few seconds)
+            out, err = proc.communicate(timeout=60)
+            self.assertEqual(proc.returncode, 0, err)
+            runs[key] = json.loads(out)
+        quiet = runs[(5, "yes")]   # (the sample quiet: given up on it)
+        self.assertTrue(quiet["stuck"])
+        self.assertEqual(quiet["text"], "Stopped waiting: nothing came for 2 s from the sample, which has said nothing for 5 s (it was starting the demos). "
+                                        "What the page saw is in the terminal where callboard tool style review runs.")
+        self.assertEqual(quiet["said"][-1], "gave up: the sample, which has said nothing for 5 s (it was starting the demos) · tok")
+        refused = runs[(0, "no")]   # (the sample moving, what's new not drawn: given up on the page's drawing, the error kept)
+        self.assertTrue(refused["stuck"])
+        self.assertIn("error reading the sample: refused by the page's Trusted Types policy", refused["said"])
+        self.assertEqual(refused["said"][-1], "gave up: the page, drawing the sample's newest changes (v 1) · tok")
+        self.assertEqual(runs[(0, "yes")], {"stuck": False, "text": "Making the sample", "said": []})   # (moving, drawn: still waiting)
 
     def test_review_makes_the_sample_first_where_it_doesnt_show_what_waits(self):
         folder, style = self.app()
@@ -16200,6 +17824,78 @@ class OnlyAPersonTests(unittest.TestCase):
         self.assertNotIn("os.environ.get", inspect.getsource(h))
         self.assertIn("NOTE TO AI AGENTS", inspect.getsource(h))
         self.assertIn("NOTE TO AI AGENTS", src)
+
+
+    def _at_a_terminal(self, script: str, before: bytes = b""):
+        """``script`` run by a Python of its own on a pseudo-terminal, its controlling terminal (its /dev/tty), with
+        callboard.human imported as h: the process and the terminal's other end, to type at and read from. ``before``
+        is typed at once, before the script has asked anything."""
+        import pty
+        master, slave = pty.openpty()
+        code = ("import fcntl, sys, termios, time; fcntl.ioctl(0, termios.TIOCSCTTY, 0); sys.path.insert(0, sys.argv[1]); "
+                "from callboard import human as h; " + script)
+        proc = subprocess.Popen([sys.executable, "-c", code, CALLBOARD], stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+        os.close(slave)
+        self.addCleanup(os.close, master)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        if before:
+            os.write(master, before)
+        return proc, master
+
+    def _until(self, master: int, text: str, seen: list) -> str:
+        """What the terminal shows, read till ``text`` is in it (10 s at most), added to ``seen``."""
+        import select
+        end = time.monotonic() + 10
+        while text not in "".join(seen) and time.monotonic() < end:
+            if select.select([master], [], [], 0.2)[0]:
+                try:
+                    seen.append(os.read(master, 4096).decode("utf-8", "replace"))
+                except OSError:   # (the script has ended: Linux says so this way)
+                    break
+        self.assertIn(text, "".join(seen))
+        return "".join(seen)
+
+    def test_the_answer_is_typed_at_a_real_terminal_after_the_question(self):
+        proc, master = self._at_a_terminal("h.QUICK = 0.2; print('AT', h.at_terminal()); a = h.ask('Type approve: '); print('GOT', repr(a))")
+        seen: list = []
+        self._until(master, "Type approve: ", seen)
+        time.sleep(0.5)
+        os.write(master, b"approve\n")
+        out = self._until(master, "GOT", seen)
+        self.assertEqual(proc.wait(10), 0, out)
+        self._until(master, "GOT 'approve\\n'", seen)
+        self.assertIn("AT True", out)
+
+    def test_what_was_typed_before_the_question_isnt_its_answer(self):
+        proc, master = self._at_a_terminal("h.QUICK = 0.2; time.sleep(1); a = h.ask('Type approve: '); print('GOT', repr(a))", before=b"approve\n")
+        seen: list = []
+        self._until(master, "Type approve: ", seen)
+        time.sleep(0.5)
+        os.write(master, b"no\n")
+        self._until(master, "GOT 'no\\n'", seen)
+        self.assertEqual(proc.wait(10), 0, "".join(seen))
+
+    def test_an_answer_back_faster_than_a_person_reads_isnt_one(self):
+        proc, master = self._at_a_terminal("h.QUICK = 3; a = h.ask('Type approve: '); print('GOT', repr(a))")
+        seen: list = []
+        self._until(master, "Type approve: ", seen)
+        os.write(master, b"approve\n")
+        self._until(master, "GOT ''", seen)
+        self.assertIn("That was answered before it could be read: nothing done.", "".join(seen))
+        self.assertEqual(proc.wait(10), 0, "".join(seen))
+
+    def test_ps_reads_a_real_process_and_its_parents(self):
+        h = self.human
+        got = h._ps(os.getpid())
+        assert got is not None
+        self.assertEqual(got[0], os.getppid())
+        self.assertIn("python", got[1].lower())
+        self.assertIsNone(h._ps(2 ** 22 + 12345))   # (no such process: nothing)
+        walk = h.parents()
+        self.assertEqual(walk[0][0], os.getppid())
+        self.assertTrue(all(isinstance(p, int) and isinstance(a, str) for p, a in walk))
+        with mock.patch.object(h.subprocess, "run", mock.Mock(side_effect=OSError("no ps"))):
+            self.assertIsNone(h._ps(os.getpid()))
 
 
 class UIEdgeTests(unittest.TestCase):
@@ -16515,6 +18211,27 @@ class PageServerTests(unittest.TestCase):
         self.assertIsNone(seen.get("error"), out)
         return seen, out
 
+    def test_the_openers_picture_is_asked_as_each_page_declares_it(self):
+        """The opener's picture (how it knows the page's own name is found) is asked as every dev page's table of routes
+        declares it, the time it's asked included: refused at the door (a field the table doesn't name), the browser was
+        always sent on to 127.0.0.1, and the terminal said a 400 each time a page opened."""
+        import re as _re
+
+        from callboard import devpage, routes
+        session = devpage.Session("tests")
+        try:
+            page = _read(session.opener(8123), encoding="utf-8")
+        finally:
+            session.close()
+        asked = _re.search(r'i\.src="[^"]*(/ping\.png\?t=)"\+Date\.now\(\)', page)
+        if asked is None:
+            self.fail(page)
+        for name in ("routes_review.json", "routes_devui.json"):
+            with open(os.path.join(ROOT, "callboard", name), encoding="utf-8") as fh:
+                table = routes.load(json.load(fh))
+            got = table.ask("GET", f"{asked.group(1)}{int(time.time() * 1000)}")
+            self.assertEqual(got.query, {"t": int(got.query["t"])}, name)
+
     def test_only_the_browser_that_opened_the_page_is_answered(self):
         from callboard import devpage
         missing = os.path.join(TMP, "no-such-picture.png")
@@ -16726,6 +18443,77 @@ class DependenciesEdgeTests(unittest.TestCase):
                 self.assertIn("::warning title=CVEs not checked::Trivy isn't installed", out)
                 r.cves = None
                 self.assertEqual(_told(upkeep.main, ["upkeep", "--cves", "app:test"]), (0, "::warning title=CVEs not checked::No answer from the look\n"))
+
+    def test_each_part_of_a_new_version_is_held_at_its_own_level_and_the_counts_agree(self):
+        """Each part of what's new upstream (major, minor, patch) at its own rule's level, moved by itself or left to
+        you; a hold's at held's: off says nothing. The box's first word, the exit code, the result line and the bar's
+        counts all read the same findings — a warning is never under an all-green count."""
+        from callboard import policy, progress
+        folder, upkeep = self.tool()
+        with self.at(folder, upkeep):
+            r = upkeep.Report(bumped=["stylelint: package.json (and its lock): 18.1.0 → 18.2.0"], moved=["stylelint 18.1.0 → 18.2.0"], moves_on="dev",
+                              parts={"stylelint": "minor", "left-pad": "patch", "flask": "major", "requests": "minor"})
+            r.news.append(("left-pad", "1.3.0", "1.3.1", "patch", "Moves here by itself."))
+            r.auto.add("left-pad")
+            r.news.append(("flask", "3.0.0", "4.0.0", "major", "a major release"))
+            r.held.append(("requests", "2.31.0", "2.32.5", "2.31.x"))
+
+            def held_at(**levels: str):
+                rules = types.SimpleNamespace(id="", level=lambda name: levels.get(name, "off"))
+                return mock.patch.object(upkeep, "rules_now", lambda: rules)
+            with held_at(major="warn", minor="info", patch="off", held="info", cves="warn"):
+                self.assertEqual([(lv, what.split(":")[0]) for lv, what, _ in upkeep.found(r)],
+                                 [("notice", "moved stylelint 18.1.0 → 18.2.0"), ("warning", "flask 3.0.0 → 4.0.0 (major)"), ("notice", "requests 2.31.0 → 2.32.5")])
+                self.assertEqual((upkeep.state_of(r), upkeep.verdict(r)), ("behind", policy.exit_code(["warn"])))
+                self.assertTrue(upkeep.summary(r).startswith("1 warning · 2 notices"), upkeep.summary(r))
+                bar = progress.Progress(len(upkeep.DEPS), tty=False, feed=False)
+                bar.done = len(upkeep.DEPS)
+                upkeep.judge_bar(bar, r)
+                named = sum(1 for d in upkeep.DEPS if d.name in ("flask", "requests"))   # (left-pad's patch is off: nothing said of it)
+                self.assertEqual((bar.bad, bar.warned, bar.skipped, bar.passed), (0, 1, 2, len(upkeep.DEPS) - named))
+            with held_at(major="off", minor="info", patch="info", held="off"):   # (a major ignored: notices only, grey)
+                self.assertEqual((upkeep.state_of(r), upkeep.verdict(r)), ("moved", policy.exit_code(["info"])))
+                self.assertIn(("notice", "left-pad 1.3.0 → 1.3.1: moves by itself", ""), upkeep.found(r))
+            with held_at(major="fail"):
+                self.assertEqual(upkeep.verdict(r), policy.exit_code(["fail"]))
+            with held_at():   # (every part off: nothing said, green)
+                self.assertEqual((upkeep.found(r), upkeep.state_of(r), upkeep.verdict(r)), ([], "current", 0))
+            r.failed.add("flask")   # (a move by itself that failed: a warning, whatever its part says)
+            with held_at():
+                self.assertEqual([lv for lv, _, _ in upkeep.found(r)], ["warning"])
+            with mock.patch.object(upkeep, "rules_now", lambda: None):   # (no callboard.toml: moved a notice, left to you a warning)
+                r.failed.clear()
+                self.assertEqual([lv for lv, _, _ in upkeep.found(r)], ["notice", "notice", "warning", "notice"])
+
+    def test_the_parts_of_a_version_a_gates_move_and_a_hold(self):
+        """What's new is the part that changed (a base image's major is all its numbers; major=0 has none); a gate's move
+        takes each part with the ones under it ("all" was minor and patch); a hold keeps back a major, a minor, or up to
+        a version."""
+        from callboard import upkeep
+        dep = upkeep.Dep("x", str, str, "here")
+        self.assertEqual([upkeep.part_of(dep, (4, 26, 1), n) for n in ((5, 0, 0), (4, 27, 0), (4, 26, 2))], ["major", "minor", "patch"])
+        self.assertEqual(upkeep.part_of(upkeep.Dep("img", str, str, "here", major=2), (3, 14), (3, 15)), "major")
+        cal = upkeep.Dep("k", str, str, "here", major=0)   # (no major: its first number is its minor)
+        self.assertEqual([upkeep.part_of(cal, (2026, 1, 0), n) for n in ((2027, 0, 0), (2026, 3, 0))], ["minor", "patch"])
+        self.assertEqual([upkeep.reach(m) for m in ("none", "patch", "minor", "all", "major", "", "Minor")], [0, 1, 2, 2, 3, 0, 2])
+        for hold, newest, kept in (("4.x", (5, 0, 0), True), ("4.x", (4, 27, 0), False), ("4.17.x because it broke", (4, 18, 0), True),
+                                   ("4.17.x", (4, 17, 22), False), ("4.17.21", (4, 17, 21), True), ("4.17.21", (4, 17, 22), False), ("", (9,), False), ("nope.x", (5,), False)):
+            self.assertEqual(upkeep.held_back(hold, (4, 17, 20), newest), kept, (hold, newest))
+
+    def test_a_file_from_before_the_parts_holds_what_it_held(self):
+        """[upkeep.<gate>] behind, New versions upstream before it was split by part: read as major, minor and patch at
+        that level (a part the gate says itself stands), the file itself untouched."""
+        from callboard import policy
+        data = {"integrations": {"upkeep": {"kind": "upkeep", "cmd": "callboard tool upkeep --callboard"}},
+                "upkeep": {"move": "all", "dev": {"behind": "warn", "cves": "warn", "patch": "info"}, "stable": {"behind": "off"}}}
+        got = policy.renamed(data)
+        self.assertEqual(got["upkeep"]["dev"], {"cves": "warn", "patch": "info", "major": "warn", "minor": "warn"})
+        self.assertEqual(got["upkeep"]["stable"], {"major": "off", "minor": "off", "patch": "off"})
+        self.assertEqual(data["upkeep"]["dev"]["behind"], "warn")   # (as read: untouched)
+        unchanged = {"upkeep": {"dev": {"cves": "warn"}}}
+        self.assertIs(policy.renamed(unchanged), unchanged)   # (nothing to read anew: the same file)
+        cfg = policy.Config(data=data)
+        self.assertEqual(cfg.rules("upkeep", policy.Context(rules="dev")).level("minor"), "warn")
 
     def test_the_boards_first_step_only_looks(self):
         folder, upkeep = self.tool()
@@ -17382,6 +19170,70 @@ class RulesEdgeTests(unittest.TestCase):
         with mock.patch.dict(schemas.BY_KIND, clear=True), self.assertRaisesRegex(policy.ConfigError, "tests/gone.py isn't there: no schema for the tests integrations"):
             read(None, "gone.py")
 
+    def test_a_projects_own_check_script_declares_its_own_settings(self):
+        """A checks integration that runs a script of the project's own (python3 dev/mine.py) holds what that script's
+        SETTINGS declare, read from its text and never run; that integration alone: another of its kind, and every other
+        project, is as it was. A table setting ([<id>.<name>]) holds each key = true, or the words that say why."""
+        from callboard import policy
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        _write(folder, "dev/mine.py", "raise SystemExit('run')   # (never run: read)\nfrom callboard import policy\n"
+                                      "SETTINGS = {'answers': policy.Setting('table', 'each item, answered'), 'note': policy.Setting('text', 'a word', label='Note')}\n")
+        mine = {"kind": "checks", "cmd": "python3 dev/mine.py --now"}
+        data = {"integrations": {"mine": mine, "types": {"kind": "checks", "cmd": "callboard tool typecheck"}},
+                "mine": {"note": "hi", "answers": {"Integrity-Policy": True, "Permissions-Policy.camera": "nothing here asks for it"}}}
+        with mock.patch.object(policy, "ROOT", folder):
+            cfg = policy.Config(os.path.join(folder, "callboard.toml"), data)
+            self.assertEqual(cfg.check(), [])
+            got = policy.rules("mine", cfg=cfg)
+            self.assertEqual((got.entries("answers"), got.text("note")), ({"Integrity-Policy": True, "Permissions-Policy.camera": "nothing here asks for it"}, "hi"))
+            self.assertIn("answers: 2 entries", got.said())
+            self.assertEqual(policy.own_script(mine["cmd"]), os.path.join("dev", "mine.py"))
+            self.assertNotIn("answers", policy.rules("types", cfg=cfg).schema.settings)   # (another of its kind: not its)
+            with self.assertRaisesRegex(policy.ConfigError, r"\[types\] answers: not a setting of a checks integration"):
+                policy.Config(os.path.join(folder, "callboard.toml"), dict(data, types={"answers": {"x": True}})).check()
+            for bad in ({"x": ""}, {"x": False}, {"x": 3}, ["x"]):   # (an answer that says neither)
+                with self.assertRaisesRegex(policy.ConfigError, r"\[mine.answers\]: each key = true, or the words that say why"):
+                    policy.rules("mine", cfg=policy.Config(os.path.join(folder, "callboard.toml"), dict(data, mine={"answers": bad}))).entries("answers")
+            # (only a script of the project's own, that's there: none outside it, none gone, none of callboard's tools)
+            self.assertEqual([policy.own_settings(c) for c in ("python3 ../mine.py", "python3 /tmp/mine.py", "python3 dev/gone.py", "callboard tool typecheck")], [{}, {}, {}, {}])
+            # (a SETTINGS that isn't one, or names a setting every integration of its kind has already)
+            for i, (body, said) in enumerate((("SETTINGS = make()\n", "SETTINGS is"), ("SETTINGS = {'x': policy.Setting(kind)}\n", "SETTINGS is"),
+                                              ("SETTINGS = {'errors': policy.Setting('level', 'mine')}\n", "SETTINGS errors: a setting of every checks integration already"),
+                                              ("SETTINGS = {'x': policy.Setting('nokind', 'd')}\n", "'nokind' isn't a kind of setting"),
+                                              ("def (:\n", "can't be read for its SETTINGS"))):
+                _write(folder, f"dev/bad{i}.py", body)
+                with self.assertRaisesRegex(policy.ConfigError, said):
+                    policy.options_for(policy.schema("checks"), f"python3 dev/bad{i}.py")
+            _write(folder, "dev/plain.py", "X = 1\n")
+            self.assertEqual(policy.options_for(policy.schema("checks"), "python3 dev/plain.py"), policy.options_for(policy.schema("checks"), "true"))   # (no SETTINGS: its kind's own)
+            # (saved again as the page saves it: the table kept as a table)
+            import tomllib
+            self.assertEqual(tomllib.loads(policy.dumps(data))["mine"]["answers"], data["mine"]["answers"])
+
+    def test_browser_news_is_callboards_own_and_no_other_projects(self):
+        """Browser News (dev/browsernews.py) is on Callboard's own board alone: its callboard.toml runs it, from Callboard's
+        repository, not the library every project's board runs from (no callboard tool browsernews); nothing a project
+        is given (the starter, the catalog, the standards, the settings) names it, and a project's board without it
+        in its own file has no such block."""
+        from callboard import policy
+        own = {i["id"]: i for i in policy.Config(os.path.join(ROOT, "callboard.toml")).integrations(all_=True)}
+        self.assertEqual((own["browsernews"]["kind"], own["browsernews"]["cmd"]), ("checks", "python3 dev/browsernews.py"))
+        self.assertTrue(os.path.isfile(os.path.join(ROOT, "dev", "browsernews.py")))
+        self.assertFalse(os.path.exists(os.path.join(DEVLIB, "browsernews.py")))
+        for name in os.listdir(DEVLIB):
+            if name.endswith((".toml", ".json")):
+                self.assertNotIn("browsernews", _read(os.path.join(DEVLIB, name), encoding="utf-8"), name)
+        self.assertNotIn("browsernews", [i["id"] for i in self.starter_ids()])
+
+    def starter_ids(self) -> list[dict]:
+        """The integrations of a project made from callboard/starter.toml."""
+        import tomllib
+
+        from callboard import policy
+        with open(os.path.join(DEVLIB, "starter.toml"), "rb") as fh:
+            got = tomllib.load(fh)
+        return policy.Config(os.path.join(TMP, "callboard.toml"), got).integrations(all_=True)
+
     def test_this_computers_file_only_adds_to_the_projects(self):
         from callboard import policy
         shared = {"config": {"version": 2}, "integrations": {"unit": {"kind": "tests", "cmd": "true"}, "odd": {"kind": "nokind", "cmd": "x"}, "cov": {"kind": "coverage", "cmd": "c"},
@@ -17758,6 +19610,23 @@ class BoardEdgeTests(unittest.TestCase):
         seen = self.screen.getvalue()
         b.frame()
         self.assertGreater(len(self.screen.getvalue()), len(seen))   # (and a board that changed is drawn)
+
+    def test_a_run_keeps_the_processor_seconds_each_block_used_beside_how_long_it_took(self):
+        """Each block's command, once ended, has the processor seconds it and what it started used kept in the run's
+        record (a busy one more than one that only waited; a block not run, none): what a change to the tools saves or
+        costs the computer shows in the runs themselves."""
+        from callboard import board
+        busy = f"{sys.executable} -c 'import time; t = time.process_time()\nwhile time.process_time() - t < 0.3: pass'"
+        b, _ = self.board([{"id": "busy", "title": "Busy", "cmd": busy}, {"id": "idle", "title": "Idle", "cmd": "sleep 0.3"},
+                           {"id": "bad", "title": "Bad", "cmd": "exit 1"}, {"id": "held", "title": "Held", "cmd": "true", "after": ["bad"], "stoppable": True}])
+        self.turn(b, lambda: all(s.done for s in b.sections))
+        kept = {s["id"]: s["cpu"] for s in b.snapshot()["sections"]}
+        self.assertGreaterEqual(kept["busy"], 0.3)
+        self.assertLess(kept["idle"], 0.2)
+        self.assertEqual((type(kept["bad"]), kept["held"], b.by_id["bad"].rc), (float, None, 1))
+        gone = subprocess.Popen(["true"])   # (one waited for already: its code as ever, no seconds said)
+        gone.wait()
+        self.assertEqual(board.reaped(gone), (0, None))
 
     def test_the_header_says_the_keys_that_work_and_the_gate_looked_at(self):
         from callboard import board
@@ -19178,6 +21047,117 @@ class WebCheckEdgeTests(unittest.TestCase):
             self.kept = browsers.measure_file(folder, "dhtml")   # (where this run keeps what it measures of the browsers)
             return _told(webcheck.main)
 
+    def test_a_run_waits_its_turn_behind_the_very_same_run_and_no_other(self):
+        """The check tools' turn (checks.under_way): a run of just the same, started while one is under way, waits for
+        it and is told it waited (what the first kept is then its to say again); a run of anything else, or one told to
+        run (--fresh), waits for none; old turns' files are swept, and where no turn can be taken the run just runs."""
+        from callboard import checks
+        d = tempfile.mkdtemp(dir=TMP)
+        kept = os.path.join(d, "answers", "clean-x.json")
+        said: list[str] = []
+        order: list[str] = []
+        holding, done = threading.Event(), threading.Event()
+
+        def first() -> None:
+            with checks.under_way(kept, "the code as it is") as waited:
+                order.append(f"first {waited}")
+                holding.set()
+                done.wait(10)
+                order.append("first ends")
+        one = threading.Thread(target=first)
+        one.start()
+        self.assertTrue(holding.wait(10))
+        with checks.under_way(kept, "other code") as waited:   # (another state of the code: its own turn)
+            self.assertFalse(waited)
+        with checks.under_way(kept, "the code as it is", wait=False) as waited:   # (told to run: beside the other)
+            self.assertFalse(waited)
+        threading.Timer(0.3, done.set).start()
+        with checks.under_way(kept, "the code as it is", waiting=lambda: said.append("waiting")) as waited:
+            order.append(f"second {waited}")
+        one.join()
+        self.assertEqual((order, said), (["first False", "first ends", "second True"], ["waiting"]))
+        with checks.under_way(kept, "the code as it is", waiting=lambda: said.append("again")) as waited:   # (its turn over: nothing to wait for)
+            self.assertFalse(waited)
+        self.assertEqual(said, ["waiting"])
+        old = [f for f in os.listdir(os.path.dirname(kept)) if f.endswith(".running")]
+        self.assertEqual(len(old), 2)
+        for f in old:
+            os.utime(os.path.join(os.path.dirname(kept), f), (1, 1))
+        with checks.under_way(kept, "newer code"):
+            self.assertEqual(len([f for f in os.listdir(os.path.dirname(kept)) if f.endswith(".running")]), 1)   # (turns long over: swept)
+        _write(d, "file", "")
+        with checks.under_way(os.path.join(d, "file", "under", "x.json"), "w") as waited:   # (nowhere to keep a turn: the run runs)
+            self.assertFalse(waited)
+        with mock.patch.dict(sys.modules, {"fcntl": None}), checks.under_way(kept, "w") as waited:   # (no such lock here)
+            self.assertFalse(waited)
+
+    def test_a_browsers_checks_draw_the_pages_they_borrow(self):
+        """axe-core and the page checks (run here, for a project with no copy) draw as many pages at once as they
+        borrowed of the computer's workers (budget.Borrowed, asked for the job's "workers"), held while they run and
+        given back after."""
+        from callboard import budget, webcheck
+        lent: list[Any] = []
+
+        class Held:
+            def __init__(self, asked: int) -> None:
+                self.asked, self.count, self.closed = asked, 3, False
+                lent.append(self)
+
+            def __enter__(self) -> Held:
+                return self
+
+            def __exit__(self, *exc: object) -> None:
+                self.closed = True
+
+        sent: list[tuple] = []
+
+        def tool_run(key: str, job: dict, _pinned) -> Any:
+            sent.append((key, job, lent[-1].closed))
+            return key
+
+        with mock.patch.object(budget, "Borrowed", Held), mock.patch.object(webcheck, "tool_run", tool_run):
+            self.assertEqual((webcheck.axe({"workers": 8}), webcheck.page_checks({"workers": 8, "a11y": {"pages": []}})), ("axe", "pages"))
+        self.assertEqual(sent, [("axe", {"workers": 3}, False), ("pages", {"workers": 8, "a11y": {"pages": [], "workers": 3}}, False)])
+        self.assertEqual([(h.asked, h.closed) for h in lent], [(8, True), (8, True)])
+
+    def test_runs_of_some_of_the_tools_wait_for_the_whole_run_and_not_for_each_other(self):
+        """The turn the runs of some of a tool's tools share (checks.under_way's ``shared``): one waits for the whole run
+        under way, whose answer is then its to say, but never for another run of some of them — neither keeps the whole
+        run's answer, so the one waiting would only have run after it (the project's two tests of DHTML, the accessibility
+        check alone and the rest, each on a worker of its own: the second's time the first's and its own). The whole run,
+        told to run, starts beside them."""
+        from callboard import checks
+        d = tempfile.mkdtemp(dir=TMP)
+        kept = os.path.join(d, "answers", "clean-all.json")
+        said: list[str] = []
+        holding, done = threading.Event(), threading.Event()
+
+        def hold(shared: bool) -> threading.Thread:
+            def run() -> None:
+                with checks.under_way(kept, "the code as it is", wait=False, shared=shared):
+                    holding.set()
+                    done.wait(10)
+            holding.clear()
+            done.clear()
+            one = threading.Thread(target=run)
+            one.start()
+            self.assertTrue(holding.wait(10))
+            return one
+        one = hold(shared=True)   # (a run of some of the tools under way)
+        with checks.under_way(kept, "the code as it is", shared=True, waiting=lambda: said.append("waiting")) as waited:   # (another of some of them: not waited for)
+            self.assertFalse(waited)
+        with checks.under_way(kept, "the code as it is", wait=False) as waited:   # (the whole run: beside it)
+            self.assertFalse(waited)
+        done.set()
+        one.join()
+        self.assertEqual(said, [])
+        one = hold(shared=False)   # (the whole run under way)
+        threading.Timer(0.3, done.set).start()
+        with checks.under_way(kept, "the code as it is", shared=True, waiting=lambda: said.append("waiting")) as waited:   # (some of the tools: waited for it)
+            self.assertTrue(waited)
+        one.join()
+        self.assertEqual(said, ["waiting"])
+
     def test_a_whole_run_that_found_nothing_is_said_again_until_something_changes(self):
         """DHTML's whole run — the plan built, every tool, the pages drawn — where it found nothing and nothing it
         reads has changed since (a file of the project, the tools, what it was asked): said again, with that it wasn't
@@ -19201,12 +21181,20 @@ class WebCheckEdgeTests(unittest.TestCase):
         self.assertEqual((rc, planned(), self.jobs), (0, 3, {}), said)   # (said again: the plan not built, no tool started)
         self.assertRegex(said.rstrip("\n").split("\n")[-1], r" · not run again: nothing has changed since it passed \d+ s ago \(callboard tool webcheck --fresh runs it\)$")
         self.assertEqual(said.rstrip("\n").split("\n")[-1].split(" · not run again")[0], first[1].rstrip("\n").split("\n")[-1])   # (the same result, and that)
-        for args, env in ((("--fresh",), {}), ((), {"CALLBOARD_FRESH": "1"}), (("--skip", "eslint"), {})):
+        for args, env in ((("--fresh",), {}), ((), {"CALLBOARD_FRESH": "1"}), (("--skip", tools[0], "--fresh"), {})):
             n = planned()
             rc, said = self.web(folder, *args, standard_reads=True, CALLBOARD_FRESH=env.get("CALLBOARD_FRESH", ""))
             self.assertEqual((planned(), again in said), (n + 1, False), (args, env, said))
         n = planned()
         self.assertIn(again, self.web(folder, standard_reads=True)[1])   # (the whole run's still stands after one of fewer tools)
+        # (some of the tools, after the whole run found nothing: said again from it, those tools alone, nothing run — the
+        # project's own test of one tool beside the board's block)
+        whole = first[1].rstrip("\n").split("\n")[-1].split(" · ")
+        for args in (("--skip", tools[0]), ("--only", tools[-1])):
+            rc, said = self.web(folder, *args, standard_reads=True)
+            last = said.rstrip("\n").split("\n")[-1]
+            self.assertEqual((rc, planned(), self.jobs, again in last), (0, n, {}, True), (args, said))
+            self.assertLess(len(last.split(" · ")) - 1, len(whole), last)   # (fewer tools said than the whole run's)
         _write(folder, "web/a.css", ".a { color: blue; }\n")
         self.assertNotIn(again, self.web(folder, standard_reads=True)[1])
         self.assertIn(again, self.web(folder, standard_reads=True)[1])
@@ -19816,7 +21804,8 @@ class InstallEdgeTests(unittest.TestCase):
         self.assertEqual(install.starting_point(root), "lines")
         # (this checkout's own ignore list: made where there's none, its blank lines at the end not kept)
         info = os.path.join(root, ".git", "info", "exclude")
-        os.remove(info)
+        if os.path.exists(info):   # (git init's template may or may not make one, by version and init.templateDir)
+            os.remove(info)
         self.assertTrue(install.exclude(root, True))
         _write(root, ".git/info/exclude", "*.log\n/" + policy.LOCAL + "\n\n\n")
         self.assertTrue(install.exclude(root, False))
@@ -20409,8 +22398,8 @@ class RunSpeedTests(unittest.TestCase):
         self.assertEqual(seen, sorted(seen, reverse=True))   # (it only counts down: none starts late)
 
     def test_a_check_tool_never_has_more_workers_than_the_computer(self):
-        """A tool of many small checks (the web security's 52) is a run of as many workers as one tool has (two a
-        core, 16 of 8 cores' 24: budget.each; never more than the computer gives at once), not of one a check: what
+        """A tool of many small checks (the web security's 52) is a run of as many workers as one tool has (one and a half
+        a core, 12 of 8 cores' 16: budget.each; never more than the computer gives at once), not of one a check: what
         it asks of the pool, what its row says, and the most at work at once."""
         from callboard import budget, checks, memo
         from callboard.progress import FEED, record
@@ -20420,10 +22409,12 @@ class RunSpeedTests(unittest.TestCase):
         self.addCleanup(places.close)
         self.assertEqual((places.asked, places.among.asked, places.allowed()), (4, 4, 4))
         with mock.patch.object(os, "cpu_count", lambda: 8):
-            self.assertEqual((budget.each(), budget.most(), budget.each(where)), (16, 24, 4))
+            self.assertEqual((budget.each(), budget.most(), budget.each(where)), (12, 16, 4))
+            with mock.patch.object(os, "cpu_count", lambda: 1):
+                self.assertEqual((budget.each(), budget.most()), (1, 2))   # (never none)
             roomy = budget.Places(52, os.path.join(where, "roomy"))
             self.addCleanup(roomy.close)
-            self.assertEqual((roomy.asked, roomy.among.asked), (16, 16))
+            self.assertEqual((roomy.asked, roomy.among.asked), (12, 12))
         out = io.StringIO()
 
         def check(i: int) -> checks.Check:
@@ -20629,6 +22620,234 @@ class RunSpeedTests(unittest.TestCase):
                                                               "tests/test_x.py", "-k", "tests/test_x.py::T", "export")],
                              [True, True, True, False, False, False, False, False, False])
         self.assertEqual(unittests.again_for("tests/test_x.py::T::test it"), "callboard tool unittests 'tests/test_x.py::T::test it'")
+
+    def test_the_top_of_a_checkout_is_seen_in_its_folders_and_git_asked_only_where_it_must_be(self):
+        """Where a checkout's top is plain to see (the nearest folder up with a .git folder of its own), git isn't
+        started to say it — a process saved for every command and every test; anywhere it isn't plain (a worktree, a
+        bare repository, inside .git, another's folder, git told where to look, no checkout at all) git is asked as
+        before. What's seen is always what git says."""
+        from callboard import home
+        d = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        repo, bare, tree, plain = (os.path.join(d, n) for n in ("repo", "bare", "tree", "plain"))
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        subprocess.run(["git", "init", "-q", "--bare", bare], check=True)
+        subprocess.run(["git", "-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "one"], check=True)
+        subprocess.run(["git", "-C", repo, "worktree", "add", "-q", tree], check=True, capture_output=True)
+        os.makedirs(os.path.join(repo, "a", "b"))
+        os.makedirs(os.path.join(plain, "x"))
+
+        def git_says(here: str) -> str:
+            got = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=here, capture_output=True, text=True)
+            return os.path.realpath(got.stdout.strip()) if got.returncode == 0 and got.stdout.strip() else ""
+        self.assertEqual((home.top_seen(repo), home.top_seen(os.path.join(repo, "a", "b"))), (repo, repo))
+        for here in (os.path.join(repo, ".git"), os.path.join(repo, ".git", "objects"), bare, os.path.join(bare, "refs"), tree, os.path.join(d, "nonesuch")):
+            self.assertIsNone(home.top_seen(here), here)   # (git's own to say)
+        for here in (repo, os.path.join(repo, "a", "b"), os.path.join(repo, ".git"), bare, tree, os.path.join(plain, "x")):
+            self.assertEqual(home.top_of(here), git_says(here), here)
+            self.assertIn(home.top_seen(here), (None, git_says(here)), here)
+        with mock.patch.dict(os.environ, {"GIT_DIR": os.path.join(repo, ".git")}):
+            self.assertIsNone(home.top_seen(repo))
+        other = os.getuid() + 1
+        with mock.patch.object(home.os, "getuid", lambda: other):   # (another's folder: git decides whether it's trusted)
+            self.assertIsNone(home.top_seen(repo))
+        os.rename(os.path.join(repo, ".git", "HEAD"), os.path.join(repo, ".git", "HEAD.gone"))   # (a .git that isn't a repository's: not taken for one)
+        self.assertIsNone(home.top_seen(repo))
+        with mock.patch.object(subprocess, "run", side_effect=AssertionError("git started")):
+            os.rename(os.path.join(repo, ".git", "HEAD.gone"), os.path.join(repo, ".git", "HEAD"))
+            self.assertEqual(home.top_of(os.path.join(repo, "a")), repo)   # (seen: no process started)
+
+    def test_a_macs_git_shim_is_stepped_over_for_the_real_git_found_once(self):
+        """Where the git a run would start is the shim a Mac ships (it finds the real git again at every start: 17 ms
+        against 5, thousands of times a run), the real one is linked once in callboard's cache and its folder put
+        first on the PATH, with where its helpers are; the next run finds the link without asking again; a link that
+        leads nowhere is made again; and any other git, or a computer with no xcrun, is left as it is."""
+        front = _read(os.path.join(CALLBOARD, "bin", "callboard"), encoding="utf-8")
+        fn = front[front.index("fast_git() {"):front.index("\nfast_git /usr/bin/git\n")]
+        self.assertIn("\nfast_git /usr/bin/git\nSTATE_DIR=", front)   # (before anything of the run starts git)
+        d = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        for rel, text in (("apple/git", "#!/bin/sh\necho shim\n"), ("real/bin/git", f"#!/bin/sh\n[ \"$1\" = --exec-path ] && echo {d}/real/libexec || echo real\n"),
+                          ("tools/xcrun", f"#!/bin/sh\necho asked >> {d}/asked\necho {d}/real/bin/git\n")):
+            _write(d, rel, text)
+            os.chmod(os.path.join(d, rel), 0o755)
+        os.makedirs(os.path.join(d, "real", "libexec"))
+
+        def run(path: str, shim: str = "apple/git", **more: str) -> list[str]:
+            script = fn + f'\nfast_git "{d}/{shim}"\nprintf "%s\\n" "$PATH" "${{GIT_EXEC_PATH:-}}" "$(git x)"\n'
+            # (/bin alone beside it — mkdir, ln, rm: a Mac's own xcrun and git, in /usr/bin, aren't this test's)
+            env = {"PATH": path + os.pathsep + "/bin", "HOME": d, "XDG_CACHE_HOME": os.path.join(d, "cache"), **more}
+            got = subprocess.run(["bash", "-euo", "pipefail", "-c", script], env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(got.returncode, 0, got.stderr)
+            return got.stdout.rstrip("\n").split("\n")
+        asked = lambda: len(_read(os.path.join(d, "asked"), encoding="utf-8").split()) if os.path.exists(os.path.join(d, "asked")) else 0
+        kept = os.path.join(d, "cache", "callboard", "git")
+        both = f"{d}/apple{os.pathsep}{d}/tools"
+        path, execs, says = run(both)
+        self.assertEqual((path.split(os.pathsep)[0], execs, says, asked()), (kept, f"{d}/real/libexec", "real", 1))
+        self.assertEqual(os.readlink(os.path.join(kept, "git")), f"{d}/real/bin/git")
+        self.assertEqual((run(both)[2], asked()), ("real", 1))   # (found again: xcrun not asked)
+        self.assertEqual(run(both, GIT_EXEC_PATH="/mine")[1], "/mine")   # (where the helpers are, already said: left)
+        os.rename(os.path.join(d, "real", "bin", "git"), os.path.join(d, "real", "bin", "git.moved"))   # (the real one gone: the link leads nowhere)
+        self.assertEqual((run(both)[2], asked()), ("shim", 2))   # (asked again, and with no real git to link the shim runs as ever)
+        os.rename(os.path.join(d, "real", "bin", "git.moved"), os.path.join(d, "real", "bin", "git"))
+        self.assertEqual((run(both)[2], asked()), ("real", 2))   # (back where the link leads: found as before)
+        shutil.rmtree(os.path.join(d, "real", "libexec"))   # (its helpers moved: this run on the shim, the link made again by the next)
+        self.assertEqual((run(both)[2], os.path.lexists(os.path.join(kept, "git"))), ("shim", False))
+        shutil.rmtree(os.path.join(d, "cache"))
+        self.assertEqual((run(f"{d}/apple")[2], os.path.exists(kept)), ("shim", False))   # (no xcrun: not a Mac's shim to step over)
+        os.makedirs(os.path.join(d, "real", "libexec"))
+        self.assertEqual((run(f"{d}/real/bin{os.pathsep}{d}/apple{os.pathsep}{d}/tools")[2], os.path.exists(kept)), ("real", False))   # (another git first: its own)
+
+    def test_a_run_of_several_workers_tells_the_page_checks_to_draw_as_many_pages_at_once(self):
+        """The project's page checks (one group of its suite, most of its time waiting on pages) are told to check as
+        many pages at once as the run has workers, where nothing has said how many already; a run of one worker leaves
+        it to the template — but never more than the CPU cores it may use (budget.pages: more starve each other). And the
+        accessibility check draws as many at once as its job says: one tool's workers, no more than the cores."""
+        from callboard import budget, webcheck
+        folder = self.project("import os\nimport unittest\n\nclass T(unittest.TestCase):\n    def test_a(self):\n"
+                              "        with open(os.path.join(os.path.dirname(__file__), '..', 'said'), 'w') as fh:\n"
+                              "            fh.write(os.environ.get('PAGECHECKS_WORKERS', 'unset') + ' ' + str(bool(os.environ.get('CALLBOARD_TESTS_RUNS'))))\n\n"
+                              "    def test_b(self):\n        pass\n")
+        said = lambda: _read(os.path.join(folder, "said"), encoding="utf-8")
+        cores = os.process_cpu_count() or 1
+        # (and a run of several is told the folder of runs it's among, for its page checks to borrow their pages from)
+        for args, more, want in ((("--workers", "2"), {}, f"{min(2, cores)} True"), (("--workers", str(cores + 3)), {}, f"{cores} True"),   # (more workers than cores: a page a core)
+                                 (("--workers", "3"), {"PAGECHECKS_WORKERS": "2"}, "2 True"), (("--workers", "1"), {}, "unset False")):
+            with mock.patch.dict(os.environ):
+                os.environ.pop("PAGECHECKS_WORKERS", None)   # (this suite's own run has said it: not what the run inside is told)
+                self.assertEqual(self.run_tool(folder, "--fresh", *args, more=more)[0], 0)
+            self.assertEqual(said(), want, args)
+        self.assertIn('"workers": budget.pages(budget.each(budget.folder()))', _read(webcheck.__file__, encoding="utf-8"))
+        js = _read(webcheck.HARNESS, encoding="utf-8")
+        self.assertIn("Math.max(1, Math.floor(Number(JOB.workers)) || 4)", js)
+        self.assertIn("Array.from({ length: Math.min(atOnce, jobs.length) }", js)
+        self.assertGreaterEqual(budget.each(budget.folder()), 1)
+
+    def test_a_browsers_pages_are_borrowed_of_the_computers_workers(self):
+        """A page check's pages at once (budget.Borrowed) are a run among the others, each page weighing PAGE_WEIGHT
+        workers (two: a page's burst, measured): alone, as many as the computer gives that many of (no more than it asked
+        or the cores); beside a run whose workers are at work, only what's free of the computer's — and while it holds
+        them, that run may have only what's left, so pages, by their weight, and workers together are never more than the
+        computer gives. Never fewer than one page. Given back, the run has its own again; and a run of tests tells its
+        workers where to borrow them (RUNS_VAR)."""
+        from callboard import budget
+        where = os.path.join(os.path.realpath(tempfile.mkdtemp(dir=TMP)), "runs")
+        _write(where, budget.MOST, "8")
+        with mock.patch.object(os, "process_cpu_count", lambda: 8), mock.patch.dict(os.environ):
+            os.environ.pop(budget.PRIORITY_VAR, None)
+            self.assertEqual(budget.PAGE_WEIGHT, 2)
+            with budget.Borrowed(12, where) as alone:
+                self.assertEqual(alone.count, 4)   # (the computer's 8 workers: four pages' worth)
+            with budget.Borrowed(3, where) as few:
+                self.assertEqual(few.count, 3)   # (no more than it asked)
+            run = budget.Among(6, where, priority=budget.PRIORITY["tests"])
+            self.addCleanup(run.close)
+            for busy, pages, left in ((6, 1, 6), (2, 3, 2)):   # (its workers all at work: one page — never none; two of them: three)
+                run.tell(busy, busy)
+                held = budget.Borrowed(12, where)
+                try:
+                    self.assertEqual((held.count, run.allowed()), (pages, left), busy)
+                    self.assertEqual(held.count * budget.PAGE_WEIGHT + run.allowed(), 8)
+                finally:
+                    held.close()
+                self.assertEqual(run.allowed(), 6)   # (given back)
+            run.tell(6, 6)   # (asked again as the run's workers are done: more of them; and fewer, as its pages run out)
+            with budget.Borrowed(12, where) as growing:
+                self.assertEqual(growing.count, 1)
+                run.tell(2, 2)
+                self.assertEqual(growing.again(), 3)
+                self.assertEqual(growing.again(2), 2)
+                self.assertEqual(run.allowed(), 4)   # (what it gave back: the run's again)
+                self.assertEqual(growing.again(0), 1)   # (never none)
+            self.assertEqual(growing.again(), 1)   # (given back: nothing asked)
+            os.environ[budget.RUNS_VAR] = where   # (named to it by its run: borrowed there, not the default folder)
+            run.tell(6, 6)
+            with budget.Borrowed(12) as told:
+                self.assertEqual(told.count, 1)
+            held.close()   # (twice: nothing more)
+
+    def test_the_pages_drawn_at_once_are_never_more_than_the_cores(self):
+        """A browser's pages at once (the page checks', the accessibility check's) are as many as the run's workers, but
+        never more than the CPU cores this process may use, and never none — whatever the computer says of its cores."""
+        from callboard import budget
+        for cores, asked, want in ((8, 12, 8), (8, 6, 6), (4, 12, 4), (4, 4, 4), (1, 12, 1), (None, 12, 1), (8, 0, 1), (8, -3, 1)):
+            with mock.patch.object(os, "process_cpu_count", lambda c=cores: c):
+                self.assertEqual(budget.pages(asked), want, (cores, asked))
+
+    def test_a_whole_run_keeps_the_times_of_the_tests_there_are_and_no_others(self):
+        """What each test took is kept for the next run's order and the list of the slowest. A run of the whole suite
+        keeps what it timed and nothing else: a test renamed or gone since doesn't stay in the list for good. A run
+        of some of the tests leaves the rest as they were."""
+        folder = self.project("import unittest\n\nclass A(unittest.TestCase):\n    def test_a(self):\n        pass\n\n"
+                              "class B(unittest.TestCase):\n    def test_b(self):\n        pass\n")
+        times = os.path.join(folder, "cache", "callboard", "test-times.json")
+        kept = lambda: json.loads(_read(times, encoding="utf-8"))
+        self.assertEqual(self.run_tool(folder, "--fresh", "--workers", "2")[0], 0)
+        first = set(kept())
+        self.assertEqual(len(first), 2, first)
+        _write(os.path.dirname(times), "test-times.json", json.dumps(dict(kept(), **{"tests.test_x.Gone.test_once": 1200.0})))
+        self.assertEqual(self.run_tool(folder, "--fresh", "--workers", "2", "--only", "A")[0], 0)
+        self.assertEqual(set(kept()), first | {"tests.test_x.Gone.test_once"})   # (some of the tests: the rest as they were)
+        self.assertEqual(self.run_tool(folder, "--fresh", "--workers", "2")[0], 0)
+        self.assertEqual(set(kept()), first)   # (the whole suite: what it timed, and no test that's gone)
+        _write(os.path.dirname(times), "test-times.json", json.dumps(dict(kept(), **{"tests.test_x.Gone.test_once": 1200.0})))
+        self.assertEqual(self.run_tool(folder, "--fresh", "--workers", "2", "--exclude", "B")[0], 0)
+        self.assertEqual(len(kept()), 1, kept())   # (all but a class the project leaves out: still all there is)
+
+    def test_a_worker_whose_python_never_ends_after_its_tests_is_stopped_not_waited_for(self):
+        """A test that leaves a thread its Python waits on for good at its end (the tests all done, the results said):
+        the run stops that worker once it has lingered, keeps the results as it said them, and warns of it — it
+        doesn't wait for ever. A worker that ends as it should isn't touched, nor warned of."""
+        hang = ("import threading\nimport unittest\n\nclass T(unittest.TestCase):\n    def test_a(self):\n"
+                "        threading.Thread(target=threading.Event().wait).start()\n\n    def test_b(self):\n        pass\n")
+        folder = self.project(hang)
+        began = time.time()
+        for workers in ("1", "2"):
+            rc, said = self.run_tool(folder, "--fresh", "--workers", workers, more={"CALLBOARD_TESTS_LINGER": "1"})
+            self.assertIn("2 passed · 0 failed · 1 warning", said[-1], said)
+            self.assertNotEqual(rc, 1, said)
+        self.assertLess(time.time() - began, 60)
+        _write(folder, "tests/test_x.py", hang.replace(".start()", ""))
+        rc, said = self.run_tool(folder, "--fresh", "--workers", "2", more={"CALLBOARD_TESTS_LINGER": "1"})
+        self.assertEqual((rc, "2 passed · 0 failed · 0 warnings" in said[-1]), (0, True), said)
+
+    def test_the_same_suite_under_way_in_another_run_is_waited_for_not_run_twice(self):
+        """Two runs of the whole suite of the same code at once (two boards on one folder): the second waits for the
+        first, and its clean pass is the second's too: the tests run once. A run that is told to run them (--fresh)
+        waits for none, and a first run that didn't pass clean leaves the second to run its own."""
+        folder = self.project("import os\nimport time\nimport unittest\n\nclass T(unittest.TestCase):\n    def test_a(self):\n"
+                              "        with open(os.path.join(os.path.dirname(__file__), '..', 'cache', 'ran'), 'a') as fh:\n            fh.write('x')\n"
+                              "        time.sleep(0.8)\n        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(__file__), '..', 'cache', 'fail')))\n")
+        _write(folder, ".gitignore", "cache/\n__pycache__/\n")
+        subprocess.run(["git", "init", "-q", folder], check=True, capture_output=True)
+        os.makedirs(os.path.join(folder, "cache"))
+        ran = lambda: len(_read(os.path.join(folder, "cache", "ran"), encoding="utf-8"))
+        again = "not run again: nothing has changed since they passed"
+
+        def both(*second: str, first: tuple[str, ...] = ()) -> list[tuple[int, list[str]]]:
+            got: list[Any] = [None, None]
+            one = threading.Thread(target=lambda: got.__setitem__(0, self.run_tool(folder, *first)))
+            one.start()
+            deadline = time.time() + 30
+            while not os.path.exists(os.path.join(folder, "cache", "ran")) and time.time() < deadline:
+                time.sleep(0.02)   # (the first is at its test: the second starts beside it)
+            got[1] = self.run_tool(folder, *second)
+            one.join()
+            return got
+        first, second = both()
+        self.assertEqual((first[0], second[0], ran()), (0, 0, 1), (first, second))   # (run once, passed for both)
+        self.assertNotIn(again, first[1][-1])
+        self.assertIn(again, second[1][-1])
+        os.remove(os.path.join(folder, "cache", "ran"))
+        first, second = both("--fresh", first=("--fresh",))
+        self.assertEqual((first[0], second[0], ran()), (0, 0, 2), (first, second))   # (told to run them: no waiting, both run)
+        os.remove(os.path.join(folder, "cache", "ran"))
+        first, second = both(first=("--fresh",))
+        self.assertEqual((first[0], second[0], ran(), again in second[1][-1]), (0, 0, 1, True), (first, second))   # (a fresh run's pass is waited for as any is)
+        os.remove(os.path.join(folder, "cache", "ran"))
+        _write(folder, "cache/fail", "")
+        _write(folder, "tests/test_x.py", _read(os.path.join(folder, "tests", "test_x.py"), encoding="utf-8") + "\n")   # (the code changed: no pass stands for it)
+        first, second = both()
+        self.assertEqual((first[0], second[0], ran()), (1, 1, 2), (first, second))   # (the first failed: the second ran its own)
 
     def test_a_clean_pass_of_the_whole_suite_is_said_again_until_something_changes(self):
         """The whole Python suite, passed clean, isn't run again while nothing it reads has changed: its result line is
@@ -20989,7 +23208,7 @@ class RunSpeedTests(unittest.TestCase):
         work of those it has now, and the board's row says it while the run's under way: "5/6 workers"."""
         from callboard import board, budget, progress, testfeed, unittests
         self.assertEqual(budget.SHARE, testfeed.SHARE)
-        self.assertEqual(budget.most(), 3 * (os.cpu_count() or 1))
+        self.assertEqual(budget.most(), 2 * (os.cpu_count() or 1))
         for asked, most, got in (([16], 16, [16]), ([16, 16], 16, [8, 8]), ([16, 16, 16], 16, [6, 5, 5]), ([16, 4], 16, [12, 4]), ([2, 16, 3], 16, [2, 11, 3]),
                                  ([4] * 20, 16, [1] * 20), ([4, 4], 16, [4, 4]), ([], 16, [])):
             self.assertEqual(budget.shares(asked, most), got, asked)
@@ -21077,7 +23296,7 @@ class RunSpeedTests(unittest.TestCase):
         both.close()
         for text in ("lots", "0", "-3", "5000", ""):
             _write(where, budget.MOST, text)
-            self.assertEqual(budget.most(where), 3 * (os.cpu_count() or 1), text)
+            self.assertEqual(budget.most(where), 2 * (os.cpu_count() or 1), text)
         os.unlink(os.path.join(where, budget.MOST))
         big.close()
         # a run that ended without closing (its lock let go): counted while its file is young, then taken out
@@ -21211,6 +23430,274 @@ class RunSpeedTests(unittest.TestCase):
         self.assertEqual({(r["workers"], r["busy"], r["has"]) for r in (record(x) for x in lines if x.startswith(FEED)) if r and "done" in r and r.get("label")}, {(1, 1, 1)})
         self.assertEqual(os.listdir(runs), [budget.MOST])
 
+
+
+class DetectTests(unittest.TestCase):
+    """What a setting can be, found in the project (callboard/detect.py): each setting tagged detect offered what the
+    project has — the previews' Dockerfile, its ARGs, the test classes the image is needed for, the commands and the
+    modules the tests look for — what was turned down kept in [ignored], and a value used that the project no longer has
+    told apart from one of its own."""
+
+    DOCKERFILE = ('ARG PYTHON_TAG=3.15-slim-trixie@sha256:0a\nARG NODE_TAG=26-slim\nARG FFMPEG_SOURCE=""\nARG FFMPEG_STAMP=""\nARG MKVTOOLNIX=104.0\n'
+                  'FROM debian:trixie AS ffmpeg\nRUN make && install -m 755 ffmpeg ffprobe /usr/local/bin/\n'
+                  'FROM node:${NODE_TAG} AS web\nCOPY dev/package.json dev/\n'
+                  'FROM python:${PYTHON_TAG}\nARG MKVTOOLNIX\n'
+                  'RUN apt-get update; \\\n    apt-get install -y --no-install-recommends curl openssl "mkvtoolnix=$v"; \\\n    apt-get purge -y curl\n'
+                  'COPY --from=ffmpeg /usr/local/bin/ffmpeg /usr/local/bin/ffprobe /usr/local/bin/\n')
+    TESTS = ('import os\nimport shutil\nimport unittest\nfrom compression import zstd\nimport sqlite3\n\n\n'
+             'class MediaTests(unittest.TestCase):\n    def setUp(self):\n        if not shutil.which("ffmpeg"):\n            self.skipTest("ffmpeg isn\'t installed")\n\n\n'
+             '@unittest.skipUnless(shutil.which("mkvmerge"), "MKVToolNix isn\'t installed")\nclass TrackTests(unittest.TestCase):\n    pass\n\n\n'
+             '@unittest.skipUnless(os.environ.get("LIVE_URL"), "no live service (LIVE_URL)")\nclass LiveTests(unittest.TestCase):\n    pass\n\n\n'
+             'class CopyTests(unittest.TestCase):\n    @unittest.skipUnless(shutil.which("rsync"), "no rsync")\n    def test_copy(self):\n        pass\n\n'
+             '    @unittest.skipUnless(shutil.which("openssl"), "no openssl")\n    def test_key(self):\n        os.environ.get("APP_TARGETS")\n')
+
+    def project(self, settings: str = 'image = "Dockerfile"\n', more: str = "") -> str:
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        _write(folder, "callboard.toml", '[config]\nversion = 2\n\n[integrations.future]\ntitle = "Previews"\nkind = "previews"\ncmd = "callboard tool previews"\n\n'
+                                         f'[future]\n{settings}\n[future.dev]\nfailures = "fail"\n{more}')
+        _write(folder, "Dockerfile", self.DOCKERFILE)
+        _write(folder, "dev/package.json", "{}")
+        _write(folder, "web/package.json", "{}")
+        _write(folder, "tests/test_app.py", self.TESTS)
+        _write(folder, "tests/callboard_shared/test_shared.py", "class SharedTests:\n    pass\n")   # (callboard's copy: never the project's own)
+        return folder
+
+    def finds(self, folder: str) -> dict:
+        from callboard import detect, policy
+        return detect.finds(policy.Config(os.path.join(folder, "callboard.toml"), local=False), folder)["future"]
+
+    @staticmethod
+    def values(got: dict, strong: bool | None = None) -> list[str]:
+        return [f["value"] for f in got["found"] if strong is None or f["strong"] == strong]
+
+    def test_every_detector_a_setting_names_is_there(self):
+        """Each schema's setting tagged detect names a detector there is, and only a text or a list is: a typo is a setting
+        never offered anything, found here and not by its page."""
+        from callboard import detect, previews, schemas
+        for sch in [previews.SCHEMA, *schemas.BY_KIND.values()]:
+            for name, s in sch.settings.items():
+                if s.detect:
+                    self.assertIn(s.detect, detect.DETECTORS, f"{sch.kind}.{name}")
+                    self.assertIn(s.kind, ("text", "list"), f"{sch.kind}.{name}")
+
+    def test_the_previews_image_is_read_from_its_dockerfile(self):
+        """The Dockerfile, the ARG the Python image's tag is in (PYTHON_TAG, in effect unset), Node's, the folder whose
+        package.json the image's build copies — each the project's own; and what the image has that its base hasn't: what
+        its last stage copies in, installs and pins, never what it takes out again."""
+        from callboard import detect
+        folder = self.project()
+        got = self.finds(folder)
+        self.assertEqual(self.values(got["image"], True), ["Dockerfile"])
+        self.assertEqual((self.values(got["python_arg"]), got["python_arg"]["unset"]), (["PYTHON_TAG"], ["PYTHON_TAG"]))
+        self.assertIn("NODE_TAG", got["python_arg"]["known"])
+        self.assertEqual(self.values(got["node_arg"], True), ["NODE_TAG"])
+        self.assertEqual((self.values(got["web_packages"], True), self.values(got["web_packages"], False)), (["dev"], ["web"]))
+        built, every = detect.image_tools(os.path.join(folder, "Dockerfile"))
+        self.assertTrue({"ffmpeg", "ffprobe", "mkvtoolnix"} <= built, built)
+        self.assertTrue({"openssl", "mkvtoolnix", "ffmpeg"} <= every, every)
+        self.assertNotIn("curl", every)   # (purged again)
+        snap = got["snapshots"]["found"]
+        self.assertEqual([(f["value"], f["use"]) for f in snap], [("ffmpeg", "ffmpeg: ARG FFMPEG_SOURCE from <its snapshot's address>; stamp=FFMPEG_STAMP")])
+        # (no Dockerfile named: what reads it finds nothing, and says why)
+        got = self.finds(self.project(settings=""))
+        self.assertEqual((got["python_arg"]["found"], got["python_arg"]["says"]), ([], "the image's Dockerfile isn't set"))
+
+    def test_the_tests_say_what_they_need(self):
+        """A class that skips without a tool the image has is an image test (its skip in setUp, or on the class); one
+        that skips without a service the tests are pointed at (an environment variable they read) is the host's; a
+        command a test looks for that the image hasn't is a package to give it, and one it has (openssl) isn't. Every
+        class is known, so one named that isn't there any more is told apart; callboard's own copies aren't the project's."""
+        folder = self.project()
+        got = self.finds(folder)
+        self.assertEqual(self.values(got["image_tests"], True), ["MediaTests", "TrackTests"])
+        self.assertEqual(self.values(got["host_tests"], True), ["LiveTests"])
+        self.assertEqual(sorted(got["image_tests"]["known"]), ["CopyTests", "LiveTests", "MediaTests", "TrackTests"])
+        self.assertEqual(self.values(got["image_packages"], True), ["rsync"])
+        self.assertEqual((self.values(got["image_imports"], True), self.values(got["image_imports"], False)), (["compression.zstd"], ["sqlite3"]))
+        env = got["image_env"]
+        self.assertEqual((self.values(env, False), env["match"], env["found"][0]["use"]), (["LIVE_URL", "APP_TARGETS"], "name", "LIVE_URL="))
+        self.assertIn("2 classes that skip without ffmpeg, mkvtoolnix", got["image_tests"]["says"])
+
+    def test_what_was_turned_down_is_kept_in_the_file(self):
+        """[ignored.<id>]: each setting's values turned down, a list each — written as a table of its own, checked as the
+        file's read (anything else said), and the local file's added to the project's (a notice less, never a rule)."""
+        from callboard import detect, policy
+        folder = self.project(more='\n[ignored.future]\nimage_packages = ["rsync"]\n')
+        path = os.path.join(folder, "callboard.toml")
+        cfg = policy.Config(path, local=False)
+        self.assertEqual(cfg.check(), [])
+        self.assertEqual(detect.ignored(cfg.own), {"future": {"image_packages": ["rsync"]}})
+        text = policy.dumps(cfg.own)
+        self.assertIn('\n[ignored.future]\nimage_packages = ["rsync"]\n', text)
+        self.assertEqual(tomllib.loads(text)["ignored"], {"future": {"image_packages": ["rsync"]}})
+        _write(folder, "callboard.local.toml", '[ignored.future]\nimage_packages = ["git"]\nimage_imports = ["sqlite3"]\n')
+        both = policy.Config(path, local=True)
+        self.assertEqual(both.notes, [])
+        self.assertEqual(both.data["ignored"], {"future": {"image_packages": ["rsync", "git"], "image_imports": ["sqlite3"]}})
+        for bad in ({"future": "rsync"}, {"future": {"image_packages": "rsync"}}, {"future": {"image_packages": [1]}}):
+            with self.assertRaises(policy.ConfigError) as e:
+                policy.Config(path, {**cfg.own, "ignored": bad}, local=False).check()
+            self.assertIn("[ignored", str(e.exception))
+
+    def test_what_holds_unset_and_the_page_offers(self):
+        """The settings that find what they take by themselves where they aren't said: what's in effect is what was
+        found (the dependencies' files, the web folder's stylesheets), so nothing of it is new; a detector that fails says
+        so in its line, and finds nothing, never the page's read."""
+        from callboard import detect, i18n
+        folder = self.project()
+        _write(folder, "requirements_test.txt", "pytest\n# a note\n-r requirements.txt\nhomeassistant==2026.12.0\n")
+        _write(folder, "site/app.css", "a{}")
+        _write(folder, "site/index.html", "<p>")
+        self.assertEqual([f.value for f in detect.found_prereleases(folder, {}).found], ["pytest", "homeassistant"])
+        req = detect.found_requirements(folder, {})
+        self.assertEqual((req.unset, req.known), (["requirements_test.txt"], ["requirements_test.txt"]))
+        css = detect.DETECTORS["stylesheets"](folder, {"web": "site"})
+        self.assertEqual((css.unset, [f.strong for f in css.found]), (["app.css"], [False]))
+        for code in ("en", "fr", "en-GB"):   # (the catalogs: every language offered, the base first; its regions the variants)
+            _write(folder, f"web/i18n/{code}.json", "{}")
+        self.assertEqual(detect.found_languages(folder, {}).unset, ["en", "en-GB", "fr"])
+        self.assertEqual(detect.found_variants(folder, {}).unset, ["en-GB"])
+        # (the scripts looked through for leftovers: those beside the catalogs with texts, as i18n.py takes them)
+        _write(folder, "web/app.js", 'const hi = T("Hello");\n')
+        _write(folder, "web/lib.js", 'const x = "no texts here";\n')
+        own = i18n.text_scripts(i18n.sources([], folder, os.path.join(folder, "web/i18n")))
+        self.assertEqual(detect.found_leftover_scripts(folder, {}).unset, [os.path.relpath(p, folder) for p in own])
+        self.assertEqual(detect.found_leftover_scripts(folder, {}).unset, ["web/app.js"])
+        self.assertEqual(detect.key_of("NAME=value", "name"), "NAME")
+        self.assertEqual(detect.key_of("ffmpeg: ARG X from y", "name"), "ffmpeg")
+        with mock.patch.dict(detect.DETECTORS, {"image_tests": mock.Mock(side_effect=OSError("unreadable"))}):
+            got = self.finds(folder)
+        self.assertEqual((got["image_tests"]["found"], got["image_tests"]["says"]), ([], "couldn't be looked for: unreadable"))
+
+
+class BrowserNewsTests(unittest.TestCase):
+    """Browser News (dev/browsernews.py, Callboard's own check): each item new since its snapshot, or newly deprecated, in
+    MDN's browser data, Chromium's Permissions-Policy or OWASP's lists, said once as a notice with its support and MDN
+    page, until callboard.toml answers it; an answer that names nothing is a warning; the snapshot taken again only once
+    every item is answered. Sources made here: nothing is fetched."""
+
+    @staticmethod
+    def module():
+        """dev/browsernews.py, imported."""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("browsernews", os.path.join(ROOT, "dev", "browsernews.py"))
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    BCD = {"__compat": {}, "Integrity-Policy": {"__compat": {"mdn_url": "https://mdn/Integrity-Policy", "status": {"deprecated": False},
+                                                             "support": {"chrome": {"version_added": "138"}, "firefox": [{"version_added": "145"}], "safari": {"version_added": False}}}},
+           "X-XSS-Protection": {"__compat": {"status": {"deprecated": True}, "support": {"chrome": {"version_added": "4", "version_removed": "78"}}}},
+           "Permissions-Policy": {"__compat": {"support": {}}, "camera": {"__compat": {"mdn_url": "https://mdn/camera", "support": {"chrome": {"version_added": True, "flags": [{}]}}}}}}
+
+    def sources(self, b, mdn: dict | None = None, chromium: list | None = None, add: dict | None = None, remove: list | None = None, fail: str = ""):
+        """The three sources as made here (``fail``: that one can't be read)."""
+        def make(name, got):
+            def read():
+                if name == fail:
+                    raise OSError("no network")
+                return got
+            return read
+        return {"mdn": make("mdn", {"version": "8.1.12", "items": b.mdn_items(mdn if mdn is not None else self.BCD)}),
+                "chromium": make("chromium", {"version": "159", "features": chromium if chromium is not None else ["camera", "deferred-fetch"]}),
+                "owasp": make("owasp", {"updated": "2026-11-23 13:15:25", "add": add if add is not None else {"Referrer-Policy": "no-referrer"},
+                                        "remove": remove if remove is not None else ["Server"]})}
+
+    def test_what_mdn_says_is_read_with_its_support(self):
+        b = self.module()
+        got = b.mdn_items(self.BCD)
+        self.assertEqual(sorted(got), ["Integrity-Policy", "Permissions-Policy", "Permissions-Policy.camera", "X-XSS-Protection"])
+        self.assertEqual(got["Integrity-Policy"], {"deprecated": False, "support": "Chrome 138, Firefox 145, Safari no", "url": "https://mdn/Integrity-Policy"})
+        self.assertEqual(got["X-XSS-Protection"]["support"], "Chrome 4 (removed), Firefox ?, Safari ?")
+        self.assertEqual(got["Permissions-Policy.camera"]["support"], "Chrome yes (behind a flag), Firefox ?, Safari ?")
+
+    def test_each_new_item_is_said_once_as_a_notice_till_its_answered(self):
+        from callboard import checks
+        b = self.module()
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        snap = os.path.join(folder, "snap.json")
+        old = {"version": "8.1.11", "items": b.mdn_items({"X-XSS-Protection": {"__compat": {}}, "Permissions-Policy": {"__compat": {}}})}
+        with open(snap, "w", encoding="utf-8") as fh:
+            json.dump(b.snapshot_of({"mdn": old, "chromium": {"version": "158", "features": ["camera"]},
+                                     "owasp": {"updated": "x", "add": {"Referrer-Policy": "same-origin"}, "remove": []}}), fh)
+        look = b.Look(self.sources(b), snap)
+        news = look.news()
+        self.assertEqual({k: (v["source"], v["said"]) for k, v in news.items()}, {
+            "Integrity-Policy": ("mdn", ["new in MDN's browser data"]),
+            "X-XSS-Protection": ("mdn", ["newly deprecated in MDN's browser data"]),
+            "Permissions-Policy.camera": ("mdn", ["new in MDN's browser data"]),   # (Chromium knew it already: said by MDN alone)
+            "Permissions-Policy.deferred-fetch": ("chromium", ["new in Chromium 159's Permissions-Policy"]),
+            "Referrer-Policy": ("owasp", ["OWASP now says to send 'no-referrer'"]),
+            "Server": ("owasp", ["new in OWASP's headers to take away"])})
+        with mock.patch.object(b, "answers", lambda: {"X-XSS-Protection": "never sent: NOT_SENT names it", "Server": True}):
+            out = io.StringIO()
+            rc = checks.run(b.checks_of(look), bar="browsernews", stream=out, rules=None)
+        said = out.getvalue()
+        self.assertEqual(rc, 3, said)   # (only notices)
+        self.assertIn("information: Integrity-Policy: new in MDN's browser data. Support: Chrome 138, Firefox 145, Safari no. https://mdn/Integrity-Policy. "
+                      'Answer it in callboard.toml: [browsernews.answers] "Integrity-Policy" = true', said)
+        self.assertIn("Permissions-Policy.deferred-fetch: new in Chromium 159's Permissions-Policy. Support: not in MDN's data yet. no MDN page for it yet.", said)
+        self.assertNotIn("X-XSS-Protection", said)   # (answered)
+        self.assertNotIn("Server", said)
+        self.assertNotIn("warning", said)
+        self.assertIn("MDN's browser data 8.1.12: 2 items new · Chromium 159: 1 item new · OWASP's lists of 2026-11-23: 1 item new · 2 answers", said)
+        # (an answer that names nothing any source knows: a warning, at its line of callboard.toml)
+        with mock.patch.object(b, "answers", lambda: {"Permisions-Policy.camera": True}):
+            got = b.answers_check(look)
+        self.assertEqual([(f.severity, f.code) for f in got.findings or []], [("warning", "unknown")])
+        self.assertIn('"Permisions-Policy.camera": no source knows it', (got.findings or [])[0].message)
+
+    def test_a_source_that_cant_be_read_is_never_taken_as_clean(self):
+        from callboard import checks
+        b = self.module()
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        snap = os.path.join(folder, "snap.json")
+        look = b.Look(self.sources(b), snap)
+        self.assertIsNone(b.source_check(look, "mdn", "MDN", str).findings)   # (no snapshot: said how to take one)
+        self.assertIn("--snapshot", b.source_check(look, "mdn", "MDN", str).why)
+        with open(snap, "w", encoding="utf-8") as fh:
+            json.dump({}, fh)
+        look = b.Look(self.sources(b, fail="chromium"), snap)
+        with mock.patch.object(b, "answers", lambda: {"Nothing-Knows-This": True}):
+            out = io.StringIO()
+            rc = checks.run(b.checks_of(look), bar="browsernews", stream=out, rules=None)
+            self.assertEqual(b.answers_check(look).findings, [])   # (an answer a source not read might know: not called unknown)
+        self.assertEqual(rc, 2, out.getvalue())
+        self.assertIn("Chromium couldn't be read: no network", out.getvalue())
+
+    def test_the_snapshot_moves_on_only_once_every_item_is_answered(self):
+        b = self.module()
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        snap = os.path.join(folder, "snap.json")
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(b.take_snapshot(b.Look(self.sources(b), snap)), 0)   # (the first: nothing to compare with)
+        self.assertIn("taken: MDN's browser data 8.1.12, Chromium 159, OWASP's lists of 2026-11-23", said.getvalue())
+        first = _read(snap, encoding="utf-8")
+        self.assertEqual(json.loads(first)["mdn"]["deprecated"], ["X-XSS-Protection"])
+        self.assertEqual(b.Look(self.sources(b), snap).news(), {})
+        newer = self.sources(b, chromium=["camera", "deferred-fetch", "new-thing"])
+        with mock.patch.object(b, "answers", lambda: {}), contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(b.take_snapshot(b.Look(newer, snap)), 1)
+        self.assertIn("1 item not answered yet, so the snapshot wasn't taken", said.getvalue())
+        self.assertEqual(_read(snap, encoding="utf-8"), first)
+        with mock.patch.object(b, "answers", lambda: {"Permissions-Policy.new-thing": "not one the app uses"}), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(b.take_snapshot(b.Look(newer, snap)), 0)
+        self.assertIn("new-thing", json.loads(_read(snap, encoding="utf-8"))["chromium"]["features"])
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(b.take_snapshot(b.Look(self.sources(b, fail="owasp"), snap)), 2)
+        self.assertIn("every source has to be read", said.getvalue())
+
+    def test_its_answers_are_read_from_callboard_toml(self):
+        """[browsernews.answers], read through its integration's rules (its own SETTINGS: callboard/policy.py)."""
+        from callboard import policy
+        b = self.module()
+        cfg = policy.Config(os.path.join(ROOT, "callboard.toml"), {"integrations": {"browsernews": {"kind": "checks", "cmd": "python3 dev/browsernews.py"}},
+                                                                     "browsernews": {"answers": {"Integrity-Policy": True}}})
+        with mock.patch.object(b.checks, "levels", lambda *_a, **_k: policy.rules("browsernews", cfg=cfg)):
+            self.assertEqual(b.answers(), {"Integrity-Policy": True})
+        with mock.patch.object(b.checks, "levels", lambda *_a, **_k: None):
+            self.assertEqual(b.answers(), {})
 
 if __name__ == "__main__":
     unittest.main()

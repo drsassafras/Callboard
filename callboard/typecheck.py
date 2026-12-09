@@ -10,7 +10,10 @@ checkboxes): pyright and Ruff are on unless set false. mypy is one a project tic
 beside the two, at its version, installed as Ruff is, and run with the project's Python (the packages it imports). It
 reads its own settings (mypy.ini, .mypy.ini, setup.cfg's [mypy] or pyproject.toml's [tool.mypy]); its errors are errors,
 its notes information. go vet ([types] govet) is on where the project has a go.mod: it comes with Go, so it runs at
-the project's Go version (checks.TOOLCHAIN: no pin), and each line it reports is an error. Every other language callboard
+the project's Go version (checks.TOOLCHAIN: no pin), and each line it reports is an error. gosec ([types] gosec) is one a
+Go project ticks: its security scan, at its pin (a release binary), a high severity an error, a medium a warning, a
+low information; its settings (the rules left out, the lowest severity and confidence reported) are kept in callboard's
+files and passed as its flags. Every other language callboard
 runs tests for has its linter here too (callboard/languages.toml's validation), on where that language's tests are set
 up: Clippy (Rust), dotnet format (C#), php -l, perl -cw and swift-format, each its toolchain's own; RuboCop (Ruby),
 luacheck (Lua), clang-tidy (C/C++), ktlint (Kotlin) and PMD (Java), each at its pin. Each reads the project's own
@@ -144,7 +147,8 @@ def pyright_inputs(cmd: list[str], over: dict | None, path: str) -> str:
     def add(*words: object) -> None:
         for w in words:
             h.update(repr(w).encode("utf-8", "replace") + b"\0")
-    add(cmd, json.dumps(over or {}, sort_keys=True, default=str), sys.version, sys.executable, os.path.realpath(sys.executable))
+    # (its version by its pin too: a command that's Node's own start of it — checks.npx_direct — doesn't name one)
+    add(cmd, checks.version("pyright"), json.dumps(over or {}, sort_keys=True, default=str), sys.version, sys.executable, os.path.realpath(sys.executable))
     tops = [ROOT, *[p for p in path.split(os.pathsep) if p and os.path.realpath(p) != os.path.realpath(ROOT)]]
     for top in tops:
         files = _python_files(top)
@@ -533,6 +537,38 @@ def govet(over: dict | None = None) -> Outcome:
 def govet_files() -> list[str]:
     """What go vet reads: the project's Go."""
     return checks.project_files("*.go")
+
+
+GOSEC_SEVERITY = {"HIGH": "error", "MEDIUM": "warning", "LOW": "information"}
+
+
+def gosec_findings(got: dict) -> list[Finding]:
+    """gosec's JSON issues as findings: a high severity an error, a medium a warning, a low information; its path from
+    the project's root, its line the first where it names a range ("12-14")."""
+    def first(said: object) -> int:
+        m = re.match(r"\d+", str(said or ""))
+        return int(m.group()) if m else 0
+    return [Finding("gosec", checks.rel(str(r.get("file", ""))), first(r.get("line")), first(r.get("column")),
+                    GOSEC_SEVERITY.get(str(r.get("severity", "")).upper(), "warning"), str(r.get("details", "")), str(r.get("rule_id", "")))
+            for r in (got.get("Issues") if isinstance(got, dict) else None) or []]
+
+
+def gosec(flags: list[str] | None = None) -> Outcome:
+    """gosec's security scan run over the project's Go packages; ``flags``: its settings from callboard's files (it has
+    no file of its own), as its own flags: the rules left out, the lowest severity and confidence reported."""
+    version = checks.version("gosec")
+    cmd, why = checks.command("gosec")
+    if not cmd:
+        return Outcome("gosec", version, None, why)
+    got, run = checks.json_out([*cmd, "-quiet", "-fmt=json", *(flags or []), "./..."])
+    if not isinstance(got, dict):   # (-quiet: nothing found is nothing printed, and it ends 0)
+        if run.returncode == 0 and not (run.stdout or "").strip():
+            return Outcome("gosec", version, [])
+        return Outcome("gosec", version, None, f"gosec didn't run: {checks.last_line(run)}")
+    if got.get("Golang errors") and not got.get("Issues"):   # (code it couldn't build: said, not passed over)
+        first = next(iter(got["Golang errors"].values()), [{}])
+        return Outcome("gosec", version, None, f"gosec couldn't read the code: {str((first or [{}])[0].get('error', 'it does not build'))[:200]}")
+    return Outcome("gosec", version, gosec_findings(got))
 
 
 # ---------------------------------------------------------------- each language's own linter
@@ -1044,7 +1080,7 @@ def main() -> int:
     # its own, run at once with the others. pyright, the slow one, is under way while Ruff is installed the first time
     # and runs; Ruff's fixes land before pyright reads the files only when asked for, so --fix runs them first)
     on = {"pyright": checks.ticked(rules, "pyright"), "ruff": checks.ticked(rules, "ruff"), "mypy": checks.ticked(rules, "mypy"),
-          "govet": checks.ticked(rules, "govet"), "flake8": checks.ticked(rules, "flake8"), "pylint": checks.ticked(rules, "pylint"),
+          "govet": checks.ticked(rules, "govet"), "gosec": checks.ticked(rules, "gosec"), "flake8": checks.ticked(rules, "flake8"), "pylint": checks.ticked(rules, "pylint"),
           "black": checks.ticked(rules, "black"), "isort": checks.ticked(rules, "isort"), "pydocstyle": checks.ticked(rules, "pydocstyle"),
           "bandit": checks.ticked(rules, "bandit"),
           # each other language's linter: on where its tests are set up, run where it has files to read
@@ -1069,6 +1105,7 @@ def main() -> int:
             extra += ["--extend-select", ",".join(str(x) for x in v)]  # type: ignore[union-attr]
     pyright_over_ = toolsettings.overrides("pyright", tool_layers)
     govet_over = toolsettings.overrides("govet", tool_layers)
+    gosec_flags = toolsettings.flags("gosec", tool_layers)
     LAID.clear()
     LAID.update({t: toolsettings.flags(t, tool_layers) for t in LINTERS})
     LAID_FILES.clear()
@@ -1105,9 +1142,10 @@ def main() -> int:
            *([Check("pydocstyle", pydocstyle, _py_files)] if on["pydocstyle"] else []),
            *([Check("bandit", bandit, _py_files)] if on["bandit"] else []),
            *([Check("go vet", (lambda: govet(govet_over)) if govet_over else govet, govet_files)] if on["govet"] else []),
+           *([Check("gosec", (lambda: gosec(gosec_flags)) if gosec_flags else gosec, govet_files)] if on["gosec"] else []),
            *[Check(name, run, files) for key, name, run, files in LANG_LINTERS if on[key] and files()]]
     if not ran:
-        print("Validation: every tool is turned off, or has nothing here to read ([types] pyright, ruff, mypy, govet, each language's linter, the Python linters and the standards): nothing to check")
+        print("Validation: every tool is turned off, or has nothing here to read ([types] pyright, ruff, mypy, govet, gosec, each language's linter, the Python linters and the standards): nothing to check")
         return 0
     try:
         return checks.run(ran, bar="types", rules=rules)

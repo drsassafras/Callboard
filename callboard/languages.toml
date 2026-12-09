@@ -25,7 +25,7 @@ name = "Go"
 files = ["*.go"]
 tests = "go"
 coverage = "go test -coverprofile"
-validation = ["govet"]
+validation = ["govet", "gosec"]
 environment = "go"
 
 [node]

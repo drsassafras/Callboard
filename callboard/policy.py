@@ -101,13 +101,13 @@ FILE = "callboard.toml"
 LOCAL = "callboard.local.toml"
 # An integration's place on the board ([integrations.<id>]): every word it may say there. What it's told is its own table's.
 SPEC_KEYS = ("enabled", "title", "kind", "cmd", "after", "follows", "stop_with", "needs", "letter", "requires", "branches", "doc", "priority", "min_workers")
-OWN_TABLES = ("config", "tags", "github", "gates", "gate", "tour", "templates")   # (callboard.toml's tables that aren't an integration's rules)
+OWN_TABLES = ("config", "tags", "github", "gates", "gate", "tour", "templates", "ignored")   # (callboard.toml's tables that aren't an integration's rules)
 STARTER = os.path.join(home.LIB, "starter.toml")
 
 LEVELS = ("fail", "warn", "info", "off")   # (worst first)
 PASS, FAIL, BROKEN, INFO, WARN, NOTRUN = 0, 1, 2, 3, 4, 5   # (NOTRUN: the check couldn't be set up — nothing is known)
 RC_OF = {"fail": FAIL, "warn": WARN, "info": INFO, "off": PASS}
-KINDS = ("level", "threshold", "window", "count", "toggle", "targets", "text", "list")
+KINDS = ("level", "threshold", "window", "count", "toggle", "targets", "text", "list", "table")
 RULE_KINDS = ("level", "threshold", "count", "targets")   # (what a gate holds the code to; the rest are settings)
 # The runs, one for each of git's events (callboard gate <name>): a push, a pull request, a version tag.
 GATES = ("push", "merge", "release")
@@ -152,7 +152,8 @@ class ConfigError(Exception):
 class Setting:
     """One setting a tool's schema holds: what kind it is (a level, a threshold, a toggle…), what it decides, and how
     the file's word for it is read."""
-    kind: str                 # level, threshold, window, count, toggle, targets, text or list
+    kind: str                 # level, threshold, window, count, toggle, targets, text, list or table (a table of its own,
+                              # [<id>.<name>]: each key = true, or the words that say why: an own script's, own_settings)
     doc: str                  # what it decides, as the Config tab says it
     full_only: bool = False   # only when the whole codebase is checked: skipped in diff mode, and said so
     unit: str = ""            # "%", "days", "" (what the number is)
@@ -168,10 +169,15 @@ class Setting:
     found: str = ""           # a toggle on where the file doesn't set it if the project's own settings say it keeps that
                               # (callboard/standards.py's uses: a standard its linters hold it to, a linter it keeps)
     choices: tuple = ()       # a text's named values, a switch beside "Not set" on the page: (value, label, in effect,
-                              # why) each — "auto", "Auto", "20 at once", "two per CPU core, 10 cores on this computer"
+                              # why) each — "auto", "Auto", "15 at once", "one and a half per CPU core, 10 cores on this computer"
     typed: str = ""           # a text's own whole number, its place on that switch ("A number"); "" none
     says: str = ""            # that number in effect, its {} the number ("{} at once")
     unset: str = ""           # what holds where no file sets it, in effect ("1 at a time"; why: the doc's "not set: …")
+    part: str = ""            # a level rule for one part of a version (major, minor, patch): its gate's row shows, beside its
+                              # level, whether that part moves by itself there (callboard/upkeep.py, its move setting)
+    detect: str = ""          # a text's or a list's values found in the project, offered to pick on the page: the detector's
+                              # name (callboard/detect.py's DETECTORS); what's found and not used is raised there until it's
+                              # used or ignored ([ignored]), and a value used that the project no longer has is said
 
 
 @dataclass(frozen=True)
@@ -246,9 +252,77 @@ def starting_rules(rules: dict, cmd: str) -> dict:
 
 def options_for(sch: Schema, cmd: str) -> Schema:
     """The schema as an integration running ``cmd`` has it: a tool's own option (``Setting.tool``: mypy, Python
-    Validation's) only where that tool runs, so a kind's other integrations (Build Validation beside it) never have it."""
+    Validation's) only where that tool runs, so a kind's other integrations (Build Validation beside it) never have it;
+    and where ``cmd`` runs a script of the project's own, the settings that script declares (own_settings), its alone."""
     keep = {n: s for n, s in sch.settings.items() if not s.tool or runs_tool(cmd, s.tool)}
-    return sch if len(keep) == len(sch.settings) else Schema(sch.kind, sch.title, keep, sch.doc)
+    own = own_settings(cmd)
+    for name in own:
+        if name in sch.settings:
+            raise ConfigError(f"{own_script(cmd)}: SETTINGS {name}: a setting of every {sch.kind} integration already: name it otherwise")
+    if not own:
+        return sch if len(keep) == len(sch.settings) else Schema(sch.kind, sch.title, keep, sch.doc)
+    try:
+        return Schema(sch.kind, sch.title, {**keep, **own}, sch.doc)
+    except ValueError as e:
+        raise ConfigError(f"{own_script(cmd)}: {e}") from None
+
+
+# A script of the project's own that an integration runs (``python3 dev/check.py``: a check tool of the project's, not
+# one of callboard's) may say what else its integration's table holds for it, as a project's tests/run.py says its
+# SCHEMA: a SETTINGS = {"<name>": policy.Setting(...)} of its own, read from its text (never run: reading callboard.toml
+# runs no code of the project's), its words given as they're written (strings, numbers, true or false, a tuple of them).
+# Only that integration has them: every other project's, and every other integration, is as it was.
+_OWN_SCRIPT = re.compile(r"(?:^|[\s;&|(])python3?\s+([\w./-]+\.py)(?=$|[\s;&|)])")
+
+
+def own_script(cmd: str) -> str:
+    """The project's own Python script an integration's command runs, from the project's root ("dev/check.py"); "" for
+    a command that runs none (a tool of callboard's, a script outside the project)."""
+    m = _OWN_SCRIPT.search(cmd or "")
+    if not m:
+        return ""
+    rel = os.path.normpath(m.group(1))
+    if os.path.isabs(rel) or rel.split(os.sep)[0] == "..":
+        return ""
+    return rel if os.path.isfile(os.path.join(ROOT, rel)) else ""
+
+
+def own_settings(cmd: str) -> dict[str, Setting]:
+    """The settings the project's own script ``cmd`` runs declares for its integration (its SETTINGS), {} for none."""
+    rel = own_script(cmd)
+    if not rel:
+        return {}
+    full = os.path.join(ROOT, rel)
+    try:
+        return _declared(full, os.path.getmtime(full), rel)
+    except OSError:
+        return {}
+
+
+@functools.lru_cache(maxsize=64)   # (a script's, as it stood when asked: read again once it's changed)
+def _declared(full: str, _mtime: float, rel: str) -> dict[str, Setting]:
+    import ast
+    try:
+        with open(full, encoding="utf-8") as fh:
+            tree = ast.parse(fh.read(), rel)
+    except (OSError, SyntaxError, ValueError) as e:
+        raise ConfigError(f"{rel} can't be read for its SETTINGS: {e}") from None
+    said = next((n.value for n in tree.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "SETTINGS" for t in n.targets)), None)
+    if said is None:
+        return {}
+    shape = f'{rel}: SETTINGS is {{"<name>": policy.Setting("<kind>", "<what it decides>", …)}}, its words as written'
+    if not isinstance(said, ast.Dict):
+        raise ConfigError(shape)
+    out: dict[str, Setting] = {}
+    for k, v in zip(said.keys, said.values, strict=True):
+        called = v.func.attr if isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute) else v.func.id if isinstance(v, ast.Call) and isinstance(v.func, ast.Name) else ""
+        if not (isinstance(k, ast.Constant) and isinstance(k.value, str) and isinstance(v, ast.Call) and called == "Setting"):
+            raise ConfigError(shape)
+        try:
+            out[k.value] = Setting(*[ast.literal_eval(a) for a in v.args], **{str(kw.arg): ast.literal_eval(kw.value) for kw in v.keywords})
+        except (ValueError, TypeError, SyntaxError) as e:
+            raise ConfigError(f"{shape} ({k.value}: {e})") from None
+    return out
 
 
 def fitted(tables: dict, integrations: dict) -> tuple[dict, list[str]]:
@@ -461,6 +535,39 @@ def handed_on(sch: Schema | None, under: dict, own: dict) -> dict:
     return out
 
 
+# A rule a kind of integration has split in parts: read as those parts wherever a file still says it, so a file written
+# before the split holds what it held. The file keeps its words until it's saved (the UI writes the parts).
+RENAMED: dict[str, dict[str, tuple[str, ...]]] = {
+    "upkeep": {"behind": ("major", "minor", "patch")},   # (New versions upstream: one rule for every release, then one a part)
+}
+
+
+def renamed(data: dict, project: dict | None = None) -> dict:
+    """``data`` with each rule RENAMED names said as its parts, at each gate where the file says it (a part the gate
+    says itself stands); ``data`` itself when nothing is (the file as read is never changed: memo.toml keeps it).
+    ``project``: the file whose integrations say each table's kind, where it isn't ``data`` (callboard.local.toml)."""
+    ints = {**(got if isinstance(got := (project or {}).get("integrations"), dict) else {}),
+            **(got if isinstance(got := data.get("integrations"), dict) else {})}
+    out = data
+    for id_, table in rule_tables(data):
+        kind = str((ints.get(id_) or {}).get("kind") or "") if isinstance(ints.get(id_), dict) else ""
+        names = RENAMED.get(kind)
+        if not names:
+            continue
+        for g, own in table.items():
+            if not isinstance(own, dict) or not any(k in own for k in names):
+                continue
+            new = {k: v for k, v in own.items() if k not in names}
+            for old, parts in names.items():
+                if old in own:
+                    for p in parts:
+                        new.setdefault(p, own[old])
+            if out is data:
+                out = dict(data)
+            out[id_] = {**out[id_], g: new}
+    return out
+
+
 def _schema_of(spec: Any) -> Schema | None:
     if not isinstance(spec, dict):
         return None
@@ -578,6 +685,9 @@ def _stricter(shared: dict, local: dict, found: bool = False) -> tuple[dict, lis
     for k, v in local.items():
         if k == "tour":   # (this computer's: where its Tour copies to)
             out[k] = laid(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+        elif k == "ignored":   # (what was found and turned down: either file's, together — a notice less, never a rule)
+            from callboard import detect
+            out[k] = detect.laid_ignored(out.get(k), v)
         elif k == "integrations" and isinstance(v, dict):
             ints = out.setdefault("integrations", {})
             for id_, spec in v.items():
@@ -836,7 +946,8 @@ class Config:
             data = _load(path)
             beside = os.path.join(os.path.dirname(path), LOCAL)
             if os.path.basename(path) != LOCAL and os.path.isfile(beside) and (use_local() if local is None else local):
-                self.local, self.local_path = _load(beside), beside
+                self.local, self.local_path = renamed(_load(beside), data), beside
+        data = renamed(data)   # (a rule since split in parts: read as its parts)
         self.own: dict = data
         self.notes: list[str] = []   # (what of the local file and my standard was left out: they may only add to the project's)
         self.data: dict = flat(data)   # (the gates spelled out, each table whole: what everything below reads)
@@ -1620,6 +1731,16 @@ class Rules:
             raise ConfigError(f"[{self.id}] {name}: a list of strings is wanted")
         return list(v)
 
+    def entries(self, name: str) -> dict[str, bool | str]:
+        """A table setting ([<id>.<name>]): each key, true or the words that say why; {} when the file has none."""
+        self._setting(name, "table")
+        v = self._v.get(name)
+        if v is None or self.skipped(name):
+            return {}
+        if not isinstance(v, dict) or not all(isinstance(k, str) and (x is True or (isinstance(x, str) and x.strip())) for k, x in v.items()):
+            raise ConfigError(f"[{self.id}.{name}]: each key = true, or the words that say why")
+        return dict(v)
+
     def targets(self, name: str) -> dict[str, float]:
         """Targets: {language or group: percentage}, "*" the rest; {} when off."""
         self._setting(name, "targets")
@@ -1679,6 +1800,12 @@ class Rules:
                     out.append(f"{name}: " + (", ".join(self.items(name)) or "off"))
                 except ConfigError:   # (a tool's setting saved as the wrong kind: left out of its run, and said so there)
                     out.append(f"{name}: not a list, left out")
+            elif s.kind == "table":
+                try:
+                    n = len(self.entries(name))
+                    out.append(f"{name}: " + (f"{n} entr{'y' if n == 1 else 'ies'}" if n else "off"))
+                except ConfigError:
+                    out.append(f"{name}: not a table, left out")
             elif s.kind == "targets":
                 t = self.targets(name)
                 out.append(f"{name}: off" if not t else f"{name}: " + ", ".join(f"{k} {v:g}%" for k, v in t.items()) + f" ({self.targets_level(name)})")
@@ -1928,6 +2055,8 @@ def dumps(data: dict) -> str:
             return False
         if path[0] == "gate":   # ([gate.dev], [gate.stable], [gate.release]: what belongs to each)
             return len(path) == 1
+        if path[0] == "ignored":   # ([ignored.<id>]: what each integration's settings turned down, callboard/detect.py)
+            return len(path) == 1
         if path[0] == "templates":   # ([templates.<name>], its .checks and .leave_out: callboard/templates.py's opt-outs)
             return len(path) == 1 or (len(path) == 2 and k in ("checks", "leave_out"))
         return len(path) == 1 and k in TABLES   # (an integration's rules: its gates' tables)
@@ -2042,6 +2171,10 @@ def _check(self: Config) -> list[str]:
                 raise ConfigError(f"[integrations.{i['id']}] follows = {a!r}: no such integration")
     if self.table("tour"):
         tour_check(self.table("tour"))
+    if "ignored" in self.data:   # (what each integration's settings were offered and turned down: callboard/detect.py)
+        from callboard import detect
+        if why := detect.check_ignored(self.data["ignored"]):
+            raise ConfigError(why)
     if "templates" in self.data:   # (the shared tests the project leaves out, each with the reason: callboard/templates.py)
         from callboard import templates
         try:

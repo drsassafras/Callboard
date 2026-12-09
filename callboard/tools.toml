@@ -247,6 +247,27 @@ url = "https://github.com/hadolint/hadolint/releases/download/v{version}/hadolin
 "linux-x86_64" = "c7187db94eeeeca956519a6af171adc31453941a1e777961f6e680f697c8c507"
 "linux-arm64" = "f6198ef8090f404dbb771abfee086eb8c48ac177f30da7fd3510aca35b344b5d"
 
+# Code Validation's security scan of Go code (callboard/typecheck.py): gosec's release binary, as its project publishes it.
+[gosec]
+name = "gosec"
+version = "2.30.0"
+get = "release"
+upstream = "github:securego/gosec"
+url = "https://github.com/securego/gosec/releases/download/v{version}/gosec_{version}_{asset}.tar.gz"
+binary = "gosec"
+
+[gosec.assets]
+"darwin-arm64" = "darwin_arm64"
+"darwin-x86_64" = "darwin_amd64"
+"linux-x86_64" = "linux_amd64"
+"linux-arm64" = "linux_arm64"
+
+[gosec.sha256]
+"darwin-arm64" = "cac8c480673fc179798402b6d86efc12b6bcf11c18bcf377fda02cc55846dd97"
+"darwin-x86_64" = "1b10b496954791f4b57448722f0cb93c0fa4aba24e9d286c0459dfde593e0898"
+"linux-x86_64" = "3fcce2c4e802ff4169217874602a7df355e9a37bcb6ffaa34b08f3d5f336cdfb"
+"linux-arm64" = "0867994920453070a5d6a713e35921a3058473e5c3bf777fdd5a2d6f95313fda"
+
 # DHTML (callboard/webcheck.py): the web's CSS, scripts and pages. A project that names one of these in its own
 # package.json runs its own install of it (and of what goes with it) instead.
 [stylelint]

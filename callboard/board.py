@@ -15,6 +15,8 @@ output is kept beside the results (their folder's logs/), and how the board stan
     {"id": "current", "title": "Current Tests", "cmd": "python3 tests/run.py", "cwd": "/the/code",
      "after": ["…"],        # (optional) starts only once these have passed; one that didn't (or a test of it failed): not run
      "follows": ["…"],      # (optional) starts only once these have ended, however they ended: it reads what they keep
+     "sooner": {"file": "…", "cmd": "…"},   # (optional, with follows) what it reads may be kept before they end: it starts without
+                            # waiting for them once ``cmd`` (asked each time ``file`` is written after the board starts) exits 0
      "stop_with": ["…"],    # (optional) stopped when one of these fails, at its first failing test (the future tests, with the current ones)
      "stoppable": true,     # (optional) Enter stops it (the tests; a copy under way is left to finish)
      "warn": {"rc": 1, "note": "…", "more": {"3": "…"}},   # (optional) that exit code is a warning (orange: the style guide's looks to approve), said in its block alone
@@ -235,6 +237,7 @@ def status(text: str) -> str:
 ANSI = re.compile(r"\033\[[0-9;?]*[A-Za-z]|\033\][^\a]*\a")
 WIDTH = 100     # (the board's widest; a narrower terminal gets a narrower board)
 FRAME = 0.25    # seconds between redraws
+SOONER_TIMEOUT = 20   # seconds a section's "sooner" command may take to say whether what it reads is kept already
 LOOK_BACK = 30  # (the earlier records read for how long each block took: Board.last_times)
 
 
@@ -261,6 +264,14 @@ def trimmed(text: str, log: str = "") -> str:
     return "\n".join(lines)
 
 
+def written(file: str) -> int | None:
+    """When a file was last written (None: there's none, or no file named)."""
+    try:
+        return os.stat(file).st_mtime_ns if file else None
+    except OSError:
+        return None
+
+
 class Section:
     """One section of the board: an integration's command, run in a shell of its own, its bars, what it said, and the
     state it ended in."""
@@ -274,6 +285,10 @@ class Section:
         self.env = {str(k): str(v) for k, v in (spec.get("env") or {}).items()}
         self.after = list(spec.get("after") or [])
         self.follows = list(spec.get("follows") or [])
+        self.sooner = dict(spec.get("sooner") or {})   # (what it reads, where it may be kept before those have ended: ``kept_already``)
+        self.sooner_seen = written(str(self.sooner.get("file") or ""))   # (its file as last looked at: when it was written, None while there's
+                                        # none. As the board starts: what an earlier run kept is never asked about, only what's written from here on)
+        self.sooner_ok = False
         self.stop_with = list(spec.get("stop_with") or [])
         self.stoppable = bool(spec.get("stoppable"))
         self.not_run_rc = spec.get("not_run_rc")
@@ -318,6 +333,7 @@ class Section:
         self.proc: subprocess.Popen | None = None
         self.started: float | None = None
         self.ended: float | None = None
+        self.cpu: float | None = None   # (the processor seconds its commands used, once they've ended: ``reaped``)
         self.bars: dict[str, Progress] = {}
         self.last = ""
         self.buf = b""
@@ -465,7 +481,7 @@ class Section:
         self.after = [str(x) for x in self.go.get("after") or []]
         self.doing = self.go.get("doing") or self.doing
         self.state, self.note, self.rc, self.said, self.last, self.bars, self.status_note = "waiting", "", None, None, "", {}, ""
-        self.started = self.ended = None
+        self.started = self.ended = self.cpu = None
         self.reported = False
         self.out.write(f"\n==> {self.go.get('does') or 'go'}: {self.cmd}\n")
 
@@ -617,10 +633,10 @@ class Section:
         if self.info is not None:   # (a section that only tells: its header the same, red when its command failed)
             self.state, self.note = "info" if rc == 0 else "fail", str(self.info)
         elif self.upkeep:   # (its first line is the word; its exit code, what callboard.toml holds that as: callboard/upkeep.py's verdict)
-            self.state = {"current": "pass", "behind": "warn", "cves": "warn"}.get(self.first, "skipped")
+            self.state = {"current": "pass", "behind": "warn", "moved": "info", "cves": "warn"}.get(self.first, "skipped")
             if self.state != "skipped" and rc in (1, 3, 4):   # (what callboard.toml holds that as, when its exit code says: fail, a note, a warning)
                 self.state = {1: "fail", 3: "info", 4: "warn"}[rc]
-            self.note = self.status_note or {"current": "up to date", "behind": "new versions upstream",
+            self.note = self.status_note or {"current": "up to date", "behind": "new versions upstream", "moved": "new versions · nothing to do",
                                              "cves": "up to date · CVEs to act on"}.get(self.first, "not checked")   # (the box, above)
             self.last = ""
         elif rc == 0:
@@ -806,6 +822,21 @@ def underlined(title: str, letter: str) -> int:
     return low.find(letter.lower())
 
 
+def reaped(proc: subprocess.Popen) -> tuple[int, float | None]:
+    """A section's command, ended: its exit code, and the processor seconds it used — its own and those of every process
+    it started and waited for (user and system: what the run cost the computer, beside how long it took; work done
+    elsewhere — in Docker's VM — isn't the command's, and isn't counted). None where the system doesn't say (the command
+    waited for already, or no wait4 here): the code alone, as ever."""
+    if proc.returncode is None and hasattr(os, "wait4"):
+        try:
+            _, status, used = os.wait4(proc.pid, 0)
+        except OSError:
+            return proc.wait(), None
+        proc.returncode = os.waitstatus_to_exitcode(status)
+        return proc.returncode, used.ru_utime + used.ru_stime
+    return proc.wait(), None
+
+
 def stop_group(proc: subprocess.Popen):
     """SIGTERM to its process group (tests/run.py then says how far it got), SIGKILL 2 s later if it's still there."""
     try:
@@ -899,9 +930,30 @@ class Board:
                 return None
             if s.phase == 0 and other.state not in OK:
                 return False
-        if s.phase == 0 and any(not self.by_id[i].done for i in s.follows if i in self.by_id):
+        if s.phase == 0 and any(not self.by_id[i].done for i in s.follows if i in self.by_id) and not self.kept_already(s):
             return None   # (what it reads isn't kept yet: it starts when they've ended, however they end)
         return True
+
+    def kept_already(self, s: Section) -> bool:
+        """Whether what a section reads of the ones it follows is kept already, as it would be once they've ended (its
+        "sooner": Web Security, the page checks' record of the code as it stands, as soon as this run's page checks keep
+        theirs, the rest of the tests still running): it needn't wait for them. Its command is asked only when its file
+        has been written since the board started, and since it was last asked (never while there's no file, and never
+        of what an earlier run kept: what's read is this run's own), and says yes by exiting 0; anything else — no file, no command, one that fails or takes too long — is no: it
+        waits, as ever."""
+        file, cmd = str(s.sooner.get("file") or ""), str(s.sooner.get("cmd") or "")
+        if not file or not cmd:
+            return False
+        now = written(file)
+        if now != s.sooner_seen:
+            s.sooner_seen, s.sooner_ok = now, False
+            if now is not None:
+                try:
+                    s.sooner_ok = subprocess.run(["bash", "-c", cmd], cwd=s.cwd, env={**os.environ, **s.env}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                                 stderr=subprocess.DEVNULL, timeout=SOONER_TIMEOUT).returncode == 0
+                except (OSError, subprocess.SubprocessError):
+                    s.sooner_ok = False
+        return s.sooner_ok
 
     def finale_due(self, s: Section) -> bool:
         """Whether a section's last step starts now: every other one done, none failed, it ended in a warning, and the
@@ -993,8 +1045,10 @@ class Board:
                 continue
             self.sel.unregister(key.fileobj)
             proc = s.proc
-            rc = proc.wait() if proc is not None else 0
+            rc, used = reaped(proc) if proc is not None else (0, None)
             if proc is not None:
+                if used is not None:   # (each of its steps' together: a second step's added to the first's)
+                    s.cpu = (s.cpu or 0.0) + used
                 s.finished(rc)
                 if not self.tty and s.done:
                     self.said(s)
@@ -1059,7 +1113,7 @@ class Board:
             out["sections"].append({
                 "id": s.id, "title": s.title, "page": s.page, "key": s.key.get("key", ""), "state": s.state, "shown": s.shown,
                 "status": said, "note": s.note, "last": s.said if s.said is not None else s.last, "rc": s.rc, "log": s.log,
-                "started": s.started, "ended": s.ended, "bar": bars[-1] if bars else None, "issues": self.found(s) if s.done else list(s.issues),
+                "started": s.started, "ended": s.ended, "cpu": None if s.cpu is None else round(s.cpu, 2), "bar": bars[-1] if bars else None, "issues": self.found(s) if s.done else list(s.issues),
                 "warned": s.warned, "lights": dict(s.lamps) if s.lit else {}, "lights_why": dict(s.lights_why), "aside": s.aside})
         return out
 
@@ -1352,6 +1406,19 @@ class Board:
         return "\n".join(out) + "\n"
 
 
+def compiled(where: str = "") -> bool:
+    """The install's own Python compiled where it changed since it last was (``where``: its folder), before the board
+    starts a block: the blocks' tools, and every Python a test starts, are told to write no bytecode (nothing put in the
+    project), so each of them would compile the changed modules again for itself, every start of the run. A moment
+    here when something changed, nothing when nothing did; an install that can't be written is left as it is. Whether
+    all of it stands compiled."""
+    import compileall
+    try:
+        return bool(compileall.compile_dir(where or os.path.dirname(os.path.abspath(__file__)), maxlevels=0, quiet=2))
+    except OSError:
+        return False
+
+
 def main() -> int:
     """``board.py <plan.json> <results>``: the board run for that plan, the results written; the exit code 0, or 1 when
     it was stopped."""
@@ -1364,6 +1431,7 @@ def main() -> int:
     logs = os.path.join(os.path.dirname(os.path.abspath(args[1])), "logs")
     os.makedirs(logs, exist_ok=True)
     tty = sys.stdout.isatty()
+    compiled()
     board = Board(plan, logs, tty)
     old = None
     if board.stdin_tty:

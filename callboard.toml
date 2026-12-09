@@ -71,6 +71,16 @@ kind = "checks"
 cmd = "callboard tool webcheck"
 requires = ["node", "npm"]
 
+[integrations.upkeep]
+title = "Dependencies"
+kind = "upkeep"
+cmd = "callboard tool upkeep --callboard"
+
+[integrations.browsernews]
+title = "Browser News"
+kind = "checks"
+cmd = "python3 dev/browsernews.py"
+
 [env.dev]
 errors = {level = "fail", git = false}
 warnings = {level = "warn", git = false}
@@ -80,7 +90,6 @@ information = {level = "info", git = false}
 workers = "auto"
 
 [unit.dev]
-failures = "fail"
 warnings = "info"
 skipped = "info"
 missing = "warn"
@@ -149,3 +158,22 @@ not_run = "fail"
 errors = "fail"
 warnings = "fail"
 information = "info"
+
+[upkeep]
+stale_days = 90
+dormant_days = 365
+debian_grace_days = 8
+review_days = 182
+move = "none"
+
+[upkeep.dev]
+major = "warn"
+minor = "info"
+patch = "info"
+held = "info"
+cves = "warn"
+
+[browsernews.dev]
+errors = {level = "fail", git = false}
+warnings = {level = "warn", git = false}
+information = {level = "info", git = false}

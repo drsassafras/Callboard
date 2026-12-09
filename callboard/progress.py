@@ -565,6 +565,17 @@ class Progress:
             if self.feed:
                 self._feed()
 
+    def judged(self, levels: list[str], passed: int) -> None:
+        """Its counts once the check is done, as the check's verdict has them (every check tool's, one way): each thing
+        it found at its level — a failure (fail, error) in the red count, a warning (warn, warning) in the yellow, a note
+        (any other level) in the grey with what's skipped; "" is met, not counted — and ``passed``, what met everything.
+        So the capsule never shows all green over a warning the verdict holds."""
+        with self.lock:
+            self.bad = sum(1 for lv in levels if lv in ("fail", "error"))
+            self.warned = sum(1 for lv in levels if lv in ("warn", "warning"))
+            self.skipped = sum(1 for lv in levels if lv and lv not in ("fail", "error", "warn", "warning"))
+            self.passed = passed
+
     def clear(self):
         """The bar taken off: on the board it stays, labelled with what it counted."""
         with self.lock:

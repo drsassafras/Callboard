@@ -34,6 +34,7 @@ Playwright's own. Exit 0 clean, 1 something found, 2 a tool couldn't run.
 """
 
 import argparse
+import contextlib
 import functools
 import json
 import os
@@ -229,7 +230,22 @@ WHOLE_ENV = (*READ_ENV, "CALLBOARD_CHROMIUM", "CALLBOARD_RULES", "CALLBOARD_GATE
 BROWSERS = ("~/Library/Caches/ms-playwright", "~/.cache/ms-playwright")   # (where Playwright keeps the browsers it fetched)
 
 
-def whole_reads(argv: list[str], folder: str) -> str:
+# What of the environment a part of the tools goes by, beside the rules it's held to as they stand: a whole run that
+# found nothing, by the same, stands for each of its tools (``part_reads``).
+PART_ENV = (*READ_ENV, "CALLBOARD_CHROMIUM", "CALLBOARD_DEFAULTS", "CALLBOARD_CONFIG", "PLAYWRIGHT_BROWSERS_PATH")
+ALL = "webcheck-all"   # (the whole run's clean pass, kept for the runs of fewer tools)
+
+
+def part_reads(folder: str, rules) -> str:
+    """What a run of some of the tools reads, as one word a whole run by the same rules has too: all ``whole_reads``
+    reads, but for what was asked and for the block's own context — in their place each rule and setting as it
+    stands (rules.said()). A whole run that found nothing at all stands for any of its tools run alone by the same
+    rules on the same files: the project's own test of one tool, run beside the board's DHTML block, is that block's
+    run, the pages drawn once. "" where it can't be known."""
+    return whole_reads(["--part"], folder, [list(rules.said()), [(k, os.environ.get(k)) for k in PART_ENV]]) if rules is not None else ""
+
+
+def whole_reads(argv: list[str], folder: str, held: list | None = None) -> str:
     """Everything a whole run of this tool reads, as one word (checks.project_reads): every file of the project (its
     pages, its settings, the plan's own code), this Python and its packages (the plan is the project's code), Node,
     the tools callboard fetched and the browsers Playwright did (each folder by name and when it was written), the
@@ -253,7 +269,8 @@ def whole_reads(argv: list[str], folder: str) -> str:
     own = [os.path.join(ROOT, folder, n) for n in ("package-lock.json", os.path.join("node_modules", ".package-lock.json"))] if folder else []
     cfg = config()
     local = [p for p in ((cfg.path, getattr(cfg, "local_path", "")) if cfg is not None else ()) if p]
-    said = ["webcheck-whole", list(argv), node, pages, mine, kept, [(k, os.environ.get(k)) for k in WHOLE_ENV]]
+    # (``held``: what stands in place of the run's own context — part_reads)
+    said = ["webcheck-whole", list(argv), node, pages, mine, kept, held if held is not None else [(k, os.environ.get(k)) for k in WHOLE_ENV]]
     return checks.project_reads(said, [HARNESS, *own, *local], packages=True)
 
 
@@ -306,13 +323,19 @@ def htmlvalidate(job: dict) -> Outcome:
 
 
 def axe(job: dict) -> Outcome:
-    """axe-core's accessibility check of each page, drawn in Chromium by Playwright."""
-    return tool_run("axe", job, lambda: checks.packages("axe"))
+    """axe-core's accessibility check of each page, drawn in Chromium by Playwright: its pages at once borrowed from
+    the computer's workers while it draws them (budget.Borrowed), so they count against the other checks' and runs'."""
+    from callboard import budget
+    with budget.Borrowed(job["workers"]) as held:
+        return tool_run("axe", dict(job, workers=held.count), lambda: checks.packages("axe"))
 
 
 def page_checks(job: dict) -> Outcome:
-    """The page checks (the template: callboard/templates.py) run here on each page, for a project that keeps no copy."""
-    return tool_run("pages", job, lambda: checks.packages("pages"))
+    """The page checks (the template: callboard/templates.py) run here on each page, for a project that keeps no copy:
+    their pages at once borrowed as axe-core's are (the plan's "workers")."""
+    from callboard import budget
+    with budget.Borrowed(job["workers"]) as held:
+        return tool_run("pages", dict(job, a11y=dict(job.get("a11y") or {}, workers=held.count)), lambda: checks.packages("pages"))
 
 
 def page_copy(st: dict, mine: bool) -> Outcome:
@@ -358,7 +381,36 @@ def main() -> int:
     before = checks.clean_before(as_asked, whole)
     if before is not None:
         return checks.run(checks.clean_again(before, "callboard tool webcheck --fresh"), bar="dhtml", rules=rules)
-    with tempfile.TemporaryDirectory(prefix="callboard-web-") as scratch:
+    # (some of the tools, where the whole run found nothing by the same rules and nothing it reads has changed: each of
+    # the tools asked for said again from it — every one of them a tool that run ran; part_reads)
+    part = part_reads(folder, rules) if steady and whole else ""
+    wanted = {TOOLS[k][0] for k in TOOLS if checks.ticked(rules, k) and (not args.only or k in args.only) and k not in args.skip} if asked and part else set()
+
+    def of_whole() -> dict | None:
+        got = checks.clean_before(ALL, part) if wanted else None
+        return dict(got, checks=[c for c in got["checks"] if c["name"] in wanted]) if got is not None and wanted <= {c["name"] for c in got["checks"]} else None
+    before = of_whole()
+    if before is not None:
+        return checks.run(checks.clean_again(before, "callboard tool webcheck --fresh"), bar="dhtml", rules=rules)
+    # (the very same run under way beside this one — two boards on one folder: waited for, and what it kept said again,
+    # the pages drawn once for both; the shared code's, checks.under_way)
+    turn = contextlib.ExitStack()
+    if whole and turn.enter_context(checks.under_way(checks.answer_file(f"clean-{as_asked}"), whole, not os.environ.get(checks.FRESH_VAR),
+                                                     lambda: checks.status("waiting for the same checks, under way in another run"), checks.CLEAN_DAYS)):
+        before = checks.clean_before(as_asked, whole)
+        if before is not None:
+            turn.close()
+            return checks.run(checks.clean_again(before, "callboard tool webcheck --fresh"), bar="dhtml", rules=rules)
+    # (the whole run's turn is the turn of each of its tools too: a run of some of them started beside it waits for it,
+    # and says what it kept; the whole run waits for none of those, and they for none of each other — shared)
+    if part and turn.enter_context(checks.under_way(checks.answer_file(f"clean-{ALL}"), part, bool(asked) and not os.environ.get(checks.FRESH_VAR),
+                                                    lambda: checks.status("waiting for the same checks, under way in another run"), checks.CLEAN_DAYS,
+                                                    shared=bool(asked))):
+        before = of_whole()
+        if before is not None:
+            turn.close()
+            return checks.run(checks.clean_again(before, "callboard tool webcheck --fresh"), bar="dhtml", rules=rules)
+    with turn, tempfile.TemporaryDirectory(prefix="callboard-web-") as scratch:
         if plan_cmd:
             checks.getting_ready("dhtml", f"building the page plan ({plan_cmd})", 1, 3)
         plan, plan_why = planned(plan_cmd, scratch) if plan_cmd else ({}, "")
@@ -372,7 +424,7 @@ def main() -> int:
             pages = [f for f in files if f.endswith(TOOLS["axe"][2])]
             a11y = {"pages": [{"url": "file://" + os.path.join(ROOT, f), "label": f} for f in pages]}
         # the target browsers: every layer's together (callboard/browsers.py), unless a run names another key of the package.json
-        from callboard import browsers
+        from callboard import browsers, budget
         # (asked layer by layer only where a layer names some: [<id>] browsers; else the package.json's own, as it was)
         found = browsers.layers(config(), rules.id, package) if rules is not None and not os.environ.get("CALLBOARD_WEB_TARGETS") and checks.listed(rules, "browsers") else []
         said = [x for x in found if not x.get("off")]
@@ -391,6 +443,9 @@ def main() -> int:
                "graceful": package.get("graceful") or {},
                "settings": {k: v for k in SETTINGS if (v := toolsettings.settings(k, package.get(k), tool_layers)) is not None},
                "tsconfig": ts, "a11y": a11y, "chromium": os.environ.get("CALLBOARD_CHROMIUM", ""),
+               # (the pages axe-core draws at once: as many as one tool has workers — most of a page's time is waiting for it
+               # to draw — but never more than the CPU cores it may use: budget.pages)
+               "workers": budget.pages(budget.each(budget.folder())),
                "package": package, "folder": folder, "scratch": scratch,   # (the last four: this tool's, not the job Node reads)
                "lacks": lacks if measuring else None,
                # (the tools that take theirs another way: TypeScript's as tsc's own flags, axe-core's — it has no file — as
@@ -436,6 +491,8 @@ def main() -> int:
             ran.insert(0, Check("Plan", lambda: Outcome("The plan", "", None, plan_why), lambda: []))
         done = checks.run(ran, bar="dhtml", rules=rules, facts=None if ran else ["no CSS, script or page to check"],
                           clean=(as_asked, whole, lambda: whole_reads(asked, folder)) if whole and ran else None)
+        if part and not asked:   # (the whole run, kept clean or not: kept so, or not, for the runs of fewer tools too)
+            checks.clean_also(as_asked, whole, ALL, part, lambda: part_reads(folder, rules))
         if measuring and rules is not None and not toolsettings.trial() and any(k in ("stylelint", "eslint", "htmlvalidate") and v for k, v in on.items()):
             try:
                 kept = browsers.measure(lacks, browsers.packages(ROOT, folder))

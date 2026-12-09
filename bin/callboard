@@ -125,6 +125,28 @@ LIB="$CALLBOARD_HOME/callboard"
 LAZY=(-X lazy_imports=all)   # (callboard's own Python starts load a module when it is first used, a quicker start: Python 3.15 on, ignored before)
 [ -f "$LIB/policy.py" ] || { printf 'callboard: %s isn'"'"'t there: bin/callboard belongs in a callboard checkout, beside its callboard/ folder\n' "$LIB/policy.py" >&2; exit 1; }
 export CALLBOARD_HOME
+# git, started as itself: the git a Mac ships (/usr/bin/git) is a shim that finds the real one again every time it's
+# started (measured: 17 ms a start against 5), and a run starts it thousands of times. Where that shim is the git this
+# run would use, the real one (xcrun -f git) is linked once in callboard's own cache, with where its helpers are, and
+# that link's folder goes first on the PATH for this run and all it starts: found again the next time without asking
+# xcrun, made again when the link no longer leads anywhere. Any other git (Homebrew's, Linux's) is left as it is.
+fast_git() {   # $1: the shim
+    local shim="$1" dir="${XDG_CACHE_HOME:-$HOME/.cache}/callboard/git" real="" execs=""
+    [ "$(command -v git 2>/dev/null)" = "$shim" ] || return 0
+    if [ ! -x "$dir/git" ] || [ ! -s "$dir/exec-path" ]; then
+        command -v xcrun >/dev/null 2>&1 || return 0
+        real="$(xcrun -f git 2>/dev/null)" || return 0
+        { [ -n "$real" ] && [ -x "$real" ] && [ "$real" != "$shim" ]; } || return 0
+        execs="$("$real" --exec-path 2>/dev/null)" || return 0
+        [ -d "$execs" ] || return 0
+        { mkdir -p "$dir" && ln -sf "$real" "$dir/git" && printf '%s\n' "$execs" > "$dir/exec-path"; } 2>/dev/null || return 0
+    fi
+    IFS= read -r execs < "$dir/exec-path" || return 0
+    if [ ! -d "$execs" ]; then rm -f "$dir/git" "$dir/exec-path"; return 0; fi   # (its helpers moved: asked again next time)
+    PATH="$dir:$PATH"; export PATH
+    [ -n "${GIT_EXEC_PATH:-}" ] || export GIT_EXEC_PATH="$execs"   # (a link's own guess at its helpers is another install's)
+}
+fast_git /usr/bin/git
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/callboard"   # last test result per app, and the runs' records (the UI reads them)
 
 # ----------------------------------------------------------------- output
@@ -201,7 +223,10 @@ case "${1:-}" in
             printf 'usage: callboard tool <name> [args] — one of:' >&2
             for t in "$LIB"/*.py; do t="$(basename "$t" .py)"; case "$t" in home|__init__) ;; *) printf ' %s' "$t" >&2 ;; esac; done
             printf '\n' >&2; exit 2; }
-        t="$2"; shift 2; exec python3 "${LAZY[@]}" "$LIB/$t.py" "$@" ;;
+        # (in the project's .venv where it has one, as the board runs it: callboard/plan.py's run_tool)
+        t="$2"; shift 2
+        exec python3 "${LAZY[@]}" -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from callboard import plan; sys.exit(plan.run_tool(sys.argv[1:]))' \
+            "$CALLBOARD_HOME" "${LAZY[@]}" "$LIB/$t.py" "$@" ;;
     hook)   # callboard hook install|remove: the pre-push hook alone (callboard/install.py's, as callboard init offers it)
         case "${2:-}" in
             install|remove) exec python3 "${LAZY[@]}" "$LIB/install.py" hook "$2" ;;

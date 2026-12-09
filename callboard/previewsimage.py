@@ -50,9 +50,10 @@ here) and waited for. The build is shown as one line that moves (its full output
 it needs BuildKit (docker buildx), and a Docker without it is said, with how to get it, the run not run.
 
 The workers: each container's tests ask for as many as one tool has on this computer (callboard/budget.py's ``each``),
-and have of those what the computer's other runs leave them — the Previews' priority, after the tests'. The build is a
-run among them too: as many workers as Docker has cores, all at work while it builds (Docker can't be told to use fewer
-part way), so the other runs make room for it.
+no more than Docker's cores can use (``per_tool`` of them: its VM's on a Mac, fewer than the Mac's), and have of those
+what the computer's other runs leave them — the Previews' priority, after the tests'. The build is a run among them too:
+as many workers as Docker has cores, all at work while it builds (Docker can't be told to use fewer part way), so the
+other runs make room for it.
 """
 
 import argparse
@@ -66,6 +67,7 @@ import platform
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -108,6 +110,122 @@ CACHE = os.path.join(KEPT, "channels.json")  # the day's choices
 NODE_DIR = os.path.join(KEPT, "node")  # the node tarball fetched for the run (one kept)
 DEBIAN = ("bullseye", "bookworm", "trixie", "forky", "duke")   # the Debian code names a Python image's tag may end in
 COMMAND = "callboard tool previews"
+# (the containers that run the suite or install the web's packages start with an init process (Docker's tini) as pid 1,
+# not the runner: the workers that finish and what the tests leave behind (node, Chromium) are reaped as they end, not
+# kept as zombies under a Python that never waits for them. tini passes docker stop's signal on to the runner and exits
+# with its exit code, which stays the run's; docker kill ends the whole container as before)
+INIT = ["--init"]
+
+# Every container a run starts is named for whose it is — the project's, the run's pid, then its part (plain, image, web,
+# imports) — and stopped with the run however it ends: at its end, on an exception or Ctrl-C (``stopping``'s finally),
+# and on the signal that stops it (SIGTERM: callboard's board stops a block with it, to the block's process group, and
+# SIGKILL 2 s on; SIGHUP: its terminal gone). A docker run's own client killed doesn't stop its container, which would
+# run on to its end in Docker's VM, holding its cores. A run killed outright (SIGKILL: nothing of it runs) leaves its
+# containers to the next run, which takes away every one whose run is gone (``sweep``).
+UP: set[str] = set()   # (this run's containers that may still be running)
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+STOP_WAIT = 1.5   # (s: how long docker kill is waited for — the board's SIGKILL comes 2 s after its SIGTERM)
+
+
+def own_prefix(pid: int | None = None) -> str:
+    """The start of the names of a run's containers: the project's, then the run's pid (this run's where none is given)."""
+    return f"{NAME}-previews-{os.getpid() if pid is None else pid}"
+
+
+def container(part: str) -> list[str]:
+    """The docker run arguments that name this run's container for ``part``, kept as this run's to stop (``UP``)."""
+    name = f"{own_prefix()}-{part}"
+    UP.add(name)
+    return ["--name", name]
+
+
+def stopped(part: str) -> None:
+    """This run's container for ``part`` over (its docker run returned): nothing of it to stop."""
+    UP.discard(f"{own_prefix()}-{part}")
+
+
+def stop_containers(wait: float = STOP_WAIT) -> None:
+    """This run's containers still running, killed — docker kill in a session of its own, so the SIGKILL the board
+    sends this run's group after its SIGTERM doesn't end it too; waited for ``wait`` seconds at most."""
+    names = sorted(UP)
+    UP.clear()
+    if not names:
+        return
+    try:
+        proc = subprocess.Popen(["docker", "kill", *names], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        proc.wait(wait)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def _alive(pid: int) -> bool:
+    """Whether a process of that pid lives on this computer (one of another user's counts: it may be a run of theirs)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def sweep(alive: Callable[[int], bool] = _alive) -> list[str]:
+    """The containers of this project's runs that are gone (killed outright, so nothing of theirs stopped them), taken
+    away: each by its name's pid, one that no process has now. A run that lives keeps its own. The names taken away.
+    Their lent folders (``lent``: the place among the computer's workers each part was told through) go with them."""
+    sweep_lent(alive)
+    try:
+        got = subprocess.run(["docker", "ps", "-a", "--filter", f"name=^{NAME}-previews-", "--format", "{{.Names}}"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    names = got.stdout.split() if got.returncode == 0 and isinstance(got.stdout, str) else []
+    pid_of = re.compile(rf"^{re.escape(NAME)}-previews-(\d+)-")
+    gone = [n for n in names if (m := pid_of.match(n)) and int(m.group(1)) != os.getpid() and not alive(int(m.group(1)))]
+    if gone:
+        try:
+            subprocess.run(["docker", "rm", "-f", *gone], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return gone
+
+
+def sweep_lent(alive: Callable[[int], bool] = _alive) -> list[str]:
+    """The lent folders (``lent``: lent-<pid>-<part>, in the project's previews cache) of runs that are gone — a run
+    killed outright never closes its lender — taken away, by the pid in each one's name; a living run's, and this
+    run's, left as they are. The folders taken away."""
+    try:
+        names = sorted(os.listdir(KEPT))
+    except OSError:
+        return []
+    gone = []
+    for name in names:
+        m = re.fullmatch(r"lent-(\d+)-[^/]+", name)
+        if m and int(m.group(1)) != os.getpid() and not alive(int(m.group(1))) and os.path.isdir(os.path.join(KEPT, name)):
+            shutil.rmtree(os.path.join(KEPT, name), ignore_errors=True)
+            gone.append(name)
+    return gone
+
+
+@contextlib.contextmanager
+def stopping():
+    """A run whose containers stop with it, however it ends (the comment above ``UP``): on its way out, and on a stopping
+    signal — its containers killed, then the signal's own end (as it would have been, the containers aside). Signals are
+    only taken where they can be (the main thread), and given back as they were once the run is over."""
+    def on_signal(sig: int, frame: object) -> None:
+        stop_containers()
+        signal.signal(sig, signal.SIG_DFL)
+        os.kill(os.getpid(), sig)
+    # (one ignored — a run under nohup, its SIGHUP — stays ignored: the run goes on, its containers with it)
+    taken = [sig for sig in STOP_SIGNALS if signal.getsignal(sig) is not signal.SIG_IGN] if threading.current_thread() is threading.main_thread() else []
+    was = [(sig, signal.signal(sig, on_signal)) for sig in taken]
+    try:
+        yield
+    finally:
+        stop_containers()
+        for sig, handler in was:
+            signal.signal(sig, handler)
 
 
 @dataclass(frozen=True)
@@ -240,9 +358,14 @@ def suite(exclude: list[str] | None = None, jobs: int | str = "", only: list[str
 
 def workers(asked: int = 0) -> int:
     """The workers a container's tests ask for: ``asked`` (--workers) where it's said, else as many as one tool has
-    on this computer (budget.each: two a core of the machine's). How many of them work at once is what the computer's
-    other runs leave them (lent); the cores they work on are Docker's (its VM's, set in Docker's own settings)."""
-    return max(1, asked or budget.each(budget.folder()))
+    on this computer (budget.each: one and a half a core of the machine's) but no more than Docker's cores can use
+    (budget.per_tool of docker_cpus: one and a half a core of its VM's, set in Docker's own settings) — the machine's
+    count where Docker doesn't say. How many of them work at once is what the computer's other runs leave them (lent).
+    Asks Docker once: a route works it out once and gives its containers that."""
+    if asked:
+        return max(1, asked)
+    each, cpus = budget.each(budget.folder()), docker_cpus()
+    return min(each, budget.per_tool(cpus)) if cpus else each
 
 
 def lent(name: str, jobs: int) -> tuple[budget.Lender, list[str]]:
@@ -711,9 +834,12 @@ def install_web(picks: list[Pick], image: str, mount: list[str]) -> list[str]:
     if not PLAN[0].web or not os.path.isdir(os.path.join(ROOT, PLAN[0].web, "node_modules")):
         return []
     want = {p.name: p.version for p in picks if p.kind == "npm" and p.channel != "pin"}
-    cmd = ["docker", "run", "--rm", "--user", "0", "-v", f"{ROOT}:/src:ro", *mount, "-v", f"{WEB_VOLUME}:/web/node_modules",
+    cmd = ["docker", "run", "--rm", *INIT, *container("web"), "--user", "0", "-v", f"{ROOT}:/src:ro", *mount, "-v", f"{WEB_VOLUME}:/web/node_modules",
            "-v", f"{BROWSERS_VOLUME}:/browsers", "-w", "/src", "--entrypoint", "sh", image, "-c", web_setup(want)]
-    got = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=1200)
+    try:
+        got = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=1200)
+    finally:
+        stopped("web")
     for line in (got.stdout or "").split("\n"):
         if line.strip():
             print(line if line.startswith("    Installing") else f"    {DIM}{line.strip()}{OFF}", flush=True)
@@ -1264,8 +1390,11 @@ class Detail:
 def imports_there(image: str, verbose: bool = False) -> str:
     """The first module the image's Python must have (``image_imports``) and hasn't; "" when it has them all."""
     for module in PLAN[0].imports:
-        got = subprocess.run(["docker", "run", "--rm", "--entrypoint", "python", image, "-c", f"import {module}"],
-                             stdout=None if verbose else subprocess.DEVNULL, stderr=None if verbose else subprocess.DEVNULL)
+        try:
+            got = subprocess.run(["docker", "run", "--rm", *container("imports"), "--entrypoint", "python", image, "-c", f"import {module}"],
+                                 stdout=None if verbose else subprocess.DEVNULL, stderr=None if verbose else subprocess.DEVNULL)
+        finally:
+            stopped("imports")
         if got.returncode:
             return module
     return ""
@@ -1291,7 +1420,8 @@ def parallel_route(tag: str, args: list[str], picks: list[Pick], node_pick: Pick
     one = ONE[0] = OneBar(TESTS[0])
     in_image = [c for c in PLAN[0].image_tests if c not in (exclude or [])]
     early_tests = bool(PLAN[0].image_tests)   # (none named: every test may need the image's tools)
-    # each run's workers as many as one tool has: of those, what the computer's other runs leave it (lent)
+    # each run's workers as many as one tool has, no more than Docker's cores can use (worked out once, the same for
+    # both containers): of those, what the computer's other runs leave it (lent)
     jobs = workers(asked)
     mount: list[str] = []
     results: dict[str, tuple[int, str]] = {}
@@ -1299,14 +1429,14 @@ def parallel_route(tag: str, args: list[str], picks: list[Pick], node_pick: Pick
     rerun = rerun_there(tag, stable)   # (each failure's command: that test run again in the image, not on this machine)
 
     given_up = threading.Event()   # (the image didn't build: the run's result is known, the plain part stopped)
-    named = f"{NAME}-previews-{os.getpid()}"
+    named = own_prefix()
 
     def part(name: str, image: str, leave: list[str], only: list[str] | None = None) -> None:
         if given_up.is_set():
             return
         run = f"python {' '.join(WARN)} {' '.join(shlex.quote(a) for a in suite(leave, jobs, only))}"
         lender, lend = lent(name, jobs)
-        cmd = ["docker", "run", "--rm", "--name", f"{named}-{name}", "-e", "CALLBOARD_PROGRESS=feed", "-e", "CI=1", *told(), *suite_context(), *lend,
+        cmd = ["docker", "run", "--rm", *INIT, *container(name), "-e", "CALLBOARD_PROGRESS=feed", "-e", "CI=1", *told(), *suite_context(), *lend,
                "--user", "0", "-v", f"{ROOT}:/src:ro", *install_mount(), *mount, *page.mount(name), "-w", "/src", "--entrypoint", "sh", image, "-c",
                f"{setup_there()}; {browser_setup()}; exec {run}"]
         last = ""
@@ -1323,6 +1453,7 @@ def parallel_route(tag: str, args: list[str], picks: list[Pick], node_pick: Pick
                         last = line.strip()
         finally:
             lender.close()
+            stopped(name)
         one.update(name, one.bar.label, ticking=False, running=False)
         results[name] = (proc.returncode, last)
 
@@ -1427,6 +1558,7 @@ def image_route(python: str, tag: str | None, tests: list[str], verbose: bool, s
     if why:   # (nothing is known of the next Python from this: not run, not failed)
         print(f"\nNot run: {why}.".replace("..", "."))
         return policy.NOTRUN
+    sweep()   # (what a run killed outright left running, taken away: the comment above UP)
     TESTS[0] = 0 if tests else expected()   # (the bar's total from the start: the build's steps and these)
     if feeding() and not tests and not verbose:   # (on the board: the parts at once)
         return parallel_route(tag, args, picks, node_pick, exclude, stable, asked)
@@ -1462,7 +1594,7 @@ def image_route(python: str, tag: str | None, tests: list[str], verbose: bool, s
     print("    Adding what the tests need to the container, then running them:", flush=True)
     page = Detail()
     lender, lend = lent("image", jobs)
-    run = ["docker", "run", "--rm", *tty, "-e", "CI=1", *told(), *suite_context(), *lend, "--user", "0", "-v", f"{ROOT}:/src:ro", *install_mount(), *mount,
+    run = ["docker", "run", "--rm", *INIT, *container("image"), *tty, "-e", "CI=1", *told(), *suite_context(), *lend, "--user", "0", "-v", f"{ROOT}:/src:ro", *install_mount(), *mount,
            *page.mount("image"), "-w", "/src", "--entrypoint", "sh", IMAGE, "-c", f"{setup_there()}; {browser_setup()}; exec {cmdline}"]
     try:
         if feeding():   # (on the board: the suite's output passed on as it comes, its result line kept for the block's)
@@ -1492,6 +1624,7 @@ def image_route(python: str, tag: str | None, tests: list[str], verbose: bool, s
             got = subprocess.run(run).returncode
     finally:
         lender.close()
+        stopped("image")
     rc = combined([got])
     print(verdict_line(tag, rc))
     return rc
@@ -1653,7 +1786,8 @@ def main(argv: list[str], held: policy.Rules | None) -> int:
     # result is both. Not when the suite couldn't be run.
     host = [c for c in plan.host_tests if c not in (args.exclude or [])] if not args.tests else []
     exclude = [*(args.exclude or []), *plan.host_tests]
-    rc = image_route(args.python, args.tag, args.tests, args.verbose, args.stable, args.fresh, exclude, asked)
+    with stopping():   # (its containers stop with it, however it ends)
+        rc = image_route(args.python, args.tag, args.tests, args.verbose, args.stable, args.fresh, exclude, asked)
     if REUSED[0]:   # (a kept clean pass said again: the host's tests were in it)
         return rc
     if host and rc not in (policy.NOTRUN, policy.BROKEN):

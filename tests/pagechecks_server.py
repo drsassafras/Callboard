@@ -8,7 +8,8 @@ The sample project is a copy of callboard's own callboard.toml in a folder of it
 none), so nothing the checks type or click is saved anywhere that's kept; it's removed when the server stops. It has a
 run already (record): each block's page has what a run leaves on it (a check tool's "7 files checked", its output) for
 the checks to open and wait on while the page draws itself again; and Web Security's has a run of the page checks to
-read (security_record: three pages in two groups, one of them not conforming), so every part of its page is drawn.
+read (security_record: three pages in two groups, one of them not conforming), so every part of its page is drawn; and
+Dependencies' has a look of its own (upkeep_record: a dependency current, one moved, one left to you, and the CVEs).
 """
 
 import atexit
@@ -78,6 +79,9 @@ def record(runs: str, project: str) -> None:
                          "bar": {"done": len(files), "total": len(files), "unit": "files checked", "label": ""} if checks else None})
         with open(os.path.join(folder, "logs", f"{sid}.log"), "w", encoding="utf-8") as fh:
             fh.write(f"{spec.get('title') or sid}: done\n" + (f"{mark}\n" if mark else ""))
+        if spec.get("kind") == "upkeep":
+            with open(os.path.join(folder, "detail", f"{sid}.json"), "w", encoding="utf-8") as fh:
+                json.dump(upkeep_record(mark), fh)
         if checks:
             with open(os.path.join(folder, "detail", f"{sid}.json"), "w", encoding="utf-8") as fh:
                 json.dump({"kind": "checks", "result": "0 findings", "files": files, "level": "", "rc": 0, "note": "", "context": {}, "rules": [], "skipped": [],
@@ -88,6 +92,22 @@ def record(runs: str, project: str) -> None:
         json.dump({"kind": "run", "mode": "local", "started": now - 60, "sections": plan}, fh)
     with open(os.path.join(folder, "state.json"), "w", encoding="utf-8") as fh:
         json.dump({"done": True, "started": now - 60, "ended": now - 40, "sections": sections}, fh)
+
+
+def upkeep_record(mark: str) -> dict:
+    """The Dependencies page for the sample (callboard/upkeep.py's page), from a look made up for it, so every part of
+    its page is drawn: one dependency current, one moved here, one a major left to you (what to do with it said in the
+    marker too: text from outside the tool), a CVE to act on and one waiting on the image's next build."""
+    from callboard import cves, upkeep
+    r = upkeep.Report(
+        deps=[{"name": "eslint", "have": "9.1.0", "newest": "9.1.0", "state": "current", "level": "", "where": "dev/package.json"},
+              {"name": "playwright", "have": "1.64.0", "newest": "1.65.1", "state": "moved", "level": "minor", "where": "dev/package.json"},
+              {"name": "python", "have": "3.14-slim", "newest": "3.15-slim", "state": "behind", "level": "major", "where": "Dockerfile"}],
+        bumped=["playwright: 1.64.0 → 1.65.1 (dev/package.json)"], moved=["playwright 1.64.0 → 1.65.1"],
+        news=[("python", "3.14-slim", "3.15-slim", "major", "FROM python in the Dockerfile; the tests then say whether it still builds." + (f" {mark}" if mark else ""))],
+        cves=cves.Judged(act=[("CVE-2026-0001 in sample-lib 1.0", "Move sample-lib to 1.0.1.")], shown=1, quiet=1,
+                         waiting=[("CVE-2026-0002 in the image's openssl", "Fixed here: waiting on the image's next build.")], waited=1))
+    return upkeep.page(r, "dev")
 
 
 def security_record(project: str) -> dict:

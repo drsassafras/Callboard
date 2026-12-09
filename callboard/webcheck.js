@@ -339,7 +339,9 @@ async function htmlvalidate() {
 // Chromium by Playwright: {"servers": {name: {"cmd": [...], "env": {...}, "ready": "/path"}}, "pages": [{"url" or
 // "server" + "path", "label", "scheme": "light" | "dark", "storage": {key: value}}], "wait_for": a selector the page has
 // once it's drawn, "settle": ms to wait after it}. A server's command is given the port as {port}. A finding is the
-// rule, the element and the pages it's on (the same element on forty pages is one finding, not forty).
+// rule, the element and the pages it's on (the same element on forty pages is one finding, not forty). A page that
+// never shows its "wait_for" isn't checked: axe-core would only find a page not drawn yet (no heading, no landmarks),
+// so the run says which pages didn't draw and that it didn't run — unchecked, never clean, never a page's findings.
 const IMPACT = { critical: "error", serious: "error", moderate: "warning", minor: "warning" };
 
 // (the template's: one way to start a page's server, for the page checks and axe-core alike)
@@ -368,6 +370,7 @@ async function axe() {
   const servers = {};
   const found = new Map();   // rule + element -> { id, el, impact, help, where: [] }
   let pages = 0;
+  const undrawn = [];   // (the pages that never drew: not checked)
   try {
     for (const [name, spec] of Object.entries(plan.servers || {})) servers[name] = await startServer(name, spec);
     const jobs = plan.pages || [];
@@ -381,8 +384,12 @@ async function axe() {
         const p = await ctx.newPage();
         await p.goto(job.url || `${servers[job.server].url}${job.path}`);
         // the page drawn (slower on a busy machine), then what it paints on the next frames; a page that never draws
-        // is axe-core's to say, so it's checked all the same
-        if (plan.wait_for) await p.waitForSelector(plan.wait_for, { timeout: 30000 }).catch(() => {});
+        // isn't checked (axe-core would only report it unfinished): it's named, and the run didn't run
+        if (plan.wait_for && !(await p.waitForSelector(plan.wait_for, { timeout: 30000 }).then(() => true, () => false))) {
+          undrawn.push(job.label || job.url || job.path);
+          part(pages + undrawn.length, jobs.length);
+          return;
+        }
         if (plan.settle) await p.waitForTimeout(plan.settle);
         await p.addScriptTag({ content: source });
         // (run in the page, not here: what it reads is the page's, through globalThis)
@@ -394,16 +401,23 @@ async function axe() {
           found.get(key).where.push(job.label || job.url || job.path);
         }
         pages++;
-        part(pages, jobs.length);   // (each page as it's drawn and read)
+        part(pages + undrawn.length, jobs.length);   // (each page as it's drawn and read)
       } finally {
         await ctx.close();
       }
     };
+    // (as many pages at once as the job says — one tool's workers on this computer: most of a page's time is waiting
+    // for it to draw and settle; four where it doesn't say)
+    const atOnce = Math.max(1, Math.floor(Number(JOB.workers)) || 4);
     let next = 0;
-    await Promise.all([0, 1, 2, 3].map(async () => { while (next < jobs.length) await one(jobs[next++]); }));
+    await Promise.all(Array.from({ length: Math.min(atOnce, jobs.length) }, async () => { while (next < jobs.length) await one(jobs[next++]); }));
   } finally {
     await browser.close();
     for (const s of Object.values(servers)) s.stop();
+  }
+  if (undrawn.length) {
+    const shown = undrawn.slice(0, 3).join(", ") + (undrawn.length > 3 ? ` and ${undrawn.length - 3} more` : "");
+    return { version: versionOf("axe-core"), error: `${undrawn.length} of ${(plan.pages || []).length} pages never drew (no ${plan.wait_for} in 30 seconds: a busy computer, or a page that doesn't draw): ${shown}` };
   }
   const list = [...found.values()].sort((a, b) => a.id.localeCompare(b.id) || a.el.localeCompare(b.el));
   return { version: versionOf("axe-core"), pages, findings: list.map((f) => {

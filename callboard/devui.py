@@ -57,7 +57,7 @@ def module_of(block_id: str) -> str:
     (sync_<remote>: bin/callboard's, on a check's board)."""
     return "tour" if block_id.startswith("sync_") else MODULE_OF.get(block_id, block_id)
 
-from callboard import catalog, devpage, gate, install, memo, notes, pins, plan, policy, standard  # noqa: E402
+from callboard import catalog, detect, devpage, gate, install, memo, notes, pins, plan, policy, standard  # noqa: E402
 
 SCRIPT = home.SCRIPT
 PAGE = os.path.join(home.LIB, "devui.html")
@@ -632,6 +632,7 @@ class Data:
                 "hub_key": policy.letters(["Hub"])[0], "said": said,
                 "kinds": list(policy.KIND_FILES), "tools": tools, "catalog": listed,
                 "languages": [{"code": c, "name": n} for c, n in languages()],   # (what a target may name)
+                "found": detect.finds(cfg, self.root),   # (what each setting tagged detect could be, found in the project: callboard/detect.py)
                 "schemas": {k: {"title": policy.schema(k).title, "doc": policy.schema(k).doc,
                                 "settings": {n: dict(st.__dict__) for n, st in policy.schema(k).settings.items()}}
                             for k in {i["kind"] for i in cfg.integrations(all_=True)} | {e["kind"] for e in listed if e["kind"]}}}
@@ -1556,11 +1557,21 @@ def page(root: str = ROOT) -> str:
     with open(EXTRA, encoding="utf-8") as fh:
         extra = fh.read()
     return (html.replace("/*THEMES*/", _ui("theme/themes.css"), 1).replace("/*EXTRA*/", extra, 1)
-            .replace("/*THEME_JS*/", _ui("theme/theme.js"), 1).replace("/*IDENTICON*/", identicon_js(), 1).replace("/*SETTINGS_JS*/", settings.drawer(), 1)
+            .replace("/*THEME_JS*/", kit_script(), 1).replace("/*IDENTICON*/", identicon_js(), 1).replace("/*SETTINGS_JS*/", settings.drawer(), 1)
             .replace("/*PROJECT*/null", json.dumps(project(root)).replace("</", "<\\/"), 1))
 
 
 STATIC = "/static/"   # (where the page's own files are served: its table's GET /static/*)
+
+
+def kit_script() -> str:
+    """The theme kit's script (ui/theme/theme.js) as the page wears it: each file it loads given its integrity hash, read
+    from the file as it's served (the kit's static/: secureheaders.integrity), for the page's Integrity-Policy."""
+    from callboard import secureheaders
+    script = _ui("theme/theme.js")
+    for name in re.findall(r"__SRI_([\w.-]+)__", script):
+        script = script.replace(f"__SRI_{name}__", secureheaders.integrity(os.path.join(KIT, "static", name)))
+    return script
 
 
 def files() -> dict[str, str]:

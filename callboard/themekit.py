@@ -69,6 +69,7 @@ MANIFEST = copies.MANIFEST
 MODES = ("auto", "light", "dark")
 DEFAULT = {"theme": "classic", "mode": "auto"}   # (the dev apps' own: the app's is Dionysus, light)
 ASSETS = re.compile(r'ASSETS=\{"decor\.js":\[[^\]]*\]\}')   # (what theme.js loads to draw the decorations)
+INTEGRITY = re.compile(r'INTEGRITY=\{[^{}]*\}')   # (and each one's integrity hash, which the page that serves it puts in: __SRI_<name>__)
 # what the kit is made from, in the Dionysus checkout (the package's __init__ and i18n are what themes.py imports)
 SOURCES = ("plexcache/__init__.py", "plexcache/i18n.py", "plexcache/themes.py", "plexcache/web/app.css", "plexcache/web/decor.js",
            "plexcache/web/fonts")
@@ -206,6 +207,7 @@ def build(src: str, rev: str = WORKTREE, theme: str = DEFAULT["theme"], mode: st
             picked, n = ASSETS.subn("ASSETS={}", picked, count=1)
             if n != 1:
                 raise KitError("themes.py's script() has no ASSETS={\"decor.js\": …} to leave the decorations out of")
+            picked = INTEGRITY.sub("INTEGRITY={}", picked, count=1)   # (and no file's hash to put in: it loads none)
         info = {"format": FORMAT, "default": {"theme": theme, "mode": mode}, "decorations": decor, "modes": list(MODES),
                 "themes": [{k: t[k] for k in ("id", "name", "fonts", "decor", "light", "dark")} for t in themes.BUILT_IN],
                 "colors": themes.COLORS, "fonts": list(themes.FONTS), "decor": themes.DECOR}

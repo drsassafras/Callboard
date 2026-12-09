@@ -41,11 +41,13 @@ Dockerfile ARG holding the SHA-256 of that download, moved with the version; mor
 ``tag=<its tags' name>`` (when a release was made), ``manual`` (never moved here: a prompt), ``todo=<what moving it
 takes>``. ``{version}`` in a URL, a command or a tag's name is the new version.
 
-A dependency meant to stay where it is: [upkeep] hold = ["<name>: <the newest version the choice covers>"].
+A dependency meant to stay where it is: [upkeep] hold = ["<name>: <version> [why]"] — "4.x" stays on major 4,
+"4.17.x" takes patches only, "4.17.21" stays until upstream passes it. Held past a newer one: [upkeep] held's level.
 
-Pins are moved only where the checkout's branch says so ([upkeep] move, as the gate that branch belongs to holds it):
-all (minor and patch releases moved, majors a prompt), minor (a major is a line, not a prompt: it comes with the
-development branch) or none (reported only).
+Each part of a new version (4.26.1 → 5.0.0 major, → 4.27.0 minor, → 4.26.2 patch) is moved by itself only where the
+checkout's branch says so ([upkeep] move, as the gate that branch belongs to holds it: none, patch, minor or major, each
+taking the parts under it; "all" is minor, as it was before the parts). Whether moved or left to you, its gate's rule
+for that part (major, minor, patch) says how loud it is: a failure, a warning, a notice, or off (nothing said).
 """
 
 from __future__ import annotations
@@ -148,7 +150,8 @@ def _move_on(cfg: policy.Config, id_: str, branch: str) -> str:
 
 
 def moves() -> str:
-    """What this checkout's branch lets upkeep move: all, minor or none (_move_on(); none without a callboard.toml)."""
+    """What this checkout's branch lets upkeep move: none, patch, minor or major (_move_on(); reach() reads it; none
+    without a callboard.toml)."""
     r = rules_now()
     if not r:
         return "none"
@@ -159,7 +162,7 @@ def moves() -> str:
 
 def moves_on() -> str:
     """The branch a pin behind is moved on by itself: of callboard.toml's gates' branches (dev's, then release's), the
-    first whose checkout moves every pin (_move_on() "all"); "" when neither does (or there's no callboard.toml)."""
+    first whose checkout moves minors and patches (_move_on() minor or major); "" when neither does (or there's no callboard.toml)."""
     path = policy.find_file()
     if not path:
         return ""
@@ -168,7 +171,7 @@ def moves_on() -> str:
     if not id_:
         return ""
     for name in dict.fromkeys((cfg.development_branch(), cfg.release_branch())):
-        if name and _move_on(cfg, id_, name) == "all":
+        if name and reach(_move_on(cfg, id_, name)) >= 2:
             return name
     return ""
 
@@ -800,6 +803,39 @@ def _setup() -> None:
         pass
 
 
+GO_STDLIB = "Go's standard library"   # (what a Go project's own Go is called: callboard/cves.py says how it moves)
+GO_REQUIRE = re.compile(r"^\s*(?:require\s+)?([\w.~-]+(?:/[\w.~-]+)+)\s+v(\d[\w.+-]*)")
+
+
+def go_modules(root: str) -> list[tuple[str, str, str, str]]:
+    """What a Go project is built with, as its go.mod pins it, for OSV: each module it requires (the ones another
+    brings in too: they're built in all the same) at its version, and Go's own standard library at the toolchain's
+    (``toolchain go1.x.y``, else the ``go`` line's), each (what it's called, "Go", OSV's name for it, its version
+    without the v). [] with no go.mod, or one that can't be read."""
+    try:
+        with open(os.path.join(root, "go.mod"), encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return []
+    out, block, go, toolchain = [], False, "", ""
+    for raw in lines:
+        line = raw.split("//")[0].strip()
+        if m := re.match(r"go\s+(\d+(?:\.\d+){1,2})$", line):
+            go = m.group(1)
+        elif m := re.match(r"toolchain\s+go(\d+(?:\.\d+){1,2})", line):
+            toolchain = m.group(1)
+        elif line.startswith("require ("):
+            block = True
+        elif block and line == ")":
+            block = False
+        elif (block or line.startswith("require ")) and (m := GO_REQUIRE.match(line)):
+            out.append((m.group(1), "Go", m.group(1), m.group(2)))
+    have = toolchain or go
+    if have.count(".") == 2:   # (a whole release: "go 1.22" alone names none to look up)
+        out.append((GO_STDLIB, "Go", "stdlib", have))
+    return out
+
+
 def inventory(src: str | None = None) -> dict:
     """What callboard/cves.py looks up for the copy at ``src`` (this checkout when None), as it pins them: {"locks":
     [(package-lock.json, its package.json)], "osv": [(dependency, ecosystem, name, version)], "cpe": [(dependency,
@@ -826,6 +862,7 @@ def inventory(src: str | None = None) -> dict:
             out["osv"].append((d.name, d.cve[1], d.cve[2], have))
         else:
             out["cpe"].append((d.name, d.cve[1], d.cve[2], have))
+    out["osv"] += go_modules(root)   # (a Go project's modules and its standard library: go.mod's)
     for folder in dict.fromkeys(d.folder for d in deps if d.kind == "npm"):
         lock = os.path.join(root, folder, "package-lock.json")
         if os.path.isfile(lock):
@@ -845,7 +882,11 @@ class Report:
     moved: list[str] = field(default_factory=list)  # the same, short: name, from → to
     prompts: list[str] = field(default_factory=list)  # what's left to you
     stale: bool = False  # upstream not reached: the last day's answers used
-    news: list[tuple[str, str, str, str, str]] = field(default_factory=list)  # what's left to you: name, have, newest, level, what to do
+    news: list[tuple[str, str, str, str, str]] = field(default_factory=list)  # what's new and not moved: name, have, newest, part, what to do
+    parts: dict[str, str] = field(default_factory=dict)  # each dependency behind: the part of its version that's new (major, minor, patch)
+    auto: set[str] = field(default_factory=set)  # of the news, those this gate moves by itself (looked at only, this time)
+    held: list[tuple[str, str, str, str]] = field(default_factory=list)  # held by choice past a newer one: name, have, newest, the hold
+    failed: set[str] = field(default_factory=set)  # of the news, those whose move by itself failed this time (a warning, whatever their part's level)
     moves_on: str = ""      # the branch a pin behind is moved on by itself (moves_on()), "" when none
     cves: Judged | None = None  # callboard/cves.py's Judged: the CVEs that need doing (a warning, never a prompt); None when not looked at
     deps: list[dict] = field(default_factory=list)  # each dependency as a row: name, have, newest, state, level, where — for its page
@@ -972,9 +1013,45 @@ def branch() -> str | None:
     return name if got.returncode == 0 and name and name != "HEAD" else None
 
 
+PARTS = ("patch", "minor", "major")
+"""The parts of a version, each moving with the ones before it: a gate's ``move`` takes none, patch, minor or major."""
+
+
+def reach(move: str) -> int:
+    """How many of PARTS a gate's ``move`` takes by itself: none 0, patch 1, minor 2 (and all, as it was said before the
+    parts: minor and patch moved, a major left to you), major 3."""
+    return {"patch": 1, "minor": 2, "all": 2, "major": 3}.get((move or "").strip().lower(), 0)
+
+
+def part_of(d: Dep, have: tuple[int, ...], newest: tuple[int, ...]) -> str:
+    """The part of a version that's new: major where its first numbers (``Dep.major`` of them) differ, minor where the
+    next one does, else patch (4.26.1 → 5.0.0, → 4.27.0, → 4.26.2)."""
+    if newest[:d.major] != have[:d.major]:
+        return "major"
+    return "minor" if newest[:d.major + 1] != have[:d.major + 1] else "patch"
+
+
+def held_back(hold: str | None, have: tuple[int, ...], newest: tuple[int, ...]) -> bool:
+    """Whether [upkeep] hold keeps a dependency from ``newest``: "4.x" stays on major 4, "4.17.x" on minor 4.17 (its
+    patches still move), "4.17.21" stays until upstream passes it (the first word: what follows is why)."""
+    word = (hold or "").split()[0] if (hold or "").split() else ""
+    if not word:
+        return False
+    if word.lower().endswith(".x"):
+        try:
+            kept = parse(word[:-2])
+        except ValueError:
+            return False
+        return newest[:len(kept)] != kept
+    try:
+        return parse(word) >= newest
+    except ValueError:
+        return False
+
+
 def may_move() -> bool:
-    """Whether pins may be moved here: the branch's ``move`` (callboard.toml) all or minor."""
-    return moves() != "none"
+    """Whether pins may be moved here: the branch's ``move`` (callboard.toml) takes a part (patch, minor or major)."""
+    return reach(moves()) > 0
 
 
 def _why(e: BaseException) -> str:
@@ -1028,23 +1105,21 @@ def check(apply: bool = True, fresh: bool = False, saved: bool = False, progress
         looking.start()
     found, stale = lookup(fresh, saved, progress, steps, ready)
     move = moves() if move is None else move
-    majors = move == "all"
-    out = Report(stale=stale, moves_on=(where if move != "none" and where else moves_on()) or "no branch")
-    plan = []  # (dep, have, newest, what): what is current, held, move, report or behind
+    takes = reach(move)
+    out = Report(stale=stale, moves_on=(where if takes and where else moves_on()) or "no branch")
+    plan = []  # (dep, have, newest, what, part): what is current, held, move, report or behind; part major, minor or patch
     for d in DEPS:
         have, newest = found[d.name]
         h, n = parse(have), parse(newest)
-        held = HOLD.get(d.name)
         if n <= h:
             plan.append((d, have, newest, "current", ""))
-        elif held and parse(held) >= n:
-            plan.append((d, have, newest, "held", ""))
-        else:
-            level = "major" if n[:d.major] != h[:d.major] else "minor"
-            if level == "major" and not majors:
-                plan.append((d, have, newest, "for dev", level))
-            else:
-                plan.append((d, have, newest, ("move" if apply else "report") if level == "minor" and d.bump else "behind", level))
+            continue
+        part = part_of(d, h, n)
+        out.parts[d.name] = part
+        if held_back(HOLD.get(d.name), h, n):
+            plan.append((d, have, newest, "held", part))
+        else:   # (a part this gate moves by itself, with what moves it: moved, or to be; else left to you)
+            plan.append((d, have, newest, ("move" if apply else "report") if PARTS.index(part) < takes and d.bump else "behind", part))
     moving = [p for p in plan if p[3] == "move"]
     groups: dict[tuple[str, str], dict[str, Dep]] = {}   # (a package.json's folder, how its pins are written) -> package -> its dependency
     for d, _, _, _, _ in moving:
@@ -1097,8 +1172,7 @@ def check(apply: bool = True, fresh: bool = False, saved: bool = False, progress
             out.lines.append(f"{d.name} {have}: current")
         elif what == "held":
             out.lines.append(f"{d.name} {have}: {newest} is out, held by choice ({d.where})")
-        elif what == "for dev":
-            out.lines.append(f"{d.name} {have}: {newest} is out — a major release, for {moves_on() or 'no branch'} (never moved here)")
+            out.held.append((d.name, have, newest, HOLD.get(d.name, "")))
         elif what == "move":
             if not d.package and d.bump is None:   # (planned only with one: a move with nothing to make it, not moved)
                 failed[d.name] = "nothing here moves it"
@@ -1115,23 +1189,24 @@ def check(apply: bool = True, fresh: bool = False, saved: bool = False, progress
             if d.name in failed:  # (not moved now: said, and tried again next time)
                 why = failed[d.name]
                 row["state"] = "failed"
+                out.failed.add(d.name)
                 out.lines.append(f"{d.name} {have} → {newest}: couldn't be moved — {why}")
                 todo = f"Not moved by itself this time ({why}); tried again at the next look. " + (d.cant or f"By hand: {d.where}.")
                 out.prompts.append(f"{d.name} {have} → {newest}: {todo}")
-                out.news.append((d.name, have, newest, "new", todo))
+                out.news.append((d.name, have, newest, level, todo))
             else:
                 row["state"] = "moved"
                 out.lines.append(f"{d.name} {have} → {newest}: moved")
-        elif what == "report":
+        elif what == "report":   # (a part this gate moves by itself, looked at only: moved at the next run that moves)
             out.lines.append(f"{d.name} {have} → {newest}: to be moved")
-            on = out.moves_on
-            out.prompts.append(f"{d.name} {have} → {newest}: moved on {on} by itself (callboard does it, with {on} checked out). To move it now, on {on}: callboard tool upkeep")
-            out.news.append((d.name, have, newest, "minor", f"Moves on {on} by itself: at the next callboard (or callboard tool upkeep) with {on} checked out."))
+            out.auto.add(d.name)
+            out.prompts.append(f"{d.name} {have} → {newest}: moved here by itself, at the next callboard (or callboard tool upkeep)")
+            out.news.append((d.name, have, newest, level, "Moves here by itself: at the next callboard (or callboard tool upkeep)."))
         else:
             why = f"a {level} release behind ({d.where})" if d.bump else f"behind ({d.where})"
             out.lines.append(f"{d.name} {have}: {newest} is out — {why}")
             out.prompts.append(f"{d.name} {have} → {newest}: {d.cant}")
-            out.news.append((d.name, have, newest, level if d.bump else "new", d.cant))
+            out.news.append((d.name, have, newest, level, d.cant))
     if looking is not None:
         if looking.is_alive() and progress is not None:
             progress.show("looking up CVEs (OSV, NVD, Trivy)", ticking=True)
@@ -1165,30 +1240,58 @@ def _wrap(text: str, indent: str = "") -> list[str]:
     return textwrap.wrap(text, WIDTH, initial_indent=indent, subsequent_indent=indent, break_on_hyphens=False, break_long_words=False) or [indent]
 
 
-def verdict(state: str) -> int:
-    """The box's exit code (callboard/policy.py's), from its first line and what [upkeep] holds that as: current 0; behind, cves
-    their level (4 a warning, 3 a note, 1 a failure); anything else (not checked) a note. The note beside the block's
-    title is the state's word."""
+def verdict(r: Report | None, error: str = "") -> int:
+    """The box's exit code (callboard/policy.py's), from what the look found (found) at the levels [upkeep] holds each at
+    — a part's rule (major, minor, patch) for what's new in that part, moved by itself or left to you; held for what a
+    hold keeps back; cves for the CVEs to act on — the same findings the bar's counts and the result line say, so the
+    three never disagree. Every gate's light likewise, by its own rules. The note beside the block's title: the box's
+    first word's (state_of)."""
     from callboard.progress import status
-    r = rules_now()
+    rules = rules_now()
+    got = _found(r, error)
 
-    def by(rules) -> int:   # (the box's state as those rules hold it: this run's exit code, and every gate's light)
-        return 0 if state == "current" else policy.exit_code([rules.level(state) if state in ("behind", "cves") else "info"])
-    if r is not None:
-        policy.lit(r.id, by, by(r), r)
-    if state == "current":
-        return 0
-    level = (r.level(state) if r and state in ("behind", "cves") else "info") if r is not None else "warn"
-    if state in ("behind", "cves"):
-        status({"behind": "new versions upstream", "cves": "CVEs to act on"}[state])
-    else:
-        status("not checked")
-    return policy.exit_code([level])
+    def by(rr) -> int:   # (this run's exit code, and every gate's light)
+        return policy.exit_code([_at(rule, dflt, rr) for rule, dflt, _, _ in got])
+    if rules is not None:
+        policy.lit(rules.id, by, by(rules), rules)
+    state = state_of(r, error)
+    if state != "current":
+        status(NOTES.get(state, "not checked"))
+    return by(rules)
+
+
+def _at(rule: str, dflt: str, rules: policy.Rules | None) -> str:
+    """A finding's level (fail, warn, info or off): its rule's at that gate where it has one and there are rules, else
+    what it is by itself."""
+    if rule and rules is not None:
+        try:
+            return rules.level(rule)
+        except (KeyError, policy.ConfigError):
+            return dflt
+    return dflt
+
+
+def state_of(r: Report | None, error: str = "") -> str:
+    """The box's first word, from its findings at their levels: unknown (upstream not reached), behind (a warning or a
+    failure among what's new or held), cves (only the CVEs warn), moved (notices only: nothing for you), current."""
+    if r is None:
+        return "unknown"
+    rules = rules_now()
+    levels = [(rule, _at(rule, dflt, rules)) for rule, dflt, _, _ in _found(r, error)]
+    loud = [rule for rule, lv in levels if lv in ("fail", "warn")]
+    if loud:
+        return "cves" if all(rule == "cves" for rule in loud) else "behind"
+    return "moved" if any(lv == "info" for _, lv in levels) else "current"
+
+
+NOTES = {"behind": "new versions upstream", "moved": "new versions · nothing to do", "cves": "CVEs to act on"}
+"""The note beside the Dependencies block's title, by the box's first word (callboard/board.py says the same)."""
 
 
 def box(r: Report | None, where: str | None, error: str = "") -> list[str]:
-    """What callboard shows: a first line it reads — current (a green box), behind (yellow: new versions upstream), cves
-    (yellow: every one current, but CVEs to act on), unknown (grey) — then the box's
+    """What callboard shows: a first line it reads — current (a green box), behind (yellow: new versions upstream, some
+    for you), moved (grey, a note: new versions upstream, but each only a notice — pins moved here, or minors moving on
+    their branch by themselves), cves (yellow: every one current, but CVEs to act on), unknown (grey) — then the box's
     lines, each fitting it. Behind: what moved here (to test and commit), then what's left to you, each with what to do;
     then the CVEs to act on (callboard/cves.py: a warning, nothing fails), and what was left alone."""
     if r is None:
@@ -1211,26 +1314,29 @@ def box(r: Report | None, where: str | None, error: str = "") -> list[str]:
         cve_lines += ["", *_wrap(f"Left alone: {tally}.")]
     for note in j.notes if j is not None else []:
         cve_lines += ["", *_wrap(f"({note})")]
-    if not r.bumped and not r.news:
+    if not r.bumped and not r.news and not r.held:
         head = "DEPENDENCIES  -  ALL UP TO DATE" + (f", {shown.upper()} TO ACT ON" if acts else "")
-        return ["cves" if acts else "current", head, "",
+        return [state_of(r), head, "",
                 *_wrap(f"Each of the {len(DEPS)} dependencies kept here ({kinds(DEPS)}) is at upstream's newest release." if DEPS else
                        "No dependencies found here: [upkeep] also in callboard.toml lists what isn't found by itself."),
                 *[ln for p in PROBLEMS for ln in ("", *_wrap(f"({p})"))],
                 *cve_lines, *old]
-    majors = sum(1 for n in r.news if n[3] != "minor")
+    mine = sum(1 for n in r.news if n[0] not in r.auto)
     title = "NEW VERSIONS UPSTREAM  -  " + ", ".join(x for x in (f"{len(r.bumped)} MOVED" if r.bumped else "",
-                                                                 f"{majors} FOR YOU" if majors else "",
-                                                                 f"{len(r.news) - majors} TO MOVE ON {r.moves_on.upper()}" if len(r.news) > majors else "",
+                                                                 f"{mine} FOR YOU" if mine else "",
+                                                                 f"{len(r.auto)} TO BE MOVED" if r.auto else "",
+                                                                 f"{len(r.held)} HELD" if r.held else "",
                                                                  shown.upper() if acts else "") if x)
-    out = ["behind", title]
+    out = [state_of(r), title]
     if r.bumped:
         out += ["", f"Moved here ({where or 'not a checkout'}): run the tests, then commit them."]
         for b in r.bumped:
             out += _wrap(b + _fixes(r, b.split(":")[0]), "  ")
     for name, have, newest, level, todo in r.news:
-        out += ["", f"{name} {have} → {newest}" + {"major": "  (a major release)", "minor": "", "new": ""}[level] + _fixes(r, name)]
-        out += _wrap(todo if level == "minor" else f"To do: {todo}", "  ")
+        out += ["", f"{name} {have} → {newest}" + ("  (a major release)" if level == "major" else "") + _fixes(r, name)]
+        out += _wrap(todo if name in r.auto else f"To do: {todo}", "  ")
+    for name, have, newest, hold in r.held:
+        out += ["", f"{name} {have} → {newest}", *_wrap(f"Held by choice ([upkeep] hold: {hold}).", "  ")]
     return out + [ln for p in PROBLEMS for ln in ("", *_wrap(f"({p})"))] + cve_lines + old
 
 
@@ -1245,7 +1351,8 @@ def page(r: Report | None, where: str | None, error: str = "", step: str = "") -
             "stale": bool(r and r.stale), "moves_on": r.moves_on if r is not None else moves_on(), "error": error if r is None else "",
             "deps": [dict(d) for d in r.deps] if r is not None else [], "bumped": list(r.bumped) if r is not None else [],
             "moved": list(r.moved) if r is not None else [], "prompts": list(r.prompts) if r is not None else [],
-            "news": [{"name": n, "have": have, "newest": newest, "level": level, "todo": todo} for n, have, newest, level, todo in r.news] if r is not None else [],
+            "news": [{"name": n, "have": have, "newest": newest, "level": level, "todo": todo, "auto": n in r.auto} for n, have, newest, level, todo in r.news] if r is not None else [],
+            "held": [{"name": n, "have": have, "newest": newest, "hold": hold} for n, have, newest, hold in r.held] if r is not None else [],
             "cves": {**asdict(j), "act": [list(x) for x in j.act], "waiting": [list(x) for x in j.waiting]} if j is not None else None,
             "future": None,
             "issues": [{"level": lv, "text": text, "fix": fix} for lv, text, fix in found(r, error)]}
@@ -1257,29 +1364,72 @@ def counted_cves(n: int) -> str:
     return counted(n, "CVE")
 
 
-def found(r: Report | None, error: str = "") -> list[tuple[str, str, str]]:
-    """What the look found, as the board's Issues have it: (level, what, the command that fixes it, or ""). An error:
-    upstream not reached; a warning: a release you move yourself (a major, or one with no pin to move); a notice: a pin
-    moved here (to test and commit), a minor release that moves by itself, or the last day's answers used. A CVE to act on
-    (callboard/cves.py) is a warning."""
+WORDS = {"fail": "error", "warn": "warning", "info": "notice"}
+"""A level as the board's Issues and the result line say it."""
+_NOW = object()
+
+
+def _found(r: Report | None, error: str = "") -> list[tuple[str, str, str, str]]:
+    """What the look found, each with the rule that says its level: (rule, its level where no rule says, what, the
+    command that fixes it or ""). The rule of what's new is its part's (major, minor, patch) — moved by itself here, to
+    be moved, or left to you — of what a hold keeps back held, of a CVE to act on cves; the rest are what they are: a
+    move by itself that failed and a dependency not read a warning, the last day's answers used a notice, upstream not
+    reached a notice (nothing known: looked at again next time)."""
     if r is None:
-        return [("error", f"upstream not reached: {error or 'no answer'}", "callboard tool upkeep")]
-    out = [("notice", f"moved {m}: test it, then commit", "") for m in r.moved]
+        return [("", "info", f"upstream not reached: {error or 'no answer'}", "callboard tool upkeep")]
+    out = []
+    for m in r.moved:
+        part = next((p for n, p in r.parts.items() if m.startswith(n + " ")), "patch")   # (a digest or a hash pinned: a patch's)
+        out.append((part, "info", f"moved {m}: test it, then commit", ""))
     by = {d.name: d for d in DEPS}
-    for n, have, newest, level, _ in r.news:
+    for n, have, newest, part, _ in r.news:
         d = by.get(n)
         fix = (f"npm install --prefix {d.folder or '.'} {'--save-exact' if not d.prefix else '--save-prefix=' + d.prefix} {d.package}@{newest}"
                if d is not None and d.package else "")
-        what = f"{n} {have} → {newest}" + (" (major)" if level == "major" else "")
-        out.append(("notice", what + ": moves by itself", fix) if level == "minor" else ("warning", what, fix))
+        what = f"{n} {have} → {newest}" + (" (major)" if part == "major" else "")
+        if n in r.failed:
+            out.append(("", "warn", what + ": couldn't be moved by itself", fix))
+        elif n in r.auto:
+            out.append((part, "info", what + ": moves by itself", fix))
+        else:
+            out.append((part, "warn", what, fix))
+    for n, have, newest, hold in r.held:
+        out.append(("held", "info", f"{n} {have} → {newest}: held by choice ({hold})", ""))
     if r.stale:
-        out.append(("notice", "upstream not reached now: the last day's answers", ""))
-    if r.cves is not None:   # (callboard/cves.py: each CVE to act on a warning — never an error — and what it couldn't look at)
-        out += [("warning", f"{what}: {todo}", "") for what, todo in r.cves.act]
-        out += [("notice", f"{what}: fixed here, waiting on the release", "") for what, _ in r.cves.waiting]
-        out += [("notice", note, "") for note in r.cves.notes]
-    out += [("warning", p, "") for p in PROBLEMS]
+        out.append(("", "info", "upstream not reached now: the last day's answers", ""))
+    if r.cves is not None:   # (callboard/cves.py: each CVE to act on at [upkeep] cves's level, and what it couldn't look at)
+        out += [("cves", "warn", f"{what}: {todo}", "") for what, todo in r.cves.act]
+        out += [("", "info", f"{what}: fixed here, waiting on the release", "") for what, _ in r.cves.waiting]
+        out += [("", "info", note, "") for note in r.cves.notes]
+    out += [("", "warn", p, "") for p in PROBLEMS]
     return out
+
+
+def found(r: Report | None, error: str = "", rules=_NOW) -> list[tuple[str, str, str]]:
+    """What the look found, as the board's Issues have it: (error, warning or notice; what; the command that fixes it,
+    or ""), each at the level its rule holds it at this gate (``rules``: [upkeep]'s here, by default; None, each as it is
+    by itself) — a part, held or cves off: not said. The bar's counts, the result line and the exit code are all these."""
+    held = rules_now() if rules is _NOW else rules
+    out = []
+    for rule, dflt, what, fix in _found(r, error):
+        lv = _at(rule, dflt, held)   # type: ignore[arg-type]
+        if lv != "off":
+            out.append((WORDS[lv], what, fix))
+    return out
+
+
+def judge_bar(progress, r: Report | None, error: str = "") -> None:
+    """The bar's counts once the look is done, as its verdict has them (Progress.judged, every check tool's way): each of
+    the Issues (found) at its level — so "1 warning · 3 notices" under the bar is the capsule's yellow 1 and grey 3, never
+    all green — and passed, the dependencies nothing was found of."""
+    if progress is None:
+        return
+    got = found(r, error)
+
+    def named(d: Dep) -> bool:   # (an issue of that dependency: "<name> …", or "moved <name> …")
+        return any(text.startswith((f"{d.name} ", f"moved {d.name} ")) for _, text, _ in got)
+    progress.judged([lv for lv, _, _ in got], max(0, progress.done - sum(1 for d in DEPS if named(d))))
+    progress.clear()   # (the counts sent on: the board's bar keeps them)
 
 
 def summary(r: Report | None, error: str = "") -> str:
@@ -1291,10 +1441,10 @@ def summary(r: Report | None, error: str = "") -> str:
     if r is None:
         return result(*counts, "upstream not reached", error or "no answer")
     acts = [f"{counted_cves(r.cves.shown)} to act on"] if r.cves is not None and r.cves.act else []
-    if not r.bumped and not r.news:
+    if not r.bumped and not r.news and not r.held:
         return result(*counts, tally(len(DEPS), "dependency", "up to date", "dependencies"), *acts)
     said = [f"moved {m}" for m in r.moved] + [f"{n} {have} → {newest}" + (" (major)" if level == "major" else "")
-                                              for n, have, newest, level, _ in r.news]
+                                              for n, have, newest, level, _ in r.news] + [f"{n} held at {have}" for n, have, _, _ in r.held]
     return result(*counts, *said, *acts)
 
 
@@ -1339,7 +1489,7 @@ def main(argv: list[str] | None = None) -> int:
     where = branch()
     # (callboard's board looks while the tests run, CALLBOARD_UPKEEP=look, and moves pins only once they're done: =move)
     allowed = moves()
-    move = not args.report and allowed != "none" and os.environ.get("CALLBOARD_UPKEEP") != "look"
+    move = not args.report and reach(allowed) > 0 and os.environ.get("CALLBOARD_UPKEEP") != "look"
     bar = _progress(args.callboard)
     from callboard.progress import (  # (on the board: the box in a line, under its bar, and what it found)
         detail,
@@ -1371,10 +1521,11 @@ def main(argv: list[str] | None = None) -> int:
             if os.environ.get("CALLBOARD_UPKEEP") == "look":   # (nothing to move: the board's second step isn't run)
                 from callboard.progress import then
                 then(0)
+            judge_bar(bar, None, str(e))
             said(summary(None, str(e)))
             for f in found(None, str(e)):
                 issue(*f)
-            return verdict("not checked")
+            return verdict(None, str(e))
         print(f"Upstream not reached: {e}")
         return 2
     if args.callboard:
@@ -1382,15 +1533,16 @@ def main(argv: list[str] | None = None) -> int:
         detail(page(r, where, "", step))
         if os.environ.get("CALLBOARD_UPKEEP") == "look":   # (the board's first step: what its second, once the checks pass, has to move)
             from callboard.progress import result, tally, then
-            to_move = len([n for n in r.news if n[3] == "minor"]) if allowed != "none" and not args.report else 0
+            to_move = len(r.auto) if reach(allowed) and not args.report else 0
             then(to_move)
             if to_move:
                 said(result(tally(len(DEPS), "dependency", "looked up", "dependencies", of=len(DEPS)), f"{to_move} to move once the checks pass"))
                 return 0
+        judge_bar(bar, r)
         said(summary(r))
         for f in found(r):   # (what's left, once: the board's Issues — the look's, when there's nothing to move after it)
             issue(*f)
-        return verdict(box(r, where)[0])
+        return verdict(r)
     if not args.report and not move:
         print(f"(on {where or 'a copy that is not a checkout'}: reported only; this branch moves nothing — callboard.toml's [upkeep] move)")
     if r.stale:

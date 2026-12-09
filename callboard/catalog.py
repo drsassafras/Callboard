@@ -59,7 +59,7 @@ READS = {"types": {"Python": ("pyright", "ruff", "mypy")},
 
 # What each tool can be applied to, by the part found here it checks (its language, its kind of file): a tool whose part
 # the project hasn't got is unavailable — it'd find nothing to check. (Still the person's to add: the page says why not.)
-APPLIES = {"types": {"Python": ("pyright", "ruff", "mypy", "flake8", "pylint", "black", "isort", "pydocstyle", "bandit"), "Go": ("govet",),
+APPLIES = {"types": {"Python": ("pyright", "ruff", "mypy", "flake8", "pylint", "black", "isort", "pydocstyle", "bandit"), "Go": ("govet", "gosec"),
                      "Java": ("pmd",), "Kotlin": ("ktlint",), "C#": ("dotnetformat",), "Ruby": ("rubocop",), "PHP": ("phplint",), "Rust": ("clippy",),
                      "Swift": ("swiftformat",), "C/C++": ("clangtidy",), "Perl": ("perlwarn",), "Lua": ("luacheck",)},   # (install.LINTED's, by what each reads)
            "dhtml": {"CSS": ("stylelint",), "JavaScript": ("eslint", "typescript"), "HTML": ("htmlvalidate", "axe", "pages")},

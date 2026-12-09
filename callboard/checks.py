@@ -35,7 +35,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field, replace
 
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # (the callboard install: its ``callboard`` package is this folder)
@@ -59,6 +59,7 @@ SCHEMA = policy.Schema("checks", "Checks", {
     "ruff": policy.Setting("toggle", "Ruff's lint: unused code, likely bugs, risky patterns, the import order (its settings: ruff.toml)", tool="typecheck", on=True),
     "mypy": policy.Setting("toggle", "mypy's type check too, a second type checker beside pyright (its settings: mypy.ini, or pyproject.toml's [tool.mypy])", tool="typecheck"),
     "govet": policy.Setting("toggle", "go vet's checks of the Go code: suspicious calls, bad format strings, unreachable code (it comes with Go)", tool="typecheck", lang="gomod"),
+    "gosec": policy.Setting("toggle", "gosec's security scan of the Go code too: paths and commands built from what's sent, weak randomness and hashes, files left open to others (its settings are kept here)", tool="typecheck", lang="gomod"),
     # each other language's linter (callboard/languages.toml's validation): on where the project has that language's tests set up
     "clippy": policy.Setting("toggle", "Clippy's lints of the Rust: likely bugs, needless work, unidiomatic code (it comes with Rust; its settings: clippy.toml, Cargo.toml's [lints])", tool="typecheck", lang="rust"),
     "dotnetformat": policy.Setting("toggle", "dotnet format's check of the C#: its layout and the analyzers' rules the project's .editorconfig turns on, checked, never written (it comes with the .NET SDK)", tool="typecheck", lang="dotnet"),
@@ -162,11 +163,15 @@ def own_packages(name: str, root: str = ROOT) -> str:
 
 
 def version(key: str) -> str:
-    """The version of a check tool that runs here: its pin, or the toolchain's own ("" where it isn't installed)."""
+    """The version of a check tool that runs here: its pin, or the toolchain's own ("" where it isn't installed, or
+    doesn't answer: the tool's own run then says it didn't run, never a crash). Its time is the computer's (``call``)."""
     if key in TOOLCHAIN:   # (the toolchain's own version: what the project's Go says it is)
         if not shutil.which(TOOLCHAIN[key]["requires"]):
             return ""
-        got = subprocess.run(TOOLCHAIN[key]["version"], cwd=ROOT, capture_output=True, text=True, timeout=60)
+        try:
+            got = call(TOOLCHAIN[key]["version"], cwd=ROOT, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            return ""
         return got.stdout.strip() if got.returncode == 0 else ""
     return str(tools()[key]["version"])
 
@@ -303,6 +308,40 @@ def npm_global() -> str:
     return _NPM_GLOBAL[0]
 
 
+def _npx_cached(tool: dict) -> list[str]:
+    """Where npx keeps the package of a tool it ran (npm's cache: _npx/<hash>/node_modules), each folder there may be."""
+    return glob.glob(os.path.join(npm_cache(), "_npx", "*", "node_modules", str(tool["package"])))
+
+
+def _npx_kept(tool: dict, folders: list[str]) -> tuple[str, dict]:
+    """The first of ``folders`` that holds the tool's package at its pin, and its package.json: ("", {}) where none does."""
+    for folder in folders:
+        try:
+            with open(os.path.join(folder, "package.json"), encoding="utf-8") as fh:
+                said = json.load(fh)
+            if str(said.get("version")) == str(tool["version"]):
+                return folder, said
+        except (OSError, ValueError, AttributeError):
+            continue
+    return "", {}
+
+
+def npx_direct(tool: dict) -> list[str]:
+    """A tool npx runs, as Node's own command where its package is on this computer at its pin already — the script its
+    package.json names as its command, run by node: what npx would start, without npx's own start before it (over half
+    a second a run, on a Mac). Looked for where npx keeps it and in the global tree beside this node (found in the
+    folders, npm never asked); [] where it isn't there or names no command of that name: npx's to run, as ever."""
+    node = shutil.which("node")
+    if not node:
+        return []
+    beside = os.path.join(os.path.dirname(os.path.dirname(node)), "lib", "node_modules", str(tool["package"]))
+    folder, said = _npx_kept(tool, [*_npx_cached(tool), beside])
+    named = said.get("bin")
+    script = named if isinstance(named, str) else (named or {}).get(str(tool["package"]).rsplit("/", 1)[-1]) if isinstance(named, dict) else None
+    path = os.path.join(folder, script) if folder and isinstance(script, str) else ""
+    return [node, path] if path and os.path.isfile(path) else []
+
+
 def fetched(key: str, tool: dict, cache: str | None = None) -> bool:
     """Whether tool ``key`` (its dev/tools.toml table) is on this computer at its pin already, so its next run neither
     fetches it nor asks the internet: pip's venv or a release's binary where _pip and _release put them (``cache``: the
@@ -311,15 +350,7 @@ def fetched(key: str, tool: dict, cache: str | None = None) -> bool:
     cache = cache or CACHE
     get = tool.get("get") or ""
     if get == "npx":
-        for path in [*glob.glob(os.path.join(npm_cache(), "_npx", "*", "node_modules", str(tool["package"]), "package.json")),
-                     *([os.path.join(g, str(tool["package"]), "package.json")] if (g := npm_global()) else [])]:
-            try:
-                with open(path, encoding="utf-8") as fh:
-                    if str(json.load(fh).get("version")) == str(tool["version"]):
-                        return True
-            except (OSError, ValueError, AttributeError):
-                continue
-        return False
+        return bool(_npx_kept(tool, [*_npx_cached(tool), *([os.path.join(g, str(tool["package"]))] if (g := npm_global()) else [])])[0])
     if get == "pip":
         return os.path.exists(_venv(key, tool, cache)[1])
     if get == "npm":
@@ -718,7 +749,8 @@ def command(key: str, version: str = "", plugins: tuple[str, ...] = ()) -> tuple
     if tool["get"] == "npx":
         if not shutil.which("npx"):
             return None, f"{tool['name']} needs npx (Node), which isn't installed"
-        return ["npx", "--yes", f"{tool['package']}@{tool['version']}"], ""
+        # (on this computer at its pin already: Node's own start of it, npx's start saved — npx_direct)
+        return npx_direct(tool) or ["npx", "--yes", f"{tool['package']}@{tool['version']}"], ""
     with _one_fetch(key):   # (two checks wanting one tool: the second waits for the first's fetch, then finds it there)
         if tool["get"] == "pip":
             return _pip(key, tool)
@@ -1321,13 +1353,10 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
                     stream.write(f"  measured: {measure.said(measured[key])}\n")
     if progress and met:   # (each requirement: met, or missed at its level)
         missed = [o.level() if o.findings else ("fail" if o.findings is None else "") for o in done]
-        progress.warned = sum(1 for lv in missed if lv == "warn")
-        progress.bad = sum(1 for lv in missed if lv == "fail")
         progress.unit = met
         # (the bar: every requirement looked at, so it ends full; the counts: those met, and those missed at each level —
         # one only noted in the grey count with what's skipped, neither passed nor failed)
-        progress.skipped = sum(1 for lv in missed if lv and lv not in ("warn", "fail"))
-        progress.passed = sum(1 for lv in missed if not lv)
+        progress.judged(missed, sum(1 for lv in missed if not lv))
         progress.at(len(done), len(checks), met)
     if progress:
         _BAR.remove(progress)
@@ -1618,6 +1647,56 @@ def project_reads(said: list[object], seen: list[str] | None = None, packages: b
     return reads([os.path.realpath(ROOT), *said, others, with_], files, [*own, *(seen or [])])
 
 
+@contextlib.contextmanager
+def under_way(kept: str, word: str, wait: bool = True, waiting: Callable[[], None] | None = None, days: float = 1.0, shared: bool = False) -> Iterator[bool]:
+    """A run's turn at the whole of what ``word`` says (the code and settings it reads), beside the answer it keeps in
+    ``kept`` (a file of the project's cache): where another run is at the very same — two boards started on one
+    folder, a gate beside a board — this one waits for it to end, holding none of the computer's workers meanwhile
+    (``waiting``: called as the wait starts, to say so), and is told (True): what the other kept is then this one's to
+    say again, the work done once for both. Its turn is its own until it ends, however it ends (a lock on a file
+    beside ``kept``, let go with the process; the files of turns more than ``days`` old swept). ``wait`` False (a run
+    told to run: --fresh): its turn taken where it's free, for the runs that start beside it, and none waited for.
+    ``shared``: a turn others like it share — a run of some of a tool's tools waits for the whole run (whose answer
+    is then its to say), never for another run of some of them: neither keeps the answer the other could say, so the
+    one waiting would only have run after the other, its time both of theirs (a project's two tests of one check tool,
+    each on a worker of its own). False: none was under way, or it can't be known here (no lock to take): the run runs."""
+    try:
+        import fcntl
+    except ImportError:   # (no such lock on this system: each run runs its own)
+        yield False
+        return
+    path = f"{kept}.{hashlib.sha256(word.encode()).hexdigest()[:16]}.running"
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        for old in os.listdir(os.path.dirname(path)):   # (turns long over: their files swept)
+            was = os.path.join(os.path.dirname(path), old)
+            if old.endswith(".running") and was != path and time.time() - os.stat(was).st_mtime > days * 86400:
+                os.remove(was)
+        fh = open(path, "w", encoding="utf-8")   # noqa: SIM115 — held for the run's whole turn, closed below
+    except OSError:
+        yield False
+        return
+    waited = False
+    kind = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+    try:
+        try:
+            fcntl.flock(fh, kind | fcntl.LOCK_NB)
+        except OSError:
+            if not wait:   # (told to run: its own run, beside the other)
+                yield False
+                return
+            waited = True
+            if waiting is not None:
+                waiting()
+            try:
+                fcntl.flock(fh, kind)
+            except OSError:
+                waited = False
+        yield waited
+    finally:
+        fh.close()
+
+
 def clean_before(tool: str, word: str, now: float | None = None) -> dict | None:
     """``tool``'s last whole run here where every check ran and found nothing, kept for just what ``word`` says
     (``project_reads``) and no older than CLEAN_DAYS: {"at": when, "checks": each check as it was}; None — the tool
@@ -1649,6 +1728,28 @@ def keep_clean(tool: str, word: str, ran: list[tuple[Check, Outcome]]) -> None:
         os.makedirs(os.path.dirname(where), exist_ok=True)
         with open(f"{where}.{os.getpid()}.new", "w", encoding="utf-8") as fh:
             json.dump(kept, fh)
+        os.replace(f"{where}.{os.getpid()}.new", where)
+    except OSError:
+        pass
+
+
+def clean_also(tool: str, word: str, also: str, also_word: str, again: Callable[[], str]) -> None:
+    """``tool``'s clean run just kept for ``word`` (``keep_clean``), kept under ``also`` for ``also_word`` as well — a
+    second word for the same run, one that runs of a part of it have too (``again``: gives it again now; kept only
+    where it's the same as the run began with). Where the run wasn't kept clean, what ``also`` held is gone."""
+    where = answer_file(f"clean-{also}")
+    try:
+        with open(answer_file(f"clean-{tool}"), encoding="utf-8") as fh:
+            kept = json.load(fh)
+    except (OSError, ValueError):
+        kept = None
+    if not isinstance(kept, dict) or kept.get("inputs") != word or not word or not also_word or again() != also_word:
+        with contextlib.suppress(OSError):
+            os.remove(where)
+        return
+    try:
+        with open(f"{where}.{os.getpid()}.new", "w", encoding="utf-8") as fh:
+            json.dump(dict(kept, inputs=also_word), fh)
         os.replace(f"{where}.{os.getpid()}.new", where)
     except OSError:
         pass

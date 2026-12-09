@@ -68,30 +68,41 @@ LOGO_CSS = (".wlogo{display:flex;align-items:flex-end;gap:10px;margin:0 0 20px;f
             ":root[data-theme=dark] .wlogo .b{color:#3fa596}")
 
 
+def wardrobe_tile() -> str:
+    """The logo's tile (callboard/wardrobe-icon-128.svg), 40 px, as SVG in the page itself: no data: address, which the
+    pages' Trusted Types policy (secureheaders.STRICT_HTML) refuses when the review page reads itself again; its
+    metadata left out, its one id made the logo's own. "" when the file isn't there."""
+    import os
+    import re
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "wardrobe-icon-128.svg"), encoding="utf-8") as fh:
+            svg = fh.read()
+    except OSError:
+        return ""
+    svg = re.sub(r"<metadata>.*?</metadata>", "", svg, flags=re.S)
+    svg = re.sub(r'\s+xmlns:\w+="[^"]*"', "", svg)
+    svg = svg.replace('id="r"', 'id="wlogo-r"').replace("url(#r)", "url(#wlogo-r)")
+    return re.sub(r'^<svg width="128" height="128"', '<svg class="tile" width="40" height="40" aria-hidden="true" focusable="false"', svg.strip(), count=1)
+
+
 def wardrobe_logo() -> str:
     """The Wardrobe's logo, as the page's <h1> (its look: LOGO_CSS, in the page's own <style>)."""
-    import base64
-    import os
-    try:
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "wardrobe-icon-128.svg"), "rb") as fh:
-            tile = ('<img class="tile" alt="" width="40" height="40" src="data:image/svg+xml;base64,'
-                    + base64.b64encode(fh.read()).decode() + '">')
-    except OSError:
-        tile = ""
+    tile = wardrobe_tile()
     return (f'<h1 class="wlogo" aria-label="Wardrobe">{tile}<span class="stage"><span class="name">ward<span class="b">robe</span>'
             '</span><span class="edge" aria-hidden="true"><svg width="46" height="24" viewBox="0 0 46 24">'
             + _HANGERS + '</svg></span></span></h1>')
 
 
 # ---------------------------------------------------------------- their servers (127.0.0.1, a port of their own)
-def headers(nonce: str = "", img: str = "data:") -> list[tuple[str, str]]:
+def headers(nonce: str = "", img: str = "data:", page: bool = True) -> list[tuple[str, str]]:
     """What every response of a dev tool's page sends, the shared standard's (secureheaders): never framed (an Approve
     or Start button overlaid by another site's page), never sniffed, never kept, no other site's window or files let near
     it, every browser feature off, and a Content-Security-Policy that runs only the page's own script and styles (their
     nonce, this response's: no style="..." in its markup), loads nothing from anywhere else (but data: pictures, as the
-    tab icon is: icons) and takes HTML from a script only through the pages' one Trusted Types policy (POLICY; and the theme kit's own two, KIT_POLICIES)."""
+    tab icon is: icons) and takes HTML from a script only through the pages' one Trusted Types policy (POLICY; and the theme kit's own two, KIT_POLICIES).
+    ``page``: the response is a page (HTML); anything else (an answer, a file, a refusal's line) is sandboxed."""
     img = img if "data:" in img.split() else f"{img} data:"
-    return secureheaders.headers(nonce, img=img.split(), font=("'self'",), connect=("'self'",), policies=(POLICY, *KIT_POLICIES))
+    return secureheaders.headers(nonce, img=img.split(), font=("'self'",), connect=("'self'",), policies=(POLICY, *KIT_POLICIES), page=page)
 
 
 def nonced(page: str, nonce: str) -> str:
@@ -147,7 +158,7 @@ class Session:
         page = ('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Opening the page…</title></head><body>'
                 '<p>Opening the page…</p><script>(function(){var done=false,go=function(u){if(!done){done=true;location.replace(u);}},'
                 f'i=new Image();i.onload=function(){{go({json.dumps(named)});}};i.onerror=function(){{go({json.dumps(loopback)});}};'
-                f'setTimeout(function(){{go({json.dumps(loopback)});}},4000);i.src={json.dumps(self.address(port) + "ping.png")}+"?"+Date.now();'
+                f'setTimeout(function(){{go({json.dumps(loopback)});}},4000);i.src={json.dumps(self.address(port) + "ping.png?t=")}+Date.now();'
                 '})();</script></body></html>')
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -229,7 +240,7 @@ def send(handler, code: int, body: bytes, ctype: str, nonce: str = "", img: str 
     handler.send_response(code)
     handler.send_header("Content-Type", ctype)
     handler.send_header("Content-Length", str(len(body)))
-    for k, v in headers(nonce, img) + list(more or []):
+    for k, v in headers(nonce, img, page=ctype.split(";")[0].strip().lower() == "text/html") + list(more or []):
         handler.send_header(k, v)
     handler.end_headers()
     handler.wfile.write(body)
@@ -280,6 +291,64 @@ def beat(token: str, every: float) -> str:
             "addEventListener('pagehide',function(){navigator.sendBeacon('/bye'+q);});})();")
 
 
+WAIT = 90   # seconds a dev page waits on its server with nothing moving before it stops and says why (the slowest real
+# step: a sample's demos given a minute to start, then Chromium's; every step after that says something within seconds)
+STUCK_MAX = 16384   # (the most a page's stuck report may be: its route table's max says the same)
+
+
+def trace() -> str:
+    """The script a page that waits on its server runs first, to say why if it gives up: the last things it did
+    (pageTrace(what)), the requests that failed or were refused (every fetch's), its script errors (pageTrace(what, true),
+    and those the browser reports), and what its security policy stopped (securitypolicyviolation). pageGiveUp(what,
+    token) sends them to the server (/stuck), which says them on the terminal and keeps them (serve). Each list its
+    last ten, each line 300 characters at most: the report stays under STUCK_MAX."""
+    return ("(function(){var T={events:[],failed:[],errors:[],policy:[]},cut=function(x){return String(x).slice(0,300);},"
+            "keep=function(a,x){a.push(cut(x));if(a.length>10)a.shift();},at=function(){return new Date().toISOString().slice(11,19)+' ';};"
+            "window.pageTrace=function(what,bad){keep(bad?T.errors:T.events,at()+what);};"
+            "addEventListener('error',function(e){keep(T.errors,at()+(e.message||e.type)+(e.filename?' ('+e.filename+':'+e.lineno+')':''));});"
+            "addEventListener('unhandledrejection',function(e){keep(T.errors,at()+'unhandled: '+(e.reason&&e.reason.message||e.reason));});"
+            "addEventListener('securitypolicyviolation',function(e){keep(T.policy,at()+e.effectiveDirective+' stopped '+(e.blockedURI||'inline')"
+            "+(e.sourceFile?' ('+e.sourceFile+':'+e.lineNumber+')':''));});"
+            "var f=window.fetch;window.fetch=function(u,o){var w=at()+((o&&o.method)||'GET')+' '+String(u).split('?')[0];"
+            "return f.apply(this,arguments).then(function(r){if(!r.ok)keep(T.failed,w+' '+r.status);return r;},"
+            "function(e){keep(T.failed,w+' '+(e&&e.message||e));throw e;});};"
+            "window.pageGiveUp=function(what,token){f('/stuck',{method:'POST',headers:{'Content-Type':'application/json','X-Page-Token':token},"
+            "body:JSON.stringify({waiting:cut(what),page:location.pathname,events:T.events,failed:T.failed,errors:T.errors,policy:T.policy})})"
+            ".catch(function(){});};})();")
+
+
+def stuck_report(name: str, title: str, body: bytes) -> str:
+    """What a page that gave up waiting sent (trace's pageGiveUp), as lines for the terminal, kept in a log file under
+    the cache (each page's own, the newest report last): the lines, ending with where they're kept."""
+    import datetime
+    import json
+    import os
+    try:
+        got = json.loads(body.decode("utf-8", "replace"))
+    except ValueError:
+        got = None
+    if not isinstance(got, dict):
+        raise ValueError("a stuck report: a JSON object")
+    text = lambda x: str(x)[:300].replace("\n", " ")   # noqa: E731 — (each line as the page cut it, one line each)
+    lines = [f"{title}: the page stopped waiting for {text(got.get('waiting', '?'))} (on {text(got.get('page', '/'))}). What its browser saw:"]
+    for key, said in (("events", "last steps"), ("failed", "requests that failed or were refused"), ("errors", "script errors"),
+                      ("policy", "what its security policy stopped")):
+        raw = got.get(key)
+        seen = raw if isinstance(raw, list) else []
+        lines.append(f"  {said}:" + (" none" if not seen else ""))
+        lines += [f"    {text(x)}" for x in seen[-10:]]
+    from callboard import home
+    log = os.path.join(home.cache(), "page-reports", f"{name}.log")
+    try:
+        os.makedirs(os.path.dirname(log), exist_ok=True)
+        with open(log, "a", encoding="utf-8") as fh:
+            fh.write(datetime.datetime.now().isoformat(timespec="seconds") + "\n" + "\n".join(lines) + "\n\n")
+        lines.append(f"  (kept in {log})")
+    except OSError as e:
+        lines.append(f"  (couldn't keep it in {log}: {e})")
+    return "\n".join(lines)
+
+
 TYPES = {".png": "image/png", ".svg": "image/svg+xml", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".json": "application/json", ".txt": "text/plain; charset=utf-8", ".html": "text/html; charset=utf-8", ".woff2": "font/woff2"}
 
@@ -310,6 +379,7 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
     import json
     import os
     import secrets
+    import sys
     import threading
     import time
     title = title or name
@@ -335,6 +405,9 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
     ended = ended if ended is not None else threading.Event()
     tabs: dict[str, list] = {}   # each open tab's page: [its last beat, when it said goodbye (or None)]
 
+    reports = secureheaders.Reports()   # (what the page's browser reports of its policy: a few a minute said, the rest counted)
+
+    @secureheaders.quiet("Callboard")   # (no answer says what serves it: no Python, no version, no stock error page)
     @routes.handler(table)   # (asked of the page's table first: what it doesn't declare is refused before any of this runs)
     @safewrites.handler   # (each request said, so a read that writes is caught: safewrites)
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -397,6 +470,22 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
 
         def do_POST(self):
             where, _, query = self.path.partition("?")
+            if where == "/csp-report":   # (secureheaders.REPORTS: the browser's own report of something the page did that its policy stopped: said on the terminal. No token of the page's goes with a report: the page's browser alone is asked for)
+                if not self._host_ok():
+                    return self._send(403, b"", "text/plain")
+                line = reports.take(self.asked.body if isinstance(self.asked.body, bytes) else b"")
+                if line:
+                    print(f"{title}: the page's browser reports its policy stopped something: {line}", file=sys.stderr, flush=True)
+                return self._send(204, b"", "text/plain")
+            if where == "/stuck":   # (the page gave up waiting: trace's report of why, said on the terminal and kept)
+                if not self._host_ok() or not self._token_ok():
+                    return self._send(403, b"", "text/plain")
+                try:
+                    said = stuck_report(name, title, self.asked.body if isinstance(self.asked.body, bytes) else b"")
+                except ValueError as e:
+                    return self._send(400, str(e).encode(), "text/plain; charset=utf-8")
+                print(said, file=sys.stderr, flush=True)
+                return self._send(204, b"", "text/plain")
             if where in ("/alive", "/bye"):   # (a tab's beat or goodbye: not a use of it, for idle's limit)
                 tab, t = self.asked.query.get("tab", ""), self.asked.query.get("t", "")
                 if not self._host_ok() or not tab or not secrets.compare_digest(t, token):
@@ -417,13 +506,13 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
     safewrites.install()   # (every write made while a GET is answered is seen from here on)
     memo.serving()   # (pages served from here on: each request asks git itself, nothing kept for the process's life)
     try:
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", kept["port"] if kept else port), Handler)
+        server = secureheaders.bounded(http.server.ThreadingHTTPServer)(("127.0.0.1", kept["port"] if kept else port), Handler)   # (bounded: no sender holds a connection it sends nothing on, and no more than its most at once)
     except OSError:   # (its old port's taken now: a new address, and a new tab)
         if not kept:
             raise
         kept, token = None, secrets.token_urlsafe(24)
         session = Session(name)
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        server = secureheaders.bounded(http.server.ThreadingHTTPServer)(("127.0.0.1", port), Handler)
     port = server.server_port
     if keep:
         keep(kept_now())

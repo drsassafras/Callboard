@@ -2,8 +2,8 @@
 
 A run of several workers (callboard/unittests.py) asks for as many as its project names; alone on the computer it has
 them all. With other runs under way (another project's board, a second terminal) each has its share of what the computer
-gives at once (``most``: three a CPU core), never more than it asked for and never fewer than one — so three boards
-at once are twenty-four workers between them on eight cores, not forty-eight and their checks besides. A run's share is
+gives at once (``most``: two a CPU core), never more than it asked for and never fewer than one — so three boards
+at once are sixteen workers between them on eight cores, not forty-eight and their checks besides. A run's share is
 worked out again as the others start and end: it grows as they finish.
 
 A run's part is kept for it, and what it isn't using of it (its queue down to one long test) the others may use
@@ -14,6 +14,7 @@ can't see the others) — one pool of workers for all of them. Which runs are
 under way is callboard/unittests.py's to keep (``Among``: a file a run, locked while it lives).
 """
 
+import math
 import os
 import threading
 import time
@@ -27,7 +28,7 @@ except ImportError:   # (Windows: no flock; every run has what it asked for — 
 SHARE = "share"   # the file in a run's queue folder that tells its workers how many of them work now (testfeed.Queue.has reads it)
 
 
-PER_CORE = 3      # the workers the computer gives at once, a CPU core: a first guess, most of them waiting on a tool or the disk more than they compute — set another for a computer in the file MOST
+PER_CORE = 2      # the workers the computer gives at once, a CPU core: measured on an 8-core Mac, where three a core left it loaded several times over (the tests compute, and each starts programs of its own) and two finished sooner — set another for a computer in the file MOST
 MOST = "most"     # the file among the runs under way (``folder``) that says how many workers the computer gives, where the user set it
 
 
@@ -46,13 +47,29 @@ def most(where: str = "") -> int:
     return PER_CORE * (os.cpu_count() or 1)
 
 
-PER_TOOL = 2      # the workers one tool has at most where nothing names how many, a CPU core: 16 of an 8-core computer's 24
+PER_TOOL = 1.5    # the workers one tool has at most where nothing names how many, a CPU core: 12 of an 8-core computer's 16, so a tool alone leaves room for the board's others
 
 
 def each(where: str = "") -> int:
     """The most workers one tool asks for where nothing names how many (PER_TOOL a core), never more than the
     computer gives at once (``most``): what a check tool's checks run in, and the tests' ``workers = "auto"``."""
-    return min(PER_TOOL * (os.cpu_count() or 1), most(where))
+    return max(1, min(int(PER_TOOL * (os.cpu_count() or 1)), most(where)))
+
+
+def per_tool(cores: int) -> int:
+    """The most workers one tool has on ``cores`` CPU cores (PER_TOOL a core, a part of one counted as one), never fewer
+    than one: what a run on fewer cores than the computer's (Docker's VM's) can use."""
+    return max(1, math.ceil(PER_TOOL * cores))
+
+
+def pages(asked: int) -> int:
+    """How many pages a browser draws at once for a run of ``asked`` workers: as many, but never more than the CPU
+    cores this process may use (``os.process_cpu_count``), never fewer than one. A page check's waiting is a browser's
+    drawing, and every page is several of its processes at work: past a page a core they starve each other (a 4-core
+    Docker VM's twelve at once spent most of their time waiting for the CPU, and pages that load in seconds timed out
+    at 30) — what the page checks (callboard/unittests.py's PAGES_AT_ONCE) and the accessibility check (webcheck's
+    job "workers") are told."""
+    return max(1, min(asked, os.process_cpu_count() or 1))
 
 
 LAST = 3          # the priority of a run that names none: after the tests' (1) and the previews' (2)
@@ -334,6 +351,64 @@ class Places:
     def close(self) -> None:
         """Out of the runs under way."""
         self.among.close()
+
+
+# The workers one page a browser draws weighs, against the computer's (``Borrowed``). Measured on the 8-core Mac,
+# Callboard's own 13 page checks: on average a page is a quarter of a core (96 s of processor time, node, Chromium and
+# the pages' servers together, at one page at once and at four alike), less than a test worker's 0.44 (the rest of
+# the suite: 453 s over 85 s, twelve workers); but a page's checks open about six tabs at once, each a Chromium renderer
+# of its own (up to 28 Chromium processes at four pages), and as they load and reload together one page takes 1.8
+# cores (its 99th percentile, a second at a time; 3.2 at most), where a worker — one Python — takes a core at most.
+# A page's reload, in such a moment, is what timed out on a busy computer: so a page weighs its burst, two workers.
+PAGE_WEIGHT = 2
+RUNS_VAR = "CALLBOARD_TESTS_RUNS"   # the folder of runs under way a run of tests is among (``folder``'s, as it saw it), told to its workers: what a page check there borrows from
+
+
+class Borrowed:
+    """Pages a browser draws at once, borrowed from the computer's workers for as long as it draws them: a run of its
+    own among the others (``Among``), asking for as many as it would draw (``pages``: never more than the cores), each
+    weighing PAGE_WEIGHT workers, and holding what's free of them as it starts — never fewer than one page. Each page is several of a browser's processes at
+    work, so a page check (the project's own, in its tests; the accessibility check's) drawing beside the rest of a
+    run's workers took more than the computer gives: in a 4-core VM its pages and twelve workers starved each other
+    until pages timed out. Held as a run, its pages count against what the run's other workers may have (they wait for
+    them: ``allowed``), and theirs against its. ``count``: the pages it may draw (``again``: more as they're free,
+    fewer as they're done with); ``with``, or ``close`` once drawn."""
+
+    def __init__(self, asked: int, where: str | None = None, limit: int | None = None, priority: int = PRIORITY["tests"]) -> None:
+        """``asked`` pages, among the runs in ``where`` (else the folder the run of tests this is part of was among,
+        RUNS_VAR, else ``folder()``), of ``limit`` workers (``most``)."""
+        self.asked = pages(asked)
+        self.among: Among | None = Among(self.asked * PAGE_WEIGHT, where or os.environ.get(RUNS_VAR) or None, limit, priority)
+        self.count = max(1, min(self.asked, self.among.allowed() // PAGE_WEIGHT))
+        # (all of them at work, and no more wanted: what it doesn't take of its part is the others')
+        self.among.tell(self.count * PAGE_WEIGHT, self.count * PAGE_WEIGHT)
+
+    def again(self, wanted: int | None = None) -> int:
+        """How many pages it may draw now, asked of the other runs again (a page check that takes on more pages as the
+        rest of the run's workers are done, and gives them back as its pages run out): ``wanted`` of them (all it asked
+        for where not given; never more), as many of those as are free now, never fewer than one — what's free counting
+        the pages it holds already as its own. The new ``count``."""
+        if self.among is None:
+            return self.count
+        want = self.asked if wanted is None else max(1, min(self.asked, wanted))
+        self.among.tell(self.count * PAGE_WEIGHT, want * PAGE_WEIGHT)   # (those it would have too: its part isn't lent to another while it asks)
+        self.count = max(1, min(want, self.among.allowed() // PAGE_WEIGHT))
+        self.among.tell(self.count * PAGE_WEIGHT, want * PAGE_WEIGHT)
+        return self.count
+
+    def __enter__(self) -> Borrowed:
+        """Borrowed, for as long as the ``with``."""
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        """Given back, however the ``with`` ended."""
+        self.close()
+
+    def close(self) -> None:
+        """Given back: out of the runs under way."""
+        if self.among is not None:
+            self.among.close()
+            self.among = None
 
 
 LENT_VAR = "CALLBOARD_LENT"   # the folder a run in a container is lent its workers through (``Lent``; the lender's: ``Lender``)

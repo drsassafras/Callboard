@@ -75,6 +75,34 @@ def venv(root: str) -> str:
     return ""
 
 
+def activated(root: str, env: dict) -> dict:
+    """``env`` as the project's own environment (``venv``) activated, where it has one: its bin first on PATH (the
+    install's PATH under it where ``env`` says none), VIRTUAL_ENV said (one already said kept: a .venv activated by
+    hand), its bin never put first twice (a by-hand run the board started). ``env`` as it was where there's none."""
+    where = venv(root)
+    if not where:
+        return env
+    env = dict(env)
+    env.setdefault("VIRTUAL_ENV", where)
+    bin_dir, path = os.path.join(where, "bin"), str(env.get("PATH") or home.env()["PATH"])
+    env["PATH"] = path if path.split(os.pathsep)[0] == bin_dir else bin_dir + os.pathsep + path
+    return env
+
+
+def run_tool(argv: list[str]) -> int:
+    """callboard tool <name> by hand (bin/callboard's): ``argv`` (the Python's flags, the tool's file, its arguments) run
+    in the project's Python as the board runs it — its .venv activated where it has one (``activated``: the tests see
+    its pytest, typecheck its packages), else the python3 on the PATH, as before. Its exit code, the shell's way (a
+    signal 128 and its number; Ctrl-C, which it's sent too, 130 here with nothing more said)."""
+    import subprocess
+    env = activated(ROOT, dict(os.environ))
+    try:
+        rc = subprocess.run(["python3", *argv], env=env, check=False).returncode
+    except KeyboardInterrupt:
+        return 130
+    return 128 - rc if rc < 0 else rc
+
+
 def venv_broken(where: str) -> str:
     """What's wrong with that environment, when its Python can't run (the Python it was made from has since gone: a
     Homebrew upgrade takes python@3.13 away, say): said with how to make it again. "" when it's whole."""
@@ -142,9 +170,7 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
     # its, on this computer — so callboard.toml names them plainly, the same for everyone (GitHub has none: its own Python).
     where = venv(root)
     broken = venv_broken(where) if where else ""
-    if where:
-        env.setdefault("VIRTUAL_ENV", where)
-        env["PATH"] = os.path.join(where, "bin") + os.pathsep + str(env.get("PATH") or home.env()["PATH"])   # (callboard's bin next: callboard tool …)
+    env = activated(root, env)   # (callboard's bin next: callboard tool …, which by hand runs in it the same way: run_tool)
     only, tty = req.get("only") or "", bool(req.get("tty"))
     # the code's context (the gate and whose rules, the branch): an integration that isn't for this branch, or isn't
     # at this gate (or, on GitHub, left out of the event), isn't part of the run
@@ -198,6 +224,12 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
             sec["after"] = [a for a in i["after"] if a in by or a == "sync"]
         if i.get("follows"):   # (starts once they've ended, however: it reads what they keep. Not on the board: nothing to wait for)
             sec["follows"] = [a for a in i["follows"] if a in by]
+        if i["kind"] == "websecurity" and sec.get("follows"):
+            # (what it reads of the tests is their page checks' record: once this run's page checks have kept theirs, of
+            # the code as it stands, it starts without waiting for the rest of the tests; asked of the tool itself, each
+            # time the record is written. An earlier run's record is never enough: the board asks only of this run's)
+            from callboard import websecurity
+            sec["sooner"] = {"file": websecurity.record_file(src), "cmd": "callboard tool websecurity current"}
         if i["stop_with"]:
             sec["stop_with"] = [a for a in i["stop_with"] if a in by]
         if i["kind"] == "audit":   # a, once it says there's code to audit and while the board runs: the audits page

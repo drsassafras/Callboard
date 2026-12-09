@@ -31,7 +31,7 @@ A decided CVE goes quiet; it's looked at again review_days on, and as soon as a 
 none (replace, patch, fork); a "not reachable" one stays decided with a fix.
 
 Where the CVEs come from: OSV (osv.dev) for the npm packages of each package-lock.json, the Python packages the project
-pins, and a listed dependency that says cve=osv:<ecosystem>:<name>; NVD (nvd.nist.gov, by its CPE) for a listed
+pins, the Go modules its go.mod requires and Go's own standard library at its version, and a listed dependency that says cve=osv:<ecosystem>:<name>; NVD (nvd.nist.gov, by its CPE) for a listed
 dependency that says cve=cpe:<vendor>:<product>; Trivy (the check tools', through callboard/checks.py) for the image
 of a project with a Dockerfile — the copy being checked (source(): callboard's, else this checkout), built here from it
 (build_local): its OS packages, and the Python packages the base image carries. Docker not running, or the build
@@ -197,15 +197,14 @@ def _cve_id(v: dict) -> str:
     return next((a for a in v.get("aliases") or [] if a.startswith("CVE-")), v.get("id", "?"))
 
 
-def _osv_fixed(v: dict, ecosystem: str, name: str) -> str:
-    for a in v.get("affected") or []:
-        p = a.get("package") or {}
-        if p.get("ecosystem") == ecosystem and p.get("name") == name:
-            for r in a.get("ranges") or []:
-                for e in r.get("events") or []:
-                    if e.get("fixed"):
-                        return str(e["fixed"])
-    return ""
+def _osv_fixed(v: dict, ecosystem: str, name: str, have: str = "") -> str:
+    """The release an advisory says fixes ``name``: with several (a fix in each line still kept up, as Go's own are), the
+    lowest above ``have``, so the one the pinned version moves to; the first named when none is above it or ``have`` isn't said."""
+    fixes = [str(e["fixed"]) for a in v.get("affected") or []
+             if (a.get("package") or {}).get("ecosystem") == ecosystem and (a.get("package") or {}).get("name") == name
+             for r in a.get("ranges") or [] for e in r.get("events") or [] if e.get("fixed")]
+    above = sorted((f for f in fixes if have and parse(f) > parse(have)), key=parse)
+    return above[0] if above else (fixes[0] if fixes else "")
 
 
 def _osv_severity(v: dict) -> str:
@@ -258,7 +257,7 @@ def osv_vulns(wanted: list[tuple[str, str, str, str]]) -> list[Vuln]:
     for i, found in osv([(eco, name, v) for _, eco, name, v in wanted]).items():
         dep, eco, name, version = wanted[i]
         for v in found:
-            out.append(Vuln(_cve_id(v), dep, version, "pin", _osv_fixed(v, eco, name), _when(v.get("published", "")),
+            out.append(Vuln(_cve_id(v), dep, version, "pin", _osv_fixed(v, eco, name, version), _when(v.get("published", "")),
                             _osv_severity(v), str(v.get("summary") or "")[:120], dep))
     return out
 
@@ -547,6 +546,50 @@ def parts(scan_images: list[str] | None = None, src: str | None = None) -> int:
     return len(PARTS) + (len(scan_images) if scan_images is not None else 2 if has_image(src) else 0)
 
 
+# what names the packages an image is built with, beside its Dockerfile: the files a build installs from
+NAMES_PACKAGES = re.compile(r"^(requirements.*\.(txt|in)|constraints.*\.txt|pyproject\.toml|setup\.(py|cfg)|Pipfile(\.lock)?|poetry\.lock|uv\.lock"
+                            r"|package(-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|go\.(mod|sum)|Cargo\.(toml|lock)|Gemfile(\.lock)?|\.dockerignore)$")
+
+
+def made_of(dockerfile: str) -> str:
+    """What the copy's image is made of, as far as its packages go, in one word: its Dockerfile (``dockerfile``, a path) and
+    every file of the copy that names packages (NAMES_PACKAGES), as they are now. "" when the Dockerfile can't be read."""
+    src = source()
+    try:
+        listed = subprocess.run(["git", "-C", src, "ls-files", "-co", "--exclude-standard"], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if listed.returncode != 0:
+        return ""
+    said = hashlib.sha256(code_sig().encode())
+    try:
+        with open(dockerfile, "rb") as fh:
+            said.update(hashlib.sha256(fh.read()).digest())
+    except OSError:
+        return ""
+    for rel in sorted(f for f in listed.stdout.splitlines() if NAMES_PACKAGES.match(os.path.basename(f))):
+        try:
+            with open(os.path.join(src, rel), "rb") as fh:
+                said.update(rel.encode() + b"\0" + hashlib.sha256(fh.read()).digest())
+        except OSError:
+            continue
+    return said.hexdigest()
+
+
+def built_before(made: str) -> str:
+    """The copy's image as the day's look built it, when it was made of the same (``made``: made_of) and its answers
+    are still the day's: its image ID, the build not run again. "" otherwise (never built, made of something else
+    since, a day old, or a look that had a part missing)."""
+    try:
+        with open(_saved("cves.json"), encoding="utf-8") as fh:
+            was = json.load(fh)
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(was, dict) or was.get("made") != made or not was.get("built") or time.time() - float(was.get("at") or 0) >= DAY:
+        return ""
+    return str(was["built"])
+
+
 def look(inv: dict, scan_images: list[str] | None = None, local: bool = False, fresh: bool = False, saved: bool = False,
          step: Callable[[str], None] | None = None,
          status: Callable[[str], None] | None = None) -> tuple[list[Vuln], dict[str, float], list[str]]:
@@ -563,7 +606,12 @@ def look(inv: dict, scan_images: list[str] | None = None, local: bool = False, f
     steps = len(scan_images) if scan_images is not None else 2 if dockerfile else 0
     noted: list[str] = []   # (what the look says of itself: not a part missing)
     built = ""
-    if scan_images is None and dockerfile and not saved:
+    made = made_of(dockerfile) if scan_images is None and dockerfile and not saved else ""
+    again = "" if fresh or not made else built_before(made)
+    if again:   # (built within the day from this Dockerfile and these packages: the same image, not built again)
+        built, scan_images, local = again, [local_image()], True
+        told(f"{LOCAL_LABEL} built")
+    elif scan_images is None and dockerfile and not saved:
         built, why = build_local(source(), dockerfile, doing)
         told(f"{LOCAL_LABEL} built" if built else f"{LOCAL_LABEL} not built")
         if built:
@@ -630,7 +678,7 @@ def look(inv: dict, scan_images: list[str] | None = None, local: bool = False, f
         os.makedirs(os.path.dirname(cache), exist_ok=True)
         with open(cache, "w", encoding="utf-8") as fh:
             json.dump({"at": time.time(), "sig": sig, "vulns": [asdict(v) for v in vulns], "released": released,
-                       "notes": noted}, fh)
+                       "notes": noted, "made": made if built else "", "built": built}, fh)
     return vulns, released, noted + notes
 
 
@@ -702,6 +750,11 @@ def judge(vulns: list[Vuln], plan: dict[str, tuple[str, str, str]], released: di
             else:   # (behind or for dev: a major release, or one upkeep can't move)
                 out.act.append((f"{v.id} in {where}", f"Fixed in {v.fixed}: {dep} {newest} is a major release, yours to move "
                                                       "(it fixes this)."))
+            continue
+        if fixed and v.kind == "pin" and dep not in plan:   # (a Go module, or Go itself: go.mod's, which upkeep doesn't move)
+            from callboard import upkeep
+            how = "a newer Go in go.mod (its go or toolchain line)" if dep == upkeep.GO_STDLIB else f"go get {dep}@v{v.fixed}"
+            out.act.append((f"{v.id} in {where}", f"Fixed in {v.fixed}: yours to move, with {how}."))
             continue
         age = _days(now - v.published) if v.published else 0
         if v.kind == "npm-via" and fixed:
