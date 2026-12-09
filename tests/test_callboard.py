@@ -8821,7 +8821,7 @@ class CatalogTests(unittest.TestCase):
         # the last run couldn't run it (exit 2): the part its last line names, broken
         data = devui.Data(runs=tempfile.mkdtemp(dir=TMP), root=repo)
         listed = [dict(got["unit"], evidence=[dict(x, off=False) for x in got["unit"]["evidence"]])]
-        with mock.patch.object(data, "view", lambda: {"blocks": [{"id": "unit", "rc": policy.BROKEN, "last": "the Go tests didn't run: go isn't installed"}]}):
+        with mock.patch.object(data, "view", lambda take=True: {"blocks": [{"id": "unit", "rc": policy.BROKEN, "last": "the Go tests didn't run: go isn't installed"}]}):
             data.broken(listed)
         self.assertEqual(listed[0]["evidence"][0]["broken"], "the Go tests didn't run: go isn't installed")
 
