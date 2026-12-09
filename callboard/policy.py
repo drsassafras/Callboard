@@ -178,6 +178,9 @@ class Setting:
     detect: str = ""          # a text's or a list's values found in the project, offered to pick on the page: the detector's
                               # name (callboard/detect.py's DETECTORS); what's found and not used is raised there until it's
                               # used or ignored ([ignored]), and a value used that the project no longer has is said
+    reads: str = ""           # a rule another kind of integration's check answers (release's translations: i18n's): it
+                              # applies only where the project has one of that kind on — a gate's new rules start without
+                              # it elsewhere (applies), and the page folds it away there ("don't apply here")
 
 
 @dataclass(frozen=True)
@@ -198,6 +201,8 @@ class Schema:
                 raise ValueError(f"{self.kind}.{name}: {s.kind!r} isn't a kind of setting {KINDS}")
             if not re.fullmatch(r"[a-z][a-z0-9_]*", name):
                 raise ValueError(f"{self.kind}: {name!r} isn't a setting's name (lowercase, digits, _)")
+            if s.reads and s.reads not in KIND_FILES:
+                raise ValueError(f"{self.kind}.{name}: reads = {s.reads!r} isn't a kind of integration ({', '.join(KIND_FILES)})")
 
 
 _SCHEMAS: dict[str, Schema] = {}
@@ -248,6 +253,23 @@ def starting_rules(rules: dict, cmd: str) -> dict:
                 elif any(isinstance(out.get(g), dict) for g in STAGES[:STAGES.index(gate)]):
                     out[gate] = dict(add)
     return out
+
+
+def applies(rules: dict, kind: str, kinds: set[str]) -> dict:
+    """An integration's starting rules (``kind``: its kind) without the ones that don't apply to the project: a rule
+    another kind's check answers (``Setting.reads``: release's translations, Translations') where the project has none
+    of that kind on (``kinds``: the kinds it has). Its other tables, and every rule of its own, as they are."""
+    sch = schema(kind) if kind in KIND_FILES else None
+    if sch is None:
+        return rules
+    away = {n for n, s in sch.settings.items() if s.reads and s.reads not in kinds}
+    return {k: {n: v for n, v in t.items() if n not in away} if k in STAGES and isinstance(t, dict) else t for k, t in rules.items()}
+
+
+def kinds_on(*tables: dict) -> set[str]:
+    """The kinds of the integrations a file's ``[integrations]`` tables have on (enabled isn't false): what a rule
+    another kind's check answers is told by (``applies``)."""
+    return {str(spec.get("kind") or id_) for table in tables for id_, spec in (table or {}).items() if isinstance(spec, dict) and spec.get("enabled") is not False}
 
 
 def options_for(sch: Schema, cmd: str) -> Schema:

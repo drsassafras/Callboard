@@ -81,10 +81,10 @@ I18N = Schema("i18n", "Translations", {
 
 RELEASE = Schema("release", "Release checks", {
     "version": Setting("level", "the version a new X.Y.0 above what's released, not tagged yet", label="Release version isn't a new one"),
-    "translations": Setting("level", "what the Translations integration holds at the release gate met (every text translated)", label="Texts aren't translated"),
-    "coverage": Setting("level", "the coverage bars of the release role met", full_only=True, label="Coverage bars aren't met"),
-    "audits": Setting("level", "the security audits' release rules met", full_only=True, label="Audit release rules aren't met"),
-    "looks": Setting("level", "every look approved into the style guide", label="Looks aren't approved"),
+    "translations": Setting("level", "what the Translations integration holds at the release gate met (every text translated)", reads="i18n", label="Texts aren't translated"),
+    "coverage": Setting("level", "the coverage bars of the release role met", full_only=True, reads="coverage", label="Coverage bars aren't met"),
+    "audits": Setting("level", "the security audits' release rules met", full_only=True, reads="audit", label="Audit release rules aren't met"),
+    "looks": Setting("level", "every look approved into the style guide", reads="style", label="Looks aren't approved"),
     "own": Setting("level", "each of the project's own release checks (own_checks) met", label="Release check of the project's own isn't met"),
     "own_checks": Setting("list", "the project's own release checks, each \"Name: command\": met where the command, run from the project's root, exits 0"),
     "version_also": Setting("list", "other files that say the version themselves (a script run on its own): bump moves them too", detect="version_also"),

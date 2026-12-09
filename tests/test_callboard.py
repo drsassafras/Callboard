@@ -8879,6 +8879,45 @@ class CatalogTests(unittest.TestCase):
         with self.assertRaises(policy.ConfigError):
             catalog.switch(cfg, cfg.own, "catalog:nothing", True)
 
+    def test_a_rule_another_kind_answers_starts_only_where_it_applies(self):
+        """A rule another kind of integration's check answers (policy.Setting reads: the Release checks' Looks aren't
+        approved, the Wardrobe's) is left out of a new integration's starting rules where the project has none of that
+        kind on, and kept where it has; the page folds it away in a gate's picker, one row to add one on purpose. A file
+        that says it already is never changed."""
+        from callboard import catalog, policy, schemas
+        self.assertEqual({n: s.reads for n, s in schemas.RELEASE.settings.items() if s.reads}, {"translations": "i18n", "coverage": "coverage", "audits": "audit", "looks": "style"})
+        with self.assertRaises(ValueError):
+            policy.Schema("release", "x", {"looks": policy.Setting("level", "x", reads="nothing")})
+        start = {"dev": {"version": "info", "looks": "info", "translations": "info"}, "release": {"looks": "fail", "own": "fail"}, "notes_dir": "changes"}
+        self.assertEqual(policy.applies(start, "release", {"tests"}), {"dev": {"version": "info"}, "release": {"own": "fail"}, "notes_dir": "changes"})
+        self.assertEqual(policy.applies(start, "release", {"style", "i18n"}), start)
+        self.assertEqual(policy.kinds_on({"a": {"kind": "style"}, "b": {"kind": "i18n", "enabled": False}, "coverage": {}}), {"style", "coverage"})
+        repo = self.project(self.BASE)
+        cfg = policy.Config(os.path.join(repo, "callboard.toml"), local=False)
+        gated = dict(cfg.own, gate=policy.layout("main"))
+        data = catalog.switch(cfg, gated, "catalog:release", True)
+        for gate in ("dev", "release"):
+            self.assertFalse({"looks", "translations", "audits", "coverage"} & set(data["release"][gate]), gate)
+        self.assertEqual((data["release"]["dev"]["version"], data["release"]["release"]["version"]), ("info", "fail"))   # (its own, as the starter has them)
+        self.assertEqual(policy.Config(cfg.path, data).check(), [])
+        # a Wardrobe on: Looks starts with the rest; one off isn't one on
+        style: dict[str, object] = {"kind": "style", "cmd": "callboard tool style"}
+        styled = dict(gated, integrations=dict(gated["integrations"], style=style))
+        self.assertEqual(catalog.switch(cfg, styled, "catalog:release", True)["release"]["release"]["looks"], "fail")
+        style["enabled"] = False
+        self.assertNotIn("looks", catalog.switch(cfg, styled, "catalog:release", True)["release"]["release"])
+        # a file that says one already: as it is
+        said = dict(gated, release={"release": {"looks": "fail"}})
+        self.assertEqual(catalog.switch(cfg, said, "catalog:release", True)["release"], {"release": {"looks": "fail"}})
+        # the page: folded away in the picker, each saying what it needs
+        html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
+        body = html[html.index("function ruleList("):html.index("function gateCard(")]
+        for said_ in ("(readsAway(s) ? away : offers).push(", 'key + ":away"', '" apply here"', "...(folded ? [] : away.map(offer))", "readsWhy(o.s)"):
+            self.assertIn(said_, body)
+        helper = html[html.index("function readsAway("):html.index("function ruleList(")]
+        for said_ in ("x.kind === s.reads && x.enabled", '", which doesn\'t apply to this project."', '", which isn\'t on here: tick it on Integrations first."'):
+            self.assertIn(said_, helper)
+
     def test_one_ticked_since_the_last_run_is_in_the_menu(self):
         """An integration on the board that no run has a block of yet (ticked on the Integrations page since): a block of
         its own, not run yet, its letter the file's, so the menu and the hub have every one that's on; one ticked off

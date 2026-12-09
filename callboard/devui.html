@@ -2672,6 +2672,16 @@ function autoBlock(part, reach) {
   if (!on && reach < at - 1) return PART_WORDS[PARTS[at - 2]] + " don't auto-upgrade here";
   return "";
 }
+// A rule another kind of integration's check answers (policy.py's Setting reads: the Release checks' Looks aren't
+// approved, the Wardrobe's): it doesn't apply where the project has none of that kind on, and why, with what the
+// Integrations page found for that kind (callboard/catalog.py's applies)
+function readsAway(s) { return !!s.reads && !CONFIG.integrations.some(x => x.kind === s.reads && x.enabled); }
+function readsWhy(s) {
+  const c = (CONFIG.catalog || []).find(x => x.kind === s.reads && x.catalog === s.reads) || (CONFIG.catalog || []).find(x => x.kind === s.reads) || {};
+  const name = c.title || s.reads;
+  return "Needs " + name + (c.in_file ? ", which is off here." : c.applies === "no" ? ", which doesn't apply to this project."
+    : c.tucked === "missing" ? ", which isn't on this computer." : ", which isn't on here: tick it on Integrations first.");
+}
 function ruleList(e, i, g, table, sch, key, base, opts) {
   opts = opts || {};
   const ro = RO(), gate = GATE_NAMES[g.id];
@@ -2839,7 +2849,7 @@ function ruleList(e, i, g, table, sch, key, base, opts) {
     if (!out.length) out.push(h("p", {class: "hint"}, opts.mode === "effect" ? "It runs here; nothing it finds fails or warns." : "Nothing of the project's own holds here."));
     return out;
   }
-  const offers = [], whole = [];
+  const offers = [], whole = [], away = [];
   for (const [name, s] of Object.entries(sch.settings)) {
     if (!isRule(s) || (s.tool && !runsTool(i.cmd, s.tool))) continue;
     const mine = shown.filter(r => r.name === name && !r.ghost);   // (the new rule open to change counts as set; a floor's, not shown, is offered: picked, it opens over the floor)
@@ -2854,10 +2864,10 @@ function ruleList(e, i, g, table, sch, key, base, opts) {
     const mate = one ? null : mine.find(r => r.n !== undefined && r.level !== free && (r.level === "fail" || r.level === "warn"));
     const start = mate ? freeBar(s, free, mate) : undefined;
     if (mate && start === undefined) continue;
-    offers.push({name, s, level: free, mate, start});
+    (readsAway(s) ? away : offers).push({name, s, level: free, mate, start});
   }
-  offers.sort((a, b) => (a.s.label || a.name).localeCompare(b.s.label || b.name));   // (by name: a rule's kin sit together; Off is a level in a rule's own row)
-  const open = (DRAFT._pick || "") === key;
+  for (const list of [offers, away]) list.sort((a, b) => (a.s.label || a.name).localeCompare(b.s.label || b.name));   // (by name: a rule's kin sit together; Off is a level in a rule's own row)
+  const open = (DRAFT._pick || "") === key, folded = (DRAFT._pick || "") !== key + ":away";
   const add = (o) => {   // a new rule's row, open to change
     const like = rows.find(r => r.name === o.name && r.n !== undefined) || (base || []).find(r => r.name === o.name && r.n !== undefined);
     const row = {name: o.name, s: o.s, level: o.level}, got = handed(o.name);
@@ -2875,14 +2885,23 @@ function ruleList(e, i, g, table, sch, key, base, opts) {
     DRAFT._edit = {at: key, row, w: {nogit: rows.some(x => x.name === o.name && x.nogit) || got.some(b => b.nogit), level: row.level, n: row.n, t: row.t ? Object.assign({}, row.t) : undefined}}; render(); focus();
   };
   if (opts.casc && fromName && !shown.some(r => !r.ghost)) out.push(h("div", {class: "inh"}, "Everything from " + fromName + ": nothing redefined here."));
-  out.push(offers.length
-    ? h("button", {class: "addr", "aria-expanded": String(open), onclick: () => { DRAFT._pick = open ? "" : key; render(); }},
-        h("span", {class: "plus", "aria-hidden": "true"}, "+"), "More " + e.title + " " + gate + " rules" + (opts.layered ? " of my own" : ""), h("span", {class: "muted"}, "· " + offers.length + " available"))
+  // (a rule another kind's check answers, where the project has none of that kind on: folded away in the picker, one
+  // row that names them, opened to add one on purpose — callboard/policy.py's applies, as a new rule's start leaves them out)
+  const offer = (o) => h("button", {class: "mi" + (readsAway(o.s) ? " dim" : ""), onclick: () => add(o)}, h("span", {}, ruleWords({name: o.name, s: o.s, level: o.level}, true)),
+    h("span", {class: "gsub"}, (handed(o.name).length ? "From " + fromName + ": a " + handedSays(o.name) + ". " : "") + o.s.doc + (readsAway(o.s) ? ". " + readsWhy(o.s) : "")));
+  const opener = open || !folded;
+  out.push(offers.length || away.length
+    ? h("button", {class: "addr", "aria-expanded": String(opener), onclick: () => { DRAFT._pick = opener ? "" : key; render(); }},
+        h("span", {class: "plus", "aria-hidden": "true"}, "+"), "More " + e.title + " " + gate + " rules" + (opts.layered ? " of my own" : ""),
+        h("span", {class: "muted"}, ["· " + offers.length + " available", away.length ? away.length + " " + (away.length === 1 ? "doesn't" : "don't") + " apply here" : ""].filter(Boolean).join(" · ")))
     : h("div", {class: "addr muted"}, rows.length ? "Every " + e.title + " rule is set here." : "It has no rule to set here."));
-  if (open && offers.length) out.push(h("div", {class: "picker"},
-    ...offers.map(o => h("button", {class: "mi", onclick: () => add(o)}, h("span", {}, ruleWords({name: o.name, s: o.s, level: o.level}, true)),
-      h("span", {class: "gsub"}, (handed(o.name).length ? "From " + fromName + ": a " + handedSays(o.name) + ". " : "") + o.s.doc))),
-    whole.length ? h("div", {class: "mi dim"}, h("span", {}, whole.join(" · ")), h("span", {class: "gsub"}, "not at " + gate + ": it only looks at what changed. Add " + (whole.length > 1 ? "them" : "it") + " at Release.")) : null));
+  if (opener) out.push(h("div", {class: "picker"},
+    ...offers.map(offer),
+    whole.length ? h("div", {class: "mi dim"}, h("span", {}, whole.join(" · ")), h("span", {class: "gsub"}, "not at " + gate + ": it only looks at what changed. Add " + (whole.length > 1 ? "them" : "it") + " at Release.")) : null,
+    away.length ? h("button", {class: "mi dim", "aria-expanded": String(!folded), onclick: () => { DRAFT._pick = folded ? key + ":away" : key; render(); }},
+      h("span", {}, (folded ? "+ " : "− ") + away.length + (offers.length ? " more" : "") + (away.length === 1 ? " doesn't" : " don't") + " apply here"),
+      h("span", {class: "gsub"}, away.map(o => o.s.label || o.name).join(" · ") + (folded ? ". Show them to add one anyway." : ". Pick one to add it anyway."))) : null,
+    ...(folded ? [] : away.map(offer))));
   return out;
 }
 function gateCard(e, i, draft, g, sch, floored) {

@@ -413,7 +413,11 @@ def switch(cfg: policy.Config, data: dict, key: str, on: bool) -> dict:
                 with open(policy.STARTER, "rb") as fh:
                     rules = tomllib.load(fh).get(e.get("rules") or cid) or {}
                 used = policy.stages(out)   # (a gate the project doesn't use holds nothing: its table isn't written)
-                out[id_] = {k: v for k, v in policy.starting_rules(copy.deepcopy(rules), str(e.get("cmd") or "")).items() if k not in policy.STAGES or k in used}
+                # (nor a rule another kind's check answers where the project has none of that kind on: Looks aren't
+                # approved without a Wardrobe; the page offers it folded away, to add on purpose)
+                kinds = policy.kinds_on(ints, {i["id"]: i for i in cfg.integrations(all_=True)})
+                start = policy.applies(policy.starting_rules(copy.deepcopy(rules), str(e.get("cmd") or "")), str(e.get("kind") or cid), kinds)
+                out[id_] = {k: v for k, v in start.items() if k not in policy.STAGES or k in used}
             return out
         key = id_
     spec = ints.get(key)

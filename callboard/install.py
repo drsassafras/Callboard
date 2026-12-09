@@ -548,7 +548,7 @@ def config_for(root: str, guest: bool = False) -> tuple[dict, list[dict]]:
     from callboard import baseline
     own = baseline.rows(root) if guest else {}
     for i in found:
-        rules = policy.starting_rules(copy.deepcopy(base.get(i["rules"], {})), i["cmd"])
+        rules = policy.applies(policy.starting_rules(copy.deepcopy(base.get(i["rules"], {})), i["cmd"]), i["kind"], policy.kinds_on(data["integrations"]))
         if guest:
             settings = policy.options_for(policy.schema(i["kind"]), i["cmd"]).settings
             rules = guest_rules(rules, {r["name"] for r in baseline.held(own, i["kind"], i["cmd"], settings)})
