@@ -208,6 +208,7 @@ class Data:
         self.lock = threading.Lock()
         self.wanted = ""   # (a block the board asked the page to show, not yet taken)
         self.wanted_seen: tuple | None = None   # (the board's "wanted" file as last taken: its inode, time and size)
+        self.where: tuple[str, int] | None = None   # (where the app's web page answers, as callboard status last said: the knock's address)
 
     # ------------------------------------------------------------- the records
     def runs(self) -> list[Run]:
@@ -424,6 +425,7 @@ class Data:
         mode = str(q.get("mode") or "")
         if mode not in MODES:
             mode = self._mode({})[0]
+        mark = local_mark() if mode == "local" else ""   # (taken first: an edit made while the NAS is asked is one it may not have seen)
         try:
             got = subprocess.run([self.script, "status", mode, "--json"], cwd=ROOT, capture_output=True, text=True, timeout=60,
                                  stdin=subprocess.DEVNULL, env={k: v for k, v in os.environ.items() if k not in ("CALLBOARD_PROGRESS", "CALLBOARD_STEP")})
@@ -438,7 +440,23 @@ class Data:
             return {"error": said[-1] if said else f"'callboard status' said nothing (exit {got.returncode})", "mode": mode}
         if st.get("formula", "truenas-app") == "truenas-app":   # (an app that may be a Dionysus: asked who it is; another kind of remote isn't)
             st["hello"] = hello(str(st.get("host") or ""), st.get("web_port"))
+            port = st.get("web_port")
+            self.where = (str(st.get("host") or ""), port) if isinstance(port, int) and not isinstance(port, bool) else None
+        if mark:
+            st["mark"] = mark
         return st
+
+    def edits(self, q: dict) -> dict:
+        """The Local Copy's files as they stand now, as one word (local_mark; no SSH): what the Connected to card asks every
+        few seconds, to ask callboard status again once the folder has changed since it last did."""
+        return {"mark": local_mark()}
+
+    def knock(self, q: dict) -> dict:
+        """The Dionysus at the address callboard status last found, asked now and quickly (its open hello alone, no SSH):
+        what the Connected to card asks every couple of seconds while the app starts up again after a restart or a push."""
+        if not self.where:
+            return {"url": "", "error": "no address to ask"}
+        return hello(*self.where, timeout=2.0)
 
     def look(self, q: dict) -> dict:
         """A Tour's remote looked at now, for its card's lights on the Integrations page (callboard/discover.py: found,
@@ -1203,6 +1221,30 @@ class _env:
         os.environ.update(self.saved)
 
 
+def local_mark() -> str:
+    """The Local Copy as it stands, as one word that changes when it does: each of the project's files (what git keeps
+    or would, checks.project_files) by its name, size and when it was last written, and the commit checked out. An edit,
+    a new file, one deleted or a commit changes it, an edit to a file that was already uncommitted too. "" where nothing
+    can be listed."""
+    import hashlib
+
+    from callboard import checks
+    h = hashlib.sha256()
+    try:
+        head = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+        h.update(head.stdout.strip().encode() + b"\n")
+    except (OSError, subprocess.SubprocessError):
+        pass
+    files = checks.project_files("*")
+    for f in files:
+        try:
+            st = os.stat(os.path.join(ROOT, f))
+        except OSError:
+            continue
+        h.update(f"{f}\0{st.st_size}\0{st.st_mtime_ns}\n".encode())
+    return h.hexdigest()[:16] if files else ""
+
+
 def fingerprint(public: str) -> str:
     """A Dionysus's fingerprint, of its public key, as its own pages show it: three groups of four characters."""
     import hashlib
@@ -1624,7 +1666,7 @@ def serve(data: Data, open_browser: bool = True, port: int = 0, ready=None, firs
 
     def served(token: str) -> str:
         return html.replace("__TOKEN__", token, 1).replace("/*BEAT*/", devpage.beat(token, 5), 1)
-    routes_get = {"/api/run": lambda q: data.view(), "/api/output": data.log, "/api/detail": data.detail, "/api/status": data.status,
+    routes_get = {"/api/run": lambda q: data.view(), "/api/output": data.log, "/api/detail": data.detail, "/api/status": data.status, "/api/hello": data.knock, "/api/edits": data.edits,
                   "/api/config": data.config, "/api/pins": data.pins, "/api/gates": memo.read(data.gates),   # (the Gates page: one read, as /api/config is)
                   "/api/browsers": data.browsers, "/api/look": data.look}
     routes_post = {"/api/scan": data.scan, "/api/rerun": data.rerun, "/api/push": data.push, "/api/restart": data.restart, "/api/setup": data.setup,

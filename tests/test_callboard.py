@@ -1966,6 +1966,193 @@ class UITests(unittest.TestCase):
         conn = page[page.index("function connected() {"):]
         self.assertLess(conn.index('if (!installed("tour")) return null;'), conn.index("askStatus(false);"))   # (before the NAS is asked)
 
+    @needs(command="git")
+    def test_the_local_copys_mark_changes_with_every_edit_and_status_carries_it(self):
+        """local_mark: the Local Copy as one word, changed by an edit to a clean file, another edit to a file that's already
+        uncommitted, a new file, one deleted and a commit, and not by a file git ignores. callboard status for the Local Copy
+        carries the mark it was asked with (/api/status: its "mark"), and /api/edits answers the mark as it is now."""
+        import subprocess
+
+        from callboard import checks, devui
+        root = tempfile.mkdtemp(dir=TMP)
+        git = lambda *a: subprocess.run(["git", "-C", root, "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)
+        git("init", "-q")
+        _write(root, "a.py", "a = 1\n")
+        _write(root, ".gitignore", "skip/\n")
+        git("add", "-A")
+        git("commit", "-qm", "one")
+
+        stamp = [10**18]
+
+        def touched(rel: str, text: str) -> None:   # (written, with a time of its own: a quick filesystem's clock may not move)
+            stamp[0] += 1
+            os.utime(_write(root, rel, text), ns=(stamp[0], stamp[0]))
+        with mock.patch.object(devui, "ROOT", root), mock.patch.object(checks, "ROOT", root):
+            marks = [devui.local_mark()]
+            touched("a.py", "a = 2\n")
+            marks.append(devui.local_mark())   # (a clean file edited)
+            touched("a.py", "a = 3\n")
+            marks.append(devui.local_mark())   # (edited again: it was uncommitted already)
+            touched("b.py", "b = 1\n")
+            marks.append(devui.local_mark())   # (a new file)
+            os.remove(os.path.join(root, "b.py"))
+            marks.append(devui.local_mark())   # (deleted)
+            git("commit", "-qam", "two")
+            marks.append(devui.local_mark())   # (a commit)
+            touched("skip/x.log", "x")
+            ignored = devui.local_mark()   # (what git ignores: not the copy)
+            self.assertTrue(all(marks))
+            self.assertEqual(len(set(marks[:4]) | {marks[5]}), 5, marks)
+            self.assertEqual(ignored, marks[5])
+            data = devui.Data(runs=tempfile.mkdtemp(dir=TMP), root=root)
+            self.assertEqual(data.edits({}), {"mark": marks[5]})
+            answer = mock.Mock(stdout=json.dumps({"formula": "home-assistant", "changes": {"known": True, "total": 0}}), stderr="", returncode=0)
+            with mock.patch.object(devui.subprocess, "run", return_value=answer), mock.patch.object(devui, "local_mark", return_value="m"):
+                self.assertEqual(data.status({"mode": "local"})["mark"], "m")
+                self.assertNotIn("mark", data.status({"mode": "dev"}))   # (only the Local Copy changes under the page)
+        self.assertIn('"/api/edits": data.edits', _read(os.path.join(DEVLIB, "devui.py"), encoding="utf-8"))
+
+    @needs(command="node")
+    def test_the_card_asks_again_once_the_local_copy_changes(self):
+        """In sync, then the Local Copy edited: every EDITS_EVERY the page asks /api/edits for the folder's mark, and once it
+        isn't the one callboard status was asked with, status is asked again, the card kept as it was until the answer
+        (no "Asking the remote…"), then the answer shown. The same mark: nothing asked of the NAS. Another code picked, or a
+        push or restart under way: not asked."""
+        html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
+        script = (html[html.index("let WAKING = null;"):html.index("// Whether the page's server stopped answering")] +
+                  html[html.index("function askStatus(force"):html.index("// Beside Restart: how the checks stand")] +
+                  html[html.index("async function poll()"):html.index("function pickers()")])
+        js = r"""
+const h = (tag, attrs, ...kids) => ({tag, attrs: attrs || {}, kids: kids.flat().filter(k => k !== null && k !== undefined)});
+const text = (n) => typeof n === "string" ? n : n.kids.map(text).join("");
+let VIEW = null, SHOWN = null, LOGS = {}, DETAILS = {}, CODE = "", STATUS = {}, WAS_BUSY = "", MISSES = 0, LOST = false, renders = 0;
+const LOST_AFTER = 3, CODES = {local: "Local", dev: "Dev"}, render = () => { renders++; }, editing = () => false, go = () => {}, lightGates = () => {};
+const installed = () => true, runBtn = (w) => h("button", {}, w), tally = () => null, trusted = (x) => x, stIdenticon = () => "", ago = () => "now";
+let picked = "local"; const code = () => picked, busy = (s) => !!(((VIEW || {}).jobs || {})[s] || {}).running;
+let now = 1000000; Date.now = () => now;
+const asked = [];
+let answers = {}, held = null;
+const api = (path) => {
+  asked.push(path.split("?")[0]);
+  const a = answers[path.split("?")[0]];
+  if (a === "hold") return new Promise(r => { held = r; });
+  return Promise.resolve(JSON.parse(JSON.stringify(a)));
+};
+const st = (mark, total) => ({app: "myapp", host: "nas", web_port: 8643, user: "admin", dest: "/mnt/x", reachable: true, label: "Local Copy", commit: "abc + uncommitted",
+                               changes: {known: true, total, changed: total}, mark, hello: {url: "http://nas:8643", fingerprint: "F"}});
+const settle = () => new Promise(r => setImmediate(r));
+const card = () => text(connected());
+const n = (p) => asked.filter(x => x === p).length;
+""" + script + r"""
+(async () => {
+  const out = {};
+  answers = {"/api/run": {run: "r", gates: null, jobs: {}}, "/api/status": st("m1", 0), "/api/edits": {mark: "m1"}};
+  connected(); await settle(); out.first = card();
+  await poll(); await settle(); out.same = [n("/api/edits"), n("/api/status")];          // (the same mark: the NAS not asked)
+  now += 1000; await poll(); await settle(); out.soon = n("/api/edits");                  // (not again within EDITS_EVERY)
+  answers["/api/edits"] = {mark: "m2"}; answers["/api/status"] = "hold";
+  now += 3000; await poll(); await settle(); out.changed = [n("/api/edits"), n("/api/status")];
+  out.meanwhile = card();                                                                 // (the card as it was, not "Asking the remote…")
+  now += 3000; await poll(); await settle(); out.once = [n("/api/edits"), n("/api/status")];   // (asked once, not again while it's awaited)
+  held(st("m2", 1)); await settle(); out.after = card();
+  // (a push under way, or another code picked: not asked)
+  answers["/api/edits"] = {mark: "m3"}; answers["/api/status"] = st("m3", 0);
+  answers["/api/run"] = {run: "r", gates: null, jobs: {remote: {running: true}}};
+  const before = n("/api/edits");
+  now += 3000; await poll(); await settle(); out.pushing = n("/api/edits") - before;
+  answers["/api/run"] = {run: "r", gates: null, jobs: {remote: {running: false, rc: 1}}}; await poll(); await settle();
+  picked = "dev"; STATUS.dev = Object.assign(st("", 0), {label: "Committed Copy on Dev"});
+  const dev = n("/api/edits"); now += 3000; await poll(); await settle(); out.dev = n("/api/edits") - dev;
+  console.log(JSON.stringify(out));
+})().catch(e => { console.error(e.stack); process.exit(1); });
+"""
+        got = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=60)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        r = json.loads(got.stdout)
+        self.assertIn("In sync with Local Copy (abc + uncommitted)", r["first"])
+        self.assertEqual(r["same"], [1, 1])
+        self.assertEqual(r["soon"], 1)
+        self.assertEqual(r["changed"], [2, 2])
+        self.assertIn("In sync with Local Copy", r["meanwhile"])
+        self.assertNotIn("Asking the remote", r["meanwhile"])
+        self.assertEqual(r["once"], [2, 2])
+        self.assertIn("1 file to push from Local Copy (abc + uncommitted): 1 changed", r["after"])
+        self.assertEqual(r["pushing"], 0)
+        self.assertEqual(r["dev"], 0)
+
+    @needs(command="node")
+    def test_after_a_restart_the_card_waits_for_the_app_and_knocks_often(self):
+        """A Restart or a Push from here done (the remote's slot ended well): the Connected to card says the app is starting
+        up, not the error, and knocks (/api/hello) every WAKE_EVERY while it waits; its answer shows at once. Only after
+        WAKE_FOR without one is the error said, with how long it was waited for; a restart that failed isn't waited for."""
+        html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
+        script = (html[html.index("let WAKING = null;"):html.index("// Whether the page's server stopped answering")] +
+                  html[html.index("function askStatus(force"):html.index("// Beside Restart: how the checks stand")] +
+                  html[html.index("async function poll()"):html.index("function pickers()")])
+        js = r"""
+const h = (tag, attrs, ...kids) => ({tag, attrs: attrs || {}, kids: kids.flat().filter(k => k !== null && k !== undefined)});
+const text = (n) => typeof n === "string" ? n : n.kids.map(text).join("");
+let VIEW = null, SHOWN = null, LOGS = {}, DETAILS = {}, CODE = "", STATUS = {}, WAS_BUSY = "", MISSES = 0, LOST = false, renders = 0;
+const LOST_AFTER = 3, CODES = {local: "Local"}, render = () => { renders++; }, editing = () => false, go = () => {}, lightGates = () => {};
+const installed = () => true, runBtn = (w) => h("button", {}, w), tally = () => null, trusted = (x) => x, stIdenticon = () => "", ago = () => "now";
+const code = () => "local", busy = (s) => !!(((VIEW || {}).jobs || {})[s] || {}).running;
+let now = 1000000; Date.now = () => now;
+const asked = [];
+let answers = {};
+const api = (path) => { asked.push(path); const a = answers[path.split("?")[0]]; return a instanceof Error ? Promise.reject(a) : Promise.resolve(JSON.parse(JSON.stringify(a))); };
+const down = {app: "plex-cache-dev", host: "nas", web_port: 8643, user: "admin", dest: "/mnt/x", reachable: true, label: "Local Copy", changes: {known: true, total: 0},
+              hello: {url: "http://nas:8643", error: "[Errno 61] Connection refused"}};
+const up = {url: "http://nas:8643", fingerprint: "AAAA-BBBB-CCCC", identity: {id: "i1"}, name: "Den", version: "1.2"};
+const settle = () => new Promise(r => setImmediate(r));
+const card = () => text(connected());
+const view = (running, rc) => ({run: "r", gates: null, jobs: {remote: {what: "the restart", running, rc}}});
+""" + script + r"""
+(async () => {
+  const out = {};
+  answers = {"/api/run": view(true, null), "/api/status": down, "/api/hello": {url: "http://nas:8643", error: "refused"}};
+  await poll();                                            // (the restart under way)
+  answers["/api/run"] = view(false, 0);
+  await poll(); out.waking = !!WAKING;                     // (it's done: the wait starts, the NAS is asked again)
+  connected(); await settle();                             // (callboard status: the app not answering yet)
+  out.during = card();
+  const knocks = () => asked.filter(p => p === "/api/hello").length;
+  await poll(); await settle(); out.first = knocks();       // (the first knock at once)
+  now += 1000; await poll(); await settle(); out.soon = knocks();   // (not again within WAKE_EVERY)
+  now += 1000; await poll(); await settle(); out.again = knocks();
+  now += 10000; out.later = card();
+  answers["/api/hello"] = up;
+  now += 2000; await poll(); await settle();
+  out.answered = [WAKING, card()];
+  // (one that never answers: the error, with how long it was waited for)
+  STATUS = {}; answers["/api/hello"] = {url: "http://nas:8643", error: "refused"};
+  answers["/api/run"] = view(true, null); await poll();
+  answers["/api/run"] = view(false, 0); await poll(); connected(); await settle();
+  now += WAKE_FOR; await poll(); out.gaveUp = card();
+  askStatus(true); out.refreshed = WAKING;                 // (refresh: the card as it is now)
+  // (a restart that failed: no wait)
+  answers["/api/run"] = view(true, null); await poll();
+  answers["/api/run"] = view(false, 1); await poll(); out.failed = WAKING;
+  console.log(JSON.stringify(out));
+})().catch(e => { console.error(e.stack); process.exit(1); });
+"""
+        got = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=60)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        r = json.loads(got.stdout)
+        self.assertTrue(r["waking"])
+        self.assertIn("Starting up…", r["during"])
+        self.assertNotIn("Connection refused", r["during"])
+        self.assertIn("Restarted: waiting for plex-cache-dev to answer at http://nas:8643 (", r["during"])
+        self.assertIn(" so far, up to 2 min)", r["during"])
+        self.assertEqual((r["first"], r["soon"], r["again"]), (1, 1, 2))
+        self.assertIn("(12 s so far,", r["later"])
+        self.assertIsNone(r["answered"][0])
+        self.assertIn("AAAA-BBBB-CCCC", r["answered"][1])
+        self.assertNotIn("waiting", r["answered"][1])
+        self.assertIn("No Dionysus answers at http://nas:8643: [Errno 61] Connection refused (no answer in the 2 min since the restart)", r["gaveUp"])
+        self.assertNotIn("Restarted: waiting", r["gaveUp"])
+        self.assertIsNone(r["refreshed"])
+        self.assertIsNone(r["failed"])
+
     def test_the_hub_shows_the_newest_word_on_each_block(self):
         """callboard/devui.py's view: the last full run's blocks (a run, or the checks alone), each from the newest record that has
         it — a block run again on its own, the copy alone, over it — with what it said the time before; the run under way
@@ -19155,6 +19342,7 @@ class UIEdgeTests(unittest.TestCase):
 
     def test_how_the_remote_stands_is_asked_now(self):
         devui, data = self.devui, self.data
+        self.enterContext(mock.patch.object(devui, "local_mark", return_value=""))   # (its git isn't asked: what's faked below answers callboard status alone)
 
         def answers(got):
             def run(cmd, **kw):
@@ -19172,8 +19360,15 @@ class UIEdgeTests(unittest.TestCase):
             self.assertEqual(data.status({})["error"], "'callboard status' said nothing (exit 3)")
         with answers((0, '{"formula": "ssh-folder", "host": "nas"}', "")):
             self.assertEqual(data.status({}), {"formula": "ssh-folder", "host": "nas"})
+        # (the knock, while the app starts up: its hello alone, where callboard status last found it; nowhere to ask before that)
+        self.assertEqual(data.knock({}), {"url": "", "error": "no address to ask"})
         with answers((0, '{"host": "nas.local", "web_port": 8080}', "")), mock.patch.object(devui, "hello", lambda host, port: {"url": f"http://{host}:{port}"}):
             self.assertEqual(data.status({})["hello"], {"url": "http://nas.local:8080"})
+        with mock.patch.object(devui, "hello", lambda host, port, timeout=4.0: {"url": f"http://{host}:{port}", "timeout": timeout}):
+            self.assertEqual(data.knock({}), {"url": "http://nas.local:8080", "timeout": 2.0})
+        with answers((0, '{"host": "nas.local", "web_port": true}', "")), mock.patch.object(devui, "hello", lambda host, port: {"url": "", "error": "no address to ask"}):
+            data.status({})
+        self.assertEqual(data.knock({}), {"url": "", "error": "no address to ask"})   # (no port said: nowhere to knock)
 
         # (the Dionysus that answers there: who it is, by its open hello)
         class Answer(io.BytesIO):

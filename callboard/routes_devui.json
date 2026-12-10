@@ -53,6 +53,8 @@
     "mode": "text 40"
    }
   },
+  "GET /api/hello": {},
+  "GET /api/edits": {},
   "GET /api/config": {},
   "GET /api/pins": {
    "query": {

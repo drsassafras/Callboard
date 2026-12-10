@@ -88,6 +88,18 @@ const LEVELS = ["fail", "warn", "info", "off"];
 // Connected to: the code picked to push (the last run's until one is picked here), how the NAS stands beside each code
 // as callboard status last said (by code; null while it's asked), and whether a run from here was under way at the last poll
 let CODE = "", STATUS = {}, WAS_BUSY = "";
+// After a Restart or a Push from here (each restarts the app), the app takes a little while to answer again: the card says
+// it's starting up rather than giving the error, and knocks (its hello alone, /api/hello: no SSH) every WAKE_EVERY until it
+// answers, then shows it at once. Only after WAKE_FOR with no answer is what's wrong said. WAKING: {since, last, asking,
+// over} from the end of the restart until it answers, the card is refreshed or another push or restart starts; else null.
+let WAKING = null;
+const WAKE_EVERY = 2000, WAKE_FOR = 120000;
+// The Local Copy changes after callboard status looked (an edit, a file added or deleted, a commit), so while it's the code
+// picked the page asks the server every EDITS_EVERY for its word for the folder as it stands (/api/edits: no SSH); once
+// that differs from the one status was asked with (its mark), status is asked again, the card kept as it is meanwhile.
+// EDITS: {last, asking}: when it was last asked, and whether an answer is awaited.
+let EDITS = {last: 0, asking: false};
+const EDITS_EVERY = 3000;
 // Whether the page's server stopped answering: said at the top of every page (lostBanner) until it answers again. Only
 // the poll decides it, and only once LOST_AFTER polls in a row got no answer at all (MISSES): one request that failed
 // (a tab woken from the background, the network changing, a slow moment while a run works hard) isn't a server gone,
@@ -487,12 +499,46 @@ function actions(extra) {
 }
 // ---------------------------------------------------------------- Connected to: where callboard pushes, and how it stands
 function code() { return CODE || (VIEW && CODES[VIEW.mode] ? VIEW.mode : "local"); }
-function askStatus(force) {   // callboard status for the code picked (once, unless asked again: refresh, a push or restart done)
-  const c = code();
-  if (STATUS[c] !== undefined && !force) return;
-  STATUS[c] = null;
-  api("/api/status?mode=" + encodeURIComponent(c)).then(st => { STATUS[c] = st; render(); }).catch(err => { STATUS[c] = {error: err.message, mode: c}; render(); });
+function askStatus(force, quiet) {   // callboard status for the code picked (once, unless asked again: refresh, a push or restart done, the files changed)
+  const c = code(), was = STATUS[c];
+  if (was !== undefined && !force) return;
+  if (quiet && was) was.again = true;   // (the files changed: the card as it was until the answer, asked once)
+  else {
+    if (force && WAKING && WAKING.over) WAKING = null;   // (refreshed after the wait gave up: the card as it is now)
+    STATUS[c] = null;
+  }
+  const mine = quiet && was ? was : null, take = (st) => { if (!mine || STATUS[c] === mine) { STATUS[c] = st; render(); } };   // (refreshed meanwhile: that answer's)
+  api("/api/status?mode=" + encodeURIComponent(c)).then(take).catch(err => take({error: err.message, mode: c}));
 }
+// The Local Copy looked at again (EDITS), from the poll: asked again of the NAS once its files aren't as status saw them
+function edits() {
+  const c = code(), st = STATUS[c], now = Date.now();
+  if (c !== "local" || !st || !st.mark || st.again || EDITS.asking || now - EDITS.last < EDITS_EVERY || busy("remote")) return;
+  EDITS.asking = true; EDITS.last = now;
+  api("/api/edits").then(e => {
+    EDITS.asking = false;
+    if (STATUS[c] === st && e.mark && e.mark !== st.mark) askStatus(true, true);
+  }, () => { EDITS.asking = false; });
+}
+// The knock while the app starts up (WAKING), asked from the poll: every WAKE_EVERY, one at a time, once callboard status
+// has said where the app is and that it isn't answering yet. Its answer goes straight into the card; WAKE_FOR without
+// one and the wait is over (the error is said, with how long it was waited for).
+function wake() {
+  const w = WAKING, st = STATUS[code()];
+  if (!w || w.over || w.asking || !st || !st.hello) return;
+  if (!st.hello.error) { WAKING = null; return; }   // (it answered callboard status itself)
+  const now = Date.now();
+  if (now - w.since >= WAKE_FOR) { w.over = true; return; }
+  if (now - w.last < WAKE_EVERY) return;
+  w.asking = true; w.last = now;
+  api("/api/hello").then(he => {
+    w.asking = false;
+    if (WAKING !== w || he.error) return;
+    for (const k of Object.keys(STATUS)) if (STATUS[k] && STATUS[k].hello) STATUS[k].hello = he;   // (the same app, whichever code is picked)
+    WAKING = null; render();
+  }, () => { w.asking = false; });
+}
+function waitSaid(ms) { const s = Math.round(ms / 1000); return s < 60 ? s + " s" : Math.floor(s / 60) + " min" + (s % 60 ? " " + (s % 60) + " s" : ""); }
 function connected() {
   if (!installed("tour")) return null;   // (no Tour: nothing to be connected to, nor the NAS asked)
   const c = code(), st = STATUS[c];
@@ -506,11 +552,14 @@ function connected() {
   if (!st) return h("section", {class: "card conn", module: "tour", "aria-label": "Connected to"}, head, h("p", {class: "hint"}, st === null ? "Asking the remote…" : ""), acts);
   if (st.error && !st.host) return h("section", {class: "card conn", module: "tour", "aria-label": "Connected to"}, head, h("div", {class: "banner bn-" + (st.slow ? "warn" : "fail")}, h("span", {class: "light l-" + (st.slow ? "warn" : "fail")}), st.error), acts);
   const he = st.hello || {}, id = he.identity || {};
+  const waiting = !!(he.error && WAKING && !WAKING.over), gaveUp = !!(he.error && WAKING && WAKING.over);
   const pic = h("span", {class: "connpic"});
   pic.innerHTML = trusted(he.fingerprint || id.id ? stIdenticon(id.id || he.fingerprint) : "");   // (the identity the app's own pages show)
   const who = h("div", {class: "who"}, pic, h("div", {class: "grow"},
     h("div", {class: "what"}, h("strong", {}, st.app), " on " + st.host + (st.web_port ? ":" + st.web_port : "")),
-    he.error ? h("div", {class: "det muted"}, "No Dionysus answers at " + (he.url || st.host) + ": " + he.error)
+    waiting ? h("div", {class: "det muted"}, "Starting up…")
+    : he.error ? h("div", {class: "det muted"}, "No Dionysus answers at " + (he.url || st.host) + ": " + he.error +
+        (gaveUp ? " (no answer in the " + waitSaid(WAKE_FOR) + " since the restart)" : ""))
       : h("div", {class: "det"}, h("span", {class: "mono fp", title: id.id || ""}, he.fingerprint || id.short || ""),
           id.source && id.source !== "own" && id.short ? h("span", {class: "muted"}, " · " + id.source + " " + id.short) : null,
           h("span", {class: "muted"}, [he.name, he.version ? "Dionysus " + he.version : ""].filter(Boolean).map(x => " · " + x).join(""))),
@@ -528,6 +577,8 @@ function connected() {
   const last = [st.pushed && st.pushed.at ? "Last push " + ago(st.pushed.at) + " (" + [st.pushed.mode, st.pushed.commit].filter(Boolean).join(", ") + ")" : "No push from callboard yet",
                 st.restarted_at && (!st.pushed || st.restarted_at !== st.pushed.at) ? "restarted " + ago(st.restarted_at) : ""].filter(Boolean).join(" · ");
   return h("section", {class: "card conn", module: "tour", "aria-label": "Connected to"}, head, who,
+    waiting ? h("div", {class: "banner bn-testing", role: "status"}, h("span", {class: "light l-testing"}),
+      "Restarted: waiting for " + st.app + " to answer at " + (he.url || st.host) + " (" + waitSaid(Date.now() - WAKING.since) + " so far, up to " + waitSaid(WAKE_FOR) + ")") : null,
     h("div", {class: "banner bn-" + tone}, h("span", {class: "light l-" + tone}), said),
     h("div", {class: "muted small"}, last), acts);
 }
@@ -3386,8 +3437,11 @@ async function poll() {
     if (VIEW.run !== SHOWN) { SHOWN = VIEW.run; LOGS = {}; DETAILS = {}; }   // (another record: its own output, asked afresh)
     for (const kept of [LOGS, DETAILS])   // (asked while the server was away, "Failed to fetch": it answers now, so ask again)
       for (const id of Object.keys(kept)) if (kept[id] && kept[id].gone) delete kept[id];
-    const going = Object.keys(VIEW.jobs || {}).filter(s => busy(s));
-    if (WAS_BUSY.split(",").some(s => s && !going.includes(s))) STATUS = {};   // (a run from here just ended — a push or restart above all: the NAS asked again)
+    const going = Object.keys(VIEW.jobs || {}).filter(s => busy(s)), was = WAS_BUSY.split(",");
+    if (was.some(s => s && !going.includes(s))) STATUS = {};   // (a run from here just ended — a push or restart above all: the NAS asked again)
+    if (going.includes("remote")) WAKING = null;   // (another push or restart under way: its own wait once it's done)
+    else if (was.includes("remote") && ((VIEW.jobs || {}).remote || {}).rc === 0) WAKING = {since: Date.now(), last: 0, asking: false, over: false};   // (the app restarted: give it time to come up)
+    wake(); edits();
     WAS_BUSY = going.join(",");
     if (VIEW.wanted) go(VIEW.wanted === "hub" ? "hub" : VIEW.wanted);
     else if (!editing()) render();   // (not while a field is in use: drawn again, an open drop-down would close, a typed number lose its place)
