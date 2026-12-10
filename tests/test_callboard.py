@@ -11516,6 +11516,44 @@ console.log(JSON.stringify([
         for bit in ("if (!opened && await anchor(ss))", 'anchor: s.anchored ? await box(s.p, "data-style-anchor") : null', "x.g.placed"):
             self.assertIn(bit, js, bit)
 
+    def test_a_new_part_is_pictured_whole_with_the_part_of_the_page_both_sides_have(self):
+        """A new rule's element (a step's dashed number circle, which the Before doesn't have) is pictured with its anchor
+        on both sides when the two fit in one picture (still.js placed): the After round the anchor and the element, the
+        Before round its anchor the same size, lined up on it — the card as it was beside the card with the new part in
+        it, not a crop of the same page coordinates. Too far apart (a new step at the foot of a long list), the Before is
+        pictured round the part of its page the anchor is in (the card as it was), never at the element's distance from
+        the anchor, which on a page that changed below the anchor is something else."""
+        script = r"""
+const { crops } = require(process.argv[1]);
+const size = { w: 1280, h: 3000 };
+const opts = { minW: 640, maxH: 600, pad: 24 };
+const after = { box: { x: 300, y: 1500, w: 700, h: 120 }, anchor: { x: 280, y: 1300, w: 400, h: 30 }, size };
+const before = { box: null, anchor: { x: 280, y: 700, w: 400, h: 30 }, size };
+console.log(JSON.stringify([
+  crops({ before, after }, opts),
+  crops({ before, after: { ...after, box: { ...after.box, y: 2200 } } }, opts),
+  crops({ before: { ...before, part: { x: 260, y: 680, w: 440, h: 300 } }, after: { ...after, box: { ...after.box, y: 2200 } } }, opts),
+]));
+"""
+        got = subprocess.run(["node", "-e", script, os.path.join(DEVLIB, "still.js")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        whole, far, card = json.loads(got.stdout)
+        self.assertEqual(whole["placed"], ["before"])
+        self.assertTrue(whole["aligned"])
+        a, b = whole["clips"]["after"], whole["clips"]["before"]
+        self.assertEqual((a["width"], a["height"]), (b["width"], b["height"]))
+        self.assertEqual(a["height"], 320 + 2 * 24)   # (the anchor's top to the element's foot, padded)
+        self.assertEqual(a["y"], 1300 - 24)   # (from the anchor down, the anchor and the element both in it)
+        self.assertEqual((b["y"], b["x"]), (700 - 24, a["x"]))   # (the Before round its own anchor, at the same spot)
+        self.assertEqual((far["placed"], far["clips"]["before"]["y"], far["clips"]["after"]["y"]), (["before"], 700 - 24, 2200 - 24))   # (too far apart: the Before round its anchor)
+        self.assertEqual(far["clips"]["after"]["height"], 120 + 2 * 24)
+        self.assertEqual((card["clips"]["before"]["y"], card["clips"]["before"]["height"]), (680 - 24, 300 + 2 * 24))   # (round the card its anchor is in)
+        self.assertEqual(card["clips"]["after"]["y"], 2200 - 24)
+        js = _read(os.path.join(DEVLIB, "style-sample.js"), encoding="utf-8")
+        for bit in ("if (there && !there.opened) await frame(p, MAX_H - 2 * PAD);", 'await frame(ss[sd].p, MAX_H - 2 * PAD, "data-style-anchor", "data-style-part");',
+                    'at[side].part = await box(s.p, "data-style-anchor", "data-style-part");'):
+            self.assertIn(bit, js, bit)
+
 class CVETests(unittest.TestCase):
     """callboard/cves.py, the dependency check's CVEs: each rule of what's shown (only what needs doing, always a warning)
     and what's left alone, from made-up answers of OSV, NVD and Trivy; never upstream."""

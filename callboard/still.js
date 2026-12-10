@@ -114,23 +114,25 @@ async function unfinished(page, words) {
   }, words || []);
 }
 
-// sides: {name: {box: {x, y, w, h} (page coordinates) or null, anchor: the same or null, size: {w, h} (the page's)}};
-// opts: {minW, maxH, pad}. Returns null when no side has the element, else {clips: {name: {x, y, width, height}},
-// aligned, placed?: [the sides the element isn't on, cropped by their anchor]}: one size for every
-// side (never narrower than minW nor taller than maxH, nor bigger than the smallest page), the element at the same
-// offset in each side's crop (centred across, pad below the crop's top) wherever the element is on that side's page. A
-// side without the element is cropped where it would be by its anchor (placed); with no anchor, where the first side
-// that has it has it (that spot of the page, for what was there). aligned is false when a page's edge kept a crop from being put round its element at that same offset: the
-// pictures then don't show the element at the same spot, and the tool says so rather than comparing them as if they did.
+// sides: {name: {box: {x, y, w, h} (page coordinates) or null, anchor: the same or null, part?: the same (the part of the
+// page the anchor is in: placed), size: {w, h} (the page's)}};
+// opts: {minW, minH, maxH, pad}. Returns null when no side has the element, else {clips: {name: {x, y, width, height}},
+// aligned, placed?: [the sides the element isn't on, cropped by their anchor]}: one size for every side (never narrower
+// than minW, shorter than minH — a thin row comes with what's round it, not as a strip of the page — nor taller than
+// maxH, nor bigger than the smallest page), the element at the same offset in each side's crop (centred across, pad
+// below the crop's top) wherever the element is on that side's page. A side without the element is cropped round its
+// anchor (placed); with no anchor, where the first side that has it has it (that spot of the page, for what was there).
+// aligned is false when a page's edge kept a crop from being put round its element at that same offset: the pictures
+// then don't show the element at the same spot, and the tool says so rather than comparing them as if they did.
 function crops(sides, opts) {
-  const { minW = 640, maxH = 440, pad = 24 } = opts || {};
-  const all = Object.entries(placed(sides));
+  const { minW = 640, minH = 0, maxH = 440, pad = 24 } = opts || {};
+  const all = Object.entries(placed(sides, maxH - 2 * pad));
   const found = all.filter(([, s]) => s.box);
   if (!found.length) return null;
   const bw = Math.max(...found.map(([, s]) => s.box.w)), bh = Math.max(...found.map(([, s]) => s.box.h));
   const pw = Math.min(...all.map(([, s]) => s.size.w)), ph = Math.min(...all.map(([, s]) => s.size.h));
   const width = Math.max(1, Math.min(pw, Math.max(minW, bw + 2 * pad)));
-  const height = Math.max(1, Math.min(ph, bh + 2 * pad, maxH));
+  const height = Math.max(1, Math.min(ph, Math.max(minH, bh + 2 * pad), maxH));
   const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), Math.max(lo, hi));
   // the element's offset in the crop, the one every side shares: as wanted, or as near as every page's edges allow
   const offset = (want, at, room) => {
@@ -152,17 +154,30 @@ function crops(sides, opts) {
   return { clips, aligned, ...(stood.length ? { placed: stood } : {}) };
 }
 // A side the element isn't on (a new rule's markup, not in the Before) that has an anchor — the nearest thing round the
-// element that both sides have (callboard/style-sample.js anchor: an id, or the same words) — given the box the element
-// would have there: as far from that side's anchor as it is from the anchor on a side that has it. So its crop is of the
-// same part of the page (the same setting, the same card), not of the same page coordinates, which a page laid out
-// again above it puts somewhere else entirely. A side with no anchor keeps no box (cropped where the other side has it).
-function placed(sides) {
+// element that both sides have (callboard/style-sample.js anchor: an id, or the same words) — cropped round that anchor,
+// so its picture is of the same part of the page (the same setting, the same card), not of the same page coordinates,
+// which a page laid out again above it puts somewhere else entirely. When the element and its anchor fit in one picture
+// together (fit: their height, at most), each side is pictured whole round both: the side that has the element, its
+// anchor and the element; the side that hasn't, its anchor and as much below and beside it — the card as it was, next to
+// the card with the new part in it, lined up on the anchor. Too far apart for that (a new step at the foot of a long
+// list), the side without it is pictured round the part of the page its anchor is in (part: the card, as style-sample.js
+// frame finds it; else the anchor alone) — what that part was before the element came — never at the element's distance
+// from the anchor, which on a page that changed below the anchor lands on something else. A side with no anchor keeps no
+// box (cropped where the other side has it).
+const union = (a, b) => {
+  const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y);
+  return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y };
+};
+function placed(sides, fit) {
   const from = Object.values(sides).find((s) => s.box && s.anchor);
   if (!from) return sides;
-  return Object.fromEntries(Object.entries(sides).map(([name, s]) => [name, s.box || !s.anchor ? s : {
-    ...s, placed: true,
-    box: { x: s.anchor.x + from.box.x - from.anchor.x, y: s.anchor.y + from.box.y - from.anchor.y, w: from.box.w, h: from.box.h },
-  }]));
+  const both = union(from.box, from.anchor), whole = fit === undefined || both.h <= fit;
+  return Object.fromEntries(Object.entries(sides).map(([name, s]) => {
+    if (s.box) return [name, whole && s.anchor ? { ...s, box: union(s.box, s.anchor) } : s];
+    if (!s.anchor) return [name, s];
+    const box = whole ? { x: s.anchor.x + both.x - from.anchor.x, y: s.anchor.y + both.y - from.anchor.y, w: both.w, h: both.h } : s.part || s.anchor;
+    return [name, { ...s, placed: true, box }];
+  }));
 }
 
 module.exports = { SHOT, isData, ofData, dataAt, frozen, fontsFirst, settle, watch, unfinished, crops, placed };

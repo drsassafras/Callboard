@@ -278,38 +278,74 @@ async function anchor(ss) {
   if (!has.length || !lack.length) return false;
   for (const key of await ss[has[0]].p.evaluate(ANCHOR, ["keys", null])) {
     if (!(await ss[lack[0]].p.evaluate(ANCHOR, ["mark", key]))) continue;
-    if (await ss[has[0]].p.evaluate(ANCHOR, ["mark", key])) return true;
+    if (await ss[has[0]].p.evaluate(ANCHOR, ["mark", key])) {
+      for (const sd of lack) await frame(ss[sd].p, MAX_H - 2 * PAD, "data-style-anchor", "data-style-part");
+      return true;
+    }
   }
   for (const sd of SIDES) await ss[sd].p.evaluate(() => globalThis.document.querySelectorAll("[data-style-anchor]").forEach((x) => x.removeAttribute("data-style-anchor")));
   return false;
 }
 
-// Where the marked element is on the page (page coordinates), or null (``mark``: another mark, data-style-anchor).
-async function box(p, mark) {
-  return p.evaluate((mark) => {
-    const el = globalThis.document.querySelector("[" + mark + "]");
-    if (!el) return null;
-    const r = el.getBoundingClientRect();
-    return r.width && r.height ? { x: r.left + globalThis.scrollX, y: r.top + globalThis.scrollY, w: r.width, h: r.height } : null;
-  }, mark || "data-style-sample");
+// The part of the page a look is pictured in (data-style-frame): the look's element with what it's part of round it — a
+// dashed number circle with its row, a line between two steps with the steps, a word with its setting — not the element
+// alone, which photographs as a thin strip of the page (a border, one line of words) with what's beside it cut off at the
+// picture's edge. From the element out, the outermost part that still fits in one picture (fit: its height, at most),
+// stopping at the first that's FRAME_H tall: a row, a card, a list of steps. An opened part (an info bubble: find) is
+// pictured as it is, whole; the element's own box is always in the picture too (frame boxes both: box). ``from``, ``to``:
+// another mark framed (the anchor of a side the look isn't on: anchor), as another.
+const FRAME_H = 160;
+async function frame(p, fit, from, to) {
+  return p.evaluate(([least, fit, from, to]) => {
+    const doc = globalThis.document;
+    doc.querySelectorAll("[" + to + "]").forEach((x) => x.removeAttribute(to));
+    const el = doc.querySelector("[" + from + "]");
+    if (!el) return false;
+    let f = el;
+    for (let a = el; a && a !== doc.body && a !== doc.documentElement; a = a.parentElement) {
+      const r = a.getBoundingClientRect();
+      if (r.height > fit) break;
+      if (!r.width || !r.height) continue;   // (display: contents, drawn by its children)
+      f = a;
+      if (r.height >= least) break;
+    }
+    f.setAttribute(to, "");
+    return true;
+  }, [FRAME_H, fit, from || "data-style-sample", to || "data-style-frame"]);
 }
 
-// A crop of the same size on every side, round the look's element on each side at the same spot in the picture
+// Where the marked element is on the page (page coordinates), or null (``mark``: another mark, data-style-anchor). The
+// look's own mark is given with its frame (frame): the box round both; another, with the frame ``framed`` names.
+async function box(p, mark, framed) {
+  return p.evaluate(([mark, framed]) => {
+    const doc = globalThis.document;
+    const el = doc.querySelector("[" + mark + "]");
+    if (!el) return null;
+    const rect = (e) => { const r = e.getBoundingClientRect(); return r.width && r.height ? { x: r.left + globalThis.scrollX, y: r.top + globalThis.scrollY, w: r.width, h: r.height } : null; };
+    const b = rect(el), f = framed ? doc.querySelector("[" + framed + "]") : null, fb = f && f !== el ? rect(f) : null;
+    if (!b || !fb) return b;
+    const x = Math.min(b.x, fb.x), y = Math.min(b.y, fb.y);
+    return { x, y, w: Math.max(b.x + b.w, fb.x + fb.w) - x, h: Math.max(b.y + b.h, fb.y + fb.h) - y };
+  }, [mark || "data-style-sample", mark ? framed || null : "data-style-frame"]);
+}
+
+// A crop of the same size on every side, round the look's element (and its frame) on each side at the same spot in the picture
 // (still.js crops), wherever the page has it: a page taller above it on one side (a chart drawn without the new rule's
 // styles) doesn't slide the element out of that side's picture. A side the element isn't on is cropped where the other
-// side has it — by the nearest thing round it that both sides have (anchor), else that spot of the page then, for what
-// was there. Never narrower than MIN_W nor taller than MAX_H (CSS
+// side has it — round the nearest thing round it that both sides have (anchor), else that spot of the page then, for what
+// was there. Never narrower than MIN_W, shorter than MIN_H (a thin row: a strip of the page) nor taller than MAX_H (CSS
 // pixels), so a tall, thin element (a vine down the page's edge) comes with the page beside it, not stretched into a
 // strip. The element is measured again after the pictures: if it moved (the page laid itself out again while it was
 // photographed), they're taken again where it is now, and if it still won't hold still, or a page's edge kept a crop
 // from lining up on it, the pair says so (aligned: false), and the review page warns that it isn't a fair comparison.
-const MIN_W = 640, MAX_H = 440, PAD = 24;
+const MIN_W = 640, MIN_H = 240, MAX_H = 600, PAD = 24;
 async function shoot(sides, file, shot) {
   const measure = async () => {
     const at = {};
     for (const [side, s] of Object.entries(sides)) {
       const size = await s.p.evaluate(() => ({ w: globalThis.document.documentElement.scrollWidth, h: globalThis.document.documentElement.scrollHeight }));
       at[side] = { box: s.box ? await box(s.p) : null, anchor: s.anchored ? await box(s.p, "data-style-anchor") : null, size };
+      if (s.anchored && !s.box) at[side].part = await box(s.p, "data-style-anchor", "data-style-part");   // (the part of the page its anchor is in: frame)
     }
     return at;
   };
@@ -317,7 +353,7 @@ async function shoot(sides, file, shot) {
   let at = await measure();
   let out = {};
   for (let tries = 0; tries < 2; tries++) {
-    const c = crops(at, { minW: MIN_W, maxH: MAX_H, pad: PAD });
+    const c = crops(at, { minW: MIN_W, minH: MIN_H, maxH: MAX_H, pad: PAD });
     if (!c) return {};
     out = { clip: null, aligned: c.aligned, clips: c.clips, ...(c.placed ? { placed: c.placed } : {}) };
     for (const side of Object.keys(sides)) {
@@ -540,6 +576,7 @@ async function drained() {
           const there = await find(p, it.find, opened);
           opened = opened || (there && there.opened) || null;
           if (there && !(await force(p, it.find, true))) caught = false;   // (its states: on where it's drawn)
+          if (there && !there.opened) await frame(p, MAX_H - 2 * PAD);   // (the part it's in, pictured with it)
           ss[side] = { p, box: there ? await box(p) : null };
         }
         if (!opened && await anchor(ss)) for (const side of SIDES) ss[side].anchored = true;   // (a side it isn't on: cropped round the same part of the page)

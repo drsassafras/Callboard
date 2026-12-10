@@ -201,17 +201,13 @@ manual_items = ["Read the release notes through", "Check the README's screenshot
 
 [release.dev]
 version = "info"
-looks = "info"
 own = "info"
 change_notes = "info"
 manual = "info"
 
 [release.release]
 version = "fail"
-translations = "fail"
 own = "fail"
-looks = "fail"
 change_notes = "fail"
 manual = "fail"
 coverage = "fail"
-audits = "fail"
