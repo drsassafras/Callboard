@@ -1,11 +1,11 @@
 {
- "about": "Dionysus's themes, as the dev apps wear them: written by callboard tool themekit sync. Never edit this folder by hand: run sync again.",
+ "about": "Dionysus's themes, as the dev apps wear them: written by 'callboard tool themekit sync'. Never edit this folder by hand: run sync again.",
  "format": 1,
  "from": {
   "repo": "Dionysus-Media-Server-Manager",
-  "commit": "e19260c8d66b8ace2ca5a88dfb176bf63ec3d23d",
+  "commit": "a81e1b85679d4ae9f3951a9be236e506a95afbc5",
   "worktree": true,
-  "sources": "6a62960a16ffd424566c0011146c22f493a19aae32942e3b01d58262fd1e7e69"
+  "sources": "1e863e3e7d37346117912599b4b7e5479dfe40d64a5f50375ee1302dcf70b223"
  },
  "default": {
   "theme": "classic",
@@ -14,7 +14,7 @@
  "decorations": true,
  "files": {
   "fonts.css": "99d3f77c91ee78040440bc21f6fcecff8b9800088b37d4c9b53b932b2c750e43",
-  "static/app.css": "7b3ab98afe55b8f2d223e649bae3ae1344608661dc799c1b8d71b7fa6fa87f40",
+  "static/app.css": "ce5a343cd126c9bf3786869980cc39c1591b997e2273e6c46dc58baaafb7191c",
   "static/decor.js": "a3b919cf4910666cb09add3ea7418f7f326e38e9bf1208f612a369f511cd2e75",
   "static/fonts/OFL-Cinzel.txt": "f2b3029aba64c378bf0963b62945eee15e564fe4330b934c8f2eb058282b5e83",
   "static/fonts/OFL-SourceSans3.txt": "09746787287a289323b0ec3cff4d1a4a801331b82b7207c1e186f5d26619a392",

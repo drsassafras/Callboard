@@ -476,7 +476,7 @@ def fetch_tool(key: str) -> str:
     if tool["get"] == "npx":
         if not shutil.which("npm"):
             return f"{tool['name']} needs npx (Node), which isn't installed"
-        cmd = ["npm", "exec", "--yes", f"--package={tool['package']}@{tool['version']}", "--", "node", "-e", ""]
+        cmd = ["npm", "exec", "--ignore-scripts", "--yes", f"--package={tool['package']}@{tool['version']}", "--", "node", "-e", ""]   # (no install script runs: F-4-2026-003)
     elif tool["get"] == "maven" and not tool.get("main"):
         mvn = shutil.which("mvn")
         if not mvn:
@@ -660,7 +660,7 @@ def _npm(key: str, tool: dict) -> tuple[str | None, str]:
         tmp = _scratch(folder)
         with open(os.path.join(tmp, "package.json"), "w", encoding="utf-8") as fh:   # (a folder npm installs into, not above it)
             json.dump({"name": f"callboard-{key}", "private": True}, fh)
-        subprocess.run(["npm", "install", "--prefix", tmp, "--no-audit", "--no-fund", "--save-exact", "--loglevel=error",
+        subprocess.run(["npm", "install", "--prefix", tmp, "--ignore-scripts", "--no-audit", "--no-fund", "--save-exact", "--loglevel=error",
                         f"{tool['package']}@{tool['version']}", *(f"{p}@{v}" for p, v in sorted((tool.get("with") or {}).items()))],
                        check=True, capture_output=True, text=True, timeout=TIMEOUT * 2)
         _whole(tmp, folder, there)
@@ -775,7 +775,8 @@ def command(key: str, version: str = "", plugins: tuple[str, ...] = ()) -> tuple
         if not shutil.which("npx"):
             return None, f"{tool['name']} needs npx (Node), which isn't installed"
         # (on this computer at its pin already: Node's own start of it, npx's start saved — npx_direct)
-        return npx_direct(tool) or ["npx", "--yes", f"{tool['package']}@{tool['version']}"], ""
+        # (else npx fetches it, no install script of it or what it brings run: --ignore-scripts, F-4-2026-003)
+        return npx_direct(tool) or ["npx", "--ignore-scripts", "--yes", f"{tool['package']}@{tool['version']}"], ""
     with _one_fetch(key):   # (two checks wanting one tool: the second waits for the first's fetch, then finds it there)
         if tool["get"] == "pip":
             return _pip(key, tool)
@@ -1251,8 +1252,8 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
 
     def report(o: Outcome) -> bool:
         """What a check found, said as it ends — every finding, whatever its level, through the one way a finding is
-        reported (progress.issue: on the board, above it at once under the section's title and with its level, and in
-        its Issues at the end); never only what fails, and never once the slowest check is done. Returns whether it was
+        reported (progress.issue: on the board, above it at once under the section's title and with its level, once,
+        and counted in its Issues at the end); never only what fails, and never once the slowest check is done. Returns whether it was
         said (False off the board: printed with the rest, at the end)."""
         if o.findings is None:   # (it couldn't run: an error, said as that)
             return issue("error", o.why.strip() or f"{o.tool} didn't run", stream=stream, log=found(o))

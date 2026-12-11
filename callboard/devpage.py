@@ -165,6 +165,13 @@ class Session:
             fh.write(page)
         return path
 
+    def fresh(self) -> None:
+        """A new code, for the page opened again (serve's AGAIN): the last one's file gone, and the next visit with the
+        new code let in as the first was (its file, like the first's, only you can read)."""
+        import secrets
+        self.close()
+        self.code, self.used = secrets.token_urlsafe(18), False
+
     def close(self) -> None:
         """The opener's folder removed, where there is one."""
         import shutil
@@ -202,6 +209,9 @@ class Session:
             return None
         self.used, self.at = True, host   # (the code spent: its file goes, by the server's own watch, never by this read: safewrites)
         return f"{self.cookie(port)}={self.secret}; Path=/; HttpOnly; SameSite=Strict"
+
+
+AGAIN = "CALLBOARD_PAGE_AGAIN"   # (the file whose being there asks a page that's up to open a tab again: serve)
 
 
 def show(session: Session, port: int, open_browser: bool = True) -> str:
@@ -372,7 +382,10 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
     true answers each beat "stale": the page's code changed since the server started, and the page says to start it
     again. ``kept`` (port, host, secret, token, at) brings it back on the address and keys it had (a tab still open
     reconnects by itself; no new tab is opened unless none does within seconds) — unless that port's taken now, then a
-    fresh address — and ``keep(info)`` is told the address and keys to keep, as they're set. ``table`` (routes.load) is
+    fresh address — and ``keep(info)`` is told the address and keys to keep, as they're set. The file the environment's
+    CALLBOARD_PAGE_AGAIN (AGAIN) names, once it's there, asks it to open its page in a tab again (the callboard UI's
+    button pressed while it's up, its last tab maybe just closed): it does, with a code of its own (Session.fresh), stays
+    up for the tab, and removes the file to say so; once it's closing, it leaves the file be. ``table`` (routes.load) is
     everything the page can be asked: each route and each input it takes; what it doesn't declare is refused at the
     door (a route that isn't there 404, an input that isn't declared or doesn't fit 400), before any of this runs."""
     import http.server
@@ -530,10 +543,22 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
     if kept and open_browser:
         threading.Thread(target=reopen_unless_back, daemon=True).start()
 
+    again, back = os.environ.get(AGAIN, ""), [0.0]
+
     def watch():   # (closes it once its page is closed (and linger has passed), or after idle's time unused)
         waits = [1.0, gone[0] / 2, gone[1] / 4] + ([idle[0]] if idle else [])
         closed = None
         while not ended.wait(min(waits)):   # (often enough for the times it keeps to)
+            if again and os.path.exists(again):   # (asked to open its page again: a tab, and the time for it to come)
+                with lock:
+                    session.fresh()
+                    show(session, port, open_browser)
+                    back[0], used[0] = time.time(), time.time()
+                try:
+                    os.remove(again)
+                except OSError:
+                    pass
+                print(f"The {title} page asked for again: opened in a tab.", flush=True)
             if session.used and session.folder:   # (the code spent: opener's file goes, here, by no request)
                 session.close()
             now = time.time()
@@ -542,7 +567,7 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
                 break
             with lock:   # (a request under way finishes first, if it holds the lock)
                 open_ = [t for t, (beat_, bye) in tabs.items() if ((now - bye < gone[0]) if bye else (now - beat_ < gone[1]))]
-                gone_ = bool(tabs) and not open_ and not (busy and busy())
+                gone_ = bool(tabs) and not open_ and not (busy and busy()) and now - back[0] >= gone[1]
             if not gone_:
                 closed = None
             elif closed is None:

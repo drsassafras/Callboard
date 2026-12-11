@@ -8,6 +8,7 @@
   {"name": "callboard tool devui", "run": ["{python}", "callboard/devui.py"]},
   {"name": "callboard tool envcheck", "run": ["{python}", "callboard/envcheck.py"]},
   {"name": "callboard tool everywhere", "run": ["{python}", "callboard/everywhere.py"]},
+  {"name": "callboard tool guides", "run": ["{python}", "callboard/guides.py"]},
   {"name": "callboard tool haquality", "run": ["{python}", "callboard/haquality.py"]},
   {"name": "callboard tool i18n", "run": ["{python}", "callboard/i18n.py"]},
   {"name": "callboard tool mqtt", "run": ["{python}", "callboard/mqtt.py"]},

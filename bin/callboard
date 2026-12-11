@@ -238,13 +238,10 @@ case "${1:-}" in push|restart|status) ACTION="$1"; shift ;; check) shift ;; esac
 while [ $# -gt 0 ]; do
     case "$1" in
         -n|--dry-run)    DRY_RUN=1 ;;
-        -y|--yes|-N|--no-restart)
-            die "$1 is gone: a push always restarts the app (callboard push <code>), and callboard <code> only checks it (p on the board pushes)" ;;
         --skip-tests)    SKIP_TESTS=1 ;;
         --skip-future)   SKIP_FUTURE=1 ;;
         --fresh)         export CALLBOARD_FRESH=1 ;;
         --tests-first)   TESTS_FIRST=1 ;;
-        --release)       die "--release is gone: a release starts with a tag (callboard.toml's [tags]: a beta previews, a release candidate freezes), and the checks hold the code to the release's rules from then on; --gate release runs the release gate" ;;
         --gate)          [ -n "${2:-}" ] || die "--gate takes a git event's run (push, merge, release)"; GATE="$2"; shift ;;
         --diff)          DIFF=1 ;;
         --focus)         [ -n "${2:-}" ] || die "--focus takes a gate's name (dev, stable, release) or auto"; FOCUS="$2"; shift ;;
@@ -304,6 +301,7 @@ TOUR_REMOTE=""; TOUR_OTHERS=""   # (the remote this run is for, of a Tour that n
 TOUR_CHECK=""; TOUR_CHECK_SAYS=""; TOUR_CHECK_LOGIN=""
 TOUR_ACTIVATE=""; TOUR_FALLBACK=""; TOUR_ACTIVATE_LOGIN=""
 TOUR_VERIFY=""; TOUR_VERIFY_SAYS=""; TOUR_VERIFY_LOGIN=""; TOUR_WAIT="0"
+TOUR_READ_VERSION=""; TOUR_READ_ID=""; TOUR_READ_ID_NAME=""   # (what callboard status reads on the remote for the UI's Connected to: "<file> <key>")
 
 # Read the Tour as callboard/tour.py resolves it: KEY=value lines. The file is parsed, never executed.
 load_conf() {   # load_conf <file>
@@ -324,7 +322,7 @@ load_conf() {   # load_conf <file>
             \'*\') val="${val#\'}"; val="${val%\'}" ;;
         esac
         case "$key" in
-            TN_HOST|TN_USER|TN_PORT|TN_APP|TN_WEB_PORT|TN_DEST|TN_PATHS|TN_EXCLUDE|TOUR_HOSTS|TOUR_REMOTE|TOUR_OTHERS|TOUR_FORMULA|TOUR_TITLE|TOUR_HELP|TOUR_SAYS|TOUR_CHECK|TOUR_CHECK_SAYS|TOUR_CHECK_LOGIN|TOUR_ACTIVATE|TOUR_FALLBACK|TOUR_ACTIVATE_LOGIN|TOUR_VERIFY|TOUR_VERIFY_SAYS|TOUR_VERIFY_LOGIN|TOUR_WAIT)
+            TN_HOST|TN_USER|TN_PORT|TN_APP|TN_WEB_PORT|TN_DEST|TN_PATHS|TN_EXCLUDE|TOUR_HOSTS|TOUR_REMOTE|TOUR_OTHERS|TOUR_FORMULA|TOUR_TITLE|TOUR_HELP|TOUR_SAYS|TOUR_CHECK|TOUR_CHECK_SAYS|TOUR_CHECK_LOGIN|TOUR_ACTIVATE|TOUR_FALLBACK|TOUR_ACTIVATE_LOGIN|TOUR_VERIFY|TOUR_VERIFY_SAYS|TOUR_VERIFY_LOGIN|TOUR_WAIT|TOUR_READ_VERSION|TOUR_READ_ID|TOUR_READ_ID_NAME)
                 printf -v "$key" '%s' "$val" ;;
             *) warn "$file line $n: unknown setting $key" ;;
         esac
@@ -514,6 +512,10 @@ for TOUR_WORDS in "$TOUR_CHECK" "$TOUR_ACTIVATE" "$TOUR_FALLBACK" "$TOUR_VERIFY"
 done
 [ "$CHECKS_ONLY" = 1 ] || [ -n "$TOUR_ACTIVATE" ] || die "the Tour's formula ($TOUR_FORMULA) has no restart step"
 [[ "$TOUR_WAIT" =~ ^[0-9]+$ ]] || die "the Tour's formula has a wait that isn't a number"
+for TOUR_WORDS in "$TOUR_READ_VERSION" "$TOUR_READ_ID" "$TOUR_READ_ID_NAME"; do   # (a file on the remote and a key: nothing a shell reads as its own)
+    [ -z "$TOUR_WORDS" ] || { [[ "$TOUR_WORDS" =~ ^/[A-Za-z0-9._/-]+\ [A-Za-z_]+$ ]] && [[ "$TOUR_WORDS" != *..* ]]; } \
+        || die "the Tour's formula has something to read on the remote callboard won't: '$TOUR_WORDS'"
+done
 [[ "$TN_DEST" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "TN_DEST must be an absolute path without spaces: '$TN_DEST'"
 # (rsync --delete works on it: never the NAS's root, however it's written — //, /., /mnt/..)
 TN_DEST="$(printf '%s' "$TN_DEST" | tr -s /)"
@@ -1015,7 +1017,7 @@ sync_detail() {
         && mv -f "$CALLBOARD_DETAIL.tmp" "$CALLBOARD_DETAIL" 2>/dev/null || true
 }
 # sync_step — what the board's first section runs (callboard again, CALLBOARD_STEP=sync): each TN_PATHS entry copied, its
-# files said as they go, then the restart with -y. Exit 0 when done, 1 when the copy failed (the NAS may have part of the
+# files said as they go, then the restart (a push's). Exit 0 when done, 1 when the copy failed (the NAS may have part of the
 # code), 4 when it was copied but the app couldn't be restarted.
 sync_step() {
     local p line n=0 total="${CALLBOARD_TOTAL:-0}" changed=0 copied=0 counts list rc
@@ -1067,7 +1069,7 @@ sync_step() {
     fi
     if [ "$RESTART" != "yes" ]; then
         owe_restart
-        feed "$n" "$n" "files · rsync to $TN_APP"; say "Copied $(files_n "$changed") · $TN_APP not restarted · to restart it too: callboard $MODE -y"
+        feed "$n" "$n" "files · rsync to $TN_APP"; say "Copied $(files_n "$changed") · $TN_APP not restarted · to restart it too: callboard push $MODE"
         sync_detail "copied" "$list" "$changed" false; rm -f "$list"; return 0
     fi
     if [ -n "$TOUR_CHECK" ]; then
@@ -1136,13 +1138,29 @@ if [ "${CALLBOARD_STEP:-}" = "restart" ]; then
     exit "$rc"
 fi
 
-# (a NAS out of reach is the Sync block's to say, red, with what ssh said; the checks run all the same)
-UNREACHABLE=""
+# (a NAS out of reach is the Sync block's to say, red, with what ssh said; the checks run all the same. The same call says
+# what the remote runs — TrueNAS and its version, else its /etc/os-release name — for callboard status: REMOTE_OS, empty
+# when it can't be told)
+UNREACHABLE="" REMOTE_OS="" REMOTE_VERSION="" REMOTE_ID="" REMOTE_ID_NAME=""
+# shellcheck disable=SC2016 # (run as written on the remote: its own $(…) and variables)
+OS_ASK='if [ -r /etc/version ] && command -v midclt >/dev/null 2>&1; then echo "os=TrueNAS $(head -n 1 /etc/version)"; elif [ -r /etc/os-release ]; then (. /etc/os-release; echo "os=${PRETTY_NAME:-$NAME}"); fi'
+# (and, in the same call, what the formula reads there for the Connected to card ([shows.remote]): the first "key": "value"
+# of each file, as <what>=<value>; the files and keys held above to letters no shell reads as its own)
+for TOUR_WORDS in "version $TOUR_READ_VERSION" "id $TOUR_READ_ID" "id_name $TOUR_READ_ID_NAME"; do
+    read -r -a TOUR_READ <<< "$TOUR_WORDS"
+    [ "${#TOUR_READ[@]}" = 3 ] || continue
+    OS_ASK="$OS_ASK; [ -r ${TOUR_READ[1]} ] && echo \"read_${TOUR_READ[0]}=\$(sed -n 's/.*\"${TOUR_READ[2]}\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p' ${TOUR_READ[1]} | head -n 1)\""
+done
+OS_ASK="$OS_ASK; :"   # (a file that isn't there yet is nothing said, never the remote out of reach)
 if [ "$CHECKS_ONLY" = 1 ]; then
     :   # (the checks alone: the NAS isn't asked)
-elif ! UNREACHABLE="$(ssh_run "command -v rsync >/dev/null 2>&1 || { echo 'rsync is not installed there, and the Tour copies with it'; exit 9; }" 2>&1)"; then
+elif ! UNREACHABLE="$(ssh_run "command -v rsync >/dev/null 2>&1 || { echo 'rsync is not installed there, and the Tour copies with it'; exit 9; }; $OS_ASK" 2>&1)"; then
     UNREACHABLE="${UNREACHABLE:-ssh said nothing}"
 else
+    REMOTE_OS="$(printf '%s\n' "$UNREACHABLE" | sed -n 's/^os=//p' | head -n 1 | tr -cd '[:print:]' | cut -c 1-60)"
+    REMOTE_VERSION="$(printf '%s\n' "$UNREACHABLE" | sed -n 's/^read_version=//p' | head -n 1 | tr -cd '[:print:]' | cut -c 1-40)"
+    REMOTE_ID="$(printf '%s\n' "$UNREACHABLE" | sed -n 's/^read_id=//p' | head -n 1 | tr -cd '[:print:]' | cut -c 1-80)"
+    REMOTE_ID_NAME="$(printf '%s\n' "$UNREACHABLE" | sed -n 's/^read_id_name=//p' | head -n 1 | tr -cd '[:print:]' | cut -c 1-40)"
     UNREACHABLE=""
 fi
 
@@ -1291,9 +1309,9 @@ run_board() {   # run_board copy|insync|passed|nothing|unreachable — sets RES 
     fi
     if [ "$want_copy" = "passed" ]; then
         # (each block's line: when it passed, then its result line from then — what it ran on, what it found)
-        # ("Passed 4 minutes ago (2026-11-03 13:51)"; a result kept before callboard kept its time in seconds: "Passed 2026-11-03 13:51")
+        # ("Passed 4 minutes ago (2026-11-03 13:51)")
         local when at; when="$(state_get when)"; at="$(state_get at)"
-        case "$at" in ''|*[!0-9]*) ;; *) when="$(ago "$at") ($when)" ;; esac
+        [ -z "$at" ] || when="$(ago "$at") ($when)"
         for id in "${INT_IDS[@]}"; do
             l="$(state_get "last_$id")"
             [ -z "$l" ] || last="${last:+$last, }$(json_str "$id"): $(json_str "$l")"
@@ -1377,12 +1395,13 @@ status_json() {
         if [ "$CHANGES" = "?" ]; then known=false; else changes_said "$CHANGES"; fi
     fi
     since="$(owed_restart)"
-    printf '{"remote": %s, "others": [%s], "formula": %s, "title": %s, "host": %s, "user": %s, "app": %s, "web_port": %s, "dest": %s, "mode": %s, "label": %s, "commit": %s, "head": %s, "reachable": %s, "error": %s, ' \
+    printf '{"remote": %s, "others": [%s], "formula": %s, "title": %s, "host": %s, "user": %s, "app": %s, "web_port": %s, "dest": %s, "mode": %s, "label": %s, "commit": %s, "head": %s, "reachable": %s, "error": %s, "os": %s, ' \
         "$(json_str "$TOUR_REMOTE")" "$(local n o=""; for n in $TOUR_OTHERS; do o="${o:+$o, }$(json_str "$n")"; done; printf '%s' "$o")" \
         "$(json_str "$TOUR_FORMULA")" "$(json_str "$TOUR_TITLE")" "$(json_str "$TN_HOST")" "$(json_str "$TN_USER")" "$(json_str "$TN_APP")" "$TN_WEB_PORT" "$(json_str "$TN_DEST")" "$(json_str "$MODE")" \
-        "$(json_str "$SRC_LABEL")" "$(json_str "$SRC_COMMIT")" "$(json_str "$CONTEXT_HEAD")" "$reach" "$(json_str "$err")"
+        "$(json_str "$SRC_LABEL")" "$(json_str "$SRC_COMMIT")" "$(json_str "$CONTEXT_HEAD")" "$reach" "$(json_str "$err")" "$(json_str "$REMOTE_OS")"
     printf '"changes": {"known": %s, "total": %s, "changed": %s, "new": %s, "deleted": %s}, "owed": %s, ' \
         "$known" "$CHANGES_N" "$CHANGES_CHANGED" "$CHANGES_NEW" "$CHANGES_GONE" "$(json_str "$since")"
+    printf '"read": {"version": %s, "id": %s, "id_name": %s}, ' "$(json_str "$REMOTE_VERSION")" "$(json_str "$REMOTE_ID")" "$(json_str "$REMOTE_ID_NAME")"
     printf '"pushed": {"at": %s, "mode": %s, "commit": %s}, "restarted_at": %s}\n' \
         "$(nas_get pushed_at | grep -E '^[0-9]+$' || printf null)" "$(json_str "$(nas_get pushed_mode)")" "$(json_str "$(nas_get pushed_commit)")" \
         "$(nas_get restarted_at | grep -E '^[0-9]+$' || printf null)"

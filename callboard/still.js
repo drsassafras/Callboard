@@ -5,21 +5,24 @@
 //   SHOT            the options for every screenshot: no motion (Playwright's animations "disabled": a running animation,
 //                   a comet round a busy button and the like, is put back to its start, one that ends is taken to its end,
 //                   and a transition the same), and no text caret blinking in a field
-//   frozen(answers) a route handler for the app's own data (GET under dataAt's path, /api/ where none is said): the first answer to each request is kept in
+//   frozen(answers, change?) a route handler for the app's own data (GET under dataAt's path, /api/ where none is said): the first answer to each request is kept in
 //                   `answers` (a Map shared by every page of a run) and every later page is given that same answer, so
 //                   two pictures taken seconds apart draw the same data (a poll finishing, "just now", a light turning
-//                   green in between would otherwise read as a change in the look)
+//                   green in between would otherwise read as a change in the look); change(url, answer), if given,
+//                   returns the answer this page is given instead (a copy: the kept one is every other page's)
 //   fontsFirst(ctx) the page asks for its data only once every font it declares has loaded (an init script, on a context
 //                   or a page): with font-display swap, what the page draws first is measured in the fallback font, and a
 //                   comet round a badge (app.js comets) or a bar fitted to its text keeps that size until the next redraw;
 //                   whether the fonts won that race changed the picture from one shot to the next
 //   settle(page)    waits for the page's fonts and the frames after them, before it's photographed
 //   watch(ctx)      hears, from the moment each page of the context opens, what its security policy blocks (a
-//                   script, a style, HTML handed to the page outside a Trusted Types policy): unfinished() reads it
+//                   script, a style, HTML handed to the page outside a Trusted Types policy), and the errors its scripts
+//                   throw (a script cut short, that never runs to the page's first draw): unfinished() reads them
 //   unfinished(page, words)  why the page isn't drawn as the app draws it, or "" when it is: something its security
 //                   policy blocked (watch), or an element that says only one of ``words`` — the page's own placeholder
-//                   ("Loading…", "Can't reach the service") — still showing. A picture of that isn't of the look: the
-//                   tools take it again, and say the capture failed rather than call what differs a change
+//                   ("Loading…", "Can't reach the service") — still showing, and then the first error a script of it
+//                   threw (watch), the likely why. A picture of that isn't of the look: the tools take it again, and
+//                   say the capture failed rather than call what differs a change
 //   crops(sides)    where to crop one element on each side of a comparison: the same size everywhere, and each side's
 //                   crop round that side's own element at the same spot in the picture, so a page that's taller or
 //                   shorter above it on one side doesn't slide the element out of that side's picture (Before and After
@@ -44,7 +47,7 @@ function ofData(req) {
   return new URL(req.url()).pathname.startsWith(DATA);
 }
 
-function frozen(answers) {
+function frozen(answers, change) {
   return async (route) => {
     const req = route.request();
     const key = req.url();
@@ -59,7 +62,7 @@ function frozen(answers) {
     }
     const got = await answers.get(key);
     if (!got) { answers.delete(key); return route.abort(); }   // (nothing answered: asked again next time, not kept)
-    return route.fulfill(got);
+    return route.fulfill(change ? change(key, got) : got);
   };
 }
 
@@ -87,7 +90,16 @@ async function settle(page) {
 function watch(ctx) {
   return ctx.addInitScript(() => {
     const heard = [];
+    const thrown = [];
     Object.defineProperty(globalThis, "__stillBlocked", { value: heard });
+    Object.defineProperty(globalThis, "__stillThrown", { value: thrown });
+    // (a script's own error, on the window: a file cut short, a name it calls that isn't there — not an image that
+    // didn't load, which reaches the window only while being captured)
+    globalThis.addEventListener("error", (e) => {
+      if (!e.message) return;
+      const line = e.message + (e.filename ? " (" + String(e.filename).split("?")[0].split("/").pop() + (e.lineno ? ":" + e.lineno : "") + ")" : "");
+      if (!thrown.includes(line)) thrown.push(line);
+    });
     globalThis.document.addEventListener("securitypolicyviolation", (e) => {
       const what = String(e.blockedURI || "").replace(/^https?:\/\/[^/]+/, "").split("?")[0] || "inline";
       const from = e.sourceFile ? ", from " + String(e.sourceFile).split("/").pop() + (e.lineNumber ? ":" + e.lineNumber : "") : "";
@@ -108,7 +120,10 @@ async function unfinished(page, words) {
       const text = (el.textContent || "").replace(/\s+/g, " ").trim();
       if (text.length > longest || !want.has(text)) continue;
       const r = el.getBoundingClientRect(), cs = globalThis.getComputedStyle(el);
-      if (r.width > 0 && r.height > 0 && cs.visibility !== "hidden") return `it still said "${text}" (the page hadn't finished drawing)`;
+      if (r.width > 0 && r.height > 0 && cs.visibility !== "hidden") {
+        const thrown = globalThis.__stillThrown || [];
+        return `it still said "${text}" (the page hadn't finished drawing` + (thrown.length ? `: a script of it failed, ${thrown[0]}` : "") + ")";
+      }
     }
     return "";
   }, words || []);

@@ -296,8 +296,8 @@ def tell(text: str, stream=None, feed: bool | None = None, where: str = "", leve
 def issue(level: str, text: str, fix: str = "", stream=None, where: str = "", feed: bool | None = None, log: str = "") -> bool:
     """On callboard's board, something a section found — the one way every tool reports a finding: an error, a warning
     or a notice, what it is, and the command that fixes it when there's one (pasteable as it is). The board says it at
-    once, above itself, under its section's title and with its level (board.issue_lines), and again in its Issues at the
-    end (so nothing scrolls away above it): a finding is never only in a count, nor only once the run is over.
+    once, above itself, under its section's title and with its level (board.issue_lines), and only there: its Issues at
+    the end count it, never list it again. A finding is never only in a count, nor only once the run is over.
     ``where``: what it was found on when that isn't this machine (``tell``'s). ``log``: the finding as the tool's own
     output has it, kept in the section's output (its log, the callboard UI's Output). Sent only when feeding (``feed``:
     whether, for a tool that read it before it changed its environment, as ``tell``'s); returns whether it was."""

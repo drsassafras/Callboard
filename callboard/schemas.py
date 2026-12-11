@@ -80,7 +80,7 @@ I18N = Schema("i18n", "Translations", {
 }, "How far the translation catalogs are, and whether they're in step with the code.")
 
 RELEASE = Schema("release", "Release checks", {
-    "version": Setting("level", "the version a new X.Y.0 above what's released, not tagged yet", label="Release version isn't a new one"),
+    "version": Setting("level", "the version a new X.Y.0 above what's released, or the next patch of what's released, not tagged yet", label="Release version isn't a new one"),
     "translations": Setting("level", "what the Translations integration holds at the release gate met (every text translated)", reads="i18n", label="Texts aren't translated"),
     "coverage": Setting("level", "the coverage bars of the release role met", full_only=True, reads="coverage", label="Coverage bars aren't met"),
     "audits": Setting("level", "the security audits' release rules met", full_only=True, reads="audit", label="Audit release rules aren't met"),
@@ -88,7 +88,7 @@ RELEASE = Schema("release", "Release checks", {
     "own": Setting("level", "each of the project's own release checks (own_checks) met", label="Release check of the project's own isn't met"),
     "own_checks": Setting("list", "the project's own release checks, each \"Name: command\": met where the command, run from the project's root, exits 0"),
     "version_also": Setting("list", "other files that say the version themselves (a script run on its own): bump moves them too", detect="version_also"),
-    "change_notes": Setting("level", "a change note (a file under notes_dir) written since the last release", label="Release has no change note"),
+    "change_notes": Setting("level", "a change note (a file under notes_dir) written and committed since the last release", label="Release has no change note"),
     "manual": Setting("level", "every manual release item (manual_items) ticked, on the UI's Gates page", label="Release item isn't ticked"),
     "manual_items": Setting("list", "what a person does for a release, each ticked in the UI before it goes"),
     "notes_dir": Setting("text", "where the change notes are written as the work goes (changes)"),
@@ -144,7 +144,9 @@ STYLE = Schema("style", "Wardrobe", {
     "demo_tree": Setting("list", "the folders and files the demo runs: what the approved app's copy is made of (the web and theme files' top folders)"),
     "sample_pages": Setting("list", "the pages a theme's colour, a font or a decoration is seen on"),
     "page_names": Setting("text", "every page of the app, read from a script: \"<script> /<the part that lists them>/ /<a page's name in it>/\" (sample_pages, where it isn't said)"),
+    "page_paths": Setting("list", "where the demo serves the app's other pages (each of pages but the first), a line each: \"<page>: <path>\" — each is looked through for the looks too (<demo_static><page>, where it isn't said)"),
     "opens": Setting("list", "parts of a page drawn only once opened, a line each: \"<name>: <the part> opened by <what opens it> id <the attribute naming each opener>\""),
+    "scenes": Setting("list", "pages as they are only once something's done on them (a step's form open), looked through for the looks too, a line each: \"<scene>: <page>\" first, then its steps in order, \"<scene>: click <selector>\", \"fill <selector> <text>\", \"data <path> <JSON>\" (merged into the app's data there) or \"answer <path> <JSON>\" (what the page sends there answered so)"),
     "not_drawn": Setting("list", "what a page of the app says until it's drawn (\"Loading…\"): a picture still showing it, or with something the page's security policy blocked, is taken again, then said to have failed, never compared as a change"),
     "made_from": Setting("list", "what else the sample's pictures depend on (the demo's data, say): a change to any of it makes the sample out of date"),
     "packages": Setting("text", "the folder whose node_modules has Playwright (the project's own, found by itself)", detect="playwright"),

@@ -29,9 +29,16 @@ goes to ui.log in the record, the terminal being the board's), and tells an open
 the record). The page is served as the dev tools' pages are (callboard/devpage.py: this computer, the browser that opened it)
 in the app's own themes (plexcache/themes.py, plexcache/web/app.css; its own looks in callboard/devui.css, outside the style
 guide: no approval is asked for the dev tools' pages). It closes once the page is closed and no run of its own is under way.
+
+Opened on a terminal (not the board's), a run of callboard started here draws its board there too, as it would run from it,
+with its keys (its stdin the terminal's too: Enter stops it, g looks at it as another gate, a section's key starts its
+command; u and a section's letter show that page in this UI, already open, through "wanted" in the run's record): one run
+at a time, the others' words to their logs as before. Ctrl-C here stops that run too, as it would stop the board, so the
+terminal's keys go back to the shell.
 """
 
 import base64
+import contextlib
 import copy
 import json
 import os
@@ -115,6 +122,13 @@ class Run:
             self.fresh = False
 
     @property
+    def project(self) -> str:
+        """The project it ran in, as a real path: its plan's (or, a record from before plans said, its request's root);
+        "" where neither says."""
+        got = self.plan.get("project") or (_json(os.path.join(self.folder, "request.json")) or {}).get("root")
+        return os.path.realpath(got) if isinstance(got, str) and got else ""
+
+    @property
     def kind(self) -> str:
         """What kind of run it was ("run", a push, a gate), as its plan says."""
         return str(self.plan.get("kind") or "run")
@@ -169,7 +183,25 @@ LOGS = {"checks": "ui-job.log", "remote": "ui-remote.log"}
 # with a button: by the integration's kind, the button's words, what it opens, and the command — the integration's own
 # cmd with its last word (check) replaced by these. One way for every tool that has a page: the Wardrobe's review page
 # (each look Before and After, its Diff and Slider, and the Approve buttons, which only you press, on that page).
-TOOL_PAGES = {"style": {"label": "Review looks", "what": "the review page", "args": "review --ui"}}
+CLOSING = 30.0   # (seconds a tool page that's closing is waited for, before it's opened afresh: its sample stopped first)
+# Its button is always there; it's lit when the records say the page waits on you, and ``count`` (a pattern of the block's
+# last line, the number its first group) puts how many on it once that's known (waits_on_you).
+TOOL_PAGES = {"style": {"label": "Review looks", "what": "the review page", "args": "review --ui",
+                        "count": r"(\d+) looks? needs? your approval"}}   # (callboard/style.py's review_line)
+
+
+def waits_on_you(block: dict, spec: dict) -> dict:
+    """Whether a block's tool page waits on you, as far as the records know — ``waits`` True or False, None while
+    nothing says — and how many (``count``, None until that's known): the block's own result once it has one (or its
+    first step's, said while the rest runs), else — its run still under way, or not run yet — the last finished one's
+    (``before``). The button is there either way: this only says whether to light it, and the count to put on it."""
+    own = block.get("shown") or block.get("state")
+    told = block if own in ("pass", "warn", "fail") else (block.get("before") or {})
+    state = told.get("shown") or told.get("state")
+    if state not in ("pass", "warn", "fail"):
+        return {"waits": None, "count": None}
+    found = re.match(spec["count"], str(told.get("last") or "")) if spec.get("count") and state != "pass" else None
+    return {"waits": state != "pass", "count": int(found.group(1)) if found else None}
 
 
 class Job:
@@ -181,6 +213,7 @@ class Job:
         self.proc: subprocess.Popen | None = None
         self.what = ""
         self.log = ""
+        self.drawn = False   # (its board drawn on the UI's terminal, rather than its words to its log)
 
     def running(self) -> bool:
         """Whether its run is still going."""
@@ -190,14 +223,30 @@ class Job:
         """How its run ended: its exit, or None while it runs (or before one has started)."""
         return None if self.proc is None or self.proc.poll() is None else self.proc.returncode
 
+    def said(self) -> str:
+        """Its log's last line once it has ended other than well (a tool page with nothing to show: "There's no sample to
+        review…"), for the page to say where no tab opened; "" while it runs, once it ended well, or with no log."""
+        if self.rc() in (None, 0) or not self.log:
+            return ""
+        try:
+            with open(self.log, encoding="utf-8", errors="replace") as fh:
+                lines = [ln.strip() for ln in fh.read().splitlines() if ln.strip()]
+        except OSError:
+            return ""
+        return lines[-1] if lines else ""
+
 
 class Data:
     """The records, read anew at each request (the board writes them as it goes), and the runs started from the page."""
 
-    def __init__(self, runs: str | None = None, record: str | None = None, script: str = SCRIPT, root: str = ROOT):
+    def __init__(self, runs: str | None = None, record: str | None = None, script: str = SCRIPT, root: str = ROOT,
+                 terminal: int | None = None, keyboard: int | None = None):
         """The UI's state: the runs in ``runs`` (the record), the project at ``root``, the board's own run (``record``),
-        and the callboard script it starts runs with."""
+        the callboard script it starts runs with, and the terminal it was opened on (its file descriptor: a run started
+        here draws its board there), if any."""
         self.runs_dir = runs or runs_dir()
+        self.terminal = terminal
+        self.keyboard = keyboard   # (the terminal's keys, for the run drawn there: its stdin)
         self.root = root   # (the project: its callboard.toml, for the Config tabs and the Gates page)
         self.record = record   # (the board's own run, when it opened the page: where "wanted" is written)
         self.script = script
@@ -212,16 +261,21 @@ class Data:
 
     # ------------------------------------------------------------- the records
     def runs(self) -> list[Run]:
-        """Every record, newest first (they're named by when they started)."""
+        """This project's records, newest first (they're named by when they started). Every project's are kept in the one
+        folder: another's (its plan says so) is left out, so a run of it under way neither holds back this one's scan
+        nor fills its board; one that says no project is kept."""
         try:
             names = sorted((n for n in os.listdir(self.runs_dir) if n[:1].isdigit()), reverse=True)
         except OSError:
             return []
+        mine = os.path.realpath(self.root)
         out = []
         for n in names:
             folder = os.path.join(self.runs_dir, n)
             if os.path.isfile(os.path.join(folder, "plan.json")):
-                out.append(Run(folder))
+                run = Run(folder)
+                if run.project in ("", mine):
+                    out.append(run)
         return out
 
     def view(self, take: bool = True) -> dict:
@@ -254,13 +308,6 @@ class Data:
             planned = next((s for s in newest.plan.get("sections") or [] if isinstance(s, dict) and s.get("id") == sid), {})
             block["cmd"] = str(planned.get("cmd") or "")   # (what runs it: the page says when that writes no detail)
             blocks.append(block)
-        # (a block whose tool serves a page of its own: its button's words, and whether it's open now)
-        pages = self.tool_pages()
-        for block in blocks:
-            if block["id"] in pages:
-                spec = TOOL_PAGES[pages[block["id"]]["kind"]]
-                job = self.pages.get(block["id"])
-                block["opens"] = {"label": spec["label"], "what": spec["what"], "open": bool(job and job.running())}
         # What the project has now (callboard.toml, and this computer's file over it): a block of an integration since taken
         # out, or the Tour's copy where there's no Tour, isn't shown, whatever an older record says.
         mods = self.modules()
@@ -271,15 +318,26 @@ class Data:
         # and one ticked on the board since the last run (the Integrations page's checkbox): its block, not run yet, so the
         # menu and the hub have every integration that's on, the next run its first
         blocks += self.not_run(blocks)
+        # (a block whose tool serves a page of its own: its button's words, and whether it's open now — one not run yet
+        # too: the button is always there)
+        pages = self.tool_pages()
+        for block in blocks:
+            if block["id"] in pages:
+                spec = TOOL_PAGES[pages[block["id"]]["kind"]]
+                job = self.pages.get(block["id"])
+                block["opens"] = {"label": spec["label"], "what": spec["what"], "open": bool(job and job.running()),
+                                  "said": job.said() if job else "", **waits_on_you(block, spec)}
         live = next((r for r in runs if r.live), None)
         with self.lock:
             jobs = {slot: {"what": j.what, "running": j.running(), "rc": j.rc()} for slot, j in self.jobs.items()}
             wanted = ""
             if take:
                 wanted, self.wanted = self.wanted, ""
-            if take and self.record:   # (the board's word on which block to show: taken once — each time the board writes it — and
+            drawn = live is not None and any(j.drawn and j.running() for j in self.jobs.values())
+            told = self.record or (live.folder if drawn and live is not None else "")   # (the board's own run, or the one drawn on this terminal)
+            if take and told:   # (the board's word on which block to show: taken once — each time the board writes it — and
                 # left where it is, a read never changing the record (safewrites); the board clears it as it opens a new page)
-                path = os.path.join(self.record, "wanted")
+                path = os.path.join(told, "wanted")
                 try:
                     st = os.stat(path)
                     said = (st.st_ino, st.st_mtime_ns, st.st_size)
@@ -366,22 +424,47 @@ class Data:
 
     def start(self, args: list[str], what: str, slot: str = "checks") -> dict:
         """callboard with these arguments (its mode first), one at a time in its slot, in the project; its own words (the
-        banners, the board's lines without a terminal) to a log of yours alone. The record it writes is what the page then shows."""
+        banners, the board's lines without a terminal) to a log of yours alone — or, opened on a terminal with no other
+        run drawing there, its board drawn on it as it goes (the log says so). The record it writes is what the page then shows."""
         with self.lock:
             job = self.jobs[slot]
             if job.running():
                 raise ValueError(f"{job.what} is still running")
             os.makedirs(self.runs_dir, exist_ok=True)
             job.log = os.path.join(self.runs_dir, LOGS[slot])
+            job.drawn = self.terminal is not None and not any(j.drawn and j.running() for j in self.jobs.values())
             out = devpage.private(job.log)
+            if job.drawn:
+                out.write("Drawn on the terminal the UI was opened on.\n")
+                out.flush()
             env = {k: v for k, v in os.environ.items() if k not in ("CALLBOARD_PROGRESS", "CALLBOARD_STEP")}
+            to = self.terminal if job.drawn else out
+            keys = self.keyboard if job.drawn and self.keyboard is not None else subprocess.DEVNULL
+            if job.drawn:
+                env["CALLBOARD_UI_OPEN"] = "1"   # (the board's u and letters: this UI told which page to show, none opened)
             try:
-                job.proc = subprocess.Popen([self.script, *args], cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=out,
+                job.proc = subprocess.Popen([self.script, *args], cwd=ROOT, env=env, stdin=keys, stdout=to,
                                             stderr=subprocess.STDOUT, start_new_session=True)
             finally:
                 out.close()
             job.what = what
         return {"ok": True, "what": what}
+
+    def leave(self) -> list[str]:
+        """As the UI closes: a run drawn on its terminal with its keys stopped (as Ctrl-C stops the board, its terminal
+        put back before the shell's prompt comes), the others left to finish; what's said of each."""
+        said = []
+        for job in self.jobs.values():
+            if job.proc is not None and job.running() and job.drawn and self.keyboard is not None:
+                with contextlib.suppress(OSError):
+                    os.killpg(job.proc.pid, 15)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    job.proc.wait(10)
+                said.append(f"  {job.what} stopped, as Ctrl-C stops the board (its record is kept)")
+            elif job.running():
+                said.append(f"  {job.what} is still running: left to finish (its record is kept)"
+                            + ("; its board goes on drawing here until it ends" if job.drawn else ""))
+        return said
 
     def _mode(self, q: dict) -> list[str]:
         mode = str(q.get("mode") or "")
@@ -438,13 +521,31 @@ class Data:
         if not isinstance(st, dict):
             said = (got.stderr or "").strip().splitlines()
             return {"error": said[-1] if said else f"'callboard status' said nothing (exit {got.returncode})", "mode": mode}
-        if st.get("formula", "truenas-app") == "truenas-app":   # (an app that may be a Dionysus: asked who it is; another kind of remote isn't)
+        # Who answers there, as one record whatever the remote (who): a TrueNAS app that may be a Dionysus asked itself;
+        # another kind of remote, from what callboard status read on it ([shows.remote]: a Home Assistant's own id, the
+        # integration's version installed there)
+        if st.get("formula", "truenas-app") == "truenas-app":
             st["hello"] = hello(str(st.get("host") or ""), st.get("web_port"))
             port = st.get("web_port")
             self.where = (str(st.get("host") or ""), port) if isinstance(port, int) and not isinstance(port, bool) else None
+        elif isinstance(st.get("read"), dict):
+            st["hello"] = read_who(st["read"])
         if mark:
             st["mark"] = mark
+        shows = self._shows(str(st.get("remote") or ""))
+        if shows:
+            st["shows"] = shows
         return st
+
+    def _shows(self, remote: str) -> str:
+        """What the Connected to card names as what's pushed (callboard/tour.py's [shows]: a Home Assistant
+        integration's name, not Home Assistant's), for the remote callboard status answered for; "" where it can't be worked out."""
+        from callboard import tour
+        try:
+            entry = catalog.tour_entry(self._cfg(), self.root)["tour"]
+            return str(tour.resolve(tour.laid(entry["shared"], entry["local"]), self.root, remote).get("shows") or "")
+        except (tour.FormulaError, OSError, ValueError, KeyError, TypeError):
+            return ""
 
     def edits(self, q: dict) -> dict:
         """The Local Copy's files as they stand now, as one word (local_mark; no SSH): what the Connected to card asks every
@@ -493,7 +594,10 @@ class Data:
         """A block's tool page (TOOL_PAGES), started from its button: the tool's own command, in the project, in a
         session of its own (as the board's r key starts it), so it opens its page in the browser and outlives this one.
         What it says goes to a file of yours alone (the review's, review.log beside its sample). One at a time per block:
-        pressed again while it's open, it says so. Nothing is approved by opening it: only the page's Approve buttons do."""
+        pressed again while it's up, it's asked to open its page in a tab again (devpage.AGAIN: its last tab may have
+        just closed, and it not yet gone); one that's closing, as it was asked, is waited for (CLOSING s at most) and then
+        started afresh — never "already open" with no tab to show. Nothing is approved by opening it: only the page's
+        Approve buttons do."""
         sid = str(q.get("id") or "")
         got = self.tool_pages().get(sid)
         if got is None:
@@ -501,13 +605,27 @@ class Data:
         spec = TOOL_PAGES[got["kind"]]
         with self.lock:
             job = self.pages.setdefault(sid, Job("page"))
-            if job.running():
+            proc, again = job.proc, job.log + ".again" if job.log else ""
+            if job.running() and again:
+                with open(again, "w", encoding="utf-8"):
+                    pass
+        if proc is not None and proc.poll() is None and again:
+            if self._page_again(proc, again):
+                return {"ok": True, "what": spec["what"], "already": True}
+            try:
+                proc.wait(CLOSING)
+            except subprocess.TimeoutExpired:
+                raise ValueError(f"The {spec['what'].replace('the ', '', 1)} is still closing: press it again in a moment") from None
+        with self.lock:
+            if job.proc is not proc and job.running():   # (another press started it meanwhile)
                 return {"ok": True, "what": spec["what"], "already": True}
             cmd = str(got["cmd"])[: -len(" check")] + " " + spec["args"]
             env = {k: v for k, v in os.environ.items() if k not in ("CALLBOARD_PROGRESS", "CALLBOARD_STEP")}
-            env.update(home.env(), CALLBOARD_INTEGRATION=sid)
             os.makedirs(self.runs_dir, exist_ok=True)
             job.log = os.path.join(self.runs_dir, f"ui-page-{sid}.log")
+            with contextlib.suppress(OSError):
+                os.remove(job.log + ".again")   # (a last one's ask, never taken: not this one's)
+            env.update(home.env(), CALLBOARD_INTEGRATION=sid, **{devpage.AGAIN: job.log + ".again"})
             out = devpage.private(job.log)
             try:
                 job.proc = subprocess.Popen(["bash", "-c", cmd], cwd=self.root, env=env, stdin=subprocess.DEVNULL, stdout=out,
@@ -516,6 +634,21 @@ class Data:
                 out.close()
             job.what = spec["what"]
         return {"ok": True, "what": spec["what"], "already": False}
+
+    @staticmethod
+    def _page_again(proc: subprocess.Popen, again: str, within: float = 4.0) -> bool:
+        """Whether a tool page that's up took the ask to open its page again (it removes the file): False once it has
+        ended, or when it leaves the ask there (it's closing)."""
+        until = time.time() + within
+        while time.time() < until:
+            if not os.path.exists(again):
+                return True
+            if proc.poll() is not None:
+                break
+            time.sleep(0.1)
+        with contextlib.suppress(OSError):
+            os.remove(again)
+        return False
 
     def ssh_key(self, q: dict) -> dict:
         """Make a key, pressed under a remote's refused sign-in where this computer has no SSH key: one made (never one
@@ -1269,9 +1402,25 @@ def hello(host: str, port, timeout: float = 4.0) -> dict:
         return {"url": url, "error": "what answers there isn't Dionysus"}
     ident = got.get("identity")
     ident = ident if isinstance(ident, dict) else {}
-    return {"url": url, "fingerprint": fingerprint(str(got.get("public") or "")), "name": str(got.get("name") or ""),
-            "version": str(got.get("version") or ""),
-            "identity": {k: str(ident.get(k) or "") for k in ("id", "short", "source", "name")}}
+    return who(url, fingerprint(str(got.get("public") or "")), str(got.get("name") or ""), str(got.get("version") or ""),
+               {k: str(ident.get(k) or "") for k in ("id", "short", "source", "name")}, "Dionysus")
+
+
+def who(url: str, fp: str, name: str, version: str, identity: dict, product: str = "") -> dict:
+    """Who answers on the remote, as the Connected to card draws it whatever the remote is: {"url", "fingerprint",
+    "name", "version", "product" (what the version is of: "Dionysus"; "" where it's what's pushed), "identity" ({"id":
+    its picture's, "short": the word under it, "source", "name"})}. A Dionysus's (hello) and another remote's (read_who)."""
+    return {"url": url, "fingerprint": fp, "name": name, "version": version, "product": product,
+            "identity": {k: str(identity.get(k) or "") for k in ("id", "short", "source", "name")}}
+
+
+def read_who(read) -> dict:
+    """Who answers on a remote that isn't a Dionysus, from what callboard status read there ([shows.remote]): its own
+    id (a Home Assistant's instance uuid: its picture, and its fingerprint as a Dionysus's is of its key), the name
+    under it, and the version of what's pushed installed there. Nothing read: an empty record, nothing drawn."""
+    got = read if isinstance(read, dict) else {}
+    id_, name = str(got.get("id") or ""), str(got.get("id_name") or "")
+    return who("", fingerprint(id_), "", str(got.get("version") or ""), {"id": id_, "short": name[:16], "source": "own", "name": name})
 
 
 def _ui(name: str) -> str:
@@ -1608,14 +1757,15 @@ def page(root: str = ROOT) -> str:
     """devui.html with the themes (their CSS and the script that picks one), the identicon, the settings drawer
     (callboard/settingslib/settings.js: what draws each setting's row), the UI's own looks and the project it's for
     (project) put in."""
-    from callboard import settings
+    from callboard import settings, tour
     with open(PAGE, encoding="utf-8") as fh:
         html = fh.read()
     with open(EXTRA, encoding="utf-8") as fh:
         extra = fh.read()
     return (html.replace("/*THEMES*/", _ui("theme/themes.css"), 1).replace("/*EXTRA*/", extra, 1)
             .replace("/*THEME_JS*/", kit_script(), 1).replace("/*IDENTICON*/", identicon_js(), 1).replace("/*SETTINGS_JS*/", settings.drawer(), 1)
-            .replace("/*PROJECT*/null", json.dumps(project(root)).replace("</", "<\\/"), 1))
+            .replace("/*PROJECT*/null", json.dumps(project(root)).replace("</", "<\\/"), 1)
+            .replace("/*LOGOS*/null", json.dumps(tour.logos()).replace("</", "<\\/"), 1))
 
 
 STATIC = "/static/"   # (where the page's own files are served: its table's GET /static/*)
@@ -1652,12 +1802,18 @@ BEAT_GONE = 150.0
 
 def serve(data: Data, open_browser: bool = True, port: int = 0, ready=None, first: str = "", scan: bool = True,
           idle: float = 3600.0) -> int:
-    """The page, until it's closed (or Ctrl-C): a fresh scan of the checks started first when nothing is under way."""
-    if scan and not data.busy() and not any(r.live for r in data.runs()):
-        try:
-            data.scan({})
-        except (ValueError, OSError) as e:
-            print(f"The checks couldn't be started: {e}")
+    """The page, until it's closed (or Ctrl-C): a fresh scan of the checks started first when nothing is under way (once
+    the page's address is said, so a board drawn on the terminal comes under it)."""
+    scan = scan and not data.busy() and not any(r.live for r in data.runs())
+
+    def started(*got):
+        if scan:
+            try:
+                data.scan({})
+            except (ValueError, OSError) as e:
+                print(f"The checks couldn't be started: {e}", flush=True)
+        if ready:
+            ready(*got)
     if first:
         data.wanted = first
     memo.serving()   # (from here on, as the pages are served: the warming below keeps nothing for the process's life but what's checked)
@@ -1678,11 +1834,10 @@ def serve(data: Data, open_browser: bool = True, port: int = 0, ready=None, firs
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "routes_devui.json"), encoding="utf-8") as fh:
         table = devpage.routes.load(fh.read())   # (everything the page can be asked: what isn't there is refused at the door)
     devpage.serve("callboard", served, routes_get, routes_post, table=table, files=files(), gone=(3.0, BEAT_GONE), busy=data.busy,
-                  idle=(idle, "callboard ui"), port=port, open_browser=open_browser, ready=ready,
+                  idle=(idle, "callboard ui"), port=port, open_browser=open_browser, ready=started,
                   note="Ctrl-C to stop; it stops by itself once the page is closed and nothing is running")
-    for job in data.jobs.values():
-        if job.running():
-            print(f"  {job.what} is still running: left to finish (its record is kept)")
+    for line in data.leave():
+        print(line)
     return 0
 
 
@@ -1709,7 +1864,9 @@ def main(args: list[str]) -> int:
         else:
             print(f"devui: unknown option {a}", file=sys.stderr)
             return 2
-    data = Data(record=record or None)
+    terminal = sys.stdout.fileno() if sys.stdout.isatty() and not from_board else None   # (the board's own terminal: never)
+    keyboard = sys.stdin.fileno() if terminal is not None and sys.stdin.isatty() else None   # (its keys, the board's as on the command line)
+    data = Data(record=record or None, terminal=terminal, keyboard=keyboard)
     saved = sys.stdout, sys.stderr
     if from_board and record:   # (the terminal is the board's: what this says goes to the record)
         sys.stdout = sys.stderr = devpage.private(os.path.join(record, "ui.log"))

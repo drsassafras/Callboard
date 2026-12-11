@@ -507,6 +507,24 @@ h3 .lyr.rlocal{margin-left:10px;vertical-align:1px}
 .conn .who .grow{min-width:0}
 .conn .who .det{overflow-wrap:anywhere}
 .conn .acts .seg{margin:0}
+/* (Connected to: the identicon with the identity's short name under it, beside the app, where it answers and its OS, and its
+   Dionysus; dimmed while a push or restart leaves them unsure. The checks' tally under the card, heading their blocks.) */
+.conn .head .pushed{margin-left:auto}
+.conn .idtile{display:flex;flex-direction:column;align-items:center;gap:6px;flex:none;min-width:64px;color:var(--ink)}
+.conn .idtile .idn{font:600 12px/1 var(--mono);letter-spacing:.06em}
+.conn .idtext{display:flex;flex-direction:column;gap:4px;min-width:0}
+.conn .idtext .what{font-size:16px}
+.conn .idtext .fp{font-weight:600;letter-spacing:.04em}
+.conn .what .appicon{width:20px;height:20px;vertical-align:-4px;margin-right:7px;border-radius:4px}   /* (the project's own icon, before what's pushed) */
+.conn .what .flogo{display:inline-flex;vertical-align:-3px;margin-right:5px}   /* (the remote's system as its logo: callboard/formulas/logos) */
+.conn .what .flogo svg{width:17px;height:17px}
+/* (Connected to before it answers: who it is as blanks the size of what comes — the identicon, its name, the two lines) */
+.conn .who.held .phpic{display:block;width:40px;height:40px;border-radius:6px;background:var(--line2)}
+.conn .who.held .phline{display:inline-block;vertical-align:middle;border-radius:5px;background:var(--line2)}
+.conn .who.held .what .phline{width:340px;max-width:100%;height:1em}
+.conn .who.held .det .phline{width:240px;max-width:100%;height:.85em}
+.conn .who.held .idn.phline{width:48px;height:12px}
+.tallyline.blockshead{margin:20px 0 0}
 .cfg .fields .row{align-items:center}
 .cfg .roles .seg{margin:0}
 .cfg .reveal .muted{font-weight:400}
@@ -611,3 +629,4 @@ h3 .lyr.rlocal{margin-left:10px;vertical-align:1px}
 .cfg .dfound b{color:var(--soft);font-weight:600}.cfg .dfound .w{color:var(--warn);font-weight:600}.cfg .dfound .b{color:var(--bad);font-weight:600}
 .note.attn{display:flex;gap:12px;align-items:center;margin:0 0 14px}.note.attn .grow{flex:1}
 @media (max-width:720px){.cfg .fields .row>.dpick{width:100%;align-items:stretch}.dchips{justify-content:flex-start}.dfound{text-align:left}}
+.conn .who.unsure .idtile,.conn .who.unsure .det{opacity:.55}   /* (Connected to, while a push or restart leaves who answers unsure: after every .det rule, as the most specific) */

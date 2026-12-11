@@ -40,6 +40,48 @@ dataAt(plan.data);
 const say = (o) => process.stdout.write(JSON.stringify(o) + "\n");
 const lookName = (l) => l.name || (l.theme + " " + l.mode);
 const PARTS = plan.opens || {};
+// A scene ([style] scenes: callboard/style.py read_scenes): a page as it is once something's done on it, by its name in
+// plan.pages — {page, steps: [{do: "click" | "fill" | "data" | "answer", target, text?, json?}]}. Its data steps and
+// answers go into the routes before the page opens (the data merged into the answer every picture has, for this page
+// alone; an answer given in place of the demo's, whatever the method), its clicks and fills are done once it's drawn.
+const SCENES = plan.scenes || {};
+const pageOf = (pg) => (SCENES[pg] ? SCENES[pg].page : pg);
+const pageName = (pg) => "/" + pageOf(pg) + (SCENES[pg] ? " (" + pg + ")" : "");
+// (a: what the data was, b: what's merged in — an object's keys each merged, anything else put in its place)
+const merged = (a, b) => (a && b && typeof a === "object" && typeof b === "object" && !Array.isArray(a) && !Array.isArray(b)
+  ? Object.fromEntries([...new Set([...Object.keys(a), ...Object.keys(b)])].map((k) => [k, k in b ? merged(a[k], b[k]) : a[k]]))
+  : b);
+function sceneData(scene) {
+  const steps = ((scene && scene.steps) || []).filter((s) => s.do === "data");
+  if (!steps.length) return undefined;
+  return (url, got) => {
+    const at = steps.filter((s) => new URL(url).pathname === s.target);
+    if (!at.length) return got;
+    let body;
+    try { body = JSON.parse(Buffer.from(got.body).toString("utf-8")); } catch { return got; }   // (not JSON: as it is)
+    for (const s of at) body = merged(body, s.json);
+    return { ...got, body: Buffer.from(JSON.stringify(body)) };
+  };
+}
+const answerOf = (scene, u) => ((scene && scene.steps) || []).find((s) => s.do === "answer" && u.pathname === s.target);
+// The scene's clicks and fills, in order, each once the page has drawn what the one before it did: "" when they're all
+// done, else why not (what a step had nothing to act on), and the pictures say so (failed) rather than compare a page
+// that isn't the scene.
+async function act(p, scene) {
+  for (const s of scene.steps) {
+    if (s.do !== "click" && s.do !== "fill") continue;
+    const el = p.locator(s.target).first();
+    try {
+      if (s.do === "click") await el.click({ timeout: WAIT });
+      else await el.fill(s.text || "", { timeout: WAIT });
+    } catch {
+      return "the scene's step \"" + s.do + " " + s.target + "\" had nothing to " + (s.do === "click" ? "click" : "fill in");
+    }
+    await p.waitForTimeout(WAIT / 4);
+    await settle(p);
+  }
+  return "";
+}
 const WAIT = 2000;   // the page's first draw and its decorations (a decoration script paints on the next frames)
 const SIDES = plan.before ? ["before", "after"] : ["after"];
 const AFTER = new URL(plan.after).origin;
@@ -61,10 +103,13 @@ async function open(browser, look, page, width, side, media, again) {
   if (plan.store) await ctx.addInitScript(([key, o]) => { try { localStorage.setItem(key, JSON.stringify(o)); } catch { /* none */ } }, [plan.store, { theme: look.theme, mode: look.mode }]);
   await fontsFirst(ctx);
   await watch(ctx);
-  const data = frozen(ANSWERS);
+  const scene = SCENES[page];
+  const data = scene ? frozen(ANSWERS, sceneData(scene)) : frozen(ANSWERS);
   await ctx.route("**/*", async (route) => {
     const req = route.request(), u = new URL(req.url());
     if (u.origin !== AFTER) return route.continue();
+    const answer = answerOf(scene, u);
+    if (answer) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(answer.json) });
     if (side === "before" && !ofData(req)) {
       try {
         return await route.fulfill({ response: await route.fetch({ url: plan.before + u.pathname + u.search }) });
@@ -73,15 +118,20 @@ async function open(browser, look, page, width, side, media, again) {
     return isData(req) ? data(route) : route.continue();
   });
   const p = await ctx.newPage();
-  await p.goto(plan.after + "/" + page);
+  await p.goto(plan.after + "/" + pageOf(page));
   await p.waitForTimeout(again ? WAIT * 3 : WAIT);
   await settle(p);
   const failed = await unfinished(p, NOT_DRAWN);
-  if (failed && !again) {   // (once more, given longer: a page caught before it was drawn, or a policy changed meanwhile)
+  // (a scene: its steps done on the page once it's drawn. A step with nothing to act on in the Before — the approved app
+  // hasn't the button a new look's scene presses — isn't a capture that failed: the Before is the app as approved, and
+  // the look, not on it, is pictured round the same part of its page; in the After it is, and said)
+  const missed = scene ? await act(p, scene) : "";
+  const stuck = failed || (side === "before" ? "" : missed);
+  if (stuck && !again) {   // (once more, given longer: a page caught before it was drawn, or a policy changed meanwhile)
     await ctx.close();
     return open(browser, look, page, width, side, media, true);
   }
-  return { ctx, p, failed: failed ? (side === "before" ? "Before: " : "After: ") + failed : "" };
+  return { ctx, p, failed: stuck ? (side === "before" ? "Before: " : "After: ") + stuck : "" };
 }
 // What kept a page's pictures from being fair, of the sides given ({side: {failed}}): {side: why}, or null.
 const failures = (opened) => {
@@ -564,56 +614,69 @@ async function drained() {
       const [, width, ...rest] = key.split(" ");
       const media = JSON.parse(rest.join(" "));
       const open_ = {};
-      for (const side of SIDES) open_[side] = await open(browser, look, pg, Number(width), side, media);
-      const failed = failures(open_);
       const got = [];
-      for (const it of list) {
-        const ss = Object.fromEntries(SIDES.map((sd) => [sd, null]));
-        let caught = true, opened = null;
-        // (its own side first: a part it opened there — an info bubble's ⓘ — is opened on the other side too)
-        for (const side of [it.side, ...SIDES.filter((sd) => sd !== it.side)].filter((sd) => SIDES.includes(sd))) {
-          const p = open_[side].p;
-          const there = await find(p, it.find, opened);
-          opened = opened || (there && there.opened) || null;
-          if (there && !(await force(p, it.find, true))) caught = false;   // (its states: on where it's drawn)
-          if (there && !there.opened) await frame(p, MAX_H - 2 * PAD);   // (the part it's in, pictured with it)
-          ss[side] = { p, box: there ? await box(p) : null };
-        }
-        if (!opened && await anchor(ss)) for (const side of SIDES) ss[side].anchored = true;   // (a side it isn't on: cropped round the same part of the page)
-        const states = (it.find.states || []).map((t) => t[1].join("+")).join(", ");
-        const frames = it.find.frames || [null];
-        for (const at of frames) {
-          let moving = 0;
-          if (at !== null) for (const side of SIDES) moving += await seek(ss[side].p, at);
-          const part = (at === null ? "" : "-f" + Math.round(at * 100)) + (states ? "-state" : "");
-          const opts = at === null ? null : { animations: "allow" };   // (a filmstrip's frame: everything paused just there, by seek)
-          const g = await shoot(ss, (side) => "look" + it.id + "-" + tag + part + "-" + side + ".png", opts);
-          const label = (states ? " · " + states : "") + (at === null ? "" : " · " + Math.round(at * 100) + "% through");
-          // (a stylesheet's look: photographed again without it, After; the same picture means this spot doesn't show it)
-          let shows = true;
-          if (it.look.startsWith("css ") && g.after && ss.after && ss.after.box) {
-            const p = ss.after.p;
-            if (await rule(p, it.look, true)) {
-              if (at !== null) await seek(p, at);
-              const bare = "look" + it.id + "-" + tag + part + "-bare.png";
-              let took = true;   // (the same crop as the After's, so the two line up pixel for pixel)
-              try { await p.screenshot({ ...SHOT, ...(opts || {}), path: path.join(OUT, bare), clip: g.clips.after, fullPage: true, timeout: 15000 }); }
-              catch { took = false; }
-              await rule(p, it.look, false);
-              if (at !== null) await seek(p, at);
-              shows = !took || !(await compared(g.after, bare, bare.replace(".png", "-diff.png"))).same;
-              for (const f of [bare, bare.replace(".png", "-diff.png")]) fs.rmSync(path.join(OUT, f), { force: true });
-            } else shows = false;   // (its rule not found on the page to take off: nothing proves the picture shows it)
-          }
-          got.push({ it, pg, g, label, part, caught: caught && shows && (at === null || moving > 0) });
-        }
-        for (const side of SIDES) await force(ss[side].p, it.find, false);
-        if (opened) for (const side of SIDES) await shut(ss[side].p);
+      // (a look that can't be photographed — its page didn't open, or something on it threw — is said on that look alone,
+      // error: why; every other look goes on: the sample isn't lost for one)
+      const why = (e) => String((e && e.message) || e).split("\n")[0].slice(0, 300);
+      let failed = null;
+      try {
+        for (const side of SIDES) open_[side] = await open(browser, look, pg, Number(width), side, media);
+        failed = failures(open_);
+      } catch (e) {
+        for (const it of list) got.push({ it, pg, g: {}, label: "", part: "", error: "the page didn't open: " + why(e) });
       }
-      for (const side of SIDES) await open_[side].ctx.close();
+      for (const it of got.length ? [] : list) {
+        try {
+          const ss = Object.fromEntries(SIDES.map((sd) => [sd, null]));
+          let caught = true, opened = null;
+          // (its own side first: a part it opened there — an info bubble's ⓘ — is opened on the other side too)
+          for (const side of [it.side, ...SIDES.filter((sd) => sd !== it.side)].filter((sd) => SIDES.includes(sd))) {
+            const p = open_[side].p;
+            const there = await find(p, it.find, opened);
+            opened = opened || (there && there.opened) || null;
+            if (there && !(await force(p, it.find, true))) caught = false;   // (its states: on where it's drawn)
+            if (there && !there.opened) await frame(p, MAX_H - 2 * PAD);   // (the part it's in, pictured with it)
+            ss[side] = { p, box: there ? await box(p) : null };
+          }
+          if (!opened && await anchor(ss)) for (const side of SIDES) ss[side].anchored = true;   // (a side it isn't on: cropped round the same part of the page)
+          const states = (it.find.states || []).map((t) => t[1].join("+")).join(", ");
+          const frames = it.find.frames || [null];
+          for (const at of frames) {
+            let moving = 0;
+            if (at !== null) for (const side of SIDES) moving += await seek(ss[side].p, at);
+            const part = (at === null ? "" : "-f" + Math.round(at * 100)) + (states ? "-state" : "");
+            const opts = at === null ? null : { animations: "allow" };   // (a filmstrip's frame: everything paused just there, by seek)
+            const g = await shoot(ss, (side) => "look" + it.id + "-" + tag + part + "-" + side + ".png", opts);
+            const label = (states ? " · " + states : "") + (at === null ? "" : " · " + Math.round(at * 100) + "% through");
+            // (a stylesheet's look: photographed again without it, After; the same picture means this spot doesn't show it)
+            let shows = true;
+            if (it.look.startsWith("css ") && g.after && ss.after && ss.after.box) {
+              const p = ss.after.p;
+              if (await rule(p, it.look, true)) {
+                if (at !== null) await seek(p, at);
+                const bare = "look" + it.id + "-" + tag + part + "-bare.png";
+                let took = true;   // (the same crop as the After's, so the two line up pixel for pixel)
+                try { await p.screenshot({ ...SHOT, ...(opts || {}), path: path.join(OUT, bare), clip: g.clips.after, fullPage: true, timeout: 15000 }); }
+                catch { took = false; }
+                await rule(p, it.look, false);
+                if (at !== null) await seek(p, at);
+                shows = !took || !(await compared(g.after, bare, bare.replace(".png", "-diff.png"))).same;
+                for (const f of [bare, bare.replace(".png", "-diff.png")]) fs.rmSync(path.join(OUT, f), { force: true });
+              } else shows = false;   // (its rule not found on the page to take off: nothing proves the picture shows it)
+            }
+            got.push({ it, pg, g, label, part, caught: caught && shows && (at === null || moving > 0) });
+          }
+          for (const side of SIDES) await force(ss[side].p, it.find, false);
+          if (opened) for (const side of SIDES) await shut(ss[side].p);
+        } catch (e) {
+          for (let k = got.length - 1; k >= 0; k--) if (got[k].it === it) got.splice(k, 1);   // (none of its pictures: half a look isn't fair)
+          got.push({ it, pg, g: {}, label: "", part: "", error: why(e) });
+        }
+      }
+      for (const side of SIDES) if (open_[side]) await open_[side].ctx.close().catch(() => {});
       say({ page: lookName(look) + ": " + pg, busy: busy });
       for (const x of got) {
-        x.pair = x.g.before || x.g.after ? await pair(lookName(look) + " · /" + pg + x.label, x.g.before || null, x.g.after || null, "look" + x.it.id + "-" + tag + x.part, x.g.clip, x.g.aligned, x.caught, failed, x.g.placed) : null;
+        x.pair = x.error ? { label: lookName(look) + " · " + pageName(pg), before: null, after: null, same: false, error: x.error } : x.g.before || x.g.after ? await pair(lookName(look) + " · " + pageName(pg) + x.label, x.g.before || null, x.g.after || null, "look" + x.it.id + "-" + tag + x.part, x.g.clip, x.g.aligned, x.caught, failed, x.g.placed) : null;
       }
       shot[n] = { look, got };
       if (!--waiting[pg]) {

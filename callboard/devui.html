@@ -73,6 +73,7 @@ function strictHTML(s) {
 const POLICY = window.trustedTypes && window.trustedTypes.createPolicy ? window.trustedTypes.createPolicy("callboard", {createHTML: strictHTML}) : null;
 const trusted = (s) => POLICY ? POLICY.createHTML(s) : s;
 const PROJECT = /*PROJECT*/null || {name: "", icon: ""};   // (the project this page is for: devui.py's project)
+const LOGOS = /*LOGOS*/null || {};   // (each Tour formula's logo, by its id: {svg, brand}, callboard/tour.py's logos)
 const STATES = {pass: "b-pass", warn: "b-warn", fail: "b-fail", running: "b-running", waiting: "b-waiting", stopped: "b-stopped",
                 skipped: "b-info", notrun: "b-info", info: "b-info"};
 const BARS = {pass: "pass", warn: "warn", fail: "fail", stopped: "warn", running: "run", waiting: "wait"};   // (a card's bar: the colour of a gate's dot)
@@ -94,6 +95,9 @@ let CODE = "", STATUS = {}, WAS_BUSY = "";
 // over} from the end of the restart until it answers, the card is refreshed or another push or restart starts; else null.
 let WAKING = null;
 const WAKE_EVERY = 2000, WAKE_FOR = 120000;
+// The Dionysus that last answered, by app: who the card shows, dimmed, while a push or restart leaves it unsure (nothing
+// on the card comes and goes, so it doesn't jump)
+const LAST_WHO = {};
 // The Local Copy changes after callboard status looked (an edit, a file added or deleted, a commit), so while it's the code
 // picked the page asks the server every EDITS_EVERY for its word for the folder as it stands (/api/edits: no SSH); once
 // that differs from the one status was asked with (its mark), status is asked again, the card kept as it is meanwhile.
@@ -320,20 +324,23 @@ function runBtn(label, fn, pri, slot) {   // (slot: the checks', unless it's the
     try { const got = await fn(); toast("Started: " + got.what); poll(); } catch (err) { toast(err.message, true); e.target.disabled = false; }
   }}, label);
 }
-// A block whose tool serves a page of its own (devui.py's TOOL_PAGES: the Wardrobe's review page), with looks or the
-// like waiting: its button, on its page and its hub card. Pressed, the tool opens its page in a tab of its own; once
-// it's open, pressed again it says so. Opening it approves nothing: that's the page's own buttons, pressed by you.
-function waitsOnYou(b) { return !!b.opens && ["warn", "fail"].includes(b.shown || b.state); }
+// A block whose tool serves a page of its own (devui.py's TOOL_PAGES: the Wardrobe's review page): its button, always
+// on its page and its hub card, whatever its run is doing — lit, with how many once that's known, when the records say
+// looks or the like wait on you (devui.py's waits_on_you: this block's result, or the last one's while a run is under
+// way). Pressed, the tool opens its page in a tab of its own; once it's open, pressed again it says so. Opening it
+// approves nothing: that's the page's own buttons, pressed by you.
+function waitsOnYou(b) { return !!b.opens && b.opens.waits === true; }
+function pageLabel(b) { return b.opens.label + (waitsOnYou(b) && b.opens.count ? " (" + b.opens.count + ")" : ""); }
 function pageBtn(b, pri) {
   return h("button", {class: "btn" + (pri ? " pri" : ""), title: b.opens.open ? "Open in a tab of its own" : null, onclick: async (e) => {
     e.target.disabled = true;
     try {
       const got = await api("/api/open-page", {id: b.id});
-      toast(got.already ? "The " + got.what.replace(/^the /, "") + " is already open, in a tab of its own" : "Opening " + got.what + " in a new tab");
+      toast(got.already ? "The " + got.what.replace(/^the /, "") + " was open already: opening it in a tab again" : "Opening " + got.what + " in a new tab");
       poll();
     } catch (err) { toast(err.message, true); }
     e.target.disabled = false;
-  }}, b.opens.label);
+  }}, pageLabel(b));
 }
 
 // ---------------------------------------------------------------- the pages
@@ -501,7 +508,8 @@ function actions(extra) {
 function code() { return CODE || (VIEW && CODES[VIEW.mode] ? VIEW.mode : "local"); }
 function askStatus(force, quiet) {   // callboard status for the code picked (once, unless asked again: refresh, a push or restart done, the files changed)
   const c = code(), was = STATUS[c];
-  if (was !== undefined && !force) return;
+  if (was && was.stale && !was.again) quiet = true;   // (a run from here ended: the card as it was until the answer, asked once)
+  else if (was !== undefined && !force) return;
   if (quiet && was) was.again = true;   // (the files changed: the card as it was until the answer, asked once)
   else {
     if (force && WAKING && WAKING.over) WAKING = null;   // (refreshed after the wait gave up: the card as it is now)
@@ -525,7 +533,7 @@ function edits() {
 // one and the wait is over (the error is said, with how long it was waited for).
 function wake() {
   const w = WAKING, st = STATUS[code()];
-  if (!w || w.over || w.asking || !st || !st.hello) return;
+  if (!w || w.over || w.asking || !st || !st.hello || st.stale) return;   // (the card from before the run ended: its answer is still to come)
   if (!st.hello.error) { WAKING = null; return; }   // (it answered callboard status itself)
   const now = Date.now();
   if (now - w.since >= WAKE_FOR) { w.over = true; return; }
@@ -539,31 +547,52 @@ function wake() {
   }, () => { w.asking = false; });
 }
 function waitSaid(ms) { const s = Math.round(ms / 1000); return s < 60 ? s + " s" : Math.floor(s / 60) + " min" + (s % 60 ? " " + (s % 60) + " s" : ""); }
+// The remote's system beside where it answers: its formula's logo in place of its name (TrueNAS, Home Assistant: the
+// rest of what it said after it, its version), else the name it said, as it is
+function systemSaid(st) {
+  const logo = LOGOS[st.formula];
+  if (!logo) return st.os ? h("span", {class: "muted os"}, " · " + st.os) : null;
+  const pic = h("span", {class: "flogo", role: "img", "aria-label": logo.brand, title: st.os || logo.brand});
+  pic.innerHTML = trusted(logo.svg);
+  const rest = st.os && st.os.startsWith(logo.brand + " ") ? st.os.slice(logo.brand.length + 1) : "";
+  return h("span", {class: "muted os"}, " · ", pic, rest);
+}
 function connected() {
   if (!installed("tour")) return null;   // (no Tour: nothing to be connected to, nor the NAS asked)
   const c = code(), st = STATUS[c];
   askStatus(false);
-  const head = h("div", {class: "head"}, h("h2", {}, "Connected to"), h("button", {class: "link", onclick: () => { askStatus(true); render(); }}, "refresh"));
+  const head = (last) => h("div", {class: "head"}, h("h2", {}, "Connected to"), last ? h("span", {class: "muted small pushed"}, last) : null,
+    h("button", {class: "link", onclick: () => { askStatus(true); render(); }}, "refresh"));
   const picker = h("div", {class: "seg small", role: "tablist", "aria-label": "Code to push"}, ...Object.entries(CODES).map(([v, label]) =>
     h("button", {role: "tab", "aria-selected": String(c === v), onclick: () => { CODE = v; askStatus(false); render(); }}, label)));
   const acts = h("div", {class: "acts"}, picker,
     runBtn("Push", () => api("/api/push", {mode: c}), true, "remote"),
-    runBtn("Restart", () => api("/api/restart", {}), false, "remote"), tally());
-  if (!st) return h("section", {class: "card conn", module: "tour", "aria-label": "Connected to"}, head, h("p", {class: "hint"}, st === null ? "Asking the remote…" : ""), acts);
-  if (st.error && !st.host) return h("section", {class: "card conn", module: "tour", "aria-label": "Connected to"}, head, h("div", {class: "banner bn-" + (st.slow ? "warn" : "fail")}, h("span", {class: "light l-" + (st.slow ? "warn" : "fail")}), st.error), acts);
-  const he = st.hello || {}, id = he.identity || {};
-  const waiting = !!(he.error && WAKING && !WAKING.over), gaveUp = !!(he.error && WAKING && WAKING.over);
+    runBtn("Restart", () => api("/api/restart", {}), false, "remote"));
+  // Before it answers (or where it couldn't be asked): the card's rows held as they'll be — who it is as blanks, and the
+  // banner — so nothing moves when the answer comes
+  const held = (tone, said) => [h("div", {class: "who held", "aria-hidden": "true"}, h("div", {class: "idtile"}, h("span", {class: "phpic"}), h("span", {class: "idn phline"})),
+      h("div", {class: "idtext"}, h("div", {class: "what"}, h("span", {class: "phline"})), h("div", {class: "det"}, h("span", {class: "phline"})))),
+    h("div", {class: "banner bn-" + tone, role: "status"}, h("span", {class: "light l-" + tone}), said)];
+  if (!st) return h("section", {class: "card conn", module: "tour", "aria-label": "Connected to"}, head(), ...held("testing", st === null ? "Asking the remote…" : ""), acts);
+  if (st.error && !st.host) return h("section", {class: "card conn", module: "tour", "aria-label": "Connected to"}, head(), ...held(st.slow ? "warn" : "fail", st.error), acts);
+  const got = st.hello || {}, job = ((VIEW || {}).jobs || {}).remote, pushing = busy("remote");
+  const waiting = !pushing && !!(WAKING && !WAKING.over && (got.error || st.again)), gaveUp = !!(got.error && WAKING && WAKING.over);
+  if (!got.error && (got.fingerprint || (got.identity || {}).id)) LAST_WHO[st.app] = got;
+  const unsure = pushing || waiting, he = unsure && got.error && LAST_WHO[st.app] ? LAST_WHO[st.app] : got, id = he.identity || {};
+  // Who it is: the identicon with the identity's short name under it (the two the app's own pages show together), beside
+  // the app and where it answers, and under that its Dionysus and certificate. Where it's copied to isn't shown: it's said
+  // when it matters (a NAS that can't be compared). While a push or restart leaves it unsure, the last that answered, dimmed.
   const pic = h("span", {class: "connpic"});
   pic.innerHTML = trusted(he.fingerprint || id.id ? stIdenticon(id.id || he.fingerprint) : "");   // (the identity the app's own pages show)
-  const who = h("div", {class: "who"}, pic, h("div", {class: "grow"},
-    h("div", {class: "what"}, h("strong", {}, st.app), " on " + st.host + (st.web_port ? ":" + st.web_port : "")),
-    waiting ? h("div", {class: "det muted"}, "Starting up…")
-    : he.error ? h("div", {class: "det muted"}, "No Dionysus answers at " + (he.url || st.host) + ": " + he.error +
-        (gaveUp ? " (no answer in the " + waitSaid(WAKE_FOR) + " since the restart)" : ""))
-      : h("div", {class: "det"}, h("span", {class: "mono fp", title: id.id || ""}, he.fingerprint || id.short || ""),
-          id.source && id.source !== "own" && id.short ? h("span", {class: "muted"}, " · " + id.source + " " + id.short) : null,
-          h("span", {class: "muted"}, [he.name, he.version ? "Dionysus " + he.version : ""].filter(Boolean).map(x => " · " + x).join(""))),
-    h("div", {class: "det muted small mono"}, st.user + "@" + st.host + ":" + st.dest)));
+  const who = h("div", {class: "who" + (unsure ? " unsure" : "")}, h("div", {class: "idtile"}, pic, h("span", {class: "idn", title: id.source && id.source !== "own" ? "From its " + id.source : ""}, id.short || "")),
+    h("div", {class: "idtext"},
+      h("div", {class: "what"}, PROJECT.icon ? h("img", {class: "appicon", src: PROJECT.icon, alt: ""}) : null, h("strong", {}, st.shows || st.app),
+        " on " + st.host + (st.web_port ? ":" + st.web_port : ""), systemSaid(st)),
+      unsure && he.error ? h("div", {class: "det muted"}, "Starting up…")
+      : he.error ? h("div", {class: "det muted"}, "No " + (he.product || "Dionysus") + " answers at " + (he.url || st.host) + ": " + he.error +
+          (gaveUp ? " (no answer in the " + waitSaid(WAKE_FOR) + " since the restart)" : ""))
+        : h("div", {class: "det muted"}, [he.name, he.version ? (he.product ? he.product + " " : "Version ") + he.version : ""].filter(Boolean).join(" · "),
+            he.fingerprint ? [he.version || he.name ? " · " : "", h("span", {class: "mono fp", title: "Its fingerprint"}, he.fingerprint)] : null)));
   const ch = st.changes || {}, what = st.label + (st.commit ? " (" + st.commit + ")" : "");
   let tone, said;
   if (!st.reachable) { tone = "fail"; said = "Can't reach " + st.host + (st.error ? ": " + st.error : ""); }
@@ -576,11 +605,14 @@ function connected() {
   }
   const last = [st.pushed && st.pushed.at ? "Last push " + ago(st.pushed.at) + " (" + [st.pushed.mode, st.pushed.commit].filter(Boolean).join(", ") + ")" : "No push from callboard yet",
                 st.restarted_at && (!st.pushed || st.restarted_at !== st.pushed.at) ? "restarted " + ago(st.restarted_at) : ""].filter(Boolean).join(" · ");
-  return h("section", {class: "card conn", module: "tour", "aria-label": "Connected to"}, head, who,
-    waiting ? h("div", {class: "banner bn-testing", role: "status"}, h("span", {class: "light l-testing"}),
-      "Restarted: waiting for " + st.app + " to answer at " + (he.url || st.host) + " (" + waitSaid(Date.now() - WAKING.since) + " so far, up to " + waitSaid(WAKE_FOR) + ")") : null,
-    h("div", {class: "banner bn-" + tone}, h("span", {class: "light l-" + tone}), said),
-    h("div", {class: "muted small"}, last), acts);
+  // While the app is coming back up, the wait takes the sync line's place (one banner, so the card doesn't jump): whether it's in
+  // sync can't be known till it answers
+  return h("section", {class: "card conn", module: "tour", "aria-label": "Connected to"}, head(last), who,
+    pushing ? h("div", {class: "banner bn-testing", role: "status"}, h("span", {class: "light l-testing"}),
+      (job.what === "the restart" ? "Restarting " + st.app : "Pushing " + st.label + " to " + st.app) + "…")
+    : waiting ? h("div", {class: "banner bn-testing", role: "status"}, h("span", {class: "light l-testing"}),
+      "Restarted: waiting for " + st.app + " to answer at " + (he.url || st.host) + " (" + waitSaid(Date.now() - WAKING.since) + " so far, up to " + waitSaid(WAKE_FOR) + ")")
+    : h("div", {class: "banner bn-" + tone}, h("span", {class: "light l-" + tone}), said), acts);
 }
 // Beside Restart: how the checks stand, in a line — the blocks that failed, warned and passed (as the board has them), and
 // what's still to go of them
@@ -607,7 +639,8 @@ function tally() {
     VIEW.started ? h("span", {class: "pill runbox mono", title: "How long the run took"}, took(VIEW.started, VIEW.ended)) : null);   // (its time: a box of its own)
 }
 function liveLine() {
-  const jobs = Object.values(VIEW.jobs || {}).filter(Boolean), going = jobs.filter(j => j.running).map(j => j.what);
+  const jobs = Object.values(VIEW.jobs || {}).filter(Boolean), remote = installed("tour") ? (VIEW.jobs || {}).remote : null;   // (with a Tour, the push or restart under way is said on its card)
+  const going = jobs.filter(j => j.running && j !== remote).map(j => j.what);
   if (going.length) return h("div", {class: "banner bn-testing"}, h("span", {class: "light l-testing"}), "Running " + going.join(" and ") + "…");
   if (VIEW.live) return h("div", {class: "banner bn-testing"}, h("span", {class: "light l-testing"}), "A run is under way: " + ((VIEW.live.header || [])[0] || VIEW.live.kind));
   const failed = jobs.find(j => j.rc !== null && j.rc !== undefined && j.rc !== 0);
@@ -638,9 +671,10 @@ function hub() {
     : [VIEW.commit, VIEW.mode && !said.includes(VIEW.mode.toLowerCase()) ? "callboard " + VIEW.mode : "", told ? "" : contextLine(), when].filter(Boolean).join(" · ");
   return h("div", {},
     h("div", {class: "top"}, h("div", {}, h("h1", {}, titleOf() || "No run yet"), h("div", {class: "sub"}, sub)), actions()),
-    installed("tour") ? null : h("div", {class: "tallyline"}, tally()),   // (the checks' tally: beside Restart, where there's a Tour)
+    installed("tour") ? null : h("div", {class: "tallyline"}, tally()),   // (the checks' tally: under the Connected to card, where there's a Tour)
     liveLine(),
     connected(),
+    installed("tour") ? h("div", {class: "tallyline blockshead"}, tally()) : null,   // (with a Tour, under its card: the checks' tally heads their blocks)
     h("div", {class: "blocks"}, ...VIEW.blocks.filter(b => !ONLY || (ONLY === "warn" ? ["warn", "stopped"] : [ONLY]).includes(shownAs(b))).map(card)),
     lightsKey(),
     VIEW.blocks.length ? null : h("div", {class: "card"}, h("p", {class: "hint"}, "No record yet: run callboard, or press Run the checks again.")),
@@ -668,7 +702,7 @@ function card(b) {
     VIEW.focus && b.lights ? gateRow(b) : meter(b),
     h("div", {class: "det"}, b.last || ""),
     b.before ? h("div", {class: "before muted"}, "last time: " + (b.before.status || b.before.state || "").toLowerCase()) : null,   // (the result alone: no details)
-    h("div", {class: "acts"}, h("button", {class: "btn", onclick: () => go(b.id)}, "Open"), waitsOnYou(b) ? pageBtn(b) : runBtn("Run again", () => api("/api/rerun", {id: b.id}))));   // (looks waiting: only approving them clears it, so Review looks in Run again's place; its page has both)
+    h("div", {class: "acts"}, h("button", {class: "btn", onclick: () => go(b.id)}, "Open"), b.opens ? pageBtn(b, waitsOnYou(b)) : null, waitsOnYou(b) ? null : runBtn("Run again", () => api("/api/rerun", {id: b.id}))));   // (looks waiting: only approving them clears it, so Review looks, lit, in Run again's place; its page has both)
 }
 // A block that found something this computer is missing: the Environment block (its key, i: callboard install-missing), or a
 // run of tests with tests not run for want of what they need (its detail's ``missing``). Its page offers the install.
@@ -684,12 +718,14 @@ function block(id) {
   page.append(h("div", {class: "top"}, h("div", {}, h("h1", {}, lettered(b.title, b.page || b.key)),
     h("div", {class: "sub"}, [b.started ? "took " + took(b.started, b.ended) : "", b.run ? "run " + b.run : ""].filter(Boolean).join(" · "))),
     h("div", {class: "acts"}, missingHere(b) ? runBtn("Install what's missing", () => api("/api/setup", {})) : null,
-      waitsOnYou(b) ? pageBtn(b, true) : null, runBtn("Run again", () => api("/api/rerun", {id: b.id}), !waitsOnYou(b)))));
+      b.opens ? pageBtn(b, waitsOnYou(b)) : null, runBtn("Run again", () => api("/api/rerun", {id: b.id}), !waitsOnYou(b)))));
   const tone = {pass: "ok", fail: "fail", warn: "warn", stopped: "warn", running: "run", waiting: "wait"}[b.shown || b.state] || "wait";
   page.append(h("div", {class: "banner state bn-" + tone}, h("span", {class: "light l-" + tone}), h("span", {class: "word"}, (b.status || b.state || "").toLowerCase()),
     b.last ? h("span", {class: "says"}, b.last) : null));
   const bar = meter(b);
   if (bar) page.append(h("div", {class: "card"}, bar));
+  if (b.opens && b.opens.said && !b.opens.open)   // (its page didn't open: what its tool said, "no look waits", say)
+    page.append(h("div", {class: "card"}, h("h2", {}, b.opens.label), h("p", {class: "hint"}, b.opens.said)));
   if (b.before) page.append(h("div", {class: "card"}, h("h2", {}, "Last time"), h("div", {class: "det"}, (b.before.status || b.before.state || "").toLowerCase())));
   const detail = DETAILS[id];
   if (b.detail) ask(DETAILS, id, "/api/detail?id=" + encodeURIComponent(id), id);
@@ -3438,7 +3474,8 @@ async function poll() {
     for (const kept of [LOGS, DETAILS])   // (asked while the server was away, "Failed to fetch": it answers now, so ask again)
       for (const id of Object.keys(kept)) if (kept[id] && kept[id].gone) delete kept[id];
     const going = Object.keys(VIEW.jobs || {}).filter(s => busy(s)), was = WAS_BUSY.split(",");
-    if (was.some(s => s && !going.includes(s))) STATUS = {};   // (a run from here just ended — a push or restart above all: the NAS asked again)
+    if (was.some(s => s && !going.includes(s)))   // (a run from here just ended — a push or restart above all: the NAS asked again, the card kept meanwhile)
+      for (const k of Object.keys(STATUS)) { if (STATUS[k] && !STATUS[k].error) STATUS[k].stale = true; else delete STATUS[k]; }
     if (going.includes("remote")) WAKING = null;   // (another push or restart under way: its own wait once it's done)
     else if (was.includes("remote") && ((VIEW.jobs || {}).remote || {}).rc === 0) WAKING = {since: Date.now(), last: 0, asking: false, over: false};   // (the app restarted: give it time to come up)
     wake(); edits();

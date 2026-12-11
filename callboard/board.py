@@ -149,6 +149,11 @@ def fail_key(i: dict) -> tuple | None:
     return ("FAIL", i["level"], m.group(2), i.get("where", "")) if m else None
 
 
+def issue_key(i: dict) -> tuple:
+    """What makes an issue the same one: said once above the board, however many times it's found."""
+    return (i["level"], i["text"], i.get("fix", ""), i.get("where", ""))
+
+
 def named(names: list[str]) -> str:
     """Which tests a folded issue is: their class said once when they share it, the first NAMED of them and how many
     more — twenty page tests are one line to read, not twenty."""
@@ -207,7 +212,7 @@ def folded(found: list[dict]) -> list[dict]:
 
 
 def issue_lines(title: str, found: list[dict]) -> list[str]:
-    """A section's issues as they're listed, above the board as they're found and in the Issues at the end: headed with
+    """A section's issues as they're listed, above the board as they're found (said there only: the Issues at the end count them): headed with
     whose they are and what they are ("Environment · warning", as what's told in full is: Section.heading), then one a
     line under it, a fix on its own line (to paste as it is). Those of one level in a row share a heading."""
     out: list[str] = []
@@ -353,6 +358,7 @@ class Section:
         self.then_failed = False            # (its second step failed, and said so: then's fail_note)
         self.issues: list[dict] = []        # (what it found, as it said: {"level", "text", "fix"} — dev/progress.issue)
         self.skipsaid: set[tuple] = set()   # (why tests were skipped, or failed, as said above the board already: once a reason)
+        self.issuesaid: set[tuple] = set()  # (each issue said above the board already: found again (its check run again), not said again)
         self.fresh: list[dict] = []         # (those of them not yet said above the board: said at the next frame, as they're found)
         self.said: str | None = None   # (what the tool said came of it, for the line under its bar: dev/progress.said)
         self.expected: float | None = None   # (how long it took the last time it ran to an end: Board.last_times — its bar, while it counts nothing, fills by it)
@@ -561,7 +567,7 @@ class Section:
                     self.lights[str(k)] = str(v)
             self.lights_why = {str(k): str(v) for k, v in (rec.get("why") or {}).items()} if isinstance(rec.get("why"), dict) else {}
             return
-        if rec is not None and isinstance(rec.get("issue"), dict):   # (something it found: said now, as it comes, and in the board's Issues at the end)
+        if rec is not None and isinstance(rec.get("issue"), dict):   # (something it found: said now, as it comes, once; the board's Issues at the end count it)
             # (every tool's findings, the one way: no finding waits for the run's end, with a terminal or without)
             self.issues.append({k: str(rec["issue"].get(k) or "") for k in ("level", "text", "fix", "where")})
             self.fresh.append(self.issues[-1])
@@ -870,6 +876,7 @@ class Board:
         self.header = [str(x) for x in plan.get("header") or []]   # (the board's own block on top: what this run is)
         self.commit = str(plan.get("commit") or "")   # (the commit checked: after the header's first line)
         self.offered = [dict(k) for k in plan.get("keys") or []]   # (the keys the board says under it: Enter)
+        self.ui_open = bool(os.environ.get("CALLBOARD_UI_OPEN"))   # (started from the callboard UI, drawn on its terminal: it's open already)
         self.ui = dict(plan.get("ui") or {})   # (the callboard UI: the hub's key opens its hub, a section's letter its page)
         self.hub_key = str(plan.get("hub_key") or "u")[:1] if isinstance(plan, dict) else "u"
         self.record = os.path.dirname(logs)    # (the run's record: the plan and results, each section's log, and state.json)
@@ -1091,8 +1098,8 @@ class Board:
     def open_ui(self, page: str):
         """The callboard UI (the plan's "ui"), on the terminal in a session of its own (as a section's key starts its
         page: it stays open after the board), at a section's page, or its hub (""). Open already, it's told which page to
-        show: "wanted" beside the results, which it reads."""
-        if self.ui_proc is not None and self.ui_proc.poll() is None:
+        show: "wanted" beside the results, which it reads — as the UI that started this run (CALLBOARD_UI_OPEN) is told."""
+        if self.ui_open or (self.ui_proc is not None and self.ui_proc.poll() is None):
             with open(os.path.join(self.record, "wanted"), "w", encoding="utf-8") as fh:
                 fh.write(page)
             return
@@ -1221,7 +1228,7 @@ class Board:
         header = list(self.header) or [""]
         keys = [s.go for s in self.sections if s.goes] + list(self.offered) + ([s.key for s in self.sections if s.keyed] if not self.pressed else [])
         if self.ui and self.stdin_tty and not self.pressed:
-            keys.append({"key": self.hub_key, "does": "Open the callboard UI"})
+            keys.append({"key": self.hub_key, "does": "Show the callboard UI" if self.ui_open else "Open the callboard UI"})
         if self.focus and self.stdin_tty:
             keys.append({"key": "g", "does": "Gate"})
         if self.view != self.focus:
@@ -1341,7 +1348,8 @@ class Board:
         if s.done and not s.owed_said and not self.finale_due(s) and s.final_phase in (0, 3):
             s.owed_said = True
             s.fresh += s.owed()
-        if s.fresh:   # (what it found since the last frame, as the Issues at the end list it: every tool's, the one way)
+        s.fresh = [i for i in s.fresh if not (issue_key(i) in s.issuesaid or s.issuesaid.add(issue_key(i)))]   # (each issue said once: found again, not said again)
+        if s.fresh:   # (what it found since the last frame: every tool's, the one way, and the only place an issue is said)
             # (tests skipped for a reason already said here: not said again as each comes — the Issues count them)
             # (and tests that failed of a cause already said: not said again, nor told again in full — the Issues count them)
             keys = [skip_key(i) or (k[:3] if (k := fail_key(i)) else None) for i in s.fresh]
@@ -1378,8 +1386,9 @@ class Board:
         return f"\n{text}\n"   # (just what it printed: whose it is, its block says)
 
     def report(self):
-        """Once the board is done: what there is still to say of each section, then the Issues (every section's errors,
-        warnings and notices), all through above — on a terminal, above the board, drawn once more under them."""
+        """Once the board is done: what there is still to say of each section, then the Issues (how many errors, warnings
+        and notices, each said above already as it was found), all through above — on a terminal, above the board, drawn
+        once more under them."""
         for s in self.sections:
             self.above(self.telling(s) + self.told(s))
             s.out.close()
@@ -1389,21 +1398,18 @@ class Board:
     def found(self, s: Section) -> list[dict]:
         """A section's issues: what it said it found; or, a section that failed (or warned) and said nothing of it,
         its result as one — so every red or yellow block is in the Issues."""
-        return folded(s.owed() + s.issues)   # (the same one it said above itself when it ended: Section.owed)
+        seen: set[tuple] = set()   # (one found twice is one: said once above the board, counted once)
+        once = [i for i in s.owed() + s.issues if not (issue_key(i) in seen or seen.add(issue_key(i)))]
+        return folded(once)   # (the same one it said above itself when it ended: Section.owed)
 
     def issues(self) -> str:
-        """The Issues, under the board: how many of each, then each section's, one a line, worst first, a fix on its own
-        line (to paste as it is); nothing when there are none."""
-        per = [(s, sorted(self.found(s), key=lambda i: LEVELS.index(i["level"]) if i["level"] in LEVELS else 9)) for s in self.sections]
-        per = [(s, f) for s, f in per if f]
-        if not per:
+        """The Issues, under the board: how many of each, on one line; nothing when there are none. Not each of them
+        again: every one was said above the board as it was found (telling), and an issue is said once."""
+        every = [i for s in self.sections for i in self.found(s)]
+        if not every:
             return ""
-        every = [i for _, f in per for i in f]
         head = " · ".join(f"{n} {lv}{'s' if n != 1 else ''}" for lv in LEVELS if (n := sum(i["level"] == lv for i in every)))
-        out = [f"\n  Issues: {head}"]
-        for s, f in per:
-            out += issue_lines(s.title, f)
-        return "\n".join(out) + "\n"
+        return f"\n  Issues: {head}\n"
 
     def results(self) -> str:
         """How each section ended, as KEY=value lines for bin/callboard: its state, exit code, log, last line and first

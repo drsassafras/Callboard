@@ -73,7 +73,8 @@ def _json(url: str):
     if token and url.startswith("https://api.github.com/"):   # (GitHub's API answers 60 times an hour without one)
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=ASK) as r:   # (the package registries and GitHub's API: public facts)
+    from callboard import upkeep  # (its opener: the token not carried to another host by a redirect, Redirects)
+    with upkeep._OPENER.open(req, timeout=ASK) as r:   # (the package registries and GitHub's API: public facts)
         return json.loads(r.read(64 << 20))   # (PyPI's page of a package with many releases runs to megabytes)
 
 
@@ -135,7 +136,7 @@ def move(root: str, key: str, version: str, fetch=None, run=None, trial=None) ->
         why = trial(root, key, version, lambda scratch: _npm_move(scratch, own, version, run or subprocess.run))
         if why:
             raise ValueError(f"tried first with the project's settings, it didn't start: {why}")
-        return _npm_move(root, own, version, run or subprocess.run)
+        return _npm_move(root, own, version, run or subprocess.run, say=True)
     file = path(root)
     with open(file, encoding="utf-8") as fh:
         text = fh.read()
@@ -311,22 +312,28 @@ def started(key: str) -> int:
     return got.returncode
 
 
-def _npm_move(root: str, tool: dict, version: str, run) -> str:
+def _npm_move(root: str, tool: dict, version: str, run, say: bool = False) -> str:
     """A package the project pins in its own package.json (``own``: its folder) moved to ``version`` there with npm, as
     the project's own upkeep moves it: npm install --save-exact in that folder, so its package-lock.json and node_modules
-    move with it, the package kept in the section it's in. The package.json's path."""
+    move with it, the package kept in the section it's in. No install script runs (--ignore-scripts); with ``say``, the
+    packages it put in that have one are named on stderr, with the npm rebuild that runs them. The package.json's path."""
     folder = os.path.join(root, tool["own"])
     if not shutil.which("npm"):
         raise ValueError(f"npm isn't installed: {tool['package']} is pinned in {os.path.join(tool['own'], 'package.json')}, moved with npm")
     want = f"{tool['package']}@{version}"
-    try:
-        got = run(["npm", "install", "--prefix", folder, "--save-exact", "--no-audit", "--no-fund", want],
+    from callboard import upkeep  # (what an install with no scripts left for npm rebuild: upkeep's own moves say it too)
+    before = upkeep._locked(folder)
+    try:   # (--ignore-scripts: no install script of the package or what it brings runs here; npm rebuild, where one's wanted)
+        got = run(["npm", "install", "--prefix", folder, "--ignore-scripts", "--save-exact", "--no-audit", "--no-fund", want],
                   capture_output=True, text=True, timeout=NPM_WAIT)
     except subprocess.TimeoutExpired:
         raise ValueError(f"npm took longer than {NPM_WAIT // 60} minutes to install {want}") from None
     if got.returncode:
         said = [ln.removeprefix("npm error ").strip() for ln in (got.stderr or got.stdout or "").splitlines() if ln.strip()]
         raise ValueError(f"npm couldn't install {want}: " + " ".join(said)[:300])
+    skipped = upkeep.scripts_not_run(before, upkeep._locked(folder))
+    if say and skipped:
+        print(upkeep.rebuild_hint(tool["own"], skipped), file=sys.stderr)
     return os.path.join(folder, "package.json")
 
 

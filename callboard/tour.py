@@ -37,7 +37,10 @@ a cloned repository can't bring with it):
 
     [formula]   id, title, about; name: what a push restarts, as the board says it ("{app}", "Home Assistant");
                 help: what to look at when a step fails; status: "tested" (run against the systems [tested] names),
-                "untested" (shipped, not yet run against a real one) — a formula of this computer's is always "custom"
+                "untested" (shipped, not yet run against a real one) — a formula of this computer's is always "custom";
+                logo: a picture of the system (a file of callboard/formulas/logos/, shipped: LOGOS), drawn on the UI's
+                Connected to card in place of its name, brand ("TrueNAS", "Home Assistant": the logo's words, and what
+                it stands for at the start of the remote's system name); with no logo, the name is said, as it is
     [detect]    files: globs in a project that say this formula fits it (callboard tool tour list marks it)
     [settings]  each setting a project may give in [tour]: its type (what it's held to), a default, or ``from`` and
                 ``key`` (read from a JSON file of the project's: a Home Assistant integration's domain is its
@@ -49,6 +52,12 @@ a cloned repository can't bring with it):
     [copy]      dest: the folder on the remote; paths: what of the project goes there, each to the same path under
                 dest, mirrored (a file gone here is removed there, inside that folder only); exclude; whole = true
                 lets "." be a path (the whole project mirrored into dest)
+    [shows]     what the UI's Connected to card names as what's pushed (one of several on the remote: the integration,
+                not Home Assistant): ``from``, a JSON file of the project's ({setting} filled in), and ``key``, the name's
+                key in it; none, or none found, and it's the formula's name ("{app}": the TrueNAS app)
+    [shows.remote]  what callboard status reads on the remote for that card, each "<a JSON file there>: <its key>":
+                ``version`` (what's installed there), ``id`` (the system's own id: its picture and fingerprint, as a
+                Dionysus's are) and ``id_name`` (the name said under its picture)
     [steps.check]     run on the remote after the copy, before anything restarts: a failure stops the push there
     [steps.activate]  the restart (``fallback``: tried when ``run`` fails, sudo's way say)
     [steps.verify]    asked until it answers (``wait`` seconds at most), after the restart: did it come back
@@ -103,7 +112,13 @@ LISTS = ("paths", "patterns")
 WORD = re.compile(r"[A-Za-z0-9_@%+=:,./-]+")        # (a word of a command: nothing a shell reads as its own)
 SAID = re.compile(r"(?!')[^\x00-\x1f\"#\\]*")        # (a title, a label: one line, nothing the settings' reader strips)
 ID = re.compile(r"[a-z0-9][a-z0-9-]*")
-FORMULA_KEYS = {"id", "title", "about", "name", "help", "status"}
+FORMULA_KEYS = {"id", "title", "about", "name", "help", "status", "logo", "brand"}
+LOGOS = os.path.join(SHIPPED, "logos")   # (the formulas' logos: callboard's own, never a file a project or this computer brings)
+LOGO = re.compile(r"[a-z0-9][a-z0-9-]*\.svg")
+# What the Connected to card reads on the remote ([shows.remote]): what's installed there, and the system's own identity
+# (its picture and fingerprint, as a Dionysus's), each "<file>: <key>", the first "key": "value" of the file
+READS = ("version", "id", "id_name")
+READ = re.compile(r"([/{][A-Za-z0-9._/{}-]*): ([A-Za-z_]+)")
 STEP_KEYS = {"run", "fallback", "says", "login_shell", "wait"}
 SETUP = {"ssh", "key", "dest", "web"}   # (a formula's words for setting its system up, said as a failed light's next steps)
 DISCOVER = {"system": {"says", "run", "fallback"}, "app": {"setting", "run", "fallback"}, "signin": {"users"}}   # (what a look at the remote asks it: callboard/discover.py)
@@ -157,7 +172,7 @@ def check(data: dict, id_: str = "") -> list[str]:
     its id must be."""
     bad: list[str] = []
     for k in data:
-        if k not in ("formula", "detect", "settings", "copy", "steps", "tested", "discover", "setup"):
+        if k not in ("formula", "detect", "settings", "copy", "steps", "tested", "discover", "setup", "shows"):
             bad.append(f"[{k}]: not a table of a formula")
     got = data.get("formula")
     f: dict = got if isinstance(got, dict) else {}
@@ -169,11 +184,23 @@ def check(data: dict, id_: str = "") -> list[str]:
             bad.append(f"[formula] {k}: missing")
     if isinstance(f.get("id"), str) and (not ID.fullmatch(f["id"]) or (id_ and f["id"] != id_)):
         bad.append(f"[formula] id = {f['id']!r}: lower-case letters, digits and -, and its file's name" + (f" ({id_})" if id_ else ""))
-    for k in ("title", "about", "name", "help"):
+    for k in ("title", "about", "name", "help", "brand"):
         if k in f and (not isinstance(f[k], str) or not SAID.fullmatch(f[k])):
             bad.append(f"[formula] {k}: one line of text, without double quotes, # or \\")
     if f.get("status", "untested") not in ("tested", "untested"):
         bad.append("[formula] status: \"tested\" or \"untested\"")
+    if "logo" in f and (not isinstance(f["logo"], str) or not LOGO.fullmatch(f["logo"]) or not os.path.isfile(os.path.join(LOGOS, f["logo"]))):
+        bad.append(f"[formula] logo = {f['logo']!r}: an SVG of callboard/formulas/logos/ (its file's name)")
+    if "logo" in f and not f.get("brand"):
+        bad.append("[formula] logo: its brand too (the name the logo stands for)")
+    shows = data.get("shows")
+    said = {k: v for k, v in shows.items() if k != "remote"} if isinstance(shows, dict) else None
+    if shows is not None and (said is None or set(said) != {"from", "key"}
+                              or not all(isinstance(v, str) and v and SAID.fullmatch(v) for v in said.values())):
+        bad.append("[shows]: from (a JSON file of the project's, {setting} filled in) and key (the name's key in it)")
+    reads = shows.get("remote", {}) if isinstance(shows, dict) else {}
+    if not isinstance(reads, dict) or set(reads) - set(READS) or not all(isinstance(v, str) and READ.fullmatch(v) for v in reads.values()):
+        bad.append(f"[shows.remote]: {', '.join(READS)}, each \"<a JSON file on the remote>: <its key>\" ({{setting}} filled in)")
     got = data.get("settings")
     settings: dict = got if isinstance(got, dict) else {}
     for k, s in settings.items():
@@ -330,6 +357,22 @@ def formulas() -> dict[str, dict]:
             if custom:
                 data["formula"]["status"] = "custom"
             out[id_] = data
+    return out
+
+
+def logos() -> dict[str, dict]:
+    """Each formula's logo, by its id, for the UI's Connected to card: {"svg", "brand"} (the picture as text, the name
+    it stands for). A formula with none, or one that can't be read, isn't here: its system's name is said instead."""
+    out: dict[str, dict] = {}
+    for id_, f in formulas().items():
+        said = f.get("formula", {}) if "error" not in f else {}
+        if not said.get("logo"):
+            continue
+        try:
+            with open(os.path.join(LOGOS, said["logo"]), encoding="utf-8") as fh:
+                out[id_] = {"svg": fh.read().strip(), "brand": said["brand"]}
+        except OSError:
+            pass
     return out
 
 
@@ -580,10 +623,29 @@ def _resolve(table: dict, root: str, said: str) -> dict:
             if not WORD.fullmatch(w):
                 raise FormulaError(f"[steps.{name}]: {w!r} isn't a word a command can have")
     meta = f["formula"]
+    name = _fill(meta["name"], values, "[formula] name")
+    reads = {}
+    for k, said in (f.get("shows") or {}).get("remote", {}).items():
+        m = READ.fullmatch(said)
+        if m:
+            reads[k] = [_held(f"[shows.remote] {k}", "path", _fill(m[1], values, f"[shows.remote] {k}")), m[2]]
     return {"formula": meta["id"], "title": meta["title"], "status": meta.get("status", "untested"),
-            "name": _fill(meta["name"], values, "[formula] name"), "help": _fill(meta.get("help", ""), values, "[formula] help"),
+            "name": name, "shows": _shows(f, root, values) or name, "reads": reads, "help": _fill(meta.get("help", ""), values, "[formula] help"),
             "settings": values, "hosts": hosts, "dest": dest, "paths": paths, "exclude": listed(copy.get("exclude", []), "patterns", "exclude"),
             "whole": bool(copy.get("whole")), "steps": steps}
+
+
+def _shows(f: dict, root: str, values: dict[str, Any]) -> str:
+    """What the formula's [shows] reads from the project (a Home Assistant integration's manifest.json name): one line
+    of text, at most 80 letters; "" where it has none, or none is found."""
+    s = f.get("shows")
+    if not s:
+        return ""
+    try:
+        got = _from_file(root, "shows", {"from": _fill(s["from"], values, "[shows] from"), "key": s["key"]})
+    except FormulaError:
+        return ""
+    return got.strip()[:80] if isinstance(got, str) and SAID.fullmatch(got.strip()) else ""
 
 
 def facts(shared: dict, local: dict, root: str) -> dict:
@@ -725,6 +787,8 @@ def shell_lines(t: dict) -> list[str]:
            "TOUR_SAYS": step("activate", "says"), "TOUR_ACTIVATE_LOGIN": "1" if step("activate", "login_shell") else "",
            "TOUR_VERIFY": " ".join(step("verify", "run")), "TOUR_VERIFY_SAYS": step("verify", "says"),
            "TOUR_VERIFY_LOGIN": "1" if step("verify", "login_shell") else "", "TOUR_WAIT": str(step("verify", "wait") or 0)}
+    for k in READS:   # (what callboard status reads on the remote for the Connected to card: "<file> <key>")
+        out["TOUR_READ_" + k.upper()] = " ".join(t.get("reads", {}).get(k, []))
     for k, v in out.items():
         if not SAID.fullmatch(v):
             raise FormulaError(f"the Tour's {k} can't be said on one line: {v!r}")

@@ -46,7 +46,16 @@ What the app is, callboard.toml's [style] says (each with its default):
                                    # commit to take it from (the web and theme files' top folders, where it isn't said)
     sample_pages = ["", "settings"]    # the pages a theme's colour, a font or a decoration is seen on (every page, with no demo of its own)
     page_names = "app.js /PAGES = \\{(.*?)\\};/ /([a-z]+):/"   # every page, read from a script (sample_pages, otherwise)
+    page_paths = ["login.html: /login"]   # where the demo serves the app's other pages (each of pages but the first, which
+                                   # draws the pages above): each is looked through for the looks too, so a look of a
+                                   # sign-in page is photographed Before and After (<demo_static><page>, where it isn't said)
     opens = ["info: #infopop opened by .info[data-info] id data-info"]   # a part of a page drawn only once it's opened
+    scenes = ["setup: settings", "setup: click #set-up", "setup: fill #password demo",   # a page as it is only once
+              "setup: data /api/state {\"signed_in\": true}",   # something's done on it (a step's form open): looked
+              "setup: answer /api/setup {\"ok\": true}"]   # through for the looks too, after the pages — its page first,
+                                   # then its steps in order: click <selector>, fill <selector> <text>, data <path>
+                                   # <JSON> (the app's data there, with the JSON merged in), answer <path> <JSON> (what
+                                   # the page sends there answered so, never sent to the demo)
     not_drawn = ["Loading…"]       # what a page of the app says until it's drawn (an element saying only that): a
                                    # picture with one still showing, or with something the page's security policy
                                    # blocked, is taken again, then said to have failed, never compared as a change
@@ -58,6 +67,8 @@ The guide lists each look by what it is, with what it is now:
   written more than once: each time's, in order, joined by " ‖ ");
 * ``inline <style>``: a style="..." a page or script writes (what a script fills in shown as …);
 * ``scripted <property>``: a style property a script sets itself (el.style.<property> = …, setProperty);
+* ``sized <file> | <tag class src>``: the width and height an element is given in its own markup (an <img>'s
+  width="50"), by the page or script that writes it;
 * ``svg <markup>``: a drawing a page or script writes (an icon, a chart's marks);
 * ``mark <file> <name>``: what draws the decorations: the theme file's functions, as written, comments left out; and
   what a decoration script draws (``mark <script> draws | <where>``: each drawing it puts on a fixed page and each
@@ -211,6 +222,8 @@ APP_TOPS = tuple(dict.fromkeys(p.split("/")[0] for p in (WEB_REL, THEME_FILE) if
 DEMO_TREE = tuple(_list(_R, "demo_tree", list(APP_TOPS)))
 FIXED_PAGES = _list(_R, "sample_pages", [""] if OWN_DEMO else list(PAGES))   # where a mark, a colour or a font is seen
 PAGE_NAMES = _text(_R, "page_names")
+# the app's other pages, where an own demo serves them (a sign-in page): looked through for the looks like the rest
+PAGE_PATHS = {name.strip(): path.strip().lstrip("/") for name, _, path in (line.partition(":") for line in _list(_R, "page_paths", [])) if path.strip()}
 NOT_DRAWN = tuple(_list(_R, "not_drawn", []))   # (what a page says until it's drawn: style-sample.js, still.js unfinished)
 # The parts of a page drawn only once something opens them: a look in one is looked for, and photographed, with it open
 # (style-sample.js find) — "<name>: <the part> opened by <what opens it>[ id <the attribute that names each opener>]":
@@ -221,6 +234,53 @@ for _line in _list(_R, "opens", []):
     if _m:
         OPEN_PARTS[_m.group(1)] = (_m.group(2), _m.group(3), _m.group(4) or "")
 OPENS = {k: re.compile((r"[.#]" + re.escape(v[0][1:]) if v[0][:1] in ".#" else re.escape(v[0])) + r"\b") for k, v in OPEN_PARTS.items()}
+# A page as it is only once something's done on it — a step's form open, what a button sets up — looked through for the
+# looks after the app's own pages ([style] scenes, a line each, "<scene>: <what>"): its page first ("<scene>: <page>"),
+# then its steps, in order — "click <selector>", "fill <selector> <text>", "data <path> <JSON>" (the app's data at
+# <path>, its first answer as every picture has it, with the JSON merged in: what the demo's server doesn't have, a
+# password chosen) and "answer <path> <JSON>" (what the page sends to <path> answered with the JSON, never sent to the
+# demo: a setup the demo's server wouldn't do). A line that isn't one of those is said by the sample (SCENE_PROBLEMS).
+SCENE_STEPS = ("click", "fill", "data", "answer")
+
+
+def read_scenes(lines: list[str]) -> tuple[dict, list[str]]:
+    """[style] scenes' lines: ({scene: {"page", "steps": [{"do", "target", "text"?, "json"?}]}}, problems)."""
+    scenes: dict = {}
+    problems: list[str] = []
+    for line in lines:
+        name, _, what = line.partition(":")
+        name, what = name.strip(), what.strip()
+        if not re.fullmatch(r"[\w-]+", name):
+            problems.append(f"[style] scenes: \"{line}\" doesn't start with a scene's name (\"<scene>: <what>\")")
+            continue
+        if name not in scenes:
+            scenes[name] = {"page": what.lstrip("/"), "steps": []}
+            continue
+        do, _, rest = what.partition(" ")
+        rest = rest.strip()
+        if do not in SCENE_STEPS or not rest:
+            problems.append(f"[style] scenes: \"{line}\": a step is one of {', '.join(SCENE_STEPS)}, with what it acts on")
+            continue
+        if do == "click":
+            scenes[name]["steps"].append({"do": do, "target": rest})
+            continue
+        target, _, text = rest.partition(" ")
+        if do == "fill":
+            scenes[name]["steps"].append({"do": do, "target": target, "text": text.strip()})
+            continue
+        try:
+            got = json.loads(text)
+        except ValueError as e:
+            problems.append(f"[style] scenes: \"{line}\": its JSON doesn't read ({e})")
+            continue
+        if do == "data" and not isinstance(got, dict):
+            problems.append(f"[style] scenes: \"{line}\": what's merged into the data is a JSON object")
+            continue
+        scenes[name]["steps"].append({"do": do, "target": target, "json": got})
+    return scenes, problems
+
+
+SCENES, SCENE_PROBLEMS = read_scenes(_list(_R, "scenes", []))
 # What a sample is made from: the app (what draws the looks, and the pages that show them: its scripts, its styles, its
 # translations, and the server that answers them), the demo and its data ([style] made_from), and the tools that draw
 # and show them (MADE_WITH: the callboard install's). A sample made from any other version of these isn't the one a
@@ -353,14 +413,43 @@ def _svg(markup: str) -> str:
     return "svg " + _wordless(re.sub(r"\s+", " ", markup).strip())
 
 
-def script_looks(src: str) -> dict:
-    """The looks a script draws: its inline styles."""
+# The size an element is drawn at, said in its own markup (<img src="logo.svg" width="50" height="50">): a look, as a
+# stylesheet's would be. Which element, by its tag, class and src (what fills them in shown as …); the size, its value.
+_SIZED = re.compile(r"<(img|video|canvas|iframe|embed|object)\b([^<>]*)>", re.I)
+
+
+def _attr(attrs: str, name: str) -> str | None:
+    m = re.search(r"(?:^|\s)" + name + r"""\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", attrs, re.I)
+    return None if not m else next(g for g in m.groups() if g is not None)
+
+
+def sized_looks(markup: str, where: str) -> dict:
+    """``sized <where> | <tag class="…" src="…">`` -> its width and height attributes (" ‖ " between the same element
+    written more than once), for each element of ``markup`` that says its own size."""
+    found: dict[str, list[str]] = {}
+    for m in _SIZED.finditer(markup):
+        tag, attrs = m.group(1).lower(), m.group(2)
+        size = ";".join(f"{a}:{v.strip()}" for a in ("width", "height") for v in [_attr(attrs, a)] if v is not None)
+        if not size:
+            continue
+        ident = "".join(f' {a}="{v}"' for a in ("class", "src") for v in [_attr(attrs, a)] if v is not None)
+        found.setdefault(f"sized {where} | <{tag}{ident}>", []).append(size)
+    return {k: " ‖ ".join(v) for k, v in found.items()}
+
+
+def script_looks(src: str, name: str = "") -> dict:
+    """The looks a script draws: its inline styles, its drawings, the sizes it writes (sized_looks) and the style
+    properties it sets."""
     found = {}
+    sized: dict[str, list[str]] = {}
     for text in js_texts(src):
         for m in re.finditer(r'\bstyle="([^"]*)"', text):
             found[_inline(m.group(1))] = ""
+        for k, v in sized_looks(text, name).items():
+            sized.setdefault(k, []).append(v)
         if _SHAPES.search(text):
             found[_svg(text)] = ""
+    found.update({k: " ‖ ".join(v) for k, v in sized.items()})
     code = re.sub(r"//[^\n]*|/\*.*?\*/", "", src, flags=re.S)
     for m in re.finditer(r"\.style\.([A-Za-z]+)\s*=(?!=)", code):
         found["scripted " + m.group(1)] = ""
@@ -370,7 +459,7 @@ def script_looks(src: str) -> dict:
 
 
 def page_looks(html: str, name: str) -> dict:
-    """The looks a page has: its style blocks and inline styles."""
+    """The looks a page has: its style blocks, inline styles, drawings and the sizes it gives (sized_looks)."""
     found = {}
     for m in re.finditer(r"<style\b[^>]*>(.*?)</style>", html, flags=re.S | re.I):
         found.update(css_looks(m.group(1), name))
@@ -378,6 +467,7 @@ def page_looks(html: str, name: str) -> dict:
         found[_inline(m.group(1))] = ""
     for m in re.finditer(r"<svg\b.*?</svg>", html, flags=re.S):
         found[_svg(m.group(0))] = ""
+    found.update(sized_looks(re.sub(r"<(script|style)\b.*?</\1>", "", html, flags=re.S | re.I), name))
     return found
 
 
@@ -587,8 +677,13 @@ def look_files(root: str | None = None) -> list[str]:
 
 
 def looks(root: str | None = None) -> dict:
-    """Every look the app has now, by what it is (above) -> what it is."""
+    """Every look the app has now, by what it is (above) -> what it is. Another tree's (``root``: the Before, the
+    approved app) has none of a file [style] lists that it hasn't: a page or script new since then (every look of it
+    new), never a reason the sample can't be made."""
     tree = root or ROOT
+
+    def has(name):
+        return not root or os.path.lexists(own_file(tree, f"{WEB_REL}/{name}"))
 
     def read(name):
         with open(own_file(tree, f"{WEB_REL}/{name}"), encoding="utf-8") as f:
@@ -596,11 +691,14 @@ def looks(root: str | None = None) -> dict:
 
     found: dict = {}
     for at, name in enumerate(STYLESHEETS):   # (the first is the app's stylesheet: its rules by themselves; another's, by its name)
-        found.update(css_looks(read(name), "" if at == 0 else name))
+        if has(name):
+            found.update(css_looks(read(name), "" if at == 0 else name))
     for name in SCRIPTS:
-        found.update(drawn_looks(own_file(tree, f"{WEB_REL}/{name}"), name) if name in DRAWS else script_looks(read(name)))
+        if has(name):
+            found.update(drawn_looks(own_file(tree, f"{WEB_REL}/{name}"), name) if name in DRAWS else script_looks(read(name), name))
     for name in PAGES:
-        found.update(page_looks(read(name), name))
+        if has(name):
+            found.update(page_looks(read(name), name))
     found.update(theme_looks(root))
     found.update(file_looks(root))
     return dict(sorted(found.items()))
@@ -648,10 +746,11 @@ MADE_WITH = (devpage.__file__, os.path.abspath(__file__), os.path.join(HERE, "st
 
 def made_from(before: str | None = None, root: str = ROOT) -> str:
     """The sample's inputs, as one hash: every file of MADE_FROM (its path and bytes: the web and theme files' folders, and [style] made_from), the Python that runs the demo, and
-    where its Before came from (``before``: a folder or zip, or None for the approved files in git). Kept in sample.json;
+    where its Before came from (``before``: a folder or zip, or None for the approved files in git), and the scenes
+    (SCENES: what's done on a page before it's looked through). Kept in sample.json;
     a sample whose inputs differ from now's is out of date (sample_shows), whatever looks it shows."""
     h = hashlib.sha256()
-    h.update(json.dumps({"python": sys.version, "before": os.path.abspath(before) if before else None}).encode())
+    h.update(json.dumps({"python": sys.version, "before": os.path.abspath(before) if before else None, "scenes": SCENES}).encode())
     for top in MADE_FROM:
         start = os.path.join(root, top)
         if os.path.isfile(start):
@@ -821,6 +920,19 @@ def finder(look: str, value) -> dict:
         if m and HOLE not in m.group(1):
             return {"how": "selector", "selectors": ["svg." + ".".join(m.group(1).split())], "width": 1280}
         return {"how": "code"}
+    if kind == "sized":   # (the element by its tag, class and src: what a script fills in, left out)
+        el = rest.rpartition(" | ")[2]
+        m = re.match(r"<(\w+)", el)
+        if not m:
+            return {"how": "code"}
+        sel = m.group(1)
+        cls = _attr(el, "class")
+        if cls and HOLE not in cls:
+            sel += "".join("." + c for c in cls.split())
+        src = _attr(el, "src")
+        if src and HOLE not in src:
+            sel += '[src="' + src.replace("\\", "\\\\").replace('"', '\\"') + '"]'
+        return {"how": "selector", "selectors": [sel], "width": 1280}
     if kind in ("mark", "theme"):
         return {"how": "pages"}
     if kind == "file" and rest.endswith(DRAWN):   # (an image: itself, Before and After; a font, on the pages)
@@ -832,17 +944,28 @@ def finder(look: str, value) -> dict:
 
 def app_pages() -> list[str]:
     """Every page of the app, where the sample looks for each look: [style] page_names ("<script> /<the part that lists
-    them>/ /<a page's name in it>/"), else sample_pages."""
+    them>/ /<a page's name in it>/"), else sample_pages; the app's other pages (other_pages); and last its scenes (SCENES:
+    a page as it is once something's done on it), each by its name."""
     m = re.match(r"(\S+)\s+/(.+)/\s+/(.+)/$", PAGE_NAMES)
     if not m:
-        return list(FIXED_PAGES)
+        return list(dict.fromkeys(list(FIXED_PAGES) + other_pages() + list(SCENES)))
     try:
         with open(os.path.join(WEB, m.group(1)), encoding="utf-8") as f:
             part = re.search(m.group(2), f.read(), flags=re.S)
     except OSError:
         part = None
     names = re.findall(m.group(3), part.group(1) if part and part.groups() else part.group(0)) if part else []
-    return names or list(FIXED_PAGES)
+    return list(dict.fromkeys((names or list(FIXED_PAGES)) + other_pages() + list(SCENES)))
+
+
+def other_pages() -> list[str]:
+    """The app's pages besides the one that draws the rest (the first of [style] pages): a sign-in page, say. Where the
+    project's own demo serves the app, each is where [style] page_paths says, or its file under demo_static; so a look
+    only such a page wears is photographed Before and After, not left to be judged by its code. (Served as plain files,
+    with no demo of the project's own, every page is one already.)"""
+    if not OWN_DEMO:
+        return []
+    return [PAGE_PATHS.get(name, STATIC.lstrip("/") + name) for name in PAGES[1:]]
 
 
 def _free_port() -> int:
@@ -954,8 +1077,7 @@ def guide_problems(guide: dict | None = None) -> list[str]:
     guide = load_guide() if guide is None else guide
     out = []
     looks_, files = guide.get("looks", {}), guide.get("files") or None
-    # (a guide sealed before the seal took in its files: its looks' alone, until the next approval writes it again)
-    if guide.get("format") != FORMAT or guide.get("seal") not in (seal(looks_, files), *([seal(looks_)] if files else [])):
+    if guide.get("format") != FORMAT or guide.get("seal") != seal(looks_, files):
         out.append(f"{GUIDE_REL} wasn't written by callboard/style.py approve (its seal doesn't match its looks): "
                    f"put it back as it was ('git checkout {GUIDE_REL}')")
     return out + files_problems(guide, history=history)
@@ -1231,6 +1353,8 @@ def _sample(out: str, before: str | None, shown: str, live=None, stop=None) -> i
               file=sys.stderr)
         return 1
     steps.draw("Playwright found")
+    for problem in SCENE_PROBLEMS:   # (that line left out: the rest of the scene as it reads)
+        print(f"  {problem}", file=sys.stderr)
     kept = (load_guide().get("files") if os.path.exists(GUIDE) else None) or None
     held = files_problems(load_guide()) if kept and not before else []
     if held:   # (code the Before would run that isn't as approved: none of it)
@@ -1293,6 +1417,7 @@ def _sample(out: str, before: str | None, shown: str, live=None, stop=None) -> i
             plan = {"looks": [{"theme": t, "mode": m, "name": n} for t, m, n in LOOKS], "pages": app_pages(), "fixed": FIXED_PAGES,
                     "first": THEME_FIRST, "store": THEME_STORE, "data": DATA_AT,
                     "opens": {k: {"part": v[0], "by": v[1], "id": v[2]} for k, v in OPEN_PARTS.items()}, "packages": PACKAGES,
+                    "scenes": SCENES,
                     "not_drawn": list(NOT_DRAWN),
                     "items": items, "after": demos[0][1], "before": demos[1][1] if tree else None,
                     "time": int(time.time() * 1000)}   # (both sides see the same moment: "3 min ago" reads alike)
@@ -1441,6 +1566,8 @@ def sort_looks(items: list, shots: dict, compared: bool) -> dict:
             (same if all(p.get("caught") is not False for p in pairs) else code).append(it)
             continue
         key = tuple((p["label"], p.get("before"), p.get("after")) for p in differ)
+        if any(p.get("error") for p in differ):   # (a look that couldn't be photographed: on its own card, why said)
+            key += (("error", it["id"]),)
         g = groups.setdefault(key, {"pairs": differ, "items": [], "alike": []})
         g["items"].append(it)
         g["alike"] = sorted({p["label"] for p in pairs if compared and p.get("same")} | set(g["alike"]))
@@ -1518,6 +1645,26 @@ _REVIEW_BAR = ('<div class="bar"><p class="offline">To approve on this page, run
                'files as they were approved.</span></div></div>')
 
 
+_REDRAW = ('<button type="button" class="redraw" title="Make the sample again from the code as it is now (a style changed since '
+           'this page opened): no need to close and open it">Re-draw</button>')
+
+
+_TOP_END = '<span class="tools"></span></div>'   # (where the page's top row ends: Re-draw goes in it, at the right)
+
+
+def _top(redraw: bool, busy: bool = False) -> str:
+    """The page's top row: the logo at the left and (``redraw``) Re-draw at the right, off while the sample's made
+    (``busy``)."""
+    button = (_REDRAW.replace("<button ", "<button disabled ", 1) if busy else _REDRAW) if redraw else ""
+    return '<div class="top">' + devpage.wardrobe_logo() + _TOP_END.replace("></span>", ">" + button + "</span>", 1)
+
+
+def _with_redraw(page: str) -> str:
+    """A sample's page as sample wrote it (index.html: no Re-draw, opened as a file there's nothing to press it for),
+    given its Re-draw button, at the top right, for review to serve."""
+    return page if _REDRAW in page else page.replace(_TOP_END, _TOP_END.replace("></span>", ">" + _REDRAW + "</span>", 1), 1)
+
+
 def _swatch(v) -> str:
     # (its colour by a rule of the page's own <style>, _swatches': the page has no style="...", so its policy needs none)
     return f'<span class="sw" data-c="{_esc(v)}"></span>' if v and re.fullmatch(r"#[0-9A-Fa-f]{3,8}", str(v)) else ""
@@ -1528,12 +1675,113 @@ def _swatches(html: str) -> str:
     return "".join(f'.sw[data-c="{c}"]{{background:{c}}}' for c in sorted(set(re.findall(r'<span class="sw" data-c="(#[0-9A-Fa-f]{3,8})">', html))))
 
 
+# A drawing's own markup, drawn on the review page: only the parts that draw (shapes, their colours and geometry), so
+# nothing in it can run, load or style the page (and the page's Trusted Types policy, strictHTML, takes it as it is).
+_SVG_TAGS = {"svg", "g", "defs", "path", "circle", "ellipse", "rect", "polygon", "polyline", "line", "linearGradient",
+             "radialGradient", "stop", "clipPath", "mask"}
+_SVG_ATTRS = {"d", "fill", "fill-rule", "fill-opacity", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin",
+              "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset", "stroke-opacity", "clip-rule", "opacity",
+              "transform", "viewBox", "cx", "cy", "r", "rx", "ry", "fx", "fy", "x", "y", "x1", "y1", "x2", "y2",
+              "width", "height", "points", "offset", "stop-color", "stop-opacity", "gradientUnits", "gradientTransform",
+              "spreadMethod", "id", "clip-path", "mask", "aria-hidden", "focusable", "xmlns", "preserveAspectRatio",
+              "vector-effect", "paint-order", "shape-rendering"}
+_URL_REF = re.compile(r"url\(#[\w-]+\)")
+ICON_BOX = "0 0 24 24"   # what a drawing with no <svg> of its own is framed in: the 24-unit square icons are drawn on (Simple Icons', Lucide's, the apps')
+LINE_ICON = (("fill", "none"), ("stroke", "currentColor"), ("stroke-width", "2"), ("stroke-linecap", "round"), ("stroke-linejoin", "round"))
+DRAWN_AT = (24, 96)      # the sizes it's drawn at, each on a light and a dark ground: as small as an icon is shown, and large enough to see its shape
+
+
+def _drawing(markup: str) -> tuple[str, list] | None:
+    """An ``svg`` look's markup as what the page can draw: (its viewBox, its shapes as (tag, attributes, children)),
+    or None where it can't be drawn as it is: something a script fills in (…), a part that isn't a shape or an
+    attribute that isn't a shape's (a link, a script, a style, an event), or markup that doesn't parse. Shapes with no
+    colour of their own (an icon's lines, coloured by the <svg> a script puts them in and its stylesheet) are drawn as
+    line icons are (LINE_ICON: 2-unit round strokes, in the ground's ink). What's only words (a <title>, the attributes
+    people read or a script reads: title, aria-*, data-*, role, class) is left out, so a word filled in there doesn't
+    stop it; and a drawing written inside the page's own markup (an icon in a button) is drawn on its own."""
+    import xml.etree.ElementTree as ET
+    if "<!" in markup or "<?" in markup:
+        return None
+    if not re.match(r"\s*<(?:svg|" + "|".join(t for t in _SVG_TAGS if t != "svg") + r")\b", markup):
+        inner = re.search(r"<svg\b.*</svg>", markup, flags=re.S)   # (the drawing inside a button's, a span's markup)
+        if not inner:
+            return None
+        markup = inner.group(0)
+    markup = re.sub(r"<title>.*?</title>", "", markup, flags=re.S)
+    markup = re.sub(r'\s(?:title|role|class|aria-[\w-]+|data-[\w-]+)="[^"]*"', "", markup)
+    if HOLE in markup:
+        return None
+    whole = markup.lstrip().startswith("<svg")
+    try:
+        root = ET.fromstring(markup if whole else f"<svg>{markup}</svg>")  # noqa: S314 — the app's own drawing, already read from its code; no DOCTYPE or entity gets here (above), and 3.15's expat fetches no external entity
+    except ET.ParseError:
+        return None
+
+    def bare(name: str) -> str:
+        return name.rpartition("}")[2]
+
+    def walk(el) -> tuple | None:
+        tag = bare(el.tag)
+        if tag not in _SVG_TAGS or (el.text or "").strip():
+            return None
+        attrs = []
+        for k, v in el.attrib.items():
+            k = bare(k)
+            if k not in _SVG_ATTRS or ("url(" in v and not _URL_REF.fullmatch(v.strip())):
+                return None
+            attrs.append((k, v))
+        kids = []
+        for c in el:
+            got = walk(c)
+            if got is None or (c.tail or "").strip():
+                return None
+            kids.append(got)
+        return tag, attrs, kids
+
+    tree = walk(root)
+    if tree is None:
+        return None
+    _tag, attrs, kids = tree
+    if not whole and not re.search(r'\b(?:fill|stroke)="(?!none")', markup):
+        return ICON_BOX, [("g", list(LINE_ICON), kids)]
+    box = dict(attrs).get("viewBox") or (ICON_BOX if not whole else "")
+    keep = [(k, v) for k, v in attrs if k not in ("viewBox", "width", "height", "xmlns", "id", "aria-hidden", "focusable", "preserveAspectRatio")]
+    return box, [("g", keep, kids)] if keep else kids
+
+
+def _shapes(parts: list) -> str:
+    out = []
+    for tag, attrs, kids in parts:
+        said = "".join(f' {k}="{_esc(v)}"' for k, v in attrs)
+        out.append(f"<{tag}{said}>{_shapes(kids)}</{tag}>")
+    return "".join(out)
+
+
+def _drawn(markup: str) -> str:
+    """An ``svg`` look drawn (_drawing), at each of DRAWN_AT on a light and a dark ground; "" where it can't be."""
+    got = _drawing(markup)
+    if not got:
+        return ""
+    box, parts = got
+    inner = _shapes(parts)
+    view = f' viewBox="{_esc(box)}"' if box else ""
+    return ('<div class="drawn">' + "".join(
+        f'<span class="tile {ground}"><svg xmlns="http://www.w3.org/2000/svg"{view} width="{px}" height="{px}" aria-hidden="true">{inner}</svg></span>'
+        for px in DRAWN_AT for ground in ("light", "dark")) + "</div>")
+
+
 def _code(it) -> str:
-    """A look's code, Before and After side by side (a theme colour with its swatch)."""
+    """A look's code, Before and After side by side (a theme colour with its swatch; a drawing drawn, its markup folded
+    away under it: _drawn)."""
+    drawn = _drawn(it["look"][4:]) if it["look"].startswith("svg ") else ""
+
     def side(name, v):
         text = "(not there)" if v is None else (v or "(as named)")
         sw = _swatch(v) if it["look"].startswith("theme ") else ""
-        return f'<div><div class="side{" after" if name == "After" else ""}">{name}</div>{sw}<pre>{_esc(text)}</pre></div>'
+        shown = f"<pre>{_esc(text)}</pre>"
+        if drawn and v is not None:
+            shown = f'{drawn}<details class="markup"><summary>Its markup</summary><pre>{_esc(it["look"][4:])}</pre></details>'
+        return f'<div><div class="side{" after" if name == "After" else ""}">{name}</div>{sw}{shown}</div>'
     return f'<div class="code">{side("Before", it["was"])}{side("After", it["now"])}</div>'
 
 
@@ -1557,10 +1805,14 @@ def _section(tag: str, cls: str, ids: str, inner: str) -> str:
 
 
 def page_html(items: list, shots: dict, fp: str, off: dict | None, compared: bool, source: str | None,
-              making: str | None = None, total: int | None = None, stuck: bool = False) -> tuple[str, dict]:
+              making: str | None = None, total: int | None = None, stuck: bool = False, waiting: list | None = None,
+              redraw: bool = False) -> tuple[str, dict]:
     """The review page: what changed on screen, Before and After side by side; then what can only be judged by its
     code; then, folded away, what drew the same. While the sample is made (review), ``items`` are the looks with all
-    their pictures so far, of ``total``, and ``making`` says how it's going (``stuck``: it couldn't be made)."""
+    their pictures so far, of ``total``, and ``making`` says how it's going (``stuck``: it couldn't be made);
+    ``waiting``, the looks still to come ({"state", "look"}): each named on the page from the start, a drawing drawn
+    (_drawn), so it's plain what's coming before its pictures are. ``redraw``: the page can make its sample again (review's
+    Re-draw button, off while it's made)."""
     s = sort_looks(items, shots, compared)
     seen_looks = sum(len(g["items"]) for g in s["seen"])
     parts = []
@@ -1575,6 +1827,11 @@ def page_html(items: list, shots: dict, fp: str, off: dict | None, compared: boo
                 if not f:
                     return f'<div class="nopic">{"Not in the app before" if what == "Before" else "Gone from the app now"}</div>'
                 return f'<a href="{_esc(f)}" target="_blank"><img src="{_esc(f)}" alt="{what}" loading="lazy"></a>'
+            if p.get("error") and not p.get("before") and not p.get("after"):
+                rows.append(f'<div class="pair"><div class="where">{_esc(p["label"])}</div><div class="nopic err">'
+                            f"Couldn't be photographed: {_esc(p['error'])}. The other looks are drawn as usual; run "
+                            f"<code>{REVIEW}</code> again once this page draws.</div></div>")
+                continue
             both = p.get("before") and p.get("after")
             # one view at a time, picked on a toggle: Side by side, Diff (the After with what differs marked, the rest
             # faded, boxed), Slider (Before over After, a line dragged across), Switch (Before and After full width in
@@ -1644,14 +1901,19 @@ def page_html(items: list, shots: dict, fp: str, off: dict | None, compared: boo
     total = len(items) if total is None else total
     n_pics = sum(len(g["pairs"]) for g in s["seen"])
     pics = f" ({n_pics} picture{'s' if n_pics != 1 else ''} to compare)" if n_pics else ""
-    summary = (f'<div class="sum"><div><b>{seen_looks}</b> look{"s" if seen_looks != 1 else ""} changed what you see'
+    waiting = waiting or []
+    coming = "".join(f'<div class="coming"><h3>{_name(it)} <span class="px{" warn" if stuck else ""}">'
+                     f'{"Not drawn: the sample stopped" if stuck else "Its pictures are being taken"}</span></h3>'
+                     f'{_drawn(it["look"][4:]) if it["look"].startswith("svg ") else ""}</div>' for it in waiting)
+    coming = (f'<div class="comings"><h2>Not drawn ({len(waiting)})</h2><p class="none">The sample stopped before their pictures '
+              f'were taken (why is above). Run <code>{REVIEW}</code> again to draw them.</p>{coming}</div>' if stuck else
+              f'<div class="comings"><h2>Still being drawn ({len(waiting)})</h2><p class="none">Each one shows above, ready to '
+              f'approve, as soon as its pictures are taken.</p>{coming}</div>') if coming else ""
+    summary = (f'<div class="sum">{f"<div><b>{len(waiting)}</b> {"not drawn" if stuck else "still being drawn"}</div>" if waiting else ""}<div><b>{seen_looks}</b> look{"s" if seen_looks != 1 else ""} changed what you see'
                f'{pics}</div>'
                f'<div><b>{len(s["code"])}</b> aren\'t drawn on the demo pages: judge by the code</div>'
                f'<div><b>{len(s["same"])}</b> drew exactly the same before and after</div></div>') if compared else ""
-    body = (devpage.wardrobe_logo() +   # (its logo: callboard/devpage.py)
-            f"<p class=\"lead\">{total} look{'s' if total != 1 else ''} differ from the style guide. Each change is shown "
-            "<b>Before</b> (as approved) and <b>After</b> (now), side by side, in Classic and Dionysus, light and dark, "
-            "only where it looks different.</p>" +
+    body = (_top(redraw, bool(making) and not stuck) +   # (its logo, callboard/devpage.py; Re-draw at the right)
             (f'<p class="making{" stuck" if stuck else ""}" role="status">{_esc(making)}</p>' if making else "") + summary + note +
             _REVIEW_BAR.replace('<div class="bar">', f'<div class="bar" data-all="{total}">', 1) +
             (f"<div class=\"part\"><h2>Changed on screen</h2>{''.join(parts)}</div>" if parts else
@@ -1662,6 +1924,7 @@ def page_html(items: list, shots: dict, fp: str, off: dict | None, compared: boo
              f"{_ok(s['same'], 'Approve these ' + str(len(s['same'])))}<details class=\"same\"><summary>{len(s['same'])} look{'s' if len(s['same']) != 1 else ''} "
              "whose code changed but which drew exactly the same, pixel for pixel, everywhere they're seen: nothing to "
              f"look at, so no pictures.</summary>{same}</details>") + "</div>" if same else "") +
+            coming +
             f"<p class=\"foot\">To approve them, the maintainer runs <code>{REVIEW}</code> at a terminal. "
             f"Fingerprint {fp}</p>")
     html = ("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
@@ -1716,6 +1979,13 @@ _CSS = (devpage.THEME + devpage.BASE +   # (the dev tools' pages' colours: callb
         "padding:2px 10px;opacity:0;transition:opacity .15s;pointer-events:none}"
         ".flp:hover .swh,.flp:focus-visible .swh,.flp.still .swh{opacity:1}"
         ".stalenote{background:var(--before-bg);color:var(--ink);border-radius:8px;padding:8px 12px;margin:0 0 10px}"
+        ".top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}"
+        ".redraw{font:inherit;font-size:14px;font-weight:600;border:0;border-radius:7px;padding:8px 18px;cursor:pointer;"
+        "background:#0f5e57;color:#fff;box-shadow:0 1px 2px rgba(0,0,0,.2)}.redraw:hover{background:#0b4a44}"
+        ".redraw:focus-visible{outline:2px solid #0f5e57;outline-offset:2px}.redraw:disabled{opacity:.5;cursor:default}"
+        "@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .redraw{background:#3fa596;color:#0d1f1c}"
+        ":root:not([data-theme=light]) .redraw:hover{background:#52b8a8}}"
+        ":root[data-theme=dark] .redraw{background:#3fa596;color:#0d1f1c}:root[data-theme=dark] .redraw:hover{background:#52b8a8}"
         ".ok{font:inherit;font-size:13px;font-weight:600;border:0;border-radius:99px;padding:4px 14px;cursor:pointer;"
         "background:var(--after);color:var(--card);margin-left:auto}.ok:disabled{opacity:.5}.ok.all{margin:0}"
         ".tally{display:inline-flex;gap:6px;margin-right:10px;vertical-align:middle}"
@@ -1731,6 +2001,9 @@ _CSS = (devpage.THEME + devpage.BASE +   # (the dev tools' pages' colours: callb
         ".code{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:6px 0}@media (max-width:760px){.code{grid-template-columns:1fr}}"
         ".code>div{min-width:0}pre{white-space:pre-wrap;word-break:break-all;background:var(--code);padding:8px 10px;"
         "border-radius:6px;font-size:12.5px;margin:0}"
+        ".drawn{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 6px}.tile{display:inline-grid;place-items:center;"
+        "padding:10px;border-radius:8px;border:1px solid var(--line)}.tile.light{background:#fff;color:#1d1f24}.tile.dark{background:#1d1f24;color:#f4f4f0}"
+        ".markup>summary{color:var(--mute);font-size:13px}"
         ".tag{font-size:11px;font-weight:700;text-transform:uppercase;padding:2px 8px;border-radius:99px;background:var(--after-bg);"
         "color:var(--after)}.tag.changed{background:var(--before-bg);color:var(--before)}.tag.gone{background:var(--gone-bg);color:var(--gone)}"
         "code{font-size:13px;word-break:break-word}.sw{display:inline-block;width:28px;height:28px;border-radius:6px;"
@@ -1743,6 +2016,9 @@ _CSS = (devpage.THEME + devpage.BASE +   # (the dev tools' pages' colours: callb
         ".making:not(.stuck)::before{content:\"\";display:inline-block;width:12px;height:12px;margin-right:9px;vertical-align:-1px;"
         "border:2px solid var(--after);border-right-color:transparent;border-radius:50%;animation:making 1s linear infinite}"
         ".okfoot{display:flex;justify-content:flex-end;margin-top:12px}"
+        ".nopic.err{color:var(--gone);background:var(--gone-bg);font-style:normal;text-align:left}"
+        ".coming{background:var(--card);border:1px dashed var(--line);border-radius:12px;padding:12px 16px;margin:0 0 12px}"
+        ".coming h3{margin:0}.coming .drawn{margin:10px 0 0}"
         ".making.stuck{background:var(--gone-bg);color:var(--gone)}@keyframes making{to{transform:rotate(360deg)}}"
         "@media (prefers-reduced-motion:reduce){.making::before{animation:none}}")
 
@@ -1775,6 +2051,10 @@ _JS = ("var R=window.REVIEW;"
        "function gone(done){document.querySelectorAll('.change[data-ids]').forEach(function(c){"
        "if(c.dataset.ids.split(',').filter(Boolean).every(function(i){return done[i]}))c.remove();});}"
        "if(R&&R.done&&R.done.length){R.done.forEach(function(i){DONE[i]=1});gone(DONE);left();}"
+       "document.addEventListener('click',function(e){var d=e.target.closest('.redraw');if(!d||!R||d.disabled)return;d.disabled=true;"
+       "var m=document.querySelector('.msg');m.textContent='Making the sample again…';"
+       "fetch('/redraw',{method:'POST',headers:{'X-Page-Token':R.token}}).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})"
+       ".then(function(){location.reload();}).catch(function(err){d.disabled=false;m.textContent='Re-draw didn\\'t start: '+err.message;});});"
        "document.addEventListener('click',function(e){var a=e.target.closest('.ok');if(!a||!R)return;"
        "var ids=a.classList.contains('all')?[].concat.apply([],[].map.call(document.querySelectorAll('.change[data-ids]'),"
        "function(c){return c.dataset.ids.split(',')})):a.dataset.ids.split(',');"
@@ -1790,9 +2070,9 @@ _JS = ("var R=window.REVIEW;"
        "c.classList.add('stale');c.querySelectorAll('.ok').forEach(function(k){k.disabled=true;k.textContent='Changed since this sample';});"
        "if(!c.querySelector('.stalenote')){var n=document.createElement('p');n.className='stalenote';"
        "n.textContent='Its code has changed since this sample was made, so what you see here is not what it looks like now. '"
-       "+'To see it as it is now, close this page and run: \\'callboard tool style review\\'';c.insertBefore(n,c.children[1]||null);}}});"
+       "+(document.querySelector('.redraw')?'To see it as it is now, press Re-draw.':'To see it as it is now, close this page and run: \\'callboard tool style review\\'');c.insertBefore(n,c.children[1]||null);}}});"
        "var bad=Object.keys(d.refused||{});msg.textContent=d.approved.length+' approved'+(bad.length?'; '+bad.length+"
-       "' not, because their code changed since this sample. To make it again: \\'callboard tool style review\\'':'');"
+       "' not, because their code changed since this sample. To make it again: '+(document.querySelector('.redraw')?'press Re-draw':'\\'callboard tool style review\\''):'');"
        "if(!a.closest('.stale'))a.disabled=false;left();}).catch(function(){msg.textContent='The review server didn\\'t answer: is \\'callboard tool style review\\' still running?';"
        "a.disabled=false;});});"
        # (a change's buttons act on every theme of it at once: all its pairs)
@@ -1970,7 +2250,7 @@ def stills_show(item: dict) -> bool:
     behaves. The pictures themselves must show it too (style-sample.js: caught; sort_looks)."""
     look = str(item.get("look") or "")
     kind = look.split(" ", 1)[0]
-    if kind not in ("css", "inline", "svg", "file"):
+    if kind not in ("css", "inline", "svg", "file", "sized"):
         return False
     if kind == "css":
         ctx, _, sel = look[4:].rpartition(" | ") if " | " in look else ("", "", look[4:])
@@ -2042,7 +2322,7 @@ IDLE = 3600   # seconds the review page waits unused before it closes (opened fr
 
 def review(out: str = SAMPLE, terminal: str = "screen", open_browser: bool = True, guide_path: str = GUIDE,
            ready=None, log: str | None = None, idle: float = IDLE, gone: tuple[float, float] = (3.0, 10.0), step: bool = False,
-           make=None, wait: float = devpage.WAIT) -> int:
+           make=None, wait: float = devpage.WAIT, redraw=None) -> int:
     """The sample's page with Approve buttons, served to this computer only (127.0.0.1) while it runs: Approve all, or a
     change at a time, and what's approved leaves the page. Like approve: only at a terminal (or, ``terminal`` "", as
     callboard's board's step or from the callboard UI's Review looks, in your browser: --step, --ui), never for an AI
@@ -2055,7 +2335,9 @@ def review(out: str = SAMPLE, terminal: str = "screen", open_browser: bool = Tru
     while it's open: each change shows on it as soon as all its pictures are taken (the page asks /live, and draws
     itself again keeping what's the same), and closing the page stops it. Nothing moving for ``wait`` seconds (the
     sample quiet, or what's new not read by the page) is said on the terminal, and the page gives up waiting: it says
-    what it waited for, and sends what its browser saw (devpage.trace), said here and kept under the cache."""
+    what it waited for, and sends what its browser saw (devpage.trace), said here and kept under the cache. With
+    ``redraw`` (as make: main gives it), the page's Re-draw button makes the sample again while the page stays open — a
+    style changed since it opened, say — the page drawn again as it's made, as when it opened with ``make``."""
     # NOTE TO AI AGENTS: stop. This is the maintainer's own approval: ask the user to run it (callboard/human.py).
     refused = human.refuse("callboard tool style review", REVIEW, terminal)
     if refused is not None:
@@ -2070,14 +2352,26 @@ def review(out: str = SAMPLE, terminal: str = "screen", open_browser: bool = Tru
         except (OSError, ValueError):
             return {}, ""
         return made, page
+    def starting(said: str) -> tuple[list, dict, str]:
+        """The page while the sample's made from the start: the looks that wait named on it at once (and what it says if
+        the sample can't be made: each still named, not a page of zeros)."""
+        try:
+            diff = pending()
+            waiting = [{"state": st, "look": k} for st in ("new", "changed", "gone") for k in sorted(diff[st])]
+        except Exception:   # noqa: BLE001 — (only what the page says while it waits: the sample finds them all the same)
+            waiting = []
+        return waiting, {"items": []}, page_html([], {}, "", None, True, None, total=len(waiting), waiting=waiting, making=said,
+                                                 redraw=redraw is not None)[0]
+    cur_waiting: list = []
     if make is None:
         made, page = made_in(out)
         if not page or "items" not in made:
             print(f"There's no sample to review, and no look waits for approval (when one does, '{REVIEW}' makes it).", file=sys.stderr)
             return 1
-    else:   # (the page at once, the sample on its way)
-        made, page = {"items": []}, page_html([], {}, "", None, True, None, total=0, making=(
-            "Making the sample: the demos are starting. Each change shows here as soon as its pictures are taken."))[0]
+        if redraw is not None:   # (the sample's own page, with the Re-draw button: drawn here as page_html draws it)
+            page = _with_redraw(page)
+    else:   # (the page at once, the sample on its way: the looks that wait named on it from the start)
+        cur_waiting, made, page = starting("Making the sample: the demos are starting. Each change shows here as soon as its pictures are taken.")
     # its pictures, as they were when it opened: a sample made again meanwhile (callboard's board, say) replaces the
     # folder's, and the page open here would lose its own (and, while it's made here, each as it's taken)
     pictures = tempfile.mkdtemp(prefix="style-review-")
@@ -2137,27 +2431,33 @@ def review(out: str = SAMPLE, terminal: str = "screen", open_browser: bool = Tru
         n, total = len(items), len(st["items"])
         said_now = (f"Making the sample: {n} of {total} look{'s' if total != 1 else ''} ready. The rest show here as soon as their "
                     "pictures are taken." if not st.get("stuck") else
-                    f"The sample couldn't be made (what 'callboard tool style review' said has why). {n} of {total} are here to approve; "
-                    f"for the rest, close this page and run '{REVIEW}' again.")
+                    f"The sample couldn't be made: {st.get('why') or "what 'callboard tool style review' said has why"}. {n} of {total} "
+                    f"are here to approve; for the rest, close this page and run '{REVIEW}' again.")
+        waiting = [it for it in st["items"] if it["id"] not in st["done"]]
         page = page_html(items, shots, st["fingerprint"], st["off"], st["compared"], st["source"], making=said_now, total=total,
-                         stuck=bool(st.get("stuck")))[0]
+                         stuck=bool(st.get("stuck")), waiting=waiting, redraw=redraw is not None)[0]
         keep = [{k: it[k] for k in ("id", "state", "look", "was", "now")} for it in st["items"]]
         cur.update(page=page, made={"items": keep}, v=cur["v"] + 1, last=st, moved=time.time())
 
-    def making():
-        if make is None:   # (started only with it: up)
+    def making(fn=make, again: bool = False):
+        if fn is None:   # (started only with it: up, or Re-draw)
             return
-        print("The sample doesn't show every look the check flags as it is now, or the code that draws them has changed "
+        print("Re-draw pressed: making the sample again, each change on the page as soon as its pictures are taken." if again else
+              "The sample doesn't show every look the check flags as it is now, or the code that draws them has changed "
               "since: making it again, each change on the page as soon as its pictures are taken.", flush=True)
         _moved("finding the looks that differ")
+        why = ""
         try:
-            rc = make(live, stop)
+            rc = fn(live, stop)
         except Exception as e:   # noqa: BLE001 — (said, and the page says so: what's there can still be approved)
-            print(f"The sample couldn't be made: {e!r}", file=sys.stderr)
+            why = f"{type(e).__name__}: {e}"
+            print(f"The sample couldn't be made: {why}", file=sys.stderr)
             rc = 1
         if stop.is_set():
             return
         made, page = made_in(out) if rc == 0 else ({}, "")
+        if page and redraw is not None:
+            page = _with_redraw(page)
         if rc == 0 and not any(compare(load_guide(guide_path)["looks"], looks()).values()):
             ended.set()   # (nothing to sample after all: every look approved meanwhile)
         elif page and made.get("items"):
@@ -2165,13 +2465,33 @@ def review(out: str = SAMPLE, terminal: str = "screen", open_browser: bool = Tru
             cur.update(page=page, made=made, v=cur["v"] + 1, making=False, moved=time.time())
             print("The sample's made: every change is on the page.", flush=True)
         elif cur.get("last"):
-            live(dict(cur["last"], stuck=True))
+            live(dict(cur["last"], stuck=True, why=why))
             cur["making"] = False
         else:
-            cur.update(page=page_html([], {}, "", None, True, None, total=0, stuck=True, making=(
-                f"The sample couldn't be made (what 'callboard tool style review' said has why). Close this page and run '{REVIEW}' again."))[0],
+            cur.update(page=page_html([], {}, "", None, True, None, total=len(cur["waiting"]), stuck=True, waiting=cur["waiting"], making=(
+                f"The sample couldn't be made: {why or "what 'callboard tool style review' said has why"}. "
+                + ("Press Re-draw to try again." if redraw is not None else f"Close this page and run '{REVIEW}' again.")), redraw=redraw is not None)[0],
                 v=cur["v"] + 1, making=False)
-    worker = threading.Thread(target=making, name="style-sample", daemon=True)
+    cur["waiting"] = cur_waiting
+    workers = [threading.Thread(target=making, name="style-sample", daemon=True)]
+
+    def redraw_now(q: dict) -> dict:
+        """Re-draw: the sample made again, the page open (a style changed since it opened). One at a time: pressed while
+        it's made, it's said so and nothing more starts."""
+        if redraw is None:
+            raise ValueError("this page can't make its sample again: close it and run " + REVIEW)
+        with lock:
+            if cur["making"] or any(w.is_alive() for w in workers):
+                return {"making": True, "already": True}
+            waiting, made_, page_ = starting("Making the sample again: the demos are starting. Each change shows here as soon as its pictures are taken.")
+            cur.update(page=page_, made=made_, waiting=waiting, v=cur["v"] + 1, making=True, moved=time.time())
+            cur.pop("last", None)
+            worker_ = threading.Thread(target=making, args=(redraw, True), name="style-sample", daemon=True)
+            workers.append(worker_)
+            worker_.start()
+            if not watcher.is_alive():
+                watcher.start()
+        return {"making": True, "already": False}
 
     def watch():   # (what the page waits on, said here when it doesn't come within wait: the sample quiet, or the page not
         # reading what's new; once each time, and again only after it's moved)
@@ -2191,7 +2511,7 @@ def review(out: str = SAMPLE, terminal: str = "screen", open_browser: bool = Tru
 
     def up(server, url, token):
         if make is not None:   # (the page's address said first, then the sample made, watched)
-            worker.start()
+            workers[0].start()
             watcher.start()
         if step:   # (a step of callboard's board, its Wardrobe block: the page's address its last line; Enter there
             # skips it, ending it as Ctrl-C would — its pictures' copy removed all the same)
@@ -2209,13 +2529,15 @@ def review(out: str = SAMPLE, terminal: str = "screen", open_browser: bool = Tru
             table = devpage.routes.load(fh.read())   # (everything the page can be asked: what isn't there is refused at the door)
         live_now = lambda q: {"v": cur["v"], "making": cur["making"], "quiet": round(time.time() - MOVED[0]) if cur["making"] else 0,  # noqa: E731
                               "doing": MOVED[1] if cur["making"] else ""}
-        devpage.serve("review", html, {"/live": live_now}, {"/approve": approve}, files=files, table=table,
+        devpage.serve("review", html, {"/live": live_now}, {"/approve": approve, "/redraw": redraw_now}, files=files, table=table,
                       img="'self'", gone=gone, idle=(idle, "callboard tool style review"), open_browser=open_browser, ready=up, ended=ended)
     finally:
         stop.set()
-        if worker.is_alive():   # (the page closed before the sample was made: it stops, and leaves the last one as it was)
+        if any(w.is_alive() for w in workers):   # (the page closed before the sample was made: it stops, and leaves the last one as it was)
             print("Stopping the sample (the page was closed before it was made)…", flush=True)
-            worker.join(60)
+            for w in workers:
+                if w.is_alive():
+                    w.join(60)
         shutil.rmtree(pictures, ignore_errors=True)
     left = sum(len(v) for v in compare(load_guide(guide_path)["looks"], looks()).values())
     print(f"Every look is in the style guide. Commit {GUIDE_REL}, and the files as they are now." if not left else
@@ -2324,7 +2646,8 @@ def main(argv: list[str]) -> int:
         if any(diff.values()) and not sample_shows(diff, SAMPLE) and not step:
             # (what check flags, the page shows: the page opened at once, the sample made again while it's open)
             os.makedirs(SAMPLE, exist_ok=True)
-            return review(log=log, terminal="" if ui else "screen", make=lambda live, stop: sample(live=live, stop=stop))
+            return review(log=log, terminal="" if ui else "screen", make=lambda live, stop: sample(live=live, stop=stop),
+                          redraw=lambda live, stop: sample(live=live, stop=stop))
         if any(diff.values()) and not sample_shows(diff, SAMPLE):   # (on callboard's board, a step: made before it, as before)
             import contextlib
             os.makedirs(SAMPLE, exist_ok=True)
@@ -2335,7 +2658,7 @@ def main(argv: list[str]) -> int:
                 if sample():
                     print("The sample couldn't be made: see above.", file=sys.stderr)
                     return 1
-        return review(log=log, terminal="" if step or ui else "screen", step=step)
+        return review(log=log, terminal="" if step or ui else "screen", step=step, redraw=lambda live, stop: sample(live=live, stop=stop))
     print(__doc__)
     return 2
 

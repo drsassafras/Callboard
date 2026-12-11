@@ -264,13 +264,45 @@ def osv_vulns(wanted: list[tuple[str, str, str, str]]) -> list[Vuln]:
 
 # ---------------------------------------------------------------- the listed tools: NVD by CPE
 # ---------------------------------------------------------------- the image's tools: NVD by CPE
-def _nvd_fixed(cve: dict, vendor: str, product: str) -> str:
+def _release(version: str) -> tuple[int, ...]:
+    """A release's numbers, trailing zeros cut (9.1 and 9.1.0 alike), for comparing; () where it isn't one."""
+    got = parse(version)
+    while got and not got[-1]:
+        got = got[:-1]
+    return got
+
+
+def _nvd_match(cve: dict, vendor: str, product: str, version: str) -> str | None:
+    """Whether NVD's ``cve`` names ``version`` of the vendor's product, and its fix: None when none of its vulnerable CPEs
+    covers it (NVD's virtualMatchString doesn't weigh the version: it answers with the product's every CVE); "" when one
+    does and names no fix; else the first version without it (or the DATED day upstream's git has it). A version or bound
+    that isn't a release number (a snapshot) is taken as covering it: a CVE too many, never one missed."""
+    have = _release(version) if parse(version) else None
+    fixes = []
     for conf in cve.get("configurations") or []:
         for node in conf.get("nodes") or []:
             for m in node.get("cpeMatch") or []:
-                if m.get("vulnerable") and f":{vendor}:{product}:" in m.get("criteria", "") and m.get("versionEndExcluding"):
-                    return str(m["versionEndExcluding"])
-    return ""
+                part = str(m.get("criteria", "")).split(":")
+                if not m.get("vulnerable") or part[3:5] != [vendor, product]:
+                    continue
+                named = part[5] if len(part) > 5 else "*"
+                if named != "*":   # (one version; "-" is none, and one that isn't a release ("cvs") none of ours)
+                    if named == version or (have is not None and parse(named) and _release(named) == have) or (have is None and named != "-"):
+                        fixes.append("")
+                    continue
+                low_in, low_ex = m.get("versionStartIncluding"), m.get("versionStartExcluding")
+                top_in, top_ex = m.get("versionEndIncluding"), m.get("versionEndExcluding")
+                if top_ex and DATED.match(str(top_ex)):   # (nvd_vulns weighs our release's day against it)
+                    fixes.append(str(top_ex))
+                    continue
+                if have is None or any(b and not parse(str(b)) for b in (low_in, low_ex, top_in, top_ex)):
+                    fixes.append(str(top_ex or ""))
+                    continue
+                if ((low_in and have < _release(str(low_in))) or (low_ex and have <= _release(str(low_ex)))
+                        or (top_in and have > _release(str(top_in))) or (top_ex and have >= _release(str(top_ex)))):
+                    continue
+                fixes.append(str(top_ex or ""))
+    return next((f for f in fixes if f), "") if fixes else None
 
 
 def _nvd_severity(cve: dict) -> str:
@@ -295,7 +327,8 @@ def tagged_at(dep: str, version: str, tags: dict) -> float:
 
 
 def nvd_vulns(wanted: list[tuple[str, str, str, str]], tags: dict | None = None, pause: float | None = None) -> list[Vuln]:
-    """NVD's CVEs for each listed tool at its version (``wanted``: upkeep's dependency, its CPE's vendor and product, the version pinned). A CVE fixed
+    """NVD's CVEs for each listed tool at its version (``wanted``: upkeep's dependency, its CPE's vendor and product, the version pinned):
+    those whose CPEs cover that version (_nvd_match), NVD's answer naming the product's every one. A CVE fixed
     in upstream's git on a date (DATED: NVD names no release) is left out when our release was made a day or more after
     it: NVD can't compare a date with a release number, so it matches every release, those with the fix too."""
     key = os.environ.get("NVD_API_KEY", "")
@@ -312,7 +345,9 @@ def nvd_vulns(wanted: list[tuple[str, str, str, str]], tags: dict | None = None,
             if cve.get("vulnStatus") == "Rejected":
                 continue
             text = next((d.get("value", "") for d in cve.get("descriptions") or [] if d.get("lang") == "en"), "")
-            fixed = _nvd_fixed(cve, vendor, product)
+            fixed = _nvd_match(cve, vendor, product, version)
+            if fixed is None:   # (another version's: NVD answers with the product's every CVE)
+                continue
             if DATED.match(fixed):
                 if dep not in made:
                     made[dep] = tagged_at(dep, version, tags or {})

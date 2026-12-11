@@ -16,14 +16,18 @@ releases can't fail on what only a release needs.
     callboard tool release bump         # after a release: the version to the next X.Y.0
 
 The checks:
-* the version: the file [config] version_file names (a ``__version__ = "X.Y.Z"`` or ``version = "X.Y.Z"`` line) says a
-  new X.Y.0, above what's released (the release branch's version and the newest release tag), and not tagged yet;
+* the version: the file [config] version_file names (a ``__version__ = "X.Y.Z"`` or ``version = "X.Y.Z"`` line, a JSON
+  ``"version": "X.Y.Z"`` key, a script's ``NAME_VERSION="X.Y.Z"``: policy.VERSION_LINE) says a new X.Y.0 above what's
+  released, or a fix to what's released (its next patch, X.Y.Z+1), and isn't tagged yet. What's released is the newest
+  release tag and, where the work lands on a branch of its own, the release branch's version; with nothing released
+  yet, any X.Y.0 is the first release;
 * the translations, the coverage, the security audits, the looks: where the project has that integration (Translations,
   Coverage, Security Audit, Wardrobe), what it holds at the release gate is met — its own command, run as a release
   holds it; a project without one hasn't that check;
 * the project's own ([release] own_checks: each "Name: command"): the command, run from the project's root, exits 0;
   its last line is what came of it, the lines before what to do;
-* the change notes: one written since the last release (a file under [release] notes_dir);
+* the change notes: one written and committed since the last release (a file under [release] notes_dir): a release is
+  made of what's committed;
 * the manual items: each of [release] manual_items ticked for the version (the UI's Gates page, or tick).
 
 The released version is read from git: the repository callboard runs in (CALLBOARD_REPO, which callboard sets, since
@@ -47,7 +51,7 @@ from callboard.schemas import RELEASE as SCHEMA  # noqa: E402, F401 — this kin
 
 ROOT = checks.ROOT
 TAG = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")   # a release tag (v0.16.0); a pre-release (v0.16.0-beta.1) isn't one
-VERSION = r'^(\s*(?:__version__|version)\s*[=:]\s*["\'])([^"\']+)(["\'])'   # (the line callboard/policy.py's Config.version reads)
+VERSION = policy.VERSION_LINE   # (the line that says the version: the one callboard/policy.py's Config.version reads)
 # The checks that are another integration's, by the kind of integration: its rule here, and its name.
 OTHERS = {"i18n": ("translations", "Translations"), "coverage": ("coverage", "Coverage"), "audit": ("audits", "Security audits"), "style": ("looks", "Looks")}
 
@@ -105,10 +109,12 @@ def released_on(cfg: policy.Config | None) -> str:
     return "origin/" + ((cfg.release_branch() if cfg else "") or "main")
 
 
-def released(rel: str, on: str) -> tuple[tuple[int, int, int] | None, str]:
-    """The newest version released — the release branch's, or a release tag's, whichever is newer — and where it was read."""
+def released(rel: str, on: str, tags_only: bool = False) -> tuple[tuple[int, int, int] | None, str]:
+    """The newest version released — the release branch's, or a release tag's, whichever is newer — and where it was
+    read. ``tags_only``: the release tags alone (where the work lands on the release branch itself, its version is the
+    code being released, not what's released)."""
     found: list[tuple[tuple[int, int, int], str]] = []
-    main = _git("show", f"{on}:{rel}")
+    main = None if tags_only else _git("show", f"{on}:{rel}")
     v = parse(version_of(main) or "") if main else None
     if v:
         found.append((v, f"{on.split('/')[-1]} has {'.'.join(map(str, v))}"))
@@ -130,8 +136,15 @@ def current(rel: str) -> str:
         return ""
 
 
+def one_branch(cfg: policy.Config | None) -> bool:
+    """Whether the work lands on the release branch itself (no development branch of its own): then only a release tag
+    says what's released."""
+    return cfg is None or cfg.development_branch() == cfg.release_branch()
+
+
 def check_version(text: str | None = None) -> Result:
-    """The Version check: the code's version is a release version, a new X.Y.0 above what's released, not tagged yet."""
+    """The Version check: the code's version is a release version — a new X.Y.0 above what's released, or a fix to what's
+    released (its next patch) — not tagged yet."""
     name, key = "Version", "version"
     cfg = _cfg()
     rel = version_file(cfg)
@@ -150,18 +163,28 @@ def check_version(text: str | None = None) -> Result:
     v = parse(have)
     if not v:
         return Result(name, key, False, f"{have} isn't a release version (X.Y.Z)", [f"Set the version in {rel} to the release, a new X.Y.0 (say {have.split('-')[0]})."])
-    on = released_on(cfg)
-    top, where = released(rel, on)
-    if top is None:
+    on, alone = released_on(cfg), one_branch(cfg)
+    top, where = released(rel, on, tags_only=alone)
+    if top is None and not alone and _git("rev-parse", "--verify", "--quiet", on) is None:
         return Result(name, key, False, f"{have}: can't tell what's released (no {on}, no release tags)", [f"git fetch origin, so {on} is there to compare with."])
-    nxt = f"{top[0]}.{top[1] + 1}.0"
-    if v[2] != 0:
-        return Result(name, key, False, f"{have} isn't a new X.Y.0 ({where})", [f"A release starts a new minor (or major) version with .0: set the version in {rel} to {nxt}."])
-    if v[:2] <= top[:2]:
+    if top is None:   # (nothing released yet: the first release is any X.Y.0)
+        if v[2] != 0:
+            return Result(name, key, False, f"{have} isn't a new X.Y.0 (nothing released yet)", [f"A first release is an X.Y.0: set the version in {rel} to {v[0]}.{v[1]}.0."])
+        if (_git("tag", "-l", f"v{have}") or "").strip():
+            return Result(name, key, False, f"{have} is tagged already", [f"v{have} exists: set the version to {v[0]}.{v[1] + 1}.0."])
+        return Result(name, key, True, f"{have}, the first release (nothing released yet)")
+    nxt, fix = f"{top[0]}.{top[1] + 1}.0", f"{top[0]}.{top[1]}.{top[2] + 1}"
+    patch = v[:2] == top[:2] and v[2] == top[2] + 1   # (a fix to what's released: a hotfix, or a patch release of its own)
+    if v <= top:
+        return Result(name, key, False, f"{have} isn't above what's released ({where})", [f"Set the version in {rel} to {nxt} (or a new major, {top[0] + 1}.0.0); a fix to what's released is its next patch, {fix}."])
+    if v[2] != 0 and not patch:
+        return Result(name, key, False, f"{have} isn't a new X.Y.0 nor the next patch of {'.'.join(map(str, top))} ({where})",
+                      [f"A release starts a new minor (or major) version with .0: set the version in {rel} to {nxt}; a fix to what's released is its next patch, {fix}."])
+    if not patch and v[:2] <= top[:2]:
         return Result(name, key, False, f"{have} isn't above what's released ({where})", [f"Set the version in {rel} to {nxt} (or a new major, {top[0] + 1}.0.0)."])
     if (_git("tag", "-l", f"v{have}") or "").strip():
-        return Result(name, key, False, f"{have} is tagged already", [f"v{have} exists: set the version to {nxt}."])
-    return Result(name, key, True, f"{have}, a new release ({where})")
+        return Result(name, key, False, f"{have} is tagged already", [f"v{have} exists: set the version to {fix if patch else nxt}."])
+    return Result(name, key, True, f"{have}, {'a fix to what is released' if patch else 'a new release'} ({where})")
 
 
 def _as_release() -> dict[str, str]:
@@ -232,10 +255,11 @@ def last_release_tag() -> str:
     return policy.newest_tag(_repo(), cfg, pre=False) if cfg else ""
 
 
-def change_notes() -> list[str]:
+def change_notes(committed: bool = False) -> list[str]:
     """The change notes written since the last release: the .md files added under the notes folder since the release tag
-    (committed or not), in name order (callboard/notes.py: what the UI's Gates page lists)."""
-    return notes.change_notes(_repo(), notes_dir(), last_release_tag())
+    (committed or not; ``committed``: those committed alone), in name order (callboard/notes.py: what the UI's Gates
+    page lists)."""
+    return notes.change_notes(_repo(), notes_dir(), last_release_tag(), committed=committed)
 
 
 def release_notes() -> str:
@@ -274,12 +298,17 @@ def bump() -> str:
 
 
 def check_change_notes() -> Result:
-    """A change note written since the last release: a file under the notes folder added (committed or not) since the
-    release tag — the notes are written as the work goes, and the release's notes are made of them."""
+    """A change note written since the last release, and committed: a file under the notes folder added since the release
+    tag — the notes are written as the work goes, and the release's notes are made of them. One written but not
+    committed isn't met: a release is made of what's committed."""
     name, key = "Change notes", "change_notes"
-    where, tag, added = notes_dir(), last_release_tag(), change_notes()
+    where, tag, added = notes_dir(), last_release_tag(), change_notes(committed=True)
     if added:
         return Result(name, key, True, f"{len(added)} written since {tag or 'the start'}: " + ", ".join(sorted(os.path.basename(a) for a in added)[:5]))
+    waiting = change_notes()
+    if waiting:
+        return Result(name, key, False, f"{len(waiting)} written since {tag or 'the start'}, none committed",
+                      [f"Commit {', '.join(waiting[:5])}: a release is made of what's committed."])
     return Result(name, key, False, f"none written since {tag or 'the start'}",
                   [f"Write what changed, for the release notes, as a file under {where}/ (one per change: {where}/<name>.md)."])
 
@@ -434,6 +463,12 @@ def step(cmd: str, args: list[str]) -> int:
         phase = "preview" if cmd == "start" else "freeze"
         if not cfg.tag_pattern(phase):
             print(f"[tags] has no {phase} tag in callboard.toml: a {phase} tag can't be made")
+            return 1
+        if (dirty := [ln[3:] for ln in (_git("status", "--porcelain", "--untracked-files=no") or "").splitlines() if ln.strip()]):
+            print(f"uncommitted changes ({', '.join(dirty[:5])}): commit them first, so the {phase} tag is the code as it is")
+            return 1
+        if (ahead := (_git("rev-list", "--count", "@{u}..HEAD") or "0").strip()) != "0":
+            print(f"{ahead} commit{'s' if ahead != '1' else ''} not pushed: push the branch first ('git push'), so the {phase} tag is on what's there")
             return 1
         tag = next_tag(cfg, phase, version)
         msg = f"{version} {'preview' if phase == 'preview' else 'release candidate'}"

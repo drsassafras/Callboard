@@ -1,6 +1,7 @@
 [config]
 version = 2
 read_only = false
+version_file = "bin/callboard"   # (its CALLBOARD_VERSION line: what --version says)
 package = "callboard"
 cache = "callboard"
 icon = "callboard/icon-32.svg"
@@ -77,12 +78,12 @@ kind = "upkeep"
 cmd = "callboard tool upkeep --callboard"
 
 [integrations.browsernews]
-title = "Web Platform Updates"
+title = "Web Platform"
 kind = "checks"
 cmd = "python3 dev/browsernews.py"
 
 [integrations.mqttspec]
-title = "MQTT Spec Updates"
+title = "MQTT"
 kind = "checks"
 cmd = "callboard tool mqtt spec"
 
@@ -201,13 +202,20 @@ manual_items = ["Read the release notes through", "Check the README's screenshot
 
 [release.dev]
 version = "info"
+translations = "info"
+coverage = "info"
+audits = "info"
+looks = "info"
 own = "info"
 change_notes = "info"
 manual = "info"
 
 [release.release]
 version = "fail"
+translations = "fail"
+coverage = "fail"
+audits = "fail"
+looks = "fail"
 own = "fail"
 change_notes = "fail"
 manual = "fail"
-coverage = "fail"

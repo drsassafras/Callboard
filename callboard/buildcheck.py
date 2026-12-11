@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Build Validation, as GitHub runs it: what builds and ships the app, checked — the shell script (ShellCheck on
 bin/callboard), the workflows (actionlint on .github/workflows, with ShellCheck on each step's script) and the Dockerfile
-(hadolint, .hadolint.yaml), each at its version in dev/tools.toml.
+(hadolint, .hadolint.yaml), each at its version in dev/tools.toml; and callboard's own Install scripts check: each npm,
+pnpm, yarn or npx install the build files or the code run, held to --ignore-scripts (install_scripts).
 
     callboard tool buildcheck
 
@@ -14,6 +15,7 @@ and hadolint's notes and style too: they're kept at zero, fixed in the code; a r
 clean, 1 something found, else one of them couldn't run.
 """
 
+import json
 import os
 import re
 import sys
@@ -171,6 +173,151 @@ def hadolint(laid: str = "", fails: str = "warning") -> Outcome:
     return Outcome("hadolint", version, hadolint_findings(got, fails))
 
 
+# ---------------------------------------------------------------- install scripts: what an install of npm packages runs
+# npm, pnpm and yarn run each package's preinstall, install and postinstall as it's installed, every package under it
+# too, and npx installs what it runs the same way: a compromised or typosquatted dependency's code runs on whoever runs
+# the install. Each install the project runs is held to --ignore-scripts (pnpm and yarn take it too), or to
+# npm_config_ignore_scripts set for it, unless the project's own settings turn them off for every install.
+# Only a command is read, never prose about one: in the build files (shell scripts, Dockerfiles, Makefiles, workflows)
+# a command where a command starts, quoted text and comments left out; in package.json its scripts; in code a command
+# as a list of its words (["npm", "install", …], as a subprocess runs it). The tests are left out: a test names the
+# commands it checks.
+TOOLS = r"(?:npm|pnpm)\s+(?:install|i|ci|add|update|up|exec|x|dlx)\b|yarn(?:\s+(?:install|add|dlx)\b|\s*$|\s*[;&|)])|npx\s"
+AT_START = re.compile(r"(?:^|&&|\|\||[;|(`]|\$\(|\b(?:then|do|else|sudo|exec|RUN|run:)\s)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(" + TOOLS + ")")
+IN_CODE = re.compile(r"""[\[(]\s*["'](npm|pnpm|yarn|npx)["']\s*,\s*+(?!["'](?:npm|pnpm|yarn|npx|node)["'])["']?([\w-]*)""")
+OFF = re.compile(r"--ignore-scripts\b|npm_config_ignore_scripts|ignore-scripts\s*=\s*true|enableScripts\s*:\s*false", re.I)
+RUNS_ONLY = re.compile(r"\bnpx\s+(?:--no-install|--no)\b|[\"']npx[\"']\s*,\s*[\"']--no(?:-install)?[\"']")   # (npx told to run only what's installed already)
+INSTALLS = {"npm": ("install", "i", "ci", "add", "update", "up", "exec", "x"), "pnpm": ("install", "i", "add", "update", "up", "dlx"), "yarn": ("install", "add", "dlx", "")}   # (the words that install; npx installs whatever it runs)
+SHELL_FILES = ("*.sh", "*.bash", "Dockerfile*", "Makefile", "*.mk")
+CODE_FILES = ("*.py", "*.js", "*.mjs", "*.cjs", "*.ts", "*.rb")
+TEST_FOLDERS = ("tests", "test", "__tests__", "spec")
+TEST_NAME = re.compile(r"^test_.*\.py$|_test\.(?:py|rb)$|\.(?:test|spec)\.[cm]?[jt]s$")
+SCRIPTS_OFF_FILES = (".npmrc", ".yarnrc.yml", ".yarnrc")
+
+
+def scripts_off_everywhere() -> str:
+    """The project's own settings file that turns install scripts off for every install made in it ("" none):
+    .npmrc's ignore-scripts=true (npm's and pnpm's), .yarnrc.yml's enableScripts: false."""
+    for name in SCRIPTS_OFF_FILES:
+        try:
+            with open(os.path.join(ROOT, name), encoding="utf-8", errors="replace") as fh:
+                if any(OFF.search(line) and not line.lstrip().startswith(("#", ";")) for line in fh):
+                    return name
+        except OSError:
+            continue
+    return ""
+
+
+def install_files() -> list[str]:
+    """What the Install scripts check reads: the build files (shell scripts, Dockerfiles, Makefiles, package.json), the
+    GitHub workflows and the code, the tests and node_modules left out."""
+    def left_out(path: str) -> bool:
+        parts = path.split("/")
+        return any(p in TEST_FOLDERS or p == "node_modules" for p in parts[:-1]) or bool(TEST_NAME.search(parts[-1]))
+    files = {*SCRIPTS, *checks.project_files(*SHELL_FILES, "package.json", *CODE_FILES), *checks.project_files("*.yml", "*.yaml", under=(WORKFLOWS,))}
+    return sorted(f for f in files if not left_out(f))
+
+
+def _bare(line: str) -> str:
+    """A shell line as its commands: what's quoted blanked out (a message's words aren't a command), and a comment
+    taken away."""
+    out, quote = [], ""
+    for n, c in enumerate(line):
+        if quote:
+            out.append(" ")
+            if c == quote and not (quote == '"' and n and line[n - 1] == "\\"):
+                quote = ""
+        elif c in "'\"":
+            quote = c
+            out.append(" ")
+        elif c == "#" and (not n or line[n - 1].isspace()):
+            break
+        else:
+            out.append(c)
+    return "".join(out)
+
+
+def _statement(lines: list[str], at: int) -> str:
+    """The line at ``at`` with what continues it: a line ending in \\, or a bracket left open (a list of a command's
+    words over lines), ten lines at most."""
+    out, depth, n = [], 0, at
+    while n < len(lines) and n < at + 10:
+        out.append(lines[n])
+        depth += lines[n].count("[") + lines[n].count("(") - lines[n].count("]") - lines[n].count(")")
+        if not lines[n].rstrip().endswith("\\") and depth <= 0:
+            break
+        n += 1
+    return " ".join(out)
+
+
+def _finding(path: str, line: int, col: int, tool: str) -> Finding:
+    return Finding("Install scripts", path, line, col, "warning",
+                   f"{tool} runs the install scripts of every package it installs (and of their dependencies): add --ignore-scripts, "
+                   "or turn them off for the whole project (ignore-scripts=true in .npmrc)", "install-scripts")
+
+
+def _shell(path: str, lines: list[str]) -> list[Finding]:
+    found = []
+    for n, line in enumerate(lines):
+        m = AT_START.search(_bare(line))
+        if m and not OFF.search(_statement(lines, n)) and not RUNS_ONLY.search(line):
+            found.append(_finding(path, n + 1, m.start(1) + 1, m.group(1).split()[0]))
+    return found
+
+
+def _package_json(path: str, lines: list[str]) -> list[Finding]:
+    try:
+        scripts = json.loads("\n".join(lines)).get("scripts") or {}
+    except (ValueError, AttributeError):
+        return []
+    found = []
+    for name, cmd in scripts.items() if isinstance(scripts, dict) else ():
+        m = AT_START.search(str(cmd))
+        if m and not OFF.search(str(cmd)) and not RUNS_ONLY.search(str(cmd)):
+            at = next((n for n, line in enumerate(lines) if f'"{name}"' in line), 0)
+            found.append(_finding(path, at + 1, 1, m.group(1).split()[0]))
+    return found
+
+
+def _code(path: str, lines: list[str]) -> list[Finding]:
+    found = []
+    for n, line in enumerate(lines):
+        if line.lstrip().startswith(("#", "//")):
+            continue
+        for m in IN_CODE.finditer(line):
+            tool, word = m.group(1), m.group(2)
+            if (tool not in INSTALLS or word in INSTALLS[tool]) and not OFF.search(_statement(lines, n)) and not RUNS_ONLY.search(line):
+                found.append(_finding(path, n + 1, m.start(1) + 1, tool))
+    return found
+
+
+def install_scripts_findings(paths: list[str]) -> list[Finding]:
+    """Each install of npm packages in ``paths`` that runs their install scripts: a warning on its line."""
+    found = []
+    for path in paths:
+        try:
+            with open(os.path.join(ROOT, path), encoding="utf-8", errors="replace") as fh:
+                lines = fh.read().splitlines()
+        except OSError:
+            continue
+        name = os.path.basename(path)
+        if name == "package.json":
+            found += _package_json(path, lines)
+        elif name.endswith(tuple(p[1:] for p in CODE_FILES)):
+            found += _code(path, lines)
+        else:
+            found += _shell(path, lines)
+    return found
+
+
+def install_scripts(paths: list[str]) -> Outcome:
+    """The Install scripts check, callboard's own (no tool to fetch): nothing found where the project's own settings turn
+    install scripts off for every install."""
+    if scripts_off_everywhere():
+        return Outcome("Install scripts", "", [])
+    return Outcome("Install scripts", "", install_scripts_findings(paths))
+
+
 def main() -> int:
     """``callboard tool buildcheck``: each check the project has files for, run, and the result said."""
     workflows = checks.project_files("*.yml", "*.yaml", under=(WORKFLOWS,))
@@ -185,6 +332,8 @@ def main() -> int:
     todo += [Check("actionlint", (lambda: actionlint(al)) if al else actionlint, lambda: workflows)] if workflows else []
     fails = str((toolsettings.in_effect(tool_layers).get("hadolint_fails") or {}).get("value") or "warning")
     todo += [Check("hadolint", lambda: hadolint(files.get("hadolint", ""), fails), lambda: list(DOCKERFILES))] if DOCKERFILES else []
+    reads = install_files()   # (callboard's own check, no tool to fetch: where the project installs npm packages)
+    todo += [Check("Install scripts", lambda: install_scripts(reads), lambda: reads)] if reads else []
     try:
         return checks.run(todo, bar="build", facts=None if todo else ["no shell script, workflow or Dockerfile to check"])
     finally:

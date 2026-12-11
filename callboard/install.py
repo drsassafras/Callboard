@@ -337,6 +337,12 @@ def evidence(root: str, files: list[str] | None = None) -> dict[str, list[dict]]
     speaking = mqtt.sources(root, files=files)
     if mqtt.role_of(speaking):
         found["mqtt"] = [{"what": f"an MQTT {mqtt.role_of(speaking)}", "from": next(iter(speaking)), "needs": "", "option": ""}]
+    # Other Software: where the project keeps a table of the other software it gives instructions for (callboard/guides.py's:
+    # a howto.toml of [software.<id>] tables)
+    from callboard import guides
+    table = guides.find_table(root)
+    if table:
+        found["guides"] = [{"what": "instructions in other software", "from": os.path.relpath(table, root), "needs": "", "option": ""}]
     return found
 
 
@@ -466,6 +472,10 @@ def detect(root: str) -> list[dict]:
     if ev.get("mqtt"):
         found.append({"id": "mqtt", "title": "MQTT Conformance", "kind": "mqtt", "cmd": "callboard tool mqtt", "requires": [], "follows": ["unit"],
                       "rules": "mqtt", "catalog": "mqtt"})
+    # Other Software: where there's a table of it, each software's releases against the versions its instructions were checked on
+    if ev.get("guides"):
+        found.append({"id": "guides", "title": "Other Software", "kind": "guides", "cmd": "callboard tool guides", "requires": [],
+                      "rules": "guides", "catalog": "guides"})
     return found
 
 

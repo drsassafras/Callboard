@@ -24,6 +24,7 @@
   "callboard/envcheck.py": "runs the commands that say what this computer has",
   "callboard/everywhere.py": "a scratch project for each project it checks (links to its code, the templates and its rules copied), made and removed; keeps each project's last verdict in the cache",
   "callboard/gate.py": "a gate's run: runs its checks, and keeps the run's record",
+  "callboard/guides.py": "keeps each other software's newest release beside the project's table (howto-releases.json), for the project's tests",
   "callboard/haquality.py": "writes an integration's quality_scale.yaml where it has none (callboard tool haquality init)",
   "callboard/home.py": "asks git where the project is",
   "callboard/human.py": "runs ps to read who started it, and asks at the terminal (/dev/tty), throwing away what was typed before the question",

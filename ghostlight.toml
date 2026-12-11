@@ -1,0 +1,49 @@
+# Ghostlight: this project's settings. Public on purpose: nothing here names an auditor.
+# The release rules (they do) are the private audits repo's rules.toml.
+
+[project]
+id = "4"   # this project's id: its findings are F-4-YYYY-NNN. Never change or reuse it
+name = "Callboard"
+# root = '/Users/dr.sassafras/Code/Callboard'
+# mode = 'observer'
+
+[code]
+include = ['**/*.css', '**/*.html', '**/*.js', '**/*.py', '**/*.rb', '.github/workflows/*.yml']
+exclude = ['**/vendor/**', '**/node_modules/**', '**/third_party/**', '**/dist/**', '**/build/**', '**/out/**', '**/target/**', '**/.venv/**', '**/venv/**', '**/__pycache__/**', '**/testdata/**', '**/fixtures/**', '**/docs/**', '**/examples/**', '**/security/**', 'tests/**', 'test/**', '**/__tests__/**', 'ghostlight.toml', 'tests/**/test*.py', 'test/**/test*.py', '**/test_*.py', '**/*_test.py', '**/*.test.js', '**/*.test.ts', '**/*.spec.js', '**/*.spec.ts', 'test/**/*.js', 'tests/**/*.js', 'test/**/*_test.rb', 'spec/**/*_spec.rb', '.venv/**']
+
+[records]
+public = "security/audits"
+private = "../audits"
+project = "Callboard"
+
+[git]
+main = 'origin/main'
+
+[versions]
+refs = ['origin/main', 'refs/tags/v1.0.0-rc.1']
+follow_releases = true
+
+[cves]
+
+[dev]
+
+[tests]
+
+[prompt]
+path = 'PROMPT.md'
+light = 'PROMPT-light.md'
+
+[page]
+
+[public]
+detail = 'summary'
+embargo = 'private'
+advisories = 'security/advisories'
+sources = ['osv', 'nvd', 'ghsa']
+
+[levels]
+
+[deploy]
+# Settings, Deploy: Callboard is a command-line tool with a local web page, run from its code on this computer (no
+# compose file, no container): a demonstration builds a harness from its code and runs it here, no Docker.
+mode = 'local'

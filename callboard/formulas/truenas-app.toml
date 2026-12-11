@@ -7,6 +7,8 @@ status = "tested"
 about = "The project copied into a TrueNAS app's folder, and TrueNAS told to redeploy the app."
 name = "{app}"
 help = "check the app name, and that {user} may run midclt (see the callboard README)"
+logo = "truenas.svg"
+brand = "TrueNAS"
 
 # Each setting a project may give: what it's held to (type), what holds when it's blank (default; or from and key: read
 # from a file of the project's), the line beside it on the Integrations page (summary), and its info button's words,

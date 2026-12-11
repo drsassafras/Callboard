@@ -134,6 +134,11 @@ kind = "mqtt"
 cmd = "callboard tool mqtt"
 follows = ["unit"]   # (it reads which tests failed, as the Unit Tests save them)
 
+[integrations.guides]
+title = "Other Software"
+kind = "guides"
+cmd = "callboard tool guides"
+
 [integrations.everywhere]
 title = "In every project"
 kind = "checks"
@@ -302,3 +307,12 @@ news = "info"
 [mqtt.release]
 untested = "warn"
 fallback = "fail"
+
+[guides.dev]
+unchecked = "warn"
+due = "warn"
+unknown = "fail"
+
+[guides.release]
+unchecked = "fail"
+due = "fail"

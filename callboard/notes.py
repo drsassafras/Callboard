@@ -2,7 +2,7 @@
 release tool checks. One place, so the page and the tool read and write the same files:
 
 * the change notes: the .md files added under the notes folder ([release] notes_dir, "changes") since the last release
-  tag, committed or not;
+  tag, committed or not (or the committed ones alone: what a release is held to);
 * the manual items: what's ticked of callboard.toml's [release] manual_items for a version, kept beside the notes as
   ``manual-<version>.json``.
 
@@ -22,17 +22,20 @@ def git(repo: str, *args: str) -> str | None:
     return got.stdout if got.returncode == 0 else None
 
 
-def change_notes(repo: str, where: str, tag: str) -> list[str]:
+def change_notes(repo: str, where: str, tag: str, committed: bool = False) -> list[str]:
     """The change notes written since the last release: the .md files added under the notes folder since the release tag
-    (committed or not), in name order."""
+    (committed or not; ``committed``: those in a commit alone), in name order."""
     added: set[str] = set()
     if tag:
         got = git(repo, "diff", "--name-only", "--diff-filter=A", f"{tag}..HEAD", "--", where) or ""
+    elif committed:
+        got = git(repo, "ls-tree", "-r", "--name-only", "HEAD", "--", where) or ""
     else:
         got = git(repo, "ls-files", "--", where) or ""
     added |= {ln.strip() for ln in got.splitlines() if ln.strip()}
-    got = git(repo, "ls-files", "--others", "--exclude-standard", "--", where) or ""
-    added |= {ln.strip() for ln in got.splitlines() if ln.strip()}
+    if not committed:
+        got = git(repo, "ls-files", "--others", "--exclude-standard", "--", where) or ""
+        added |= {ln.strip() for ln in got.splitlines() if ln.strip()}
     return sorted(a for a in added if a.endswith(".md"))
 
 

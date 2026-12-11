@@ -109,7 +109,10 @@ def fingerprint(root: str, where: dict[str, tuple[str, str]]) -> str:
 
 def _overlay(src: str, into: str, mine: set[str], at: str = "") -> None:
     """``into`` made as ``src`` is, each entry a link to the project's own but the folders a template is written in
-    (made, and filled the same way): the project's code is there to import, and nothing of it is copied or changed."""
+    (made, and filled the same way): the project's code is there to import, and nothing of it is changed. Beside a
+    template, a file that isn't code (what its package embeds) is copied, not linked: Go's //go:embed won't embed a
+    link."""
+    beside_template = bool(at) and any(m.startswith(at + "/") and "/" not in m[len(at) + 1:] for m in mine)
     for name in os.listdir(os.path.join(src, at) if at else src):
         rel_ = f"{at}/{name}" if at else name
         if name in (".git", "__pycache__", ".ruff_cache", ".pytest_cache", ".mypy_cache") or rel_ in mine:
@@ -117,6 +120,8 @@ def _overlay(src: str, into: str, mine: set[str], at: str = "") -> None:
         if any(m.startswith(rel_ + "/") for m in mine):
             os.makedirs(os.path.join(into, rel_), exist_ok=True)
             _overlay(src, into, mine, rel_)
+        elif beside_template and not name.endswith(CHECKED) and os.path.isfile(os.path.join(src, rel_)) and not os.path.islink(os.path.join(src, rel_)):
+            shutil.copyfile(os.path.join(src, rel_), os.path.join(into, rel_))
         else:
             os.symlink(os.path.join(src, rel_), os.path.join(into, rel_))
 

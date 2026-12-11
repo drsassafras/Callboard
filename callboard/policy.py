@@ -128,7 +128,8 @@ TAG_KINDS = ("release", "freeze", "preview", "alpha")
 # unit tests', whose runner is the project's own where it has one (tests/run.py).
 KIND_FILES = {"tests": "tests/run.py", "previews": "callboard/previews.py", "checks": "callboard/checks.py", "coverage": "callboard/coverage.py", "audit": "callboard/audit.py",
               "i18n": "callboard/i18n.py", "release": "callboard/release.py", "upkeep": "callboard/upkeep.py", "style": "callboard/style.py",
-              "shared": "callboard/shared.py", "mystandard": "callboard/standard.py", "websecurity": "callboard/websecurity.py", "haquality": "callboard/haquality.py", "mqtt": "callboard/mqtt.py"}
+              "shared": "callboard/shared.py", "mystandard": "callboard/standard.py", "websecurity": "callboard/websecurity.py", "haquality": "callboard/haquality.py", "mqtt": "callboard/mqtt.py",
+              "guides": "callboard/guides.py"}
 def kind_file(kind: str) -> tuple[str, str, str]:
     """Where that kind's schema is: the file, how to say it, and the module it is when it's been imported."""
     path = KIND_FILES[kind]
@@ -917,6 +918,13 @@ def level_of(v: Any, where: str) -> str:
     raise ConfigError(f"{where}: {v!r} isn't a level ({', '.join(LEVELS)})")
 
 
+# The line that says the code's version, in the file [config] version_file names: a ``__version__ = "X.Y.Z"`` or
+# ``version = "X.Y.Z"`` line (Python, TOML), a ``"version": "X.Y.Z"`` key (JSON: a Home Assistant manifest, a
+# package.json) or a shell script's ``NAME_VERSION="X.Y.Z"``. Its groups: what's before the version, the version, the
+# quote after it (callboard/release.py's bump writes a new version between them).
+VERSION_LINE = r'^(\s*["\']?(?:__version__|version|[A-Z][A-Z0-9_]*_VERSION)["\']?\s*[=:]\s*["\'])([^"\']+)(["\'])'
+
+
 class Config:
     """callboard.toml, read: the integrations it lists, the branches' roles, and each integration's rules resolved for a
     context (``rules``). With this computer's callboard.local.toml laid over it, where there is one and it's read
@@ -1040,8 +1048,8 @@ class Config:
         return bool(self.table("config").get("read_only"))
 
     def version(self) -> str:
-        """The code's version, from the file [config] version_file names (a ``__version__ = "X.Y.Z"`` or ``version =
-        "X.Y.Z"`` line); "" when the file doesn't say, or none is named. A pre-release tag of another version is stale:
+        """The code's version, from the file [config] version_file names (its first ``VERSION_LINE``); "" when the file
+        doesn't say, or none is named. A pre-release tag of another version is stale:
         it puts the code in no phase (``phase_tag``)."""
         rel = str(self.table("config").get("version_file") or "")
         if not rel:
@@ -1051,8 +1059,8 @@ class Config:
                 text = fh.read()
         except OSError:
             return ""
-        m = re.search(r'^\s*(?:__version__|version)\s*[=:]\s*["\']([^"\']+)["\']', text, re.M)
-        return m.group(1) if m else ""
+        m = re.search(VERSION_LINE, text, re.M)
+        return m.group(2) if m else ""
 
 
     def integrations(self, all_: bool = False) -> list[dict]:

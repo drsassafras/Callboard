@@ -222,7 +222,24 @@ class _HTTPSHandler(urllib.request.HTTPSHandler):
         return self.do_open(_HTTPS, req, context=self.tls)
 
 
-_OPENER = urllib.request.build_opener(_HTTPSHandler())
+class Redirects(urllib.request.HTTPRedirectHandler):
+    """urllib's redirects, but a key (GitHub's token in Authorization, NVD's apiKey) is carried only to the scheme, host
+    and port it was given for: a redirect anywhere else goes without it (urllib's own copies every header it was asked
+    with). pins.py's requests go through it too."""
+    KEYS = ("authorization", "apikey")
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        """urllib's new request for the redirect, without the keys when it goes to another scheme, host or port."""
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None:
+            was, now = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(new.full_url)
+            if (was.scheme, was.hostname, was.port) != (now.scheme, now.hostname, now.port):
+                for name in [k for k in new.headers if k.lower() in self.KEYS]:
+                    del new.headers[name]
+        return new
+
+
+_OPENER = urllib.request.build_opener(_HTTPSHandler(), Redirects())
 
 
 def _open(req):
@@ -379,16 +396,43 @@ def packages_of(path: str) -> dict[str, str]:
     return {name: version for section in WEB_SECTIONS for name, version in (got.get(section) or {}).items() if isinstance(version, str)}
 
 
-def npm_install(folder: str, pins: dict[str, str], prefix: str = "") -> None:
+def _locked(folder: str) -> dict[str, dict]:
+    """``folder``'s package-lock.json: each installed package (its node_modules path) and what the lock says of it."""
+    try:
+        with open(os.path.join(folder, "package-lock.json"), encoding="utf-8") as fh:
+            got = json.load(fh).get("packages") or {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return {k: v for k, v in got.items() if k and isinstance(v, dict)} if isinstance(got, dict) else {}
+
+
+def scripts_not_run(before: dict[str, dict], after: dict[str, dict]) -> list[str]:
+    """The packages an install put in or changed (the lock ``before`` and ``after`` it) that have install scripts
+    (npm's hasInstallScript), which --ignore-scripts didn't run: theirs for npm rebuild to run, where they're wanted."""
+    return sorted({k.rpartition("node_modules/")[2] for k, v in after.items()
+                   if v.get("hasInstallScript") and v.get("version") != (before.get(k) or {}).get("version")})
+
+
+def rebuild_hint(folder: str, skipped: list[str]) -> str:
+    """What to run where an install left packages' install scripts unrun ("" none)."""
+    return (f"npm rebuild --prefix {folder or '.'} {' '.join(skipped)}: {', '.join(skipped)} "
+            f"{'has' if len(skipped) == 1 else 'have'} install scripts, not run when moved (--ignore-scripts)") if skipped else ""
+
+
+def npm_install(folder: str, pins: dict[str, str], prefix: str = "") -> list[str]:
     """Moves pins in ``folder``'s package.json with npm, every one in one install (npm resolves them together, once), so
-    its package-lock.json moves with them (and node_modules). ValueError (npm's own words) or TimeoutExpired."""
+    its package-lock.json moves with them (and node_modules). No package's install scripts run (--ignore-scripts: a
+    compromised release runs nothing here); those it put in that have one, by name (scripts_not_run), for npm rebuild.
+    ValueError (npm's own words) or TimeoutExpired."""
     how = ["--save-exact"] if not prefix else [f"--save-prefix={prefix}"]
-    got = subprocess.run(["npm", "install", "--prefix", folder, *how, "--no-audit", "--no-fund",
+    before = _locked(folder)
+    got = subprocess.run(["npm", "install", "--prefix", folder, "--ignore-scripts", *how, "--no-audit", "--no-fund",
                           *(f"{p}@{v}" for p, v in pins.items())], capture_output=True, text=True, timeout=NPM_TIMEOUT)
     if got.returncode:
         lines = [ln.removeprefix("npm error ").strip() for ln in (got.stderr or got.stdout).splitlines()]
         lines = [ln for ln in lines if ln and not ln.startswith(("A complete log", "/", "In most cases"))]
         raise ValueError(f"npm couldn't install {', '.join(f'{p}@{v}' for p, v in pins.items())}: " + " ".join(lines)[:300])
+    return scripts_not_run(before, _locked(folder))
 
 
 def npm_deps(root: str, files: list[str]) -> list[Dep]:
@@ -409,10 +453,10 @@ def npm_deps(root: str, files: list[str]) -> list[Dep]:
             def have(path=path, package=package) -> str:
                 return packages_of(path)[package].lstrip("^~v")
 
-            def bump(new: str, path=path, package=package, rel=rel, prefix=prefix, have=have) -> str:
+            def bump(new: str, path=path, package=package, rel=rel, prefix=prefix, have=have, folder=folder) -> str:
                 old = have()
-                npm_install(os.path.dirname(path), {package: new}, prefix)
-                return f"{rel} (and its lock): {package} {old} → {new}"
+                hint = rebuild_hint(folder, npm_install(os.path.dirname(path), {package: new}, prefix))
+                return f"{rel} (and its lock): {package} {old} → {new}" + (f"; {hint}" if hint else "")
             how = "--save-exact" if not m.group(1) else f"--save-prefix={m.group(1)}"
             out.append(Dep(package, have, npm_latest(package), f"its pin in {rel}", bump=bump, package=package, folder=folder,
                            prefix=m.group(1), kind="npm",
@@ -1143,8 +1187,9 @@ def check(apply: bool = True, fresh: bool = False, saved: bool = False, progress
             out.moved.append(f"{d.name} {olds[d.name]} → {news[d.name]}")
         if progress is not None:
             progress.show(f"npm install {' '.join(f'{p}@{v}' for p, v in npm.items())}", ticking=True)
+        skipped: list[str] = []
         try:
-            npm_install(os.path.join(ROOT, folder), npm, prefix)
+            skipped += npm_install(os.path.join(ROOT, folder), npm, prefix)
             for p in npm:
                 took(p)
         except (OSError, ValueError, subprocess.TimeoutExpired) as e:
@@ -1154,12 +1199,14 @@ def check(apply: bool = True, fresh: bool = False, saved: bool = False, progress
                     if progress is not None:
                         progress.show(f"npm install {p}@{v} (alone: the install of them all failed)", ticking=True)
                     try:
-                        npm_install(os.path.join(ROOT, folder), {p: v}, prefix)
+                        skipped += npm_install(os.path.join(ROOT, folder), {p: v}, prefix)
                         took(p)
                     except (OSError, ValueError, subprocess.TimeoutExpired) as e1:
                         failed[group[p].name] = _why(e1)
             else:
                 failed.update({d.name: why for d in group.values()})
+        if skipped:   # (their setup left to the person: what to run, in this folder)
+            out.prompts.append(f"{rel}: " + rebuild_hint(folder, sorted(set(skipped))))
         if progress is not None:
             # (a count as every dev tool says it)
             from callboard.progress import counted

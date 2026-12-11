@@ -51,7 +51,7 @@ def report(release: bool, base: str, cwd: str | None = None) -> dict:
     "tag", "level"}], "facts"}], "notes", "unread"} (AuditError: it isn't here, or what it printed isn't a report)."""
     cmd = [here() or TOOL, "check", "--json", *(["--release"] if release else []), *(["--base", base] if base else [])]
     # (on the board, Ghostlight says each step as it goes — each file's history read, each audit placed — on stderr, and
-    # the block's bar shows it: checks.streamed. A Ghostlight from before it said them: the bar as it gets ready, then its result)
+    # the block's bar shows it: checks.streamed)
     checks.getting_ready("audit", "Ghostlight: reading the audits and the app's code")
     env = {**os.environ, "GHOSTLIGHT_PROGRESS": "feed"} if feeding() else None
     try:

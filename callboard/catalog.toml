@@ -184,7 +184,7 @@ group = "build"
 cmd = "callboard tool buildcheck"
 langs = ["shell", "workflows", "Docker"]
 tools = ["shellcheck", "actionlint", "hadolint"]
-about = "ShellCheck on the shell scripts, actionlint on the GitHub workflows, hadolint on the Dockerfiles."
+about = "ShellCheck on the shell scripts, actionlint on the GitHub workflows, hadolint on the Dockerfiles, and callboard's own Install scripts check: each npm, pnpm, yarn or npx install that would run the packages' install scripts."
 why = "The scripts and pipelines that ship the code break quietly: this catches it before CI does."
 
 [coverage]
@@ -275,6 +275,16 @@ follows = ["unit"]   # (it reads which tests failed, as the Unit Tests save them
 langs = ["MQTT"]
 about = "A client, a broker or a bridge held to the OASIS MQTT standard it speaks (3.1.1, 5.0): every numbered rule of the specification that binds it ([MQTT-3.1.2-2]) shown by a test that cites it, failing where that test fails, untested where none does; a rule about a feature it doesn't use (a last will, QoS 1 or 2, a kept session) doesn't apply. A client that speaks two versions is held to falling back to the older, and a newer version of the standard is said once, until it's answered."
 why = "Following a standard is a claim until each of its rules has a test: this counts the ones that have, names the ones that haven't, and says when the standard moves on."
+
+[guides]
+title = "Other Software"
+looks_for = "a table of the other software the project gives instructions for (howto.toml: a [software.<id>] each)"
+kind = "guides"
+group = "care"
+cmd = "callboard tool guides"
+network = true
+about = "Instructions the project gives for other software (a NAS's web UI, a media server's settings, a dashboard), held to that software's releases: each software's newest release (asked where Dependencies asks: GitHub, PyPI, npm, endoflife.date or a page) is one its instructions were checked against, and a dashboard without version numbers is checked again in time. What's found is kept beside the table, so the project's own tests hold it without the network."
+why = "Steps through someone else's menus go stale without a word when that software moves on: this says when a release hasn't been checked, before a user finds the menu gone."
 
 [style]
 title = "Wardrobe"

@@ -8,6 +8,8 @@ status = "untested"
 about = "A custom integration copied into a Home Assistant box's config over SSH, the configuration checked, and Home Assistant restarted."
 name = "Home Assistant"
 help = "check that the SSH add-on is running with your key, and that the ha command answers there (ssh {user}@{host} ha core info)"
+logo = "home-assistant.svg"
+brand = "Home Assistant"
 
 [detect]
 files = ["custom_components/*/manifest.json"]
@@ -82,6 +84,18 @@ summary = "The integration's domain, as in its manifest.json"
 does = "Names the one integration a push copies to the box, by the folder it lives in under custom_components in this project."
 when = "Leave it blank where the project holds a single integration, which is found by itself. Give it once a second is added, to say which one is pushed."
 config = "Copy the value beside domain in that file, for example my_thing: small letters, digits and underscores, the same as the name of the folder holding it."
+
+# What the Connected to card names (the integration, of the several the box may have): its manifest.json's name.
+[shows]
+from = "custom_components/{domain}/manifest.json"
+key = "name"
+
+# Read on the box, over the push's SSH: the integration's version as it's installed there, and Home Assistant's own id
+# (its instance's uuid: the picture and fingerprint of which box this is) and its name (Settings › System › General).
+[shows.remote]
+version = "{config}/custom_components/{domain}/manifest.json: version"
+id = "{config}/.storage/core.uuid: uuid"
+id_name = "{config}/.storage/core.config: location_name"
 
 [copy]
 dest = "{config}"

@@ -157,6 +157,11 @@ line = "Scripts and other sites can't use your cookies."
 checks = ["cookies_httponly", "cookies_samesite", "cookies_secure"]
 
 [[setting.group]]
+title = "The connection is sealed"
+line = "Over HTTPS, the server takes only today's encryption and hands over a sound certificate."
+checks = ["tls_modern"]
+
+[[setting.group]]
 title = "Outside requests refused"
 line = "Another site, another program on this computer, or a false name can't make changes through your browser."
 checks = ["foreign_refused", "foreign_routes_refused", "neighbour_refused", "wrong_host_refused", "cors_closed"]
@@ -777,6 +782,14 @@ looks_for = "a sign-out with no Clear-Site-Data header"
 why = "Pages and answers the browser cached while you were signed in stay on a shared computer after you sign out. The Clear-Site-Data header tells the browser to drop its cache and cookies for the site. Browsers act on it over HTTPS and on the computer itself."
 unless = "No good reason where there is a sign-out."
 
+[check.tls_modern]
+guards = ["leaks", "signin"]
+cwe = [326, 327]
+plain = "Only today's encryption is taken"
+looks_for = "TLS 1.2 and up, forward secrecy, and a certificate with a strong key and hash that lasts 398 days at most"
+why = "HTTPS is only as safe as the weakest connection the server agrees to. TLS 1.0 and 1.1 and key exchanges without forward secrecy can be broken or read later, so a server that still takes them lets someone on the network read the password and the session. A certificate with a short key, an SHA-1 signature or a life of years is just as weak. The page checks offer each of these on purpose and expect to be turned away, then look at the certificate the server hands a browser."
+unless = "The app is only ever reached over plain HTTP. There is then no connection to check, and this check passes on its own."
+
 [check.wrong_passwords_held]
 guards = ["signin"]
 cwe = [307]
@@ -1081,6 +1094,8 @@ cwe = [693]
 287 = "Improper Authentication"
 306 = "Missing Authentication for Critical Function"
 307 = "Improper Restriction of Excessive Authentication Attempts"
+326 = "Inadequate Encryption Strength"
+327 = "Use of a Broken or Risky Cryptographic Algorithm"
 346 = "Origin Validation Error"
 352 = "Cross-Site Request Forgery (CSRF)"
 384 = "Session Fixation"

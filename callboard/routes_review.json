@@ -45,6 +45,9 @@
     "ids!": "list of int 0..1000000"
    },
    "changes": "approves the looks picked: the style lock and its pictures"
+  },
+  "POST /redraw": {
+   "changes": "makes the sample again, the page open (Re-draw): its pictures, drawn on the page as they're taken"
   }
  }
 }

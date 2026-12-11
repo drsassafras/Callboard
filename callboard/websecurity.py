@@ -188,10 +188,10 @@ def served(root: str) -> str:
 
 
 def stale(root: str, rec: dict | None) -> bool:
-    """Whether a kept run was drawn from other code than the project has now (its "served" isn't served()'s). A run
-    kept with no fingerprint (one from before they were kept) isn't called stale: there's nothing to go by."""
+    """Whether a kept run was drawn from other code than the project has now (its "served" isn't served()'s, or it
+    keeps none)."""
     was = rec.get("served") if isinstance(rec, dict) else None
-    return isinstance(was, str) and bool(was) and was != served(root)
+    return not isinstance(was, str) or not was or was != served(root)
 
 
 DRAW_LIMIT = 1800   # (s: a run of the page checks made here, every page; their own limit)
@@ -364,7 +364,7 @@ def policies(root: str) -> list[dict]:
             out.append({"name": made["name"], "path": made["path"], "line": made["line"], "makes": [{"kind": k["kind"], "any": bool(k["any"])} for k in made["makes"]],
                         "why": str(o.get("why") or "").strip(), "takes": str(o.get("takes") or "").strip()})
         return out
-    except Exception:   # noqa: BLE001 — a copy that can't be read, or an older one with no list: its checks say so (code_checks)
+    except Exception:   # noqa: BLE001 — a copy that can't be read: its checks say so (code_checks)
         return []
     finally:
         sys.path[:] = was
@@ -698,7 +698,7 @@ def current(root: str) -> bool:
     isn't stale): what the board asks, to start this block without waiting for the tests to end — the run they'd keep
     is this one, or they've just kept it (``callboard tool websecurity current``)."""
     rec = record(root)
-    return rec is not None and isinstance(rec.get("served"), str) and bool(rec["served"]) and not stale(root, rec)
+    return rec is not None and not stale(root, rec)
 
 
 def main(args: list[str]) -> int:

@@ -386,8 +386,13 @@ class Places:
 # the suite: 453 s over 85 s, twelve workers); but a page's checks open about six tabs at once, each a Chromium renderer
 # of its own (up to 28 Chromium processes at four pages), and as they load and reload together one page takes 1.8
 # cores (its 99th percentile, a second at a time; 3.2 at most), where a worker — one Python — takes a core at most.
-# A page's reload, in such a moment, is what timed out on a busy computer: so a page weighs its burst, two workers.
-PAGE_WEIGHT = 2
+# A page's reload, in such a moment, is what timed out on a busy computer, and a page weighed that burst at first: two
+# workers. But at two the 8-core Mac sat idle through the page checks (under two of its cores at work, Dionysus's
+# tests and DHTML together: the page checks drew three pages at once beside the suite, and took 288 s of a 289 s run);
+# at one they drew six and took 202 s of 203, for no more processor time (400 s against 417) and no page timed out —
+# so a page weighs its average and a worker's most, one worker. Still never more pages than cores (``pages``: twelve
+# at once on the Mac took no less time than eight, for 40% more processor time).
+PAGE_WEIGHT = 1
 # The pages a page check always has, of those it asks for (``Borrowed``): its least, at the tests' priority. The page
 # checks are a suite's longest group, often its whole run (Dionysus's: 304 s of 308), and Web Security starts once
 # their record is kept (callboard/plan.py's "sooner"): drawn a page at a time while the rest of the suite and the
