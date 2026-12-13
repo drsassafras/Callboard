@@ -58,9 +58,15 @@ from html.parser import HTMLParser
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # (the callboard install: its ``callboard`` package is this folder)
 if HOME not in sys.path:
     sys.path.insert(0, HOME)
-from callboard import checks, memo, policy  # noqa: E402 — the check tools' shared code, what's kept while the files are the same, and the rules (callboard.toml)
+from callboard import (  # noqa: E402 — the check tools' shared code, what's kept while the files are the same, and the rules (callboard.toml)
+    checks,
+    memo,
+    policy,
+    schemas,
+)
 from callboard.iso639 import CODES as ISO639  # noqa: E402 — the ISO 639 language codes, for BCP 47's language subtag
-from callboard.schemas import I18N as SCHEMA  # noqa: E402, F401 — this kind's rules and settings: what callboard.toml's [i18n] may say
+
+SCHEMA = schemas.I18N   # (this kind's rules and settings: what callboard.toml's [i18n] may say)
 
 ROOT = checks.ROOT
 CLDR_ORDER = ["zero", "one", "two", "few", "many", "other"]

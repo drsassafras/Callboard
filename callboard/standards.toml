@@ -1,5 +1,5 @@
 # The standards: the PEPs Code Validation (callboard/typecheck.py) can hold a project's Python to (and, after them, the
-# wider rule sets that are no PEP's: the likely bugs), each one a toggle of
+# wider rule sets that are no PEP's: the likely bugs, the dead code), each one a toggle of
 # its own in [types] (callboard.toml), read through the check tools' shared code (callboard/checks.py's SCHEMA, from here).
 # The Integrations page lists them under Code Validation with each one's ``why``; a project turns one off, a person's
 # callboard.local.toml turns more on (never off: it only tightens). callboard/standards.py reads this file.
@@ -138,3 +138,11 @@ on = false
 ruff = ["PLE", "PLW", "RUF", "RET5", "PIE", "C4", "FLY", "PYI", "SLOT", "ERA", "A", "ISC", "FURB", "G", "LOG", "ASYNC", "T10", "PGH"]
 ignore = ["PLW1510", "PLW0603", "RUF001", "RUF002", "RUF003", "RUF005", "FURB167"]
 pyright = { reportMatchNotExhaustive = "warning", reportUnnecessaryCast = "warning", reportUnnecessaryContains = "warning", reportIncompatibleVariableOverride = "warning", reportSelfClsParameterName = "warning", reportTypeCommentUsage = "warning", reportUntypedFunctionDecorator = "warning", reportUntypedClassDecorator = "warning", reportUntypedBaseClass = "warning", reportUnsupportedDunderAll = "warning" }
+
+[dead_code]
+title = "Dead and needless code"
+source = "pyright's strict checks"
+about = "A variable, import or private function nothing reads, an isinstance or comparison whose answer the types already give, a call the standard library deprecates"
+why = "Code that does nothing still has to be read and kept: what the types prove can't happen is said where it's written, and goes."
+on = false
+pyright = { reportUnusedVariable = "warning", reportUnusedImport = "warning", reportUnusedFunction = "warning", reportUnnecessaryIsInstance = "warning", reportUnnecessaryComparison = "warning", reportDeprecated = "warning" }

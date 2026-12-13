@@ -66,9 +66,16 @@ from dataclasses import dataclass, field
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # (the callboard install: its ``callboard`` package is this folder)
 if HOME not in sys.path:
     sys.path.insert(0, HOME)
-from callboard import checks, memo, notes, policy  # noqa: E402 — the check tools' shared code, the notes and ticks, the rules (callboard.toml)
+from callboard import (  # noqa: E402 — the check tools' shared code, the notes and ticks, the rules (callboard.toml)
+    checks,
+    memo,
+    notes,
+    policy,
+    schemas,
+)
 from callboard.checks import Check, Finding, Outcome  # noqa: E402
-from callboard.schemas import RELEASE as SCHEMA  # noqa: E402, F401 — this kind's rules: what callboard.toml's [release] may say
+
+SCHEMA = schemas.RELEASE   # (this kind's rules: what callboard.toml's [release] may say)
 
 ROOT = checks.ROOT
 TAG = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")   # a release tag (v0.16.0); a pre-release (v0.16.0-beta.1) isn't one

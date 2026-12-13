@@ -35,8 +35,9 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from dataclasses import asdict, dataclass, field, replace
+from typing import Any
 
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # (the callboard install: its ``callboard`` package is this folder)
 if HOME not in sys.path:
@@ -130,7 +131,7 @@ TOOLCHAIN = {"govet": {"name": "go vet", "requires": "go", "cmd": ["go", "vet"],
                              "how": "comes with Swift 6: the project's own swift runs it, at its version"}}
 
 
-def beside(pins: dict[str, dict]) -> dict[str, dict]:
+def beside(pins: dict[str, Any]) -> dict[str, Any]:
     """The pins with each package that's installed beside other tools (get = "beside": the browser data, caniuse-lite)
     put among those tools' own (``with``), at its version: one pin, every tool that reads it at the same one."""
     for t in list(pins.values()):
@@ -141,7 +142,7 @@ def beside(pins: dict[str, dict]) -> dict[str, dict]:
     return pins
 
 
-def tools() -> dict[str, dict]:
+def tools() -> dict[str, Any]:
     """dev/tools.toml: each check tool by its key."""
     return beside(memo.toml(TOOLS))   # (read once a command)
 
@@ -1675,7 +1676,7 @@ def project_reads(said: list[object], seen: list[str] | None = None, packages: b
 
 @contextlib.contextmanager
 def under_way(kept: str, word: str, wait: bool = True, waiting: Callable[[], None] | None = None, days: float = 1.0, shared: bool = False,
-              bar: str = "", follow: Callable[[dict], None] | None = None) -> Iterator[bool]:
+              bar: str = "", follow: Callable[[dict], None] | None = None) -> Generator[bool]:
     """A run's turn at the whole of what ``word`` says (the code and settings it reads), beside the answer it keeps in
     ``kept`` (a file of the project's cache): where another run is at the very same — two boards started on one
     folder, a gate beside a board — this one waits for it to end, holding none of the computer's workers meanwhile

@@ -40,9 +40,9 @@ def _ini(root: str, name: str) -> configparser.ConfigParser:
     return got
 
 
-def _table(data: dict, *path: str) -> dict:
+def _table(data: object, *path: str) -> dict:
     for key in path:
-        data = data.get(key) if isinstance(data, dict) else None   # type: ignore[assignment]
+        data = data.get(key) if isinstance(data, dict) else None
     return data if isinstance(data, dict) else {}
 
 

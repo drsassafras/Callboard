@@ -1448,7 +1448,7 @@ def run_xcode(t: Tally) -> None:
                 not_covered("swift", f"no tests in scheme {scheme}")
             return
         c = Counted(t)
-        tree: dict = {}
+        tree: object = {}
         if os.path.isdir(bundle):
             try:
                 read = subprocess.run(["xcrun", "xcresulttool", "get", "test-results", "tests", "--path", bundle], cwd=ROOT, env=full,

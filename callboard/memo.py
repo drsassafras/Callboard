@@ -41,7 +41,7 @@ import functools
 import os
 import sys
 import threading
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Generator, Iterable
 from typing import Any
 
 _HERE = threading.local()   # (each request is served on its own thread: what's kept is that read's alone)
@@ -58,7 +58,7 @@ GIT_READS = (*GIT_HOLDS, "remote", "tag", "ls-files", "status", "diff", "log", "
 
 
 @contextlib.contextmanager
-def once() -> Iterator[None]:
+def once() -> Generator[None]:
     """A read: each @kept function answers each set of arguments once within it (one inside another is the same read)."""
     if getattr(_HERE, "kept", None) is not None:
         yield

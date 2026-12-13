@@ -376,7 +376,7 @@ def logos() -> dict[str, dict]:
     return out
 
 
-def formula(id_: str) -> dict:
+def formula(id_: object) -> dict:
     """The formula of that id (FormulaError: there's none, or it can't be read)."""
     if not isinstance(id_, str) or not ID.fullmatch(id_):
         raise FormulaError(f"[tour] formula = {id_!r}: a formula's id ('callboard tool tour list')")

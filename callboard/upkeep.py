@@ -72,7 +72,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # (the callboard install: its ``callboard`` package is this folder)
 if HOME not in sys.path:
@@ -584,7 +584,7 @@ def _library(image: str) -> str:
     return parts[0] if len(parts) == 1 else ""
 
 
-def cycles(product: str) -> list[dict]:
+def cycles(product: str) -> list[Any]:
     """A product's release cycles at endoflife.date, newest first: [{"cycle": "3.15", "releaseDate": …, "lts": …, "codename": …}]."""
     names = PRODUCTS.get(product, (product,))
     for n, name in enumerate(names):

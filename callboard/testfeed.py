@@ -17,7 +17,8 @@ import os
 import sys
 import time
 import unittest
-from collections.abc import Iterator
+from collections.abc import Generator
+from typing import TextIO
 
 # (taken as the runner starts, before a test module is imported, and out of the environment: a suite that clears
 # callboard's variables for its tests, as callboard's own does, still reports; a test that starts a runner of its own
@@ -25,7 +26,7 @@ from collections.abc import Iterator
 _FD = os.environ.pop("CALLBOARD_TESTS_FD", "")
 PYC_VAR = "CALLBOARD_TESTS_PYC"   # (the run's: a folder of callboard's own cache, for the test modules as Python compiled them; taken as the FD is)
 _PYC = os.environ.pop(PYC_VAR, "")
-_OUT = None
+_OUT: TextIO | None = None
 # (a run of several workers: the folder their queue is kept in, callboard/unittests.py's, this worker's number, and the
 # file of how long each group took last time; taken as the FD is, so a runner a test starts runs its whole suite)
 _QUEUE = os.environ.pop("CALLBOARD_TESTS_QUEUE", "")
@@ -549,7 +550,7 @@ def _swapped(owner, name: str, value):
 
 
 @contextlib.contextmanager
-def compiled_kept() -> Iterator[None]:
+def compiled_kept() -> Generator[None]:
     """While the test modules are loaded: where the run's Python writes no bytecode (the board's blocks: nothing put in
     the project), what it compiles of them is kept in callboard's own cache instead (PYC_VAR, sys.pycache_prefix) and
     read from there the next time — a big test file isn't compiled again by every worker of every run. Only for the

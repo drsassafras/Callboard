@@ -26,10 +26,15 @@ import sys
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # (the callboard install: its ``callboard`` package is this folder)
 if HOME not in sys.path:
     sys.path.insert(0, HOME)
-from callboard import checks, policy  # noqa: E402 — the check tools' shared code, and the rules (callboard.toml)
+from callboard import (  # noqa: E402 — the check tools' shared code, and the rules (callboard.toml)
+    checks,
+    policy,
+    schemas,
+)
 from callboard.checks import Check, Finding, Outcome  # noqa: E402
 from callboard.progress import feeding, result  # noqa: E402
-from callboard.schemas import AUDIT as SCHEMA  # noqa: E402, F401 — this kind's rules: what callboard.toml's [audit] may say
+
+SCHEMA = schemas.AUDIT   # (this kind's rules: what callboard.toml's [audit] may say)
 
 TOOL = "ghostlight"
 # Ghostlight's word for the rule a finding is of (its ``tag``), and callboard.toml's rule that holds it.

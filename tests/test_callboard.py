@@ -6751,7 +6751,7 @@ class CheckToolTests(unittest.TestCase):
             if s.tool and opt in held:   # (a standard: not a tool but a toggle of the PEPs the code's held to, read the shared way, and checked by a tool)
                 self.assertEqual(s.kind, "toggle", opt)
                 self.assertIn("for k in standards.catalog() if checks.ticked(rules, k)", _read(os.path.join(DEVLIB, f"{s.tool}.py"), encoding="utf-8"), opt)
-                self.assertTrue(bool(held[opt].get("ruff")) != bool(held[opt].get("check")), f"{opt}: held by Ruff's rules or by a check, one of them")
+                self.assertTrue(bool(held[opt].get("ruff") or held[opt].get("pyright")) != bool(held[opt].get("check")), f"{opt}: held by Ruff's or pyright's rules or by a check, one of them")
                 continue
             if s.of:   # (an outside tool's own setting: read layer by layer, and laid over the tool's config for its run — callboard/toolsettings.py)
                 from callboard import toolsettings
@@ -8862,7 +8862,7 @@ class StandardsTests(unittest.TestCase):
         for key, st in cat.items():
             self.assertTrue(st["title"] and bool(st.get("pep")) != bool(st.get("source")) and st["about"] and st["why"], key)
             self.assertTrue(all(isinstance(r, str) and r.startswith("report") and lvl in ("warning", "error") for r, lvl in (st.get("pyright") or {}).items()), key)
-            self.assertTrue(bool(st.get("ruff")) != bool(st.get("check")), key)
+            self.assertTrue(bool(st.get("ruff") or st.get("pyright")) != bool(st.get("check")), key)
             if st.get("check"):
                 self.assertTrue(st["check"] == "pep561" or callable(getattr(standards, st["check"], None)), key)
             s = checks.SCHEMA.settings[key]
@@ -8897,6 +8897,9 @@ class StandardsTests(unittest.TestCase):
         # one the project's own settings set holds as they set it, whatever level
         self.assertNotIn("reportMatchNotExhaustive", standards.pyright_rules(["likely_bugs"], {"reportMatchNotExhaustive": "none"}))
         self.assertEqual(len(standards.pyright_rules(["likely_bugs"], {"reportMatchNotExhaustive": "error"})), len(got) - 1)
+        # a standard of pyright's rules alone (the dead code): none of Ruff's
+        self.assertEqual(standards.ruff_args(["dead_code"], self.project(**{"a.py": ""})), [])
+        self.assertEqual(standards.pyright_rules(["dead_code"], {})["reportUnusedVariable"], "warning")
 
     def test_what_a_projects_own_settings_say_it_keeps(self):
         from callboard import standards
@@ -13392,7 +13395,7 @@ class PreviewsImageTests(unittest.TestCase):
         built on plain Debian: a new Python doesn't build them again."""
         ran = []
         with self.image() as (pi, folder), mock.patch.object(pi, "has_buildkit", return_value=True), \
-                mock.patch.object(pi.subprocess, "run", side_effect=lambda cmd, **kw: ran.append(cmd) or mock.Mock(returncode=0)):
+                mock.patch.object(pi.subprocess, "run", side_effect=lambda cmd, **kw: ran.append(cmd) or mock.Mock(returncode=0, stdout="")):
             pi.build_image("3.16.0a1-slim-trixie", ["--build-arg", "OXIPNG=11.0.0"], verbose=True)
             self.assertEqual((pi.debian_of_tag(), pi.image_python(), pi.future_tag("3.16")), ("trixie", (3, 15), "3.16-rc-slim-trixie"))
         self.assertEqual(ran[0][:5], ["docker", "buildx", "build", "--load", "--progress=plain"])
@@ -13401,7 +13404,7 @@ class PreviewsImageTests(unittest.TestCase):
         self.assertIn("OXIPNG=11.0.0", ran[0])
         self.assertEqual(ran[0][-3:], ["-f", os.path.join(folder, "Dockerfile"), folder])
         with self.image(python_arg="BASE", dockerfile="docker/Dockerfile") as (pi, folder), mock.patch.object(pi, "has_buildkit", return_value=True), \
-                mock.patch.object(pi.subprocess, "run", side_effect=lambda cmd, **kw: ran.append(cmd) or mock.Mock(returncode=0)):
+                mock.patch.object(pi.subprocess, "run", side_effect=lambda cmd, **kw: ran.append(cmd) or mock.Mock(returncode=0, stdout="")):
             pi.build_image("3.16.0a1-slim-trixie", [], verbose=True)
         ran = [cmd for cmd in ran if "build" in cmd[:3]]   # (the builds: not what Docker was asked of the image they made)
         self.assertIn("BASE=3.16.0a1-slim-trixie", ran[1])
@@ -13411,7 +13414,7 @@ class PreviewsImageTests(unittest.TestCase):
         for pin, given in (("trixie-slim@sha256:0c", False), ("bookworm-slim@sha256:0d", True)):
             ran.clear()
             with self.image() as (pi, folder), mock.patch.object(pi, "has_buildkit", return_value=True), \
-                    mock.patch.object(pi.subprocess, "run", side_effect=lambda cmd, **kw: ran.append(cmd) or mock.Mock(returncode=0)):
+                    mock.patch.object(pi.subprocess, "run", side_effect=lambda cmd, **kw: ran.append(cmd) or mock.Mock(returncode=0, stdout="")):
                 _write(folder, "Dockerfile", f"ARG DEBIAN_TAG={pin}\n" + self.DOCKERFILE)
                 self.assertEqual(pi.pinned_debian(), pin)
                 pi.build_image("3.16.0a1-slim-trixie", [], verbose=True)
@@ -13547,7 +13550,7 @@ class PreviewsImageTests(unittest.TestCase):
                     mock.patch.object(pi, "TESTS", [520]), mock.patch.object(pi, "build_image", side_effect=build), \
                     mock.patch.object(pi, "docker_cpus", return_value=4) as cpus, mock.patch.object(pi, "fetch_node", return_value=None), \
                     mock.patch.object(pi, "install_web", return_value=[]), mock.patch.object(pi.budget, "each", return_value=16), \
-                    mock.patch.object(pi.subprocess, "Popen", Proc), mock.patch.object(pi.subprocess, "run", return_value=mock.Mock(returncode=0)) as ran:
+                    mock.patch.object(pi.subprocess, "Popen", Proc), mock.patch.object(pi.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="")) as ran:
                 rc = pi.parallel_route("3.16.0a1-slim-trixie", [], [], None, ["StyleGuideTests"])
             self.assertEqual(cpus.call_count, 1)   # (Docker asked once for both containers' workers)
             image_name, kept = pi.IMAGE, pi.KEPT
@@ -13594,7 +13597,7 @@ class PreviewsImageTests(unittest.TestCase):
         with self.image() as (pi, _folder), mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}), mock.patch.object(sys, "stdout", io.StringIO()), \
                 mock.patch.object(pi, "TESTS", [20]), mock.patch.object(pi, "build_image", return_value=True), \
                 mock.patch.object(pi, "docker_cpus", return_value=2), mock.patch.object(pi.budget, "each", return_value=16), \
-                mock.patch.object(pi.subprocess, "Popen", Proc), mock.patch.object(pi.subprocess, "run", return_value=mock.Mock(returncode=0)):
+                mock.patch.object(pi.subprocess, "Popen", Proc), mock.patch.object(pi.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="")):
             rc = pi.parallel_route("3.16.0a1-slim-trixie", [], [], None, ["StyleGuideTests"], asked=3)
             self.assertEqual([image for image, _ in runs], [pi.IMAGE])
         self.assertEqual(rc, 1)
@@ -13630,7 +13633,7 @@ class PreviewsImageTests(unittest.TestCase):
         with self.image() as (pi, folder), mock.patch.object(pi.shutil, "which", return_value="/usr/bin/docker"), mock.patch.object(pi, "docker_up", return_value=""), \
                 mock.patch.object(pi, "has_buildkit", return_value=True), mock.patch.object(pi, "build_image", return_value=True), mock.patch.object(pi, "docker_cpus", return_value=2), \
                 mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": ""}), contextlib.redirect_stdout(io.StringIO()) as shown, \
-                mock.patch.object(pi.subprocess, "run", side_effect=lambda cmd, **kw: runs.append(cmd) or mock.Mock(returncode=0)):
+                mock.patch.object(pi.subprocess, "run", side_effect=lambda cmd, **kw: runs.append(cmd) or mock.Mock(returncode=0, stdout="")):
             rc = pi.image_route("3.16", "3.16.0a1-slim-trixie", ["test_x.A.test_b"], False, True, False)
         self.assertEqual(rc, 0)
         self.assertTrue(runs[-1][-1].endswith("/callboard/callboard/unittests.py test_x.A.test_b"), runs[-1][-1])
@@ -13939,7 +13942,7 @@ class PreviewsImageTests(unittest.TestCase):
                     mock.patch.object(pi, "TESTS", [6]), mock.patch.object(pi, "build_image", return_value=True), \
                     mock.patch.object(pi, "docker_cpus", return_value=2), mock.patch.object(pi, "fetch_node", return_value=None), \
                     mock.patch.object(pi, "install_web", return_value=[]), \
-                    mock.patch.object(pi.subprocess, "Popen", Proc), mock.patch.object(pi.subprocess, "run", return_value=mock.Mock(returncode=0)):
+                    mock.patch.object(pi.subprocess, "Popen", Proc), mock.patch.object(pi.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="")):
                 rc = pi.parallel_route("3.16.0a1-slim-trixie", [], picks, None, [])
             image_name = pi.IMAGE
         self.assertEqual(rc, 1)
@@ -20562,7 +20565,7 @@ class OnlyAPersonTests(unittest.TestCase):
         self.assertEqual(got[0], os.getppid())
         self.assertIn("python", got[1].lower())
         self.assertIsNone(h._ps(2 ** 22 + 12345))   # (no such process: nothing)
-        walk = h.parents()
+        walk = cast(list[tuple[object, object]], h.parents())   # (what the run gives, held to what its annotation says)
         self.assertEqual(walk[0][0], os.getppid())
         self.assertTrue(all(isinstance(p, int) and isinstance(a, str) for p, a in walk))
         with mock.patch.object(h.subprocess, "run", mock.Mock(side_effect=OSError("no ps"))):
@@ -23170,7 +23173,7 @@ class ToolSettingsEdgeTests(unittest.TestCase):
     def test_a_value_is_read_as_its_option_takes_it(self):
         from callboard import toolsettings as ts
         self.assertEqual((ts._bool(3), ts._bool("maybe"), ts._bool("warning"), ts._bool("none")), (None, None, True, False))
-        self.assertEqual(ts._own(ts.BY_NAME["ruff_line"][1], {"line-length": 100}), 100)
+        self.assertEqual(ts._read(ts.BY_NAME["ruff_line"][1], ts._raw(ts.BY_NAME["ruff_line"][1], {"line-length": 100})), 100)
         self.assertIsNone(ts._read(ts.BY_NAME["ruff_line"][1], None))
         self.assertEqual(ts._value({"kind": "choice", "choices": [(2022, "ES2022")]}, " 2022", own=True), 2022)   # (an INI file's word for a year)
         self.assertEqual((ts._value({"kind": "number"}, "1.5x", own=True), ts._value({"kind": "number"}, 100.0, own=True), ts._value({"kind": "number"}, "1.5", own=True)), (None, 100, 1.5))
@@ -26640,8 +26643,7 @@ class RunSpeedTests(unittest.TestCase):
         quiet = progress.Progress(0, tty=False, feed=False)
         quiet.apply({"bar": "tests", "workers": 16})
         self.assertIsNone(quiet.peak)   # (a tool that never says how many work: the workers it had, as ever)
-        if s.out is not None:
-            s.out.close()
+        s.out.close()
 
     def test_a_run_of_several_workers_keeps_to_its_share_and_says_who_works(self):
         """A run for real, another under way beside it with all its own workers at work: it works with its part of the

@@ -433,12 +433,6 @@ def _read(option: dict, raw: object) -> object:
     return _value(option, raw, own=True)
 
 
-def _own(option: dict, config: object) -> object:
-    """What the tool's own config says of an option, as the page holds it (a choice's value, a list, a number, a
-    switch): None where unsaid."""
-    return _read(option, _raw(option, config))
-
-
 def _put(option: dict, raw: object, value: object) -> object:
     """An option's key as the tool's file would say it with the option set to ``value`` (None: taken out), going from
     what the key says now (``raw``): the rest of a key several options share is kept. None: the key taken out."""
@@ -485,7 +479,7 @@ def _value(option: dict, v: object, own: bool = False) -> object:
             except ValueError:
                 return None
         if own and isinstance(v, float):
-            v = int(v) if v == int(v) else v
+            v = int(v) if v.is_integer() else v
         return v if isinstance(v, (int, float) if own else int) and not isinstance(v, bool) and v > 0 else None
     if own and isinstance(v, str):   # (an INI file's words: by commas or lines, or as the tool splits them — pytest's by spaces)
         v = _words(option, v)
@@ -1406,7 +1400,7 @@ def _write_json(root: str, rel: str, table_key: str, key: str, value: object) ->
     """A key of a JSON file's table (``table_key``; "" the file's top) set, or taken out; the file's own indent kept."""
     path = os.path.join(root, rel)
     indent: int | str = 2
-    data: dict = {}
+    data: object = {}
     if os.path.isfile(path):
         with open(path, encoding="utf-8") as fh:
             text = fh.read()

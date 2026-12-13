@@ -141,7 +141,7 @@ def _found(domain: str) -> Any:
             continue
         makers = [n.name for n in tree.body if isinstance(n, ast.FunctionDef) and not n.decorator_list
                   and len(n.args.defaults) == len(n.args.posonlyargs) + len(n.args.args) and all(d is not None for d in n.args.kw_defaults)
-                  and any(isinstance(r, ast.Return) and _makes_entry(r.value) for r in ast.walk(n) if isinstance(r, ast.Return) and r.value is not None)]
+                  and any(_makes_entry(r.value) for r in ast.walk(n) if isinstance(r, ast.Return) and r.value is not None)]
         if not makers:
             continue
         try:

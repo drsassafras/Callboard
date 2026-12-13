@@ -878,7 +878,7 @@ class Board:
         self.offered = [dict(k) for k in plan.get("keys") or []]   # (the keys the board says under it: Enter)
         self.ui_open = bool(os.environ.get("CALLBOARD_UI_OPEN"))   # (started from the callboard UI, drawn on its terminal: it's open already)
         self.ui = dict(plan.get("ui") or {})   # (the callboard UI: the hub's key opens its hub, a section's letter its page)
-        self.hub_key = str(plan.get("hub_key") or "u")[:1] if isinstance(plan, dict) else "u"
+        self.hub_key = str(plan.get("hub_key") or "u")[:1]
         self.record = os.path.dirname(logs)    # (the run's record: the plan and results, each section's log, and state.json)
         self.ui_proc: subprocess.Popen | None = None   # (the UI, once a key opened it from here)
         self.written = ""        # (state.json as last written: written again only when it changed)

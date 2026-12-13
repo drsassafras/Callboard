@@ -105,7 +105,7 @@ def load(where: str = "") -> dict:
     except (OSError, tomllib.TOMLDecodeError) as e:
         from callboard.policy import ConfigError
         raise ConfigError(f"{where}: {e}") from None
-    return got if isinstance(got, dict) else {}
+    return got
 
 
 def owners(std: dict) -> list[str]:

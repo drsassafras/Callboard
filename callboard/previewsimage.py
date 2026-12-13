@@ -180,7 +180,7 @@ def sweep(alive: Callable[[int], bool] = _alive) -> list[str]:
         got = subprocess.run(["docker", "ps", "-a", "--filter", f"name=^{NAME}-previews-", "--format", "{{.Names}}"], capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
         return []
-    names = got.stdout.split() if got.returncode == 0 and isinstance(got.stdout, str) else []
+    names = got.stdout.split() if got.returncode == 0 else []
     pid_of = re.compile(rf"^{re.escape(NAME)}-previews-(\d+)-")
     gone = [n for n in names if (m := pid_of.match(n)) and int(m.group(1)) != os.getpid() and not alive(int(m.group(1)))]
     if gone:
@@ -1205,7 +1205,7 @@ def image_id(image: str = "") -> str:
         got = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", image or IMAGE], capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
         return ""
-    return got.stdout.strip() if got.returncode == 0 and isinstance(got.stdout, str) else ""
+    return got.stdout.strip() if got.returncode == 0 else ""
 
 
 def built_file() -> str:

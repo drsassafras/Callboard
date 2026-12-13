@@ -98,7 +98,7 @@ class Problem:
         return f"The setting {self.setting()} was left out of this run: {self.said}. To fix: {self.fix()}"
 
 
-def _tables(cfg) -> list[tuple[str, dict]]:
+def _tables(cfg) -> list[tuple[str, object]]:
     """callboard's own layers, lowest first, as toolsettings.layers reads them."""
     if cfg is None:
         return []
