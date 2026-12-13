@@ -293,10 +293,11 @@ def beat(token: str, every: float) -> str:
     """The script a page runs while it's open: each tab beats (/alive) every ``every`` seconds (and when it comes back in
     front) and says goodbye as it goes (/bye), so its server stops once the last tab is closed. sendBeacon sends no
     headers, so the token's in the address. To place in the page's own <script>, where its token is known. A beat
-    answered "stale" (serve's ``stale``) calls the page's pageStale(), one not answered its pageLost(), when it has them."""
+    answered "stale" (serve's ``stale``) calls the page's pageStale(), one answered as usual its pageFresh(), one not answered
+    its pageLost(), when it has them."""
     import json
     return ("(function(){var id=Math.random().toString(36).slice(2),q='?tab='+id+'&t='+encodeURIComponent(" + json.dumps(token) + ");"
-            "var b=function(){fetch('/alive'+q,{method:'POST'}).then(function(r){if(r.status===200&&window.pageStale)pageStale();},"
+            "var b=function(){fetch('/alive'+q,{method:'POST'}).then(function(r){if(r.status===200&&window.pageStale)pageStale();else if(r.status===204&&window.pageFresh)pageFresh();},"
             "function(){if(window.pageLost)pageLost();});};b();setInterval(b," + str(int(every * 1000)) + ");"
             "addEventListener('visibilitychange',function(){if(!document.hidden)b();});"
             "addEventListener('pagehide',function(){navigator.sendBeacon('/bye'+q);});})();")

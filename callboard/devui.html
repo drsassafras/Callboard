@@ -111,6 +111,12 @@ const EDITS_EVERY = 3000;
 let LOST = false, MISSES = 0;
 const LOST_AFTER = 3;
 window.pageLost = () => { poll(); };   // (callboard/devpage.py's beat not answered: the poll asks, and counts it)
+// callboard's own code changed under its server (callboard/devui.py's Code): it starts itself again on the new code, at
+// this address, once nothing started here is running. Said once while it waits; once a server on code that's current
+// answers the beat, the page reloads, so what it draws is the new code's too (not while a field is in use: the next beat).
+let STALE = false;
+window.pageStale = () => { if (!STALE) { STALE = true; toast("Callboard was updated: this page reloads on the new version once nothing started here is running"); } };
+window.pageFresh = () => { if (STALE && !editing()) location.reload(); };
 const CODES = {local: "Local", dev: "Dev", master: "Master", release: "Release", beta: "Beta"};
 /*IDENTICON*/
 /*SETTINGS_JS*/

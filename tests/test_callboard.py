@@ -17304,6 +17304,132 @@ class _Browser:
         self.ask(f"/bye?tab={tab}&t={self.token}", post=True)
 
 
+class UiRestartTests(unittest.TestCase):
+    """The UI starting itself again on callboard's code once it changes (callboard/devui.py: Code, serve, restart): what
+    its code is, the tab told and the server started again in place on the same address and keys once nothing started
+    here runs and a tab is open, and the pages it had open looked after again by their pids."""
+
+    def test_its_code_is_its_files_as_they_were_when_it_started(self):
+        from callboard import devui
+        home = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        _write(home, "callboard/a.py", "x = 1\n")
+        _write(home, "callboard/__pycache__/a.cpython.pyc", "")
+        _write(home, "callboard/notes.txt", "")
+        _write(home, "bin/callboard", "#!/bin/sh\n")
+        code = devui.Code(home)
+        self.assertFalse(code.changed())
+        _write(home, "callboard/__pycache__/a.cpython.pyc", "more")   # (not its code)
+        _write(home, "callboard/notes.txt", "more")
+        code.at = 0.0
+        self.assertFalse(code.changed())
+        _write(home, "bin/callboard", "#!/bin/sh\necho new\n")
+        self.assertFalse(code.changed())   # (looked at once a second at most)
+        code.at = 0.0
+        self.assertTrue(code.changed())
+        _write(home, "bin/callboard", "#!/bin/sh\n")
+        code.at = 0.0
+        self.assertTrue(code.changed())   # (once changed, said so from then on)
+
+    def test_a_restart_leaves_its_address_and_pages_for_the_next(self):
+        from callboard import devui
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        with mock.patch.dict(os.environ, {devui.UI_KEPT: ""}):
+            os.environ.pop(devui.UI_KEPT)
+            self.assertIsNone(devui.take_kept())
+            path = _write(folder, "kept.json", json.dumps({"port": 1234, "host": "h", "pages": {}}))
+            os.environ[devui.UI_KEPT] = path
+            self.assertEqual(devui.take_kept(), {"port": 1234, "host": "h", "pages": {}})
+            self.assertFalse(os.path.exists(path))
+            self.assertNotIn(devui.UI_KEPT, os.environ)
+            os.environ[devui.UI_KEPT] = _write(folder, "bad.json", "{")
+            self.assertIsNone(devui.take_kept())
+        runs = tempfile.mkdtemp(dir=TMP)
+        data = devui.Data(runs=runs, root=folder)
+        proc = subprocess.Popen(["sleep", "30"])
+        try:
+            data.pages["project:/x"] = job = devui.Job("page")
+            job.proc, job.log, job.what = proc, "/x.log", "the x UI"
+            data.pages["style"] = devui.Job("page")   # (never started: not kept)
+            self.assertEqual(data.pages_kept(), {"project:/x": {"pid": proc.pid, "log": "/x.log", "what": "the x UI"}})
+            again: list = []
+            with mock.patch.object(devui.os, "execve", lambda exe, argv, env: again.append((exe, argv, env))), \
+                    mock.patch.object(devui.sys, "orig_argv", [sys.executable, "devui.py", "--open", "gates", "--port=9", "--open=hub"]), \
+                    mock.patch.object(devui.sys, "stdout", io.StringIO()):
+                devui.restart(data, {"port": 9, "host": "h", "secret": "s", "token": "t", "at": "h:9"})
+            exe, argv, env = again[0]
+            self.assertEqual((exe, argv), (sys.executable, [sys.executable, "devui.py", "--port=9", "--no-scan"]))
+            with open(env[devui.UI_KEPT], encoding="utf-8") as fh:
+                left = json.load(fh)
+            self.assertEqual(left["pages"], {"project:/x": {"pid": proc.pid, "log": "/x.log", "what": "the x UI"}})
+            later = devui.Data(runs=runs, root=folder)
+            later.adopt({**left["pages"], "bad": {"pid": "x"}})
+            self.assertEqual(sorted(later.pages), ["project:/x"])
+            kept = later.pages["project:/x"]
+            self.assertEqual((kept.running(), kept.log, kept.what), (True, "/x.log", "the x UI"))
+            proc.terminate()
+            self.assertEqual(cast(Any, kept.proc).wait(10), -15)   # (reaped by its pid, as a restarted UI's child)
+            self.assertFalse(kept.running())
+            self.assertEqual(devui.Adopted(proc.pid).poll(), 0)   # (not a child to wait for any more: gone)
+            other = subprocess.Popen(["sleep", "30"])
+            sleeper = devui.Adopted(other.pid)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                sleeper.wait(0.2)
+            other.terminate()
+            sleeper.wait(10)
+            self.assertEqual(other.wait(10), 0)   # (reaped already, by its pid: its Popen finds it gone)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+    def test_the_server_starts_again_once_its_code_changed_nothing_runs_and_a_tab_is_open(self):
+        """A tab's beat says "stale" once the code changed; while a run started here goes on, it waits; once none does,
+        the server stops and starts again (``again``) with its address and keys. Started with those, it's on the same
+        address, and the tab that was open gets in with what it had."""
+        from callboard import devui
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        data = devui.Data(runs=tempfile.mkdtemp(dir=TMP), root=folder)
+        code = mock.Mock(changed=lambda: changed[0])
+        changed, busy, up, again = [False], [True], [], []
+        with mock.patch.object(devui.Data, "warm", lambda self: None), mock.patch.object(devui.Data, "busy", lambda self, slot="": busy[0]), \
+                mock.patch.object(devui, "RESTART_EVERY", 0.05), mock.patch.dict(os.environ, {"CALLBOARD_CONFIG": ""}):
+            done = threading.Event()
+
+            def run(kept=None):
+                devui.serve(data, open_browser=False, scan=False, ready=lambda *got: up.append(got), kept=kept, code=code,
+                            again=lambda d, keys: again.append(keys))
+                done.set()
+            threading.Thread(target=run, daemon=True).start()
+            until = time.time() + 20
+            while not up and time.time() < until:
+                time.sleep(0.05)
+            _server, url, token = up[0]
+            tab = _Browser(url, token)
+            beat = lambda: tab.ask(f"/alive?tab=a&t={token}", post=True)
+            self.assertEqual(beat()[0], 204)
+            changed[0] = True
+            self.assertEqual(beat(), (200, b"stale"))
+            time.sleep(0.4)
+            self.assertFalse(done.is_set())   # (a run started here still going: it waits)
+            busy[0] = False
+            self.assertTrue(done.wait(20))
+            keys = again[0]
+            self.assertEqual(sorted(keys), ["at", "host", "port", "secret", "token"])
+            self.assertEqual(keys["token"], token)
+            # (started again with them: the same address, and the open tab's cookie and token still let it in)
+            changed[0], done = False, threading.Event()
+            threading.Thread(target=run, args=({**keys, "pages": {}},), daemon=True).start()
+            until = time.time() + 20
+            while len(up) < 2 and time.time() < until:
+                time.sleep(0.05)
+            self.assertEqual(up[1][2], token)
+            self.assertEqual(beat()[0], 204)
+            self.assertEqual(tab.ask("/api/projects")[0], 200)
+            up[1][0].shutdown()
+            self.assertTrue(done.wait(20))
+        page = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
+        self.assertIn("window.pageFresh = () => { if (STALE && !editing()) location.reload(); };", page)
+
+
 class ChangeNoteTests(unittest.TestCase):
     """Typed change notes (callboard/notes.py, callboard/release.py): a note's header read and checked, the release notes
     a section per type, a commit's message made of its notes, the bump the notes suggest, the commits since the last
@@ -20773,9 +20899,9 @@ class UIEdgeTests(unittest.TestCase):
         with mock.patch.object(devui, "serve", serve):
             self.assertEqual(_told(devui.main, ["--what"]), (2, "devui: unknown option --what\n"))
             self.assertEqual(_told(devui.main, ["--open", "unit", "--port=8123", "--no-browser", "--no-scan"]), (0, "served\n"))
-            self.assertEqual(asked.pop(), (None, {"open_browser": False, "port": 8123, "first": "unit", "scan": False}))
+            self.assertEqual(asked.pop(), (None, {"open_browser": False, "port": 8123, "first": "unit", "scan": False, "kept": None}))
             self.assertEqual(_told(devui.main, ["--record", record, "--port", "8124", "--from-board"]), (0, ""))   # (the board's terminal: said to the record)
-            self.assertEqual(asked.pop(), (record, {"open_browser": True, "port": 8124, "first": "", "scan": False}))
+            self.assertEqual(asked.pop(), (record, {"open_browser": True, "port": 8124, "first": "", "scan": False, "kept": None}))
         self.assertEqual(_read(os.path.join(record, "ui.log"), encoding="utf-8"), "served\n")
 
 

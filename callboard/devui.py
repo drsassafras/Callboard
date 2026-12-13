@@ -46,6 +46,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -223,13 +224,58 @@ def waits_on_you(block: dict, spec: dict) -> dict:
     return {"waits": state != "pass", "count": int(found.group(1)) if found else None}
 
 
+class Adopted:
+    """A process this UI started before it restarted itself in place (os.execv: the same process, so it's still this
+    one's child): looked after as its Popen was — whether it's going, how it ended, waited for — by its pid alone."""
+
+    def __init__(self, pid: int):
+        """The process by its pid, not ended yet as far as this one knows."""
+        self.pid = pid
+        self.returncode: int | None = None
+
+    def poll(self) -> int | None:
+        """Its exit once it has ended (reaped then), None while it runs."""
+        if self.returncode is None:
+            try:
+                got, status = os.waitpid(self.pid, os.WNOHANG)
+            except ChildProcessError:   # (not this process's to wait for any more: it has gone)
+                self.returncode = 0
+                return 0
+            if got:
+                self.returncode = os.waitstatus_to_exitcode(status)
+        return self.returncode
+
+    def wait(self, timeout: float | None = None) -> int:
+        """Its exit, waited for (``timeout`` seconds at most: TimeoutExpired after)."""
+        until = None if timeout is None else time.time() + timeout
+        while (rc := self.poll()) is None:
+            if until is not None and time.time() >= until:
+                raise subprocess.TimeoutExpired(str(self.pid), timeout or 0)
+            time.sleep(0.1)
+        return rc
+
+    def send_signal(self, sig: int) -> None:
+        """``sig`` sent to it, as Popen's does: nothing once it has ended (reaped, or gone already)."""
+        if self.poll() is None:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(self.pid, sig)
+
+    def terminate(self) -> None:
+        """Asked to stop (SIGTERM), as Popen's terminate."""
+        self.send_signal(signal.SIGTERM)
+
+    def kill(self) -> None:
+        """Stopped outright (SIGKILL), as Popen's kill."""
+        self.send_signal(signal.SIGKILL)
+
+
 class Job:
     """One slot's run of callboard started here: its process (while it runs, and after: its exit), what it is, its log."""
 
     def __init__(self, slot: str):
         """A slot with nothing started in it yet."""
         self.slot = slot
-        self.proc: subprocess.Popen | None = None
+        self.proc: subprocess.Popen | Adopted | None = None
         self.what = ""
         self.log = ""
         self.drawn = False   # (its board drawn on the UI's terminal, rather than its words to its log)
@@ -688,6 +734,21 @@ class Data:
             out.append(os.path.realpath(p))
         return out
 
+    def pages_kept(self) -> dict:
+        """The pages started from here that are still up (a block's tool page, another project's UI), for a restart in
+        place to look after again (adopt): each one's pid, log and what it is, by its key."""
+        with self.lock:
+            return {k: {"pid": j.proc.pid, "log": j.log, "what": j.what} for k, j in self.pages.items() if j.proc is not None and j.running()}
+
+    def adopt(self, pages: dict) -> None:
+        """The pages a UI started before it restarted itself in place, looked after again (Adopted: by their pids), so the
+        switcher still sees them open and asks them to open a tab again rather than starting another."""
+        with self.lock:
+            for key, got in (pages or {}).items():
+                if isinstance(got, dict) and isinstance(got.get("pid"), int):
+                    job = self.pages.setdefault(str(key), Job("page"))
+                    job.proc, job.log, job.what = Adopted(got["pid"]), str(got.get("log") or ""), str(got.get("what") or "")
+
     def remember(self) -> None:
         """This project put first in the list of those a UI was opened in (KNOWN: the switcher's, as the records are), at most
         KNOWN_MOST kept. Nothing said where it can't be written: the records still name it."""
@@ -737,7 +798,7 @@ class Data:
         return {"ok": True, "name": name, "current": False, "already": already}
 
     @staticmethod
-    def _page_again(proc: subprocess.Popen, again: str, within: float = 4.0) -> bool:
+    def _page_again(proc: subprocess.Popen | Adopted, again: str, within: float = 4.0) -> bool:
         """Whether a tool page that's up took the ask to open its page again (it removes the file): False once it has
         ended, or when it leaves the ask there (it's closing)."""
         until = time.time() + within
@@ -2007,11 +2068,120 @@ IDLE = 12 * 3600.0   # (seconds with nothing asked of the server — no tab poll
 LINGER = 10 * 60.0   # (seconds it stays up once its last tab is closed: a tab opened again from the browser's history finds it)
 
 
+# A UI whose own code changes under it (callboard updated, or worked on) would go on serving the old code — its settings'
+# rules, its pages — and say what the files on disk no longer mean. So it watches its code (Code), and once it has
+# changed, nothing started here is running and a tab is open to come back to, it starts itself again in place (os.execv,
+# the same process: the pages it opened still its children), on the same address with the same keys (devpage's kept), and
+# the tab reloads by itself as the new one answers. While a run keeps it, the tab says it's waiting.
+UI_KEPT = "CALLBOARD_UI_KEPT"   # (the environment's name for the file a restarted UI takes its address, keys and pages from)
+RESTART_EVERY = 2.0   # (seconds between looks at whether it's time to start again)
+TAB_SEEN = 30.0       # (a tab that beat within this long: one open to come back to)
+CODE_KINDS = (".py", ".html", ".css", ".js", ".json", ".toml", ".svg")
+
+
+class Code:
+    """What the UI's code is: each file of callboard's own (its package, and bin/callboard) by its size and when it was
+    written, as it was when the UI started; ``changed()`` whether it differs now (looked at once a second at most)."""
+
+    def __init__(self, home: str = HOME):
+        """Its code as it is now, under ``home`` (callboard's own folder): what later looks are held to."""
+        self.home = home
+        self.lock = threading.Lock()
+        self.start = self.now()
+        self.said, self.at = False, 0.0
+
+    def now(self) -> str:
+        """Its code's fingerprint as it is now: each file's path, size and when it was written, hashed."""
+        found = []
+        for top in (os.path.join(self.home, "callboard"), os.path.join(self.home, "bin")):
+            for dirpath, dirs, names in os.walk(top):
+                dirs[:] = sorted(d for d in dirs if d not in ("__pycache__", "node_modules", ".venv"))
+                for n in sorted(names):
+                    if top.endswith("bin") or n.endswith(CODE_KINDS):
+                        try:
+                            st = os.stat(os.path.join(dirpath, n))
+                        except OSError:
+                            continue
+                        found.append(f"{os.path.relpath(os.path.join(dirpath, n), self.home)}:{st.st_size}:{st.st_mtime_ns}")
+        return hashlib.sha256("\n".join(found).encode()).hexdigest()
+
+    def changed(self) -> bool:
+        """Whether its code differs now from when the UI started (once it has, it stays so)."""
+        with self.lock:
+            if not self.said and time.time() - self.at >= 1.0:
+                self.at = time.time()
+                self.said = self.now() != self.start
+            return self.said
+
+
+def take_kept() -> dict | None:
+    """What a UI that restarted itself in place left for this one (UI_KEPT): its address and keys (devpage's kept) and the
+    pages it had open; the file removed, and the name out of the environment, so nothing after this sees it."""
+    path = os.environ.pop(UI_KEPT, "")
+    if not path:
+        return None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            got = json.load(fh)
+    except (OSError, ValueError):
+        got = None
+    with contextlib.suppress(OSError):
+        os.remove(path)
+    return got if isinstance(got, dict) and isinstance(got.get("port"), int) else None
+
+
+def restart(data: Data, keys: dict) -> None:
+    """This UI started again in place, on the code as it is now: its address, keys and open pages left in a file only you
+    can read (take_kept), and the same command line run again (without a scan of its own: nothing was asked for)."""
+    os.makedirs(data.runs_dir, exist_ok=True)
+    path = os.path.join(data.runs_dir, f"ui-kept-{os.getpid()}.json")
+    with devpage.private(path) as fh:
+        json.dump({**keys, "pages": data.pages_kept()}, fh)
+    argv, skip = [], False
+    for a in sys.orig_argv:   # (the page it was opened on isn't asked for again: the tab is where it was)
+        if skip or a.startswith("--open="):
+            skip = False
+            continue
+        skip = a == "--open"
+        if not skip:
+            argv.append(a)
+    if "--no-scan" not in argv:
+        argv.append("--no-scan")
+    print("callboard's code changed: the UI starts again on it, at the same address (the tab reloads by itself).", flush=True)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.execve(sys.executable, argv, {**os.environ, UI_KEPT: path})  # noqa: S606 — (the UI replaces itself in place: the same interpreter and its own command line)
+
+
 def serve(data: Data, open_browser: bool = True, port: int = 0, ready=None, first: str = "", scan: bool = True,
-          idle: float = IDLE) -> int:
+          idle: float = IDLE, kept: dict | None = None, code: Code | None = None, again=restart) -> int:
     """The page, until it's closed (or Ctrl-C): a fresh scan of the checks started first when nothing is under way (once
-    the page's address is said, so a board drawn on the terminal comes under it)."""
+    the page's address is said, so a board drawn on the terminal comes under it). ``kept``: a restart's (take_kept): the
+    address, keys and pages it had. Once callboard's code changes under it (``code``), it starts again in place
+    (``again``: restart) when nothing started here runs and a tab is open to come back to."""
     scan = scan and not data.busy() and not any(r.live for r in data.runs())
+    code = code or Code()
+    ended, keys, seen, wanted = threading.Event(), dict(kept or {}), [0.0], [False]
+    keys.pop("pages", None)
+    if kept:
+        data.adopt(kept.get("pages") or {})
+
+    def stale() -> bool:   # (asked at each tab's beat: the page says it's waiting, and reloads once the new one answers)
+        if code.changed():
+            seen[0] = time.time()
+            return True
+        return False
+
+    def keep(info: dict) -> None:
+        keys.update(info)
+
+    def restart_when_free() -> None:
+        while not ended.wait(RESTART_EVERY):
+            if code.changed() and not data.busy() and time.time() - seen[0] < TAB_SEEN:
+                wanted[0] = True
+                ended.set()   # (devpage's watch stops the server: then it starts again, below)
+                return
+    threading.Thread(target=restart_when_free, name="callboard-restart", daemon=True).start()
 
     def started(*got):
         if scan:
@@ -2043,8 +2213,15 @@ def serve(data: Data, open_browser: bool = True, port: int = 0, ready=None, firs
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "routes_devui.json"), encoding="utf-8") as fh:
         table = devpage.routes.load(fh.read())   # (everything the page can be asked: what isn't there is refused at the door)
     devpage.serve("callboard", served, routes_get, routes_post, table=table, files=files(), gone=(3.0, BEAT_GONE), busy=data.busy,
-                  idle=(idle, "callboard ui"), linger=LINGER, port=port, open_browser=open_browser, ready=started,
+                  idle=(idle, "callboard ui"), linger=LINGER, port=port, open_browser=open_browser, ready=started, ended=ended,
+                  stale=stale, kept=keys if kept else None, keep=keep,
                   note="Ctrl-C to stop; it stops by itself once the page is closed and nothing is running")
+    if wanted[0] and keys.get("port"):
+        try:
+            again(data, keys)   # (restart: never comes back, the process is the new code's from here)
+            return 0
+        except OSError as e:   # (it can't: closed, saying how to open it on the new code)
+            print(f"callboard's code changed, and the UI couldn't start again on it ({e}): 'callboard ui' opens it afresh.", flush=True)
     for line in data.leave():
         print(line)
     return 0
@@ -2080,7 +2257,7 @@ def main(args: list[str]) -> int:
     if from_board and record:   # (the terminal is the board's: what this says goes to the record)
         sys.stdout = sys.stderr = devpage.private(os.path.join(record, "ui.log"))
     try:
-        return serve(data, open_browser=open_browser, port=port, first=first, scan=scan and not record)
+        return serve(data, open_browser=open_browser, port=port, first=first, scan=scan and not record, kept=take_kept())
     finally:
         if from_board and record:
             sys.stdout.close()
