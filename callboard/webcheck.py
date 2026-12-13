@@ -56,7 +56,7 @@ from callboard.policy import ConfigError  # noqa: E402
 
 HARNESS = os.path.join(home.LIB, "webcheck.js")
 # Each tool: its key (callboard/tools.toml's, and its toggle), its name, the npm package it is, and what it reads.
-TOOLS = {"stylelint": ("Stylelint", "stylelint", (".css",)),
+TOOLS: dict[str, tuple[str, str, tuple[str, ...]]] = {"stylelint": ("Stylelint", "stylelint", (".css",)),
          "eslint": ("ESLint", "eslint", (".js", ".mjs", ".cjs")),
          "typescript": ("TypeScript", "typescript", (".js", ".mjs", ".cjs", ".ts")),
          "htmlvalidate": ("html-validate", "html-validate", (".html", ".htm")),
@@ -221,7 +221,7 @@ def tool_reads(key: str, sent: dict, scratch: str) -> str:
                                                 os.path.join("node_modules", *name.split("/"), "package.json"))]
     job = json.dumps({k: v for k, v in sent.items() if k != "files"} | {"files": [f for f in sent.get("files") or [] if not f.get("made")]},
                      sort_keys=True, default=str).replace(scratch, "<scratch>")
-    said = ["webcheck", key, os.path.realpath(ROOT), node, job, made, [n for n in names if n not in set(files)], [(k, os.environ.get(k)) for k in READ_ENV]]
+    said: list[object] = ["webcheck", key, os.path.realpath(ROOT), node, job, made, [n for n in names if n not in set(files)], [(k, os.environ.get(k)) for k in READ_ENV]]
     return checks.reads(said, files, [HARNESS, *install])
 
 
@@ -270,7 +270,7 @@ def whole_reads(argv: list[str], folder: str, held: list | None = None) -> str:
     cfg = config()
     local = [p for p in ((cfg.path, getattr(cfg, "local_path", "")) if cfg is not None else ()) if p]
     # (``held``: what stands in place of the run's own context — part_reads)
-    said = ["webcheck-whole", list(argv), node, pages, mine, kept, held if held is not None else [(k, os.environ.get(k)) for k in WHOLE_ENV]]
+    said: list[object] = ["webcheck-whole", list(argv), node, pages, mine, kept, held if held is not None else [(k, os.environ.get(k)) for k in WHOLE_ENV]]
     return checks.project_reads(said, [HARNESS, *own, *local], packages=True)
 
 
@@ -417,7 +417,7 @@ def main() -> int:
         checks.getting_ready("dhtml", "the target browsers and each tool's settings", 2, 3)
         made = [{"path": str(f["path"]), "as": str(f.get("as") or os.path.basename(str(f["path"]))), "made": True}
                 for f in plan.get("files") or [] if isinstance(f, dict) and f.get("path")]
-        every = [{"path": os.path.join(ROOT, f), "as": f} for f in files] + made
+        every: list[dict] = [{"path": os.path.join(ROOT, f), "as": f} for f in files] + made
         ts = tsconfig(folder)
         a11y = plan.get("a11y") if isinstance(plan.get("a11y"), dict) else None
         if a11y is None:   # (no plan for it: each page as it is, from its file)

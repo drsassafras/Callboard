@@ -1748,7 +1748,7 @@ class UITests(unittest.TestCase):
         folder = tempfile.mkdtemp(dir=TMP)
         logs = os.path.join(folder, "logs")
         os.makedirs(logs)
-        plan = {"header": ["Local Copy · Checks only"], "commit": "a1b2c3d", "ui": {"cmd": "echo ui", "cwd": folder},
+        plan: dict = {"header": ["Local Copy · Checks only"], "commit": "a1b2c3d", "ui": {"cmd": "echo ui", "cwd": folder},
                 "sections": [{"id": "current", "title": "Current Tests", "cmd": "echo 3 tests passed; echo $CALLBOARD_DETAIL > $(dirname $(dirname $CALLBOARD_DETAIL))/logs/where", "page": "c"},
                              {"id": "build", "title": "Build Validation", "cmd": "echo 2 findings; exit 1", "page": "b"},
                              {"id": "style", "title": "Style Approval", "cmd": "echo waiting; exit 1", "warn": {"rc": 1, "note": "looks waiting"},
@@ -5105,7 +5105,7 @@ class WebSecurityTests(unittest.TestCase):
         _write(folder, "serve.py", "import os\nimport safewrites\n\n\n@safewrites.handler\nclass H:\n    def do_GET(self):\n"
                                    "        with safewrites.allowed(\"cache\", \"what was read is kept so the next read is quick\"):\n            os.replace(\"a\", \"b\")\n")
         _write(folder, "store.py", "import os\n\n\ndef save():\n    os.remove(\"x\")\n")
-        plan = {"code": ["*.py"], "runtime": {".": ["safewrites.py"]}, "writers": {"serve.py": "keeps what was read"}}
+        plan: dict = {"code": ["*.py"], "runtime": {".": ["safewrites.py"]}, "writers": {"serve.py": "keeps what was read"}}
         _write(folder, os.path.join("tests", "safewrites.json"), json.dumps(plan))
         found = _checked(self, websecurity.code_checks(folder, websecurity.WRITES))
         self.assertEqual((found["writers_declared"], found["exceptions_explained"]), ([], []), found)
@@ -5137,7 +5137,7 @@ class WebSecurityTests(unittest.TestCase):
         self.assertEqual(websecurity.policies(folder), [])
         shutil.copytree(os.path.join(ROOT, "tests", "callboard_secureheaders"), os.path.join(folder, "tests", "callboard_secureheaders"), ignore=shutil.ignore_patterns("__pycache__"))
         _write(folder, "page.js", 'const A = trustedTypes.createPolicy("icons", {createHTML: (s) => s});\nconst B = trustedTypes.createPolicy("files", {createScriptURL: (u) => { check(u); return u; }});\n')
-        plan = {"code": ["*.js"], "runtime": {}, "allow": {"policies": {"icons": "the icons are drawn as SVG", "files": "the page loads its own scripts"}}}
+        plan: dict = {"code": ["*.js"], "runtime": {}, "allow": {"policies": {"icons": "the icons are drawn as SVG", "files": "the page loads its own scripts"}}}
         _write(folder, os.path.join("tests", "secureheaders.json"), json.dumps(plan))
         found = _checked(self, websecurity.code_checks(folder))
         self.assertEqual(len(found["policies_listed"]), 1, found)
@@ -5492,7 +5492,7 @@ class StagedGateTests(unittest.TestCase):
 
     TAGS: ClassVar[dict[str, str]] = {"release": "v{version}", "freeze": "v{version}-rc.{n}", "preview": "v{version}-beta.{n}", "alpha": "v{version}-alpha.{n}"}
 
-    def data(self):
+    def data(self) -> dict:
         return {"config": {"version": 2}, "github": {"enabled": True}, "tags": dict(self.TAGS),
                 "gate": {"dev": {"branches": ["dev"], "tags": ["alpha"], "github": ["pull_request"]}, "stable": {"branches": ["main", "release/*"], "github": ["push", "pull_request"]},
                          "release": {"tags": ["release", "freeze", "preview"], "warn_tags": ["preview"], "github": ["tag"]}},
@@ -8452,7 +8452,7 @@ class WebCheckTests(unittest.TestCase):
                                (["last 2 years", "Firefox ESR", "ie 11", "not ie > 0"], {"preset": "modern", "leave": ["ie"], "also": ["ie 11"]}),
                                (["chrome 100"], {"preset": "custom", "leave": [], "also": ["chrome 100"]})):
             self.assertEqual(browsers.said(queries), shape)
-            self.assertEqual(browsers.written(**shape), queries)
+            self.assertEqual(browsers.written(**cast(dict[str, Any], shape)), queries)
         from callboard import policy
         self.assertEqual(policy.schema("checks").settings["browsers"].grade, "union")
         html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
@@ -8861,7 +8861,8 @@ class StandardsTests(unittest.TestCase):
         self.assertIn("pep257", cat)
         for key, st in cat.items():
             self.assertTrue(st["title"] and bool(st.get("pep")) != bool(st.get("source")) and st["about"] and st["why"], key)
-            self.assertTrue(all(isinstance(r, str) and r.startswith("report") and lvl in ("warning", "error") for r, lvl in (st.get("pyright") or {}).items()), key)
+            self.assertTrue(all(isinstance(r, str) and ((r.startswith("report") and lvl in ("warning", "error")) or (r.startswith("strict") and lvl is True))
+                                for r, lvl in (st.get("pyright") or {}).items()), key)   # (a rule at its level, or a strict inference setting turned on)
             self.assertTrue(bool(st.get("ruff") or st.get("pyright")) != bool(st.get("check")), key)
             if st.get("check"):
                 self.assertTrue(st["check"] == "pep561" or callable(getattr(standards, st["check"], None)), key)
@@ -8900,6 +8901,9 @@ class StandardsTests(unittest.TestCase):
         # a standard of pyright's rules alone (the dead code): none of Ruff's
         self.assertEqual(standards.ruff_args(["dead_code"], self.project(**{"a.py": ""})), [])
         self.assertEqual(standards.pyright_rules(["dead_code"], {})["reportUnusedVariable"], "warning")
+        # and one of its strict inference settings, turned on, as a rule is
+        self.assertIs(standards.pyright_rules(["strict_inference"], {})["strictParameterNoneValue"], True)
+        self.assertNotIn("strictListInference", standards.pyright_rules(["strict_inference"], {"strictListInference": False}))
 
     def test_what_a_projects_own_settings_say_it_keeps(self):
         from callboard import standards
@@ -12192,7 +12196,7 @@ class CVETests(unittest.TestCase):
 
     def vuln(self, **kw):
         from callboard import cves
-        base = {"id": "CVE-1", "package": "pkg", "version": "1.0.0", "kind": "npm", "dep": "pkg", "published": self.NOW - 5 * self.DAY}
+        base: dict = {"id": "CVE-1", "package": "pkg", "version": "1.0.0", "kind": "npm", "dep": "pkg", "published": self.NOW - 5 * self.DAY}
         return cves.Vuln(**{**base, **kw})
 
     def judged(self, *vulns, plan=None, released=None, decided=None):
@@ -26162,7 +26166,7 @@ class RunSpeedTests(unittest.TestCase):
         os.makedirs(os.path.join(folder, "cache"))
         scratch = os.path.join(folder, "scratch")
         made = _write(scratch, "drawn.css", "b { color: blue }\n")
-        job = {"package": {}, "folder": "", "scratch": scratch, "lacks": None, "root": folder,
+        job: dict = {"package": {}, "folder": "", "scratch": scratch, "lacks": None, "root": folder,
                "files": [{"path": os.path.join(folder, "web/app.css"), "as": "web/app.css"}, {"path": made, "as": "drawn/x.css", "made": True}]}
         count = lambda: len(_read(ran, encoding="utf-8").split()) if os.path.exists(ran) else 0
 
