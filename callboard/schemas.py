@@ -77,6 +77,11 @@ I18N = Schema("i18n", "Translations", {
     "base": Setting("text", "the language the code is written in (en)"),
     "variants": Setting("list", "catalogs that only hold the texts whose spelling differs from the base language's (its regions: en-US, en-GB)", detect="variants"),
     "languages": Setting("list", "the languages the app offers, where that's more than its catalogs say", detect="languages"),
+    "preview": Setting("list", "languages the app offers as a preview, still in progress: each told how far it is, never held to a target or to a "
+                       "release's rules (what its catalog holds is checked all the same)"),
+    "spelling": Setting("text", "the base text's spelling, as a BCP 47 tag (en-CA): the spellings rule's word lists go from it to each variant"),
+    "spellings": Setting("level", "a text with a word a variant spells another way (colour, color) that the variant's catalog doesn't respell",
+                         label="Variant spelling is missing"),
 }, "How far the translation catalogs are, and whether they're in step with the code.")
 
 RELEASE = Schema("release", "Release checks", {

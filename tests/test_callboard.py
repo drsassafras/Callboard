@@ -17782,7 +17782,7 @@ class TranslationsEdgeTests(unittest.TestCase):
 
     def setUp(self):
         from callboard import i18n
-        kept = {k: getattr(i18n, k) for k in ("CAT_REL", "CATALOGS", "BASE", "CODES", "VARIANTS", "TRANSLATED", "TEXT_CALLS", "MARKER_CALLS", "PLURAL_CALLS", "PYTHON_CALLS", "SOURCES")}
+        kept = {k: getattr(i18n, k) for k in ("CAT_REL", "CATALOGS", "BASE", "CODES", "VARIANTS", "TRANSLATED", "PREVIEW", "SPELLING", "TEXT_CALLS", "MARKER_CALLS", "PLURAL_CALLS", "PYTHON_CALLS", "SOURCES")}
         self.addCleanup(lambda: [setattr(i18n, k, v) for k, v in kept.items()])   # (the project the tool was last set up for: put back)
 
     def project(self, settings: str = "", rules: str = "", **files: str) -> tuple[str, dict[str, str]]:
@@ -17993,6 +17993,72 @@ class TranslationsEdgeTests(unittest.TestCase):
         _write(folder, "app/web/more.js", 'show(T("Brand new"));\n')
         rc, out = self.tool(folder, dict(env, CALLBOARD_CONTEXT="1", CALLBOARD_DIFF="1", CALLBOARD_BASE="HEAD", CALLBOARD_BRANCH="dev"), "--callboard")
         self.assertIn("1 texts added since HEAD not translated: 'Brand new'", out, rc)
+
+
+    def test_a_preview_language_is_told_how_far_it_is_and_never_held(self):
+        """[i18n] preview: a language offered while still in progress. It has no target and isn't held to a release's
+        rules (catalogs in step, plurals, quality); what it does hold is still checked against its English. Where every
+        translated language is a preview, the variants' targets say whether the catalogs gate."""
+        from callboard import checks, i18n
+        rules = 'unused = "fail"\nplurals = "fail"\nquality = "fail"\n'
+        folder, env = self.project('preview = ["de", "fr"]\n', rules=rules)
+        _write(folder, "app/web/i18n/fr.json", json.dumps({"Save": "Enregistrer ", "Old": "Vieux", "{n} files": {"one": "{n} fichier", "other": "{n} fichiers"}}))
+        rc, out = self.tool(folder, env, "--callboard")
+        self.assertEqual(rc, 3, out)   # (only told)
+        self.assertIn("80.0% translated, a preview (1 of 5 texts to do)", out)
+        self.assertNotIn("still to do", out)   # (a release doesn't complete a preview)
+        self.assertIn("2 in preview", out)
+        for unsaid in ("under its target", "no longer used", "CLDR forms", "to look at"):
+            self.assertNotIn(unsaid, out)
+        with _run_in(folder, i18n, checks, **env):
+            i18n._setup()
+            self.assertEqual((i18n.PREVIEW, i18n.held(), i18n.targets_now()), (("de", "fr"), [], {}))
+            self.assertTrue(i18n.strict_now())   # (the variants' "*" = 100: the English ships complete)
+            self.assertEqual(i18n.check_catalog("fr", {"Save": None}, {"Save": "Enregistrer", "Gone": "x"}, complete=True), [])
+            self.assertEqual(len(i18n.check_catalog("fr", {"{n} left": None}, {"{n} left": "restants"})), 1)   # (its English still holds)
+        _write(folder, "app/web/i18n/de.json", json.dumps({"Save": "Speichern"}))
+        rc, out = self.tool(folder, env, "check", "--complete")
+        self.assertIn("de     ok  (4 untranslated, a preview)", out)
+        folder, env = self.project('preview = ["de"]\n', rules=rules)   # (French held: its target and the rules)
+        _write(folder, "app/web/i18n/fr.json", json.dumps({"Save": "Enregistrer", "Old": "Vieux"}))
+        rc, out = self.tool(folder, env, "--callboard")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("app/web/i18n/fr.json", out)
+        self.assertNotIn("app/web/i18n/de.json:0:0 - error", out)   # (German, a preview: only told)
+
+    def test_a_variant_respells_the_words_it_spells_another_way(self):
+        """[i18n] spelling and the spellings rule: from the base text's spelling (en-CA), each variant's catalog respells
+        every text with a word that variant spells another way, capitals kept and tags, placeholders and entities left as
+        they are; ``missing <variant>`` prints what's left to respell, ready to merge."""
+        from callboard import checks, i18n
+        words = {"colour": "color", "grey": "gray"}
+        self.assertEqual(i18n.respell("Colour and GREY, grey <b class=\"grey\">{colour}</b> &grey;", words),
+                         "Color and GRAY, gray <b class=\"grey\">{colour}</b> &grey;")
+        self.assertEqual(i18n.respell("Greyhound", words), "Greyhound")   # (a whole word only)
+        app = 'show(T("Pick a colour"));\nshow(T("Cancelled"));\ncount(P(n, "{n} grey file", "{n} grey files"));\nshow(T("Analyze it"));\n'
+        folder, env = self.project('spelling = "en-CA"\nvariants = ["en-US", "en-GB"]\npreview = ["de", "fr"]\n', rules='spellings = "fail"\n')
+        _write(folder, "app/web/more.js", app)
+        _write(folder, "app/web/i18n/en-US.json", json.dumps({"Pick a colour": "Pick a colour"}))
+        rc, out = self.tool(folder, env, "--callboard")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("3 texts to respell ('callboard tool i18n missing en-US')", out)
+        self.assertIn("still spells 'colour': 'Pick a colour'", out)
+        self.assertIn("1 text to respell ('callboard tool i18n missing en-GB'): not respelled: 'Analyze it'", out)
+        rc, out = self.tool(folder, env, "missing", "en-US")
+        self.assertEqual(json.loads(out), {"Pick a colour": "Pick a color", "Cancelled": "Canceled",
+                                           "{n} grey files": {"one": "{n} gray file", "other": "{n} gray files"}})
+        _write(folder, "us.json", out)
+        self.tool(folder, env, "merge", "en-US", os.path.join(folder, "us.json"))
+        _write(folder, "app/web/i18n/en-GB.json", json.dumps({"Analyze it": "Analyse it"}))
+        rc, out = self.tool(folder, env, "--callboard")
+        self.assertNotIn("respell", out, rc)
+        rc, out = self.tool(folder, env, "check", "--release")
+        self.assertNotIn("not respelled", out)
+        with _run_in(folder, i18n, checks, **env):
+            i18n._setup()
+            self.assertEqual(i18n.spellings_for("fr"), {})   # (not a variant)
+            self.assertEqual(i18n.spelling_gaps("en-US", {"{n} grey files": "{n} grey file"}, {"{n} grey files": "{n} gray files"}),
+                             ["not respelled: '{n} grey files'"])   # (a plural respelled as one form)
 
 
 class RunnerEdgeTests(unittest.TestCase):

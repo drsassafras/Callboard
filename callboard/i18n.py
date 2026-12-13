@@ -9,7 +9,7 @@
     callboard tool i18n status             # how much of each language is translated
     callboard tool i18n quality [code]     # plurals short of their CLDR forms, and translations to look at (the quality rule)
     callboard tool i18n sync               # add new texts as null, drop texts no longer used
-    callboard tool i18n missing de         # what German still needs, as JSON to fill in
+    callboard tool i18n missing de         # what German still needs, as JSON to fill in (a variant: its respellings)
     callboard tool i18n merge de new.json  # add translations to de's catalog
     callboard tool i18n leftovers          # English text in the scripts not passed through the translation calls
     callboard tool i18n keys               # every key, one per line
@@ -23,7 +23,12 @@ What the project is, callboard.toml's [i18n] says (each with a default that fits
   ``plural_calls`` (P, PH) and ``python_calls`` (M): the calls a text is passed through;
 * ``base`` (en): the language the code is written in; ``variants``: catalogs that only hold the texts whose spelling
   differs from the base's (where it isn't said: the base language's regions, en-US, en-GB);
-* ``languages``: the languages the app offers, where that's more than its catalogs say.
+* ``languages``: the languages the app offers, where that's more than its catalogs say;
+* ``preview``: languages the app offers as a preview, still in progress: each told how far it is, but never held to a
+  target, to the catalogs being in step with the code or to the plural and quality rules (a release ships without them
+  complete); a translation it does hold is still checked against its English;
+* ``spelling``: the base text's spelling (en-CA), for the ``spellings`` rule: each variant's catalog respells every text
+  with a word it spells another way (SPELLINGS: the words, from that spelling to each variant's).
 
 Where the text comes from:
 * a script (.js): T("..."), H("..."), N("...") and P(n, "one", "other") / PH(...). Adjacent
@@ -88,7 +93,7 @@ def find_catalogs(root: str) -> str:
 
 def _setup() -> None:
     """What the project is, from callboard.toml's [i18n] (the docstring's settings), each with its default."""
-    global CAT_REL, CATALOGS, BASE, CODES, VARIANTS, TRANSLATED, TEXT_CALLS, MARKER_CALLS, PLURAL_CALLS, PYTHON_CALLS, SOURCES
+    global CAT_REL, CATALOGS, BASE, CODES, VARIANTS, TRANSLATED, PREVIEW, SPELLING, TEXT_CALLS, MARKER_CALLS, PLURAL_CALLS, PYTHON_CALLS, SOURCES
     r = rules_now()
     text = lambda name: (r.text(name) if r else "") or ""   # noqa: E731
     CAT_REL = (text("catalogs") or find_catalogs(ROOT)).strip("/")
@@ -98,6 +103,8 @@ def _setup() -> None:
     VARIANTS = tuple(_said(r, "variants", [c for c in have if c.startswith(BASE + "-")]))
     CODES = _said(r, "languages", [BASE, *[c for c in have if c != BASE]])
     TRANSLATED = [c for c in CODES if c != BASE and c not in VARIANTS]
+    PREVIEW = tuple(c for c in _said(r, "preview", []) if c in TRANSLATED)
+    SPELLING = text("spelling")
     TEXT_CALLS, MARKER_CALLS = tuple(_said(r, "text_calls", ["T", "H"])), tuple(_said(r, "marker_calls", ["N"]))
     PLURAL_CALLS, PYTHON_CALLS = tuple(_said(r, "plural_calls", ["P", "PH"])), tuple(_said(r, "python_calls", ["M"]))
     SOURCES = sources(_said(r, "sources", []))
@@ -108,6 +115,13 @@ BASE = "en"
 CODES: list[str] = []
 VARIANTS: tuple[str, ...] = ()
 TRANSLATED: list[str] = []
+PREVIEW: tuple[str, ...] = ()   # (offered, still in progress: told how far, never held — ``preview``)
+SPELLING = ""                   # (the base text's spelling, en-CA: where the spellings rule's word lists start)
+
+
+def held() -> list[str]:
+    """The translated languages held to their targets and to a release's rules: all but the previews."""
+    return [c for c in TRANSLATED if c not in PREVIEW]
 TEXT_CALLS, MARKER_CALLS, PLURAL_CALLS, PYTHON_CALLS = ("T", "H"), ("N",), ("P", "PH"), ("M",)
 SOURCES: list[str] = []
 
@@ -197,12 +211,13 @@ GROUPS: dict[str, list[str]] = {}   # (named groups of languages a target may na
 
 
 def targets_now() -> dict[str, float]:
-    """Each language's target (the share translated it must reach), from ``targets``: {} when none applies."""
+    """Each language's target (the share translated it must reach), from ``targets``: {} when none applies. A preview
+    language has none: it's only told how far it is."""
     r = rules_now()
     if r is None:
         return {}
     out = {}
-    for code in TRANSLATED:
+    for code in held():
         t = r.target_for("targets", code, GROUPS)
         if t is not None:
             out[code] = t
@@ -212,12 +227,17 @@ def targets_now() -> dict[str, float]:
 def strict_now() -> bool:
     """Where the catalogs gate — complete, every text translated — decided once, for callboard's Translations block and
     the suite's TranslationTests alike: every language's target is 100%, held as a failure (callboard.toml's [i18n] at the
-    gate: main must ship complete, hot releases included). Everywhere else the catalogs may lag the code."""
+    gate: main must ship complete, hot releases included). Everywhere else the catalogs may lag the code. Preview
+    languages aren't asked; where every translated language is one, the variants' targets say it (the English variants
+    are what ships complete)."""
     r = rules_now()
     if r is None:
         return False
-    t = targets_now()
-    return bool(t) and all(t.get(code, 0) >= 100 for code in TRANSLATED) and r.targets_level("targets") == "fail"
+    if held():
+        t = targets_now()
+        return all(t.get(code, 0) >= 100 for code in held()) and r.targets_level("targets") == "fail"
+    wanted = [r.target_for("targets", code, GROUPS) for code in VARIANTS]
+    return bool(wanted) and all(w is not None and w >= 100 for w in wanted) and r.targets_level("targets") == "fail"
 
 
 # ------------------------------------------------------------------ JavaScript
@@ -471,7 +491,8 @@ def check_catalog(code: str, keys: dict, cat: dict, complete: bool = False, rele
     ``complete`` (which implies ``release``), texts not translated yet."""
     out = []
     variant = code in VARIANTS
-    release = release or complete
+    release = (release or complete) and code not in PREVIEW   # (a preview: only what it holds, checked against its English)
+    complete = complete and release
     todo = set(untranslated(keys, cat))
     for key, one in keys.items():
         if key in todo:
@@ -607,6 +628,93 @@ def quality_problems(code: str, keys: dict, cat: dict) -> list[str]:
     return out
 
 
+# ------------------------------------------------------------------ spellings
+# The words a variant spells another way, from the base text's spelling (``spelling``) to the variant's, each form of a
+# word its own entry: what the spellings rule asks a variant's catalog to respell. Only words spelled one way in each,
+# whatever they mean (not tire/tyre, curb/kerb, program/programme for software, check/cheque). Canadian English spells
+# -ize and -yze as Oxford English does, so the UK list is short: en-GB here is Oxford spelling.
+_US_FROM_CA = {
+    **{w: w.replace("our", "or") for w in (
+        "colour", "colours", "coloured", "colouring", "colourful", "behaviour", "behaviours", "favour", "favours", "favoured",
+        "favourite", "favourites", "honour", "honours", "honoured", "labour", "neighbour", "neighbours", "flavour", "flavours",
+        "harbour", "rumour", "rumours", "endeavour", "humour", "vapour", "armour", "savour")},
+    **{w: w[:-2] + "er" for w in ("centre", "metre", "litre", "theatre", "fibre", "calibre", "sombre")},
+    "centres": "centers", "centred": "centered", "metres": "meters", "litres": "liters", "fibres": "fibers", "kilometre": "kilometer",
+    "kilometres": "kilometers", "millimetre": "millimeter", "millimetres": "millimeters", "centimetre": "centimeter", "centimetres": "centimeters",
+    "grey": "gray", "greys": "grays", "greyed": "grayed", "greying": "graying", "greyish": "grayish",
+    "cancelled": "canceled", "cancelling": "canceling", "labelled": "labeled", "labelling": "labeling", "travelled": "traveled",
+    "travelling": "traveling", "traveller": "traveler", "travellers": "travelers", "modelled": "modeled", "modelling": "modeling",
+    "signalled": "signaled", "signalling": "signaling", "totalled": "totaled", "totalling": "totaling", "fuelled": "fueled",
+    "levelled": "leveled", "levelling": "leveling", "marvellous": "marvelous", "channelled": "channeled", "tunnelled": "tunneled",
+    "catalogue": "catalog", "catalogues": "catalogs", "catalogued": "cataloged", "analogue": "analog", "licence": "license",
+    "licences": "licenses", "defence": "defense", "offence": "offense", "pretence": "pretense", "programme": "program",
+    "programmes": "programs", "jewellery": "jewelry", "mould": "mold", "moulds": "molds", "manoeuvre": "maneuver",
+    "sceptical": "skeptical", "plough": "plow", "moustache": "mustache", "cosy": "cozy", "aeroplane": "airplane",
+}
+_GB_FROM_CA = {
+    "analyze": "analyse", "analyzed": "analysed", "analyzing": "analysing", "analyzer": "analyser", "analyzers": "analysers",
+    "paralyze": "paralyse", "paralyzed": "paralysed", "catalyze": "catalyse", "catalyzed": "catalysed",
+    "aluminum": "aluminium", "pajamas": "pyjamas", "program guide": "programme guide",
+}
+SPELLINGS: dict[tuple[str, str], dict[str, str]] = {("en-CA", "en-US"): _US_FROM_CA, ("en-CA", "en-GB"): _GB_FROM_CA}
+_KEEP = re.compile(r"(<[^>]*>|\{\w+\}|&#?\w+;)")   # (a tag, a placeholder, an entity: never respelled)
+
+
+def spellings_for(code: str) -> dict[str, str]:
+    """The words variant ``code`` spells another way than the base text (SPELLINGS, from ``spelling``): {} where none."""
+    return SPELLINGS.get((SPELLING, code), {}) if code in VARIANTS else {}
+
+
+def _words(words: dict[str, str]) -> re.Pattern | None:
+    return re.compile(r"\b(" + "|".join(re.escape(w) for w in sorted(words, key=len, reverse=True)) + r")\b", re.I) if words else None
+
+
+def respell(text: str, words: dict[str, str]) -> str:
+    """``text`` with each word in ``words`` spelled the variant's way, its capitals kept (Colour, Color; GREY, GRAY);
+    tags, placeholders and entities as they are."""
+    found = _words(words)
+    if found is None:
+        return text
+
+    def one(m: re.Match) -> str:
+        was, now = m.group(0), words[m.group(0).lower()]
+        if was.isupper() and len(was) > 1:
+            return now.upper()
+        return now[0].upper() + now[1:] if was[0].isupper() else now
+    return "".join(part if _KEEP.fullmatch(part) else found.sub(one, part) for part in _KEEP.split(text))
+
+
+def respellings(code: str, keys: dict) -> dict:
+    """Every text variant ``code`` spells another way, as its catalog should hold it (a plural as its two forms)."""
+    words = spellings_for(code)
+    out: dict = {}
+    for k, one in keys.items():
+        forms = {"one": one, "other": k} if one is not None else {"": k}
+        now = {f: respell(t, words) for f, t in forms.items()}
+        if now != forms:
+            out[k] = now[""] if one is None else now
+    return out
+
+
+def spelling_gaps(code: str, keys: dict, cat: dict) -> list[str]:
+    """``spellings``: the texts variant ``code`` spells another way that its catalog doesn't respell (not there, or
+    still with the base text's word)."""
+    words = spellings_for(code)
+    found = _words(words)
+    out = []
+    for k, want in respellings(code, keys).items():
+        got = cat.get(k)
+        forms = list(got.values()) if isinstance(got, dict) else [got]
+        if not all(isinstance(f, str) for f in forms) or (isinstance(want, dict) and not isinstance(got, dict)):
+            out.append(f"not respelled: {k[:80]!r}")
+            continue
+        left = sorted({m.group(0).lower() for f in forms for part in _KEEP.split(f) if not _KEEP.fullmatch(part)
+                       for m in (found.finditer(part) if found else [])})
+        if left:
+            out.append(f"still spells {', '.join(repr(w) for w in left)}: {k[:70]!r}")
+    return out
+
+
 def needed(keys: dict, cat: dict) -> dict:
     """What a language still needs, to fill in: each untranslated text, as ``missing`` prints it and the Translations
     page exports it — the English (a plural as its two forms), to be replaced by the translation."""
@@ -637,7 +745,8 @@ def page(keys: dict, problems: list[str], strict: bool) -> dict:
     return {"kind": "i18n", "strict": strict, "texts": texts, "languages": languages,
             "pct": round(100.0 * sum(lang["done"] for lang in languages) / total, 1) if total else 100.0,
             "variants": [{"code": code, "name": names.get(code, code), "spellings": len(load(code)),
-                          "problems": check_catalog(code, keys, load(code))} for code in VARIANTS],
+                          "problems": check_catalog(code, keys, load(code)) + spelling_gaps(code, keys, load(code))} for code in VARIANTS],
+            "preview": list(PREVIEW),
             "problems": list(problems), "leftovers": leftovers()}
 
 
@@ -650,7 +759,7 @@ def present_check(keys: dict, base: str, level: str) -> list:
     """Diff mode: the texts added since ``base`` (keys no catalog at ``base`` had) that a catalog hasn't translated."""
     from callboard.checks import Finding
     found = []
-    for code in TRANSLATED:
+    for code in held():
         rel = catalog(code)
         try:
             got = subprocess.run(["git", "-C", ROOT, "show", f"{base}:{rel}"], capture_output=True, text=True, timeout=30)
@@ -726,6 +835,8 @@ def main(argv: list[str]) -> int:
         shown["targets"] = targets
         left = {lang["code"]: lang["total"] - lang["done"] for lang in shown["languages"] if lang["done"] < lang["total"]}
         facts = [f"{shown['pct']:.1f}% translated", counted(len(TRANSLATED), "language"), counted(len(keys), "text")]
+        if PREVIEW:
+            facts.insert(2, f"{len(PREVIEW)} in preview")
         found = []
         level = r.targets_level("targets") if r else "off"
         short = [(lang["code"], lang["pct"], targets[lang["code"]]) for lang in shown["languages"]
@@ -737,14 +848,21 @@ def main(argv: list[str]) -> int:
         if short and all(t >= 100 for _, _, t in short):
             print("  every text must be translated before this goes: 'callboard tool i18n sync', then fill"
                   " what's null ('callboard tool i18n missing <code>' says what a language still needs)")
-        elif left and not short:
-            print(f"  {counted(sum(left.values()), 'translation')} still to do in {counted(len(left), 'language')}"
+        elif (due := {code: n for code, n in left.items() if code not in PREVIEW}) and not short:   # (a preview's: not a release's to do)
+            print(f"  {counted(sum(due.values()), 'translation')} still to do in {counted(len(due), 'language')}"
                   " (the catalogs may lag between releases; a release completes them)")
         if r and r.level("unused") != "off":
-            for code in TRANSLATED + list(VARIANTS):
+            for code in held() + list(VARIANTS):
                 for problem in check_catalog(code, keys, load(code), release=True):
                     found.append(Finding("Translations", catalog(code), 0, 0, "warning",
                                          problem, "unused", level=r.level("unused")))
+        if r and r.level("spellings") != "off":
+            for code in VARIANTS:
+                gaps = spelling_gaps(code, keys, load(code))
+                if gaps:
+                    found.append(Finding("Translations", catalog(code), 0, 0, "warning",
+                                         f"{counted(len(gaps), 'text')} to respell ('callboard tool i18n missing {code}'): " + "; ".join(gaps[:3]) + ("…" if len(gaps) > 3 else ""),
+                                         "spellings", level=r.level("spellings")))
         if r and r.level("present") != "off" and r.ctx.base:
             found += present_check(keys, r.ctx.base, r.level("present"))
         # the standards a catalog is held to beyond its own English: CLDR's plural forms, BCP 47's language codes, and
@@ -752,8 +870,8 @@ def main(argv: list[str]) -> int:
         for rule, unit, what, look in (("plurals", "plural", "short of their CLDR forms", plural_gaps),
                                        ("quality", "translation", "to look at", quality_problems)):
             if r and r.level(rule) != "off":
-                for i, code in enumerate(TRANSLATED):
-                    checks.getting_ready("i18n", f"each language's {'plural forms' if rule == 'plurals' else 'translations'} against its standards: {code}", i, len(TRANSLATED))
+                for i, code in enumerate(held()):
+                    checks.getting_ready("i18n", f"each language's {'plural forms' if rule == 'plurals' else 'translations'} against its standards: {code}", i, len(held()))
                     got = look(code, keys, load(code))
                     if got:
                         found.append(Finding("Translations", catalog(code), 0, 0, "warning",
@@ -763,13 +881,13 @@ def main(argv: list[str]) -> int:
             for problem in code_problems(CODES, sorted(os.listdir(CATALOGS))):
                 found.append(Finding("Translations", CAT_REL, 0, 0, "warning", problem, "codes", level=r.level("codes")))
         notes = {"info": "in progress", "warn": "behind target", "fail": "under target"}
-        if level != "off" and not strict:   # (a language with no target here, not complete: told, grey — not met, not failed;
-            for lang in shown["languages"]:   # one whose target is 0%, as between releases, has met it)
+        if level != "off":   # (a language with no target here, not complete: told, grey — not met, not failed; one whose
+            for lang in shown["languages"]:   # target is 0%, as between releases, has met it; a preview's never has one)
                 code = lang["code"]
-                if code in left and code not in targets:
+                if code in left and code not in targets and (code in PREVIEW or not strict):
                     found.append(Finding("Translations", catalog(code), 0, 0, "information",
-                                         f"{lang['pct']:.1f}% translated, no target here ({left[code]} of {counted(len(keys), 'text')} to do)",
-                                         "targets", level="info"))
+                                         f"{lang['pct']:.1f}% translated, " + ("a preview" if code in PREVIEW else "no target here")
+                                         + f" ({left[code]} of {counted(len(keys), 'text')} to do)", "targets", level="info"))
         # each language its own check, so the bar counts them: at its target, or short at the target's level. A finding
         # of an English spelling (en-US, en-GB) is the catalogs', a check of its own only when there is one.
         mine = {code: [f for f in found if f.path == catalog(code)] for code in TRANSLATED}
@@ -807,6 +925,10 @@ def main(argv: list[str]) -> int:
     if cmd == "missing":
         code = argv[2]
         cat = load(code)
+        if code in VARIANTS:   # (a variant: the texts it spells another way that its catalog doesn't respell yet, respelled)
+            gaps = {k for k in respellings(code, keys) if spelling_gaps(code, {k: keys[k]}, cat)}
+            print(json.dumps({k: v for k, v in respellings(code, keys).items() if k in gaps}, ensure_ascii=False, indent=1))
+            return 0
         print(json.dumps(needed(keys, cat), ensure_ascii=False, indent=1))
         return 0
     if cmd == "merge":
@@ -827,9 +949,10 @@ def main(argv: list[str]) -> int:
         print("codes ", problem)
     for code in TRANSLATED + list(VARIANTS):
         cat = load(code)
-        issues = check_catalog(code, keys, cat, complete, release) + (plural_gaps(code, keys, cat) if complete else [])
+        issues = check_catalog(code, keys, cat, complete, release) + (plural_gaps(code, keys, cat) if complete and code not in PREVIEW else []) \
+            + (spelling_gaps(code, keys, cat) if (release or complete) and code in VARIANTS else [])
         bad += bool(issues)
-        left = "" if code in VARIANTS else f"  ({len(untranslated(keys, cat))} untranslated)"
+        left = "" if code in VARIANTS else f"  ({len(untranslated(keys, cat))} untranslated{', a preview' if code in PREVIEW else ''})"
         print(f"{code:6} {'ok' if not issues else str(len(issues)) + ' problems'}{left}")
         for p in issues[:15]:
             print("   ", p)

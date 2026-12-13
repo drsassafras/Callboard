@@ -222,6 +222,7 @@ present = "warn"
 [i18n.release]
 targets = {"*" = 100}
 unused = "fail"
+spellings = "fail"
 present = "off"
 
 [release]
