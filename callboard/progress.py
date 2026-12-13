@@ -84,6 +84,8 @@ def short_version(v: str) -> str:
 class Shown(str):
     """A count the bar already shows, on callboard's board, and what came of it, which its block's header says: never said."""
 
+    __slots__ = ()
+
 
 def tally(n: int, unit: str, outcome: str, plural: str = "", of: int | None = None, feed: bool | None = None) -> str:
     """A count and what came of it, the fact of a result line: "550 tests passed", "3/550 tests failed". On callboard's
@@ -128,7 +130,7 @@ def capsule(done: int, total: int, bad: int, warned: int, bg: str = CAPSULE, wid
     passed = max(0, done - bad - skipped) if passed is None else passed
     nums = [(f"{bad:>{small}}", FAILED if bad else ZERO), (f"{warned:>{small}}", WARNED if warned else ZERO), (f"{skipped:>{small}}", SKIPPED if skipped else ZERO),
             (f"{passed:>{large}}", PASSED if passed else ZERO)]
-    whole = f"{total if total else '-':<{large}}"   # (the total against its slash)
+    whole = f"{total or '-':<{large}}"   # (the total against its slash)
     drawn = bg + " " + f"{RULE} │ ".join(f"{colour}{n}" for n, colour in nums) + f"{RULE} / {TOTAL}{whole} {OFF}"
     return drawn, " " + " │ ".join(n for n, _ in nums) + f" / {whole} "
 

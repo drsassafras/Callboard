@@ -196,12 +196,12 @@ def folded(found: list[dict]) -> list[dict]:
             groups[key] = []
             out.append({**i, "_key": key})
         groups[key].append((m.group(1), i.get("fix", "")))
-    for n, i in enumerate(out):
-        key = i.get("_key")
+    for n, grouped in enumerate(out):
+        key = grouped.get("_key")
         if key is None:
             continue
         names = [x for x, _ in groups[key]]
-        i = out[n] = {k: v for k, v in i.items() if k != "_key"}
+        i = out[n] = {k: v for k, v in grouped.items() if k != "_key"}
         if len(names) > 1:
             failed = key[0] == "FAIL"
             i["text"] = f"{len(names)} tests {'failed' if failed else 'skipped'}: {key[2] if failed else key[1]}"
@@ -1241,7 +1241,8 @@ class Board:
         if self.started is not None:
             secs = int((self.ended or time.time()) - self.started)
             took = f"{secs // 60}:{secs % 60:02d}"
-        for i, text in enumerate(header):
+        for i, head_text in enumerate(header):
+            text = head_text   # (as it's drawn: the first line's with the commit after it, each cut to the room)
             body = HEAD if i == 0 else HEAD.replace("[1;", "[")
             right, drawn = (took, took) if i == 0 else self.tally()[::-1] if i == 1 else ("", "")
             box, boxed = gate_box(self.gates if i == 0 and any(s.lit for s in self.sections) else (), self.lights(), HEAD_CAPSULE, self.view,

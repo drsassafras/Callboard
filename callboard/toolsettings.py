@@ -358,7 +358,7 @@ BY_NAME = {o["name"]: (tool, o) for tool, options in OPTIONS.items() for o in op
 DROPS = {o["name"] + "_drop": o["name"] for options in OPTIONS.values() for o in options if o["rule"] == "skips"}   # (each skips list's other name in a layer over the project's: what it takes away)
 PACKAGE_KEY = {"stylelint": "stylelint", "eslint": "eslint", "htmlvalidate": "htmlvalidate"}   # (as callboard/webcheck.py reads them)
 RUNNER = {"stylelint": "webcheck", "eslint": "webcheck", "htmlvalidate": "webcheck", "typescript": "webcheck", "axe": "webcheck", "pages": "webcheck", "ruff": "typecheck", "pyright": "typecheck", "shellcheck": "buildcheck", "actionlint": "buildcheck", "govet": "typecheck", "gosec": "typecheck", "hadolint": "buildcheck",
-          **{t: "typecheck" for t in HOMES}, "python": "unittests", "go": "unittests"}   # (the callboard tool that runs each)
+          **dict.fromkeys(HOMES, "typecheck"), "python": "unittests", "go": "unittests"}   # (the callboard tool that runs each)
 
 
 def _dig(config: object, key: str) -> object:

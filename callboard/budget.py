@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 from collections.abc import Sequence
+from typing import Self
 
 try:
     import fcntl
@@ -354,7 +355,7 @@ class Places:
             self.may, self.at = self.among.allowed(), time.monotonic()
         return self.may
 
-    def __enter__(self) -> Places:
+    def __enter__(self) -> Self:
         """A place held, once there's one (never fewer than one a run: it always gets on)."""
         with self.free:
             self.waiting += 1
@@ -442,7 +443,7 @@ class Borrowed:
         self.among.tell(self.count * PAGE_WEIGHT, want * PAGE_WEIGHT)
         return self.count
 
-    def __enter__(self) -> Borrowed:
+    def __enter__(self) -> Self:
         """Borrowed, for as long as the ``with``."""
         return self
 

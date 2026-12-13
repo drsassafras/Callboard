@@ -149,7 +149,7 @@ def _when(stamp: str) -> float:
         return 0
     import datetime as dt
     try:
-        got = dt.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        got = dt.datetime.fromisoformat(stamp)
     except ValueError:
         return 0
     return (got if got.tzinfo else got.replace(tzinfo=dt.UTC)).timestamp()
@@ -770,9 +770,9 @@ def judge(vulns: list[Vuln], plan: dict[str, tuple[str, str, str]], released: di
             image_fixes.setdefault((v.kind, v.package, v.version, v.image), []).append(v)
             continue
         if dated:   # (nvd_vulns left it in: our release is older than the fix, or couldn't be dated)
-            out.act.append((f"{v.id} in {where}", f"Fixed in {v.package}'s git on {v.fixed} (NVD names no release), and "
-                                                  f"{v.version} is older or couldn't be dated: check whether it has the fix "
-                                                  "(a newer release, if not); or record the choice in callboard.toml ([upkeep] decisions)."))
+            out.act.append((f"{v.id} in {where}", (f"Fixed in {v.package}'s git on {v.fixed} (NVD names no release), and "
+                                                   f"{v.version} is older or couldn't be dated: check whether it has the fix "
+                                                   "(a newer release, if not); or record the choice in callboard.toml ([upkeep] decisions).")))
             continue
         dep = v.dep
         have, newest, state = plan.get(dep, ("", "", ""))
@@ -780,11 +780,11 @@ def judge(vulns: list[Vuln], plan: dict[str, tuple[str, str, str]], released: di
             if state in ("move", "report"):
                 out.handled.setdefault(dep, []).append(v.id)
             elif state == "held":
-                out.act.append((f"{v.id} in {where}", f"Fixed in {v.fixed}, but {dep} is held at {have} by choice ([upkeep] hold): "
-                                                      "weigh the hold against it."))
+                out.act.append((f"{v.id} in {where}", (f"Fixed in {v.fixed}, but {dep} is held at {have} by choice ([upkeep] hold): "
+                                                       "weigh the hold against it.")))
             else:   # (behind or for dev: a major release, or one upkeep can't move)
-                out.act.append((f"{v.id} in {where}", f"Fixed in {v.fixed}: {dep} {newest} is a major release, yours to move "
-                                                      "(it fixes this)."))
+                out.act.append((f"{v.id} in {where}", (f"Fixed in {v.fixed}: {dep} {newest} is a major release, yours to move "
+                                                       "(it fixes this).")))
             continue
         if fixed and v.kind == "pin" and dep not in plan:   # (a Go module, or Go itself: go.mod's, which upkeep doesn't move)
             from callboard import upkeep
@@ -797,8 +797,8 @@ def judge(vulns: list[Vuln], plan: dict[str, tuple[str, str, str]], released: di
                 out.quiet += 1
                 continue
             out.act.append((f"{v.id} in {where} (pulled in by {dep})",
-                            f"Fixed in {v.fixed} {age} days ago, but {dep} still asks for {v.version}: an npm override "
-                            f"(\"overrides\" in its package.json), a newer {dep.split(', ')[0]}, or replacing it."))
+                            (f"Fixed in {v.fixed} {age} days ago, but {dep} still asks for {v.version}: an npm override "
+                             f"(\"overrides\" in its package.json), a newer {dep.split(', ')[0]}, or replacing it.")))
             continue
         quiet_for = _days(now - released[v.package]) if released.get(v.package) else 0
         if age < stale and quiet_for < dormant:
@@ -806,8 +806,8 @@ def judge(vulns: list[Vuln], plan: dict[str, tuple[str, str, str]], released: di
             continue
         why = f"no fix after {age} days" if age >= stale else f"no fix, and no release of {v.package} in {quiet_for} days"
         out.act.append((f"{v.id} in {where}" + (f" (pulled in by {dep})" if v.kind == "npm-via" else ""),
-                        f"No fix coming ({why}): replace it, patch it ourselves, or move to a maintained fork; then record "
-                        "the choice in callboard.toml ([upkeep] decisions)."))
+                        (f"No fix coming ({why}): replace it, patch it ourselves, or move to a maintained fork; then record "
+                         "the choice in callboard.toml ([upkeep] decisions).")))
     out.shown = len(out.act)
     no_pip = drops_pip()
     own_os = copy_os()
@@ -819,8 +819,8 @@ def judge(vulns: list[Vuln], plan: dict[str, tuple[str, str, str]], released: di
         distro = found[0].distro or "debian"
         if kind == "debian" and distro != own_os and image != LOCAL_LABEL:   # (a published image, from an older Dockerfile on another OS)
             out.waiting.append((f"{ids} in {package} {version} ({distro.title()}, in {image})",
-                                f"Fixed in {fixed}. A {distro.title()} image, built from an older Dockerfile than this "
-                                f"copy's ({own_os.title()}): its next build from this one replaces it."))
+                                (f"Fixed in {fixed}. A {distro.title()} image, built from an older Dockerfile than this "
+                                 f"copy's ({own_os.title()}): its next build from this one replaces it.")))
             out.waited += len(found)
             continue
         out.shown += 0 if kind == "base" and no_pip else len(found)
@@ -833,12 +833,12 @@ def judge(vulns: list[Vuln], plan: dict[str, tuple[str, str, str]], released: di
             out.act.append((f"{ids} in {package} {version} ({distro.title()}, in {image})", todo))
         elif no_pip:
             out.waiting.append((f"{ids} in {package} {version} (the base image's Python packages, in {image})",
-                                f"Fixed in {fixed}. pip's own copy: the Dockerfile now takes pip out, so the image's next "
-                                "build drops it."))
+                                (f"Fixed in {fixed}. pip's own copy: the Dockerfile now takes pip out, so the image's next "
+                                 "build drops it.")))
             out.waited += len(found)
         else:
             out.act.append((f"{ids} in {package} {version} (the base image's Python packages, in {image})",
-                            f"Fixed in {fixed}, but the base image still ships {version} {days} days on (pip's own copy, when "
-                            "the image installs nothing with pip): remove pip from the Dockerfile's final stage, or upgrade "
-                            "it there; or record the choice in callboard.toml ([upkeep] decisions)."))
+                            (f"Fixed in {fixed}, but the base image still ships {version} {days} days on (pip's own copy, when "
+                             "the image installs nothing with pip): remove pip from the Dockerfile's final stage, or upgrade "
+                             "it there; or record the choice in callboard.toml ([upkeep] decisions).")))
     return out

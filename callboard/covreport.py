@@ -65,7 +65,7 @@ class Merged:
         self.code: dict[str, set[int]] = {}
         self.ran: dict[str, set[int]] = {}
 
-    def add(self, rel: str, line: int, count: int | float | None) -> None:
+    def add(self, rel: str, line: int, count: float | None) -> None:
         """A line a report says of that file (none where it's outside the project): code, and ran where it counts more than none."""
         if not rel or line < 1 or count is None:
             return
@@ -91,8 +91,8 @@ def lcov(path: str, root: str, into: Merged | None = None) -> Lines:
     rel = ""
     base = os.path.dirname(path)
     with open(path, encoding="utf-8", errors="replace") as fh:
-        for row in fh:
-            row = row.strip()
+        for raw in fh:
+            row = raw.strip()
             if row.startswith("SF:"):
                 rel = inside(row[3:], root, root if not os.path.isabs(row[3:]) else base)
             elif row.startswith("DA:") and rel:

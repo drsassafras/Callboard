@@ -37,14 +37,15 @@ WHERE = {"project": "callboard.toml", "standard": "my standard", "mine": "callbo
 
 # What a tool says when its settings stopped it: the words every tool here uses for one (each checked against the tool's
 # own output at its pin by the suite: tests' test_every_setting_*). Matched a line at a time, without regard to case.
-CONFIG_ERROR = re.compile("|".join((
+CONFIG_ERRORS = (
     r"unknown (?:field|option|rule|key|setting|selector|flag|value|config|preset|test|profile)",
     r"unknown rule selector", r"flag provided but not defined", r"\billegal\b", r"invalid (?:value|option|literal|configuration|config|setting)",
     r"is not a valid", r"must be (?:one of|a|an)\b", r"expected one of", r"could not find \"", r"failed to load configuration",
     r"no such (?:preset|rule|option|config)", r"unrecognized (?:arguments|option)", r"not a recognized", r"config(?:uration)? error",
     r"error in (?:config|configuration)", r"couldn't parse", r"failed to parse", r"cannot parse", r"invalid choice",
     r"while parsing the following",
-)), re.I)
+)
+CONFIG_ERROR = re.compile("|".join(CONFIG_ERRORS), re.I)
 
 
 @dataclass
@@ -161,9 +162,9 @@ def told(text: str) -> str:
     of causes says the nearest last), without the run's own "<tool> didn't run:" before it."""
     got = ""
     lines = (text or "").splitlines()
-    for n, line in enumerate(lines):
-        line = re.sub(r"^.{1,40}? didn't run:\s*", "", line.strip()).removeprefix("Cause:").strip()
-        line = re.sub(r"^error\s*:\s*", "", line, flags=re.I)   # (its word for it: the notice says what kind of thing it is)
+    for n, raw in enumerate(lines):
+        bare = re.sub(r"^.{1,40}? didn't run:\s*", "", raw.strip()).removeprefix("Cause:").strip()
+        line = re.sub(r"^error\s*:\s*", "", bare, flags=re.I)   # (its word for it: the notice says what kind of thing it is)
         if line and CONFIG_ERROR.search(line):
             after = next((x.strip() for x in lines[n + 1:] if x.strip()), "")
             # (a line that ends in a colon names what it means on the next: pytest's "…the following warning configuration:")

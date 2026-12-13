@@ -483,12 +483,12 @@ def main() -> int:
             if st["state"] == "opted_out":
                 pass   # (left out in callboard.toml, with the reason: the My standard check says it)
             elif st["state"] != "missing" or mine:
-                ran.append(Check("Page checks", lambda: page_copy(st, mine), lambda: []))
+                ran.append(Check("Page checks", lambda: page_copy(st, mine), list))
             elif a11y.get("pages"):
                 job["template"] = os.path.join(templates.source("pagechecks")[0], "pagechecks.js")   # (the person's own, where they keep one)
                 ran.append(Check("Page checks", lambda: page_checks(job), lambda: reads("pages")))
         if plan_why:   # (the plan that couldn't say: said as a check that couldn't run, never passed over)
-            ran.insert(0, Check("Plan", lambda: Outcome("The plan", "", None, plan_why), lambda: []))
+            ran.insert(0, Check("Plan", lambda: Outcome("The plan", "", None, plan_why), list))
         done = checks.run(ran, bar="dhtml", rules=rules, facts=None if ran else ["no CSS, script or page to check"],
                           clean=(as_asked, whole, lambda: whole_reads(asked, folder)) if whole and ran else None)
         if part and not asked:   # (the whole run, kept clean or not: kept so, or not, for the runs of fewer tools too)

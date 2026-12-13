@@ -385,7 +385,7 @@ class _HTMLTexts(HTMLParser):
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
         for name, _val in attrs:
-            if name.startswith("data-i18n-") and name not in ("data-i18n-html",):
+            if name.startswith("data-i18n-") and name != "data-i18n-html":
                 self.keys.setdefault(a.get(name[len("data-i18n-"):]) or "", None)
         if self.stack:
             self.stack[-1][2].append(self.get_starttag_text())

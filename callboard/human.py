@@ -58,9 +58,8 @@ def _name(arg: str) -> str:
     """A program's name from how it was started: its file's name, without a version or an extension."""
     base = os.path.basename(arg.strip().strip('"').rstrip("/")).lower()
     for ext in (".exe", ".js", ".mjs", ".cjs", ".py", ".sh"):
-        if base.endswith(ext):
-            base = base[: -len(ext)]
-    if base.startswith("python") or base.startswith("node"):   # (python3.15, node22: the host's own name)
+        base = base.removesuffix(ext)
+    if base.startswith(("python", "node")):   # (python3.15, node22: the host's own name)
         return "python" if base.startswith("python") else "node"
     return base
 

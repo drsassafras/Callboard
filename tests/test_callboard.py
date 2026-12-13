@@ -25,7 +25,7 @@ import tomllib
 import types
 import unittest
 import warnings
-from typing import Any, cast
+from typing import Any, ClassVar, Self, cast
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # (this checkout: the project these tests check)
@@ -238,7 +238,7 @@ class BoardTests(unittest.TestCase):
         from callboard.progress import FEED
         plain = lambda line: re.sub(r"\033\[[0-9;]*m", "", line)
         s = board.Section({"id": "x", "title": "DHTML", "cmd": "true"}, tempfile.mkdtemp(dir=TMP))
-        self.addCleanup(lambda: s.out.close())
+        self.addCleanup(lambda: s.out.close())  # noqa: PLW0108 — s.out read at cleanup: a run opens its log again
         self.assertEqual(plain(s.lines(100)[1]).strip(), "")   # (waiting: no bar)
         s.state, s.started, s.expected = "running", time.time() - 30, 60.0
         bar = plain(s.lines(100)[1])
@@ -656,7 +656,7 @@ class BoardTests(unittest.TestCase):
 
         def section(**spec):
             s = board.Section({"id": "x", "title": "Current Tests", "cmd": "true", **spec}, folder)
-            self.addCleanup(lambda: s.out.close())   # (its log, open while it runs)
+            self.addCleanup(lambda: s.out.close())  # noqa: PLW0108 — (its log, open while it runs: read at cleanup, as a run opens it again)
             return s
         s = section()
         self.assertEqual(len(s.lines(60)), board.ROWS)
@@ -3114,8 +3114,8 @@ class PolicyTests(unittest.TestCase):
         by = {sec["id"]: sec for sec in the_plan["sections"]}
         self.assertEqual(by["unit"]["cmd"], "echo 1 test passed")
         got = subprocess.run(["sh", "-c", by["types"]["cmd"]], capture_output=True, text=True, timeout=20)
-        self.assertEqual((got.returncode, got.stdout.strip()), (policy.BROKEN, "Code Validation needs no-such-tool-here and nor-this-one, which "
-                                                                "aren't installed on this computer (callboard.toml: [integrations.types] requires)"))
+        self.assertEqual((got.returncode, got.stdout.strip()), (policy.BROKEN, ("Code Validation needs no-such-tool-here and nor-this-one, which "
+                                                                "aren't installed on this computer (callboard.toml: [integrations.types] requires)")))
         cfg.data["integrations"]["unit"]["requires"] = ["rm -rf"]
         with self.assertRaises(policy.ConfigError):
             cfg.integrations()
@@ -3627,7 +3627,7 @@ sys.exit(checks.run([Check(which, lambda: Outcome(which, "1.0", found))]))
     def last_run(folder: str) -> tuple[dict, dict]:
         """The newest run's record there: its board as it ended (state.json), and its results (id: state)."""
         runs = os.path.join(folder, "state", "callboard", "runs")
-        where = os.path.join(runs, sorted(n for n in os.listdir(runs) if n[:1].isdigit())[-1])
+        where = os.path.join(runs, max(n for n in os.listdir(runs) if n[:1].isdigit()))
         state = json.loads(_read(os.path.join(where, "state.json"), encoding="utf-8"))
         results = dict(line.split("=", 1) for line in _read(os.path.join(where, "results"), encoding="utf-8").splitlines() if "=" in line)
         return state, results
@@ -4670,7 +4670,7 @@ class SharedCodeTests(unittest.TestCase):
         self.assertEqual((seen[0]["type"], seen[0]["state"], seen[0]["folder"]), ("kit", "current", "web/theme"))
         with open(os.path.join(kit, "themes.css"), "a", encoding="utf-8") as fh:
             fh.write("/* by hand */\n")
-        (name, lines), = shared.kits_of(folder, "")
+        (_name, lines), = shared.kits_of(folder, "")
         self.assertEqual([k for _, k in lines], ["test_edited"])
         self.assertIn("web/theme/themes.css", lines[0][0])
         from callboard import templates
@@ -5313,8 +5313,8 @@ class CascadeTests(unittest.TestCase):
     """The gates as a cascade (callboard/policy.py): Dev, Stable, Release, in the order code meets them — each handed
     the rules of the one before it, and saying only what it changes there: stricter, looser, or off."""
 
-    UNIT = {"title": "Unit Tests", "kind": "tests", "cmd": "python3 tests/run.py"}
-    COV = {"title": "Coverage", "kind": "coverage", "cmd": "callboard tool coverage", "after": ["unit"]}
+    UNIT: ClassVar[dict[str, str]] = {"title": "Unit Tests", "kind": "tests", "cmd": "python3 tests/run.py"}
+    COV: ClassVar[dict[str, Any]] = {"title": "Coverage", "kind": "coverage", "cmd": "callboard tool coverage", "after": ["unit"]}
 
     def data(self, **tables):
         from callboard import policy
@@ -5490,7 +5490,7 @@ class StagedGateTests(unittest.TestCase):
     cascade; GitHub runs a git event where its gate ticks it; an integration may leave an event out; a rule is a level
     and nothing more."""
 
-    TAGS = {"release": "v{version}", "freeze": "v{version}-rc.{n}", "preview": "v{version}-beta.{n}", "alpha": "v{version}-alpha.{n}"}
+    TAGS: ClassVar[dict[str, str]] = {"release": "v{version}", "freeze": "v{version}-rc.{n}", "preview": "v{version}-beta.{n}", "alpha": "v{version}-alpha.{n}"}
 
     def data(self):
         return {"config": {"version": 2}, "github": {"enabled": True}, "tags": dict(self.TAGS),
@@ -5624,7 +5624,7 @@ class StagedGateTests(unittest.TestCase):
 
     def test_the_page_shows_what_belongs_to_each_gate_and_saves_it(self):
         from callboard import devui, policy
-        folder, git = self.repo(self.data())
+        folder, _git = self.repo(self.data())
         path = os.path.join(folder, policy.FILE)
         with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": tempfile.mkdtemp(dir=TMP), "CALLBOARD_CONFIG": "", "CALLBOARD_LOCAL": "", "CALLBOARD_GATE": "", "CALLBOARD_STANDARD": ""}):
             page = devui.Data(runs=tempfile.mkdtemp(dir=TMP), root=folder)
@@ -5682,8 +5682,8 @@ class InstallTests(unittest.TestCase):
         import subprocess
         folder = tempfile.mkdtemp(dir=TMP)
         subprocess.run(["git", "init", "-q", "-b", "main", folder], check=True)
-        for rel, text in files.items():
-            rel = rel.replace("__", "/")
+        for named, text in files.items():
+            rel = named.replace("__", "/")
             os.makedirs(os.path.dirname(os.path.join(folder, rel)) or folder, exist_ok=True)
             with open(os.path.join(folder, rel), "w", encoding="utf-8") as fh:
                 fh.write(text)
@@ -5931,12 +5931,12 @@ class GuestModeTests(unittest.TestCase):
         return out
 
     # every kind of file callboard has a check for, and none of the settings that would make a check the project's own
-    UNCONFIGURED = {"index.html": "<!doctype html><title>x</title><p>hi\n", "style.css": "p { colr: red }\n", "app.js": "var x = 1\n",
+    UNCONFIGURED: ClassVar[dict[str, str]] = {"index.html": "<!doctype html><title>x</title><p>hi\n", "style.css": "p { colr: red }\n", "app.js": "var x = 1\n",
                     "pyproject.toml": "[project]\nname = 'p'\n", "pkg__a.py": "import os\n", "pkg__b.py": "x = 1\n",
                     "run.sh": "#!/bin/sh\necho $1\n", ".github__workflows__ci.yml": "on: push\njobs: {}\n", "Dockerfile": "FROM debian\n",
                     "go.mod": "module x\n", "main.go": "package main\n"}
 
-    FOUND = {"errors": "info", "warnings": "info", "information": "info", "measured": "errors,information,warnings", "configured": ""}
+    FOUND: ClassVar[dict[str, str]] = {"errors": "info", "warnings": "info", "information": "info", "measured": "errors,information,warnings", "configured": ""}
 
     def test_a_project_that_configures_nothing_is_measured_and_held_to_nothing(self):
         # CSS, HTML, scripts, Python, Go, shell, a workflow, a Dockerfile: code to check, but no tests and no tool's settings
@@ -6449,9 +6449,9 @@ console.log(JSON.stringify(out));
                "checks_only": True, "sync": None}
         by = {sec["id"]: sec for sec in plan.build(req, cfg)[0]["sections"]}
         got = subprocess.run(["sh", "-c", by["dhtml"]["cmd"]], capture_output=True, text=True, timeout=20)
-        self.assertEqual((got.returncode, got.stdout.strip()), (policy.INFO, "DHTML not checked: it needs no-such-tool-here, which isn't installed on this "
+        self.assertEqual((got.returncode, got.stdout.strip()), (policy.INFO, ("DHTML not checked: it needs no-such-tool-here, which isn't installed on this "
                          "computer, so this part of the project's status isn't known. To check it: check this computer can reach the internet, "
-                         "then run the checks again (the tool is fetched at its pin)"))
+                         "then run the checks again (the tool is fetched at its pin)")))
         data["integrations"]["dhtml"]["requires"] = ["npm"]
         with mock.patch("shutil.which", lambda name, *a, **k: None if name == "npm" else "/usr/bin/" + name):
             by = {sec["id"]: sec for sec in plan.build(req, policy.Config(os.path.join(TMP, "defaults.toml"), data, local=False))[0]["sections"]}
@@ -6650,7 +6650,7 @@ class CheckToolTests(unittest.TestCase):
 
     # (the board tools that aren't checks, each by its kind: a runner whose bar is its own work, drawn by the shared bar
     # (progress.Progress) and its result line said by the shared code (progress.said). Every other kind is a check)
-    RUNNERS = {"tests": "a run of tests: its bar the tests", "previews": "a build: its bar the steps",
+    RUNNERS: ClassVar[dict[str, str]] = {"tests": "a run of tests: its bar the tests", "previews": "a build: its bar the steps",
                "upkeep": "the day's look at what's new: its bar the dependencies asked about",
                "style": "the looks against the guide: its bar the looks compared, or sampled"}
 
@@ -6973,9 +6973,9 @@ class CheckToolTests(unittest.TestCase):
         out = io.StringIO()
         with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}), mock.patch("sys.stdout", out):
             checks.getting_ready("audit", "reading the audits")
-            got = checks.streamed([sys.executable, "-c", "import sys, json\n"
+            got = checks.streamed([sys.executable, "-c", ("import sys, json\n"
                                    f"sys.stderr.write({FEED!r} + json.dumps({{'step': 'placing each audit', 'done': 1, 'of': 3}}) + '\\n')\n"
-                                   "sys.stderr.write('a warning\\n'); print('{}')"], 30, bar="audit")
+                                   "sys.stderr.write('a warning\\n'); print('{}')")], 30, bar="audit")
         recs = [r for r in (record(x) for x in out.getvalue().split("\n")) if r]
         self.assertEqual([(r["bar"], r["label"], r["done"], r["total"]) for r in recs],
                          [("audit", "reading the audits", 0, 0), ("audit", "placing each audit", 1, 3)])
@@ -7805,7 +7805,7 @@ class UnitTestsToolTests(unittest.TestCase):
         recs = [record(x) for x in lines if x.startswith(FEED)]
         bars = [r for r in recs if r and "bar" in r]
         self.assertEqual((rc, bars[-1]["done"], bars[-1]["total"], bars[-1]["bad"], bars[-1]["warned"]), (1, 2, 2, 1, 1))
-        self.assertTrue([r["tell"] for r in recs if r and "tell" in r][0].startswith("tests/test_x.py::test_bad\n"))
+        self.assertTrue(next(r["tell"] for r in recs if r and "tell" in r).startswith("tests/test_x.py::test_bad\n"))
         self.assertRegex([r["said"] for r in recs if r and "said" in r][-1], r"^Python \S+ · pytest \d")
 
 
@@ -8193,7 +8193,7 @@ class TypeCheckTests(unittest.TestCase):
             return rc, ran[:], out.getvalue().splitlines()[-1]
         self.assertEqual(go(False), (0, [], "0 x findings · 0 x findings"))
         self.assertEqual(go(True), (1, ["mypy"], "0 x findings · 0 x findings · 1 mypy finding"))
-        with mock.patch.object(checks, "tools", lambda: {}):
+        with mock.patch.object(checks, "tools", dict):
             got = typecheck.mypy()
         self.assertIsNone(got.findings)
         self.assertIn("mypy has no version in", got.why)
@@ -8234,8 +8234,8 @@ class WebCheckTests(unittest.TestCase):
 
     def project(self, **files: str) -> str:
         folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
-        for rel, text in files.items():
-            rel = rel.replace("__", "/")
+        for named, text in files.items():
+            rel = named.replace("__", "/")
             os.makedirs(os.path.dirname(os.path.join(folder, rel)) or folder, exist_ok=True)
             with open(os.path.join(folder, rel), "w", encoding="utf-8") as fh:
                 fh.write(text)
@@ -8860,7 +8860,8 @@ class StandardsTests(unittest.TestCase):
         cat = standards.catalog()
         self.assertIn("pep257", cat)
         for key, st in cat.items():
-            self.assertTrue(st["title"] and st["pep"] and st["about"] and st["why"], key)
+            self.assertTrue(st["title"] and bool(st.get("pep")) != bool(st.get("source")) and st["about"] and st["why"], key)
+            self.assertTrue(all(isinstance(r, str) and r.startswith("report") and lvl in ("warning", "error") for r, lvl in (st.get("pyright") or {}).items()), key)
             self.assertTrue(bool(st.get("ruff")) != bool(st.get("check")), key)
             if st.get("check"):
                 self.assertTrue(st["check"] == "pep561" or callable(getattr(standards, st["check"], None)), key)
@@ -8886,6 +8887,16 @@ class StandardsTests(unittest.TestCase):
         self.assertEqual(standards.ruff_args(["pep257_wording", "pep484"], own), ["--extend-select", "D2,D3,D4,ANN"])
         # a preview rule (PEP 8's layout): preview on, but only the rules named outright
         self.assertEqual(standards.ruff_args(["pep8_strict"], bare)[-3:], ["--preview", "--config", "lint.explicit-preview-rules = true"])
+
+    def test_pyright_is_told_the_standards_rules_its_own_settings_dont_set(self):
+        from callboard import standards
+        self.assertEqual(standards.pyright_rules([], {}), {})
+        self.assertEqual(standards.pyright_rules(["pep8"], {}), {})
+        got = standards.pyright_rules(["likely_bugs"], {})
+        self.assertEqual(got["reportMatchNotExhaustive"], "warning")
+        # one the project's own settings set holds as they set it, whatever level
+        self.assertNotIn("reportMatchNotExhaustive", standards.pyright_rules(["likely_bugs"], {"reportMatchNotExhaustive": "none"}))
+        self.assertEqual(len(standards.pyright_rules(["likely_bugs"], {"reportMatchNotExhaustive": "error"})), len(got) - 1)
 
     def test_what_a_projects_own_settings_say_it_keeps(self):
         from callboard import standards
@@ -8914,6 +8925,9 @@ class StandardsTests(unittest.TestCase):
         # Ruff's own settings: a prefix that covers the rules counts, one rule of them doesn't
         rf = self.project(**{"pyproject.toml": '[tool.ruff.lint]\nselect = ["D", "N802", "E1"]\n'})
         self.assertEqual(sorted(standards.found(rf)), ["pep257_wording", "pep8_strict"])
+        # a linter's letters are its own: F (pyflakes) doesn't select FURB's rules
+        self.assertFalse(standards._ruff_selects({"lint": {"select": ["F", "E"]}}, "FURB167"))
+        self.assertTrue(standards._ruff_selects({"lint": {"select": ["FURB1"]}}, "FURB167"))
 
     def test_pep_440_versions(self):
         from callboard import standards
@@ -9015,7 +9029,7 @@ class StandardsTests(unittest.TestCase):
                 rc = checks.run([found], stream=out, rules=cfg.rules("types", ctx))
             return rc, out.getvalue().splitlines()
         self.assertEqual(go(policy.Context()), (1, ["  a.py:9:1 - error: new (A)", "1 outside the change"]))
-        rc, said = go(policy.Context(gate="push", rules="dev"))
+        _rc, said = go(policy.Context(gate="push", rules="dev"))
         self.assertEqual(len([ln for ln in said if ln.startswith("  a.py")]), 2)
 
 
@@ -9028,8 +9042,8 @@ class CatalogTests(unittest.TestCase):
         import subprocess
         folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
         subprocess.run(["git", "init", "-q", "-b", "main", folder], check=True)
-        for rel, text in {**files, "callboard.toml": toml}.items():
-            rel = rel.replace("__", "/")
+        for named, text in {**files, "callboard.toml": toml}.items():
+            rel = named.replace("__", "/")
             os.makedirs(os.path.dirname(os.path.join(folder, rel)) or folder, exist_ok=True)
             with open(os.path.join(folder, rel), "w", encoding="utf-8") as fh:
                 fh.write(text)
@@ -10185,8 +10199,8 @@ threading.Thread(target=booted, daemon=True).start()
 srv.serve_forever()
 '''
         only = ["foreign_refused", "foreign_routes_refused", "neighbour_refused", "wrong_host_refused", "get_never_writes", "nothing_changed_on_read"]
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp = os.path.realpath(tmp)
+        with tempfile.TemporaryDirectory() as made:
+            tmp = os.path.realpath(made)
             _write(tmp, "server.py", server)
             os.mkdir(os.path.join(tmp, "data"))
             _write(tmp, "plan.json", json.dumps({"servers": {"app": {"cmd": [sys.executable, os.path.join(tmp, "server.py"), "{port}", DEVLIB, os.path.join(tmp, "data")], "ready": "/",
@@ -11421,7 +11435,7 @@ class AuditToolTests(unittest.TestCase):
     """The Security Audit block (callboard/audit.py): Ghostlight's report, said through the check tools' shared code and
     held to callboard.toml's [audit] rules; and what a run says where Ghostlight isn't on the computer."""
 
-    REPORT = {"project": "p", "notes": ["2 files in no language"], "unread": [], "exit_code": 4, "outcomes": [
+    REPORT: ClassVar[dict[str, Any]] = {"project": "p", "notes": ["2 files in no language"], "unread": [], "exit_code": 4, "outcomes": [
         {"name": "Findings", "facts": ["1 open finding"], "findings": [
             {"file": "app/login.py", "line": 12, "severity": "warning", "message": "F-1 high: the session never expires", "tag": "finding", "level": "warn"}]},
         {"name": "Coverage", "facts": ["40 lines no audit has seen"], "findings": [
@@ -11701,7 +11715,7 @@ cves.scan = lambda image, local=False: [cves.Vuln("CVE-2026-0002", "libc6", "2.4
 sys.exit(upkeep.main(["upkeep", *sys.argv[2:]]))
 '''
 
-    PAGES = {
+    PAGES: ClassVar[dict[str, Any]] = {
         "https://endoflife.date/api/debian.json": [{"cycle": "13", "codename": "Trixie", "releaseDate": "2025-08-09"}, {"cycle": "12", "codename": "Bookworm", "releaseDate": "2023-06-10"}],
         "https://endoflife.date/api/nodejs.json": [{"cycle": "25", "releaseDate": "2025-10-15", "lts": False}, {"cycle": "24", "releaseDate": "2025-05-06", "lts": "2025-10-28"}],
         "https://endoflife.date/api/python.json": [{"cycle": "3.16", "releaseDate": "2999-10-01"}, {"cycle": "3.15", "releaseDate": "2026-10-01"}, {"cycle": "3.14", "releaseDate": "2025-10-07"}],
@@ -11883,7 +11897,7 @@ if what == "before":
 '''
 
     TOML = '[config]\nversion = 2\n\n[integrations.style]\ntitle = "Wardrobe"\nkind = "style"\ncmd = "callboard tool style check"\n\n[style.dev]\nwaiting = "warn"\n\n'
-    SITE = {"site/main.css": "body{color:#111}\n.btn:hover{color:red}\n",
+    SITE: ClassVar[dict[str, str]] = {"site/main.css": "body{color:#111}\n.btn:hover{color:red}\n",
             "site/index.html": '<!doctype html><html><head><link rel="stylesheet" href="main.css"></head><body><p style="margin:0">hi</p></body></html>\n',
             "site/main.js": 'el.style.color = "red";\n'}
 
@@ -11968,7 +11982,7 @@ if what == "before":
                                                               {"id": "night", "dark": {"colors": {"bg": "#012"}}}], "fonts": {"Inter": "Inter, sans-serif"}}),
                  "draws.py": "import json, sys\nprint(json.dumps({'body > main | reel at 0': open(sys.argv[1]).read().count('var')}))\n".replace("open(sys.argv[1]).read().count('var')", "'reel ' + str(open(sys.argv[1]).read().count('var'))")}
         folder, env = self.project(settings, **files)
-        rc, out = self.drive(folder, env, "settings", "theme classic/dark bg", "file app/web/logo.svg", "css .x", "app/themes.json", "app/web/extra.css", "app/web/i18n/flag.svg", "app/x.py")
+        _rc, out = self.drive(folder, env, "settings", "theme classic/dark bg", "file app/web/logo.svg", "css .x", "app/themes.json", "app/web/extra.css", "app/web/i18n/flag.svg", "app/x.py")
         got = json.loads(out)
         self.assertEqual(got["looks"], [["classic", "light", "Classic light"], ["classic", "dark", "Classic dark"], ["night", "dark", "Night"]])
         self.assertEqual((got["first"], got["store"], got["urls"], got["guide"], got["sample"]), ("night/dark", "my-theme", ["/theme.css"], "dev/guide.json", "dev/style-sample"))
@@ -12168,7 +12182,7 @@ class CVETests(unittest.TestCase):
     """callboard/cves.py, the dependency check's CVEs: each rule of what's shown (only what needs doing, always a warning)
     and what's left alone, from made-up answers of OSV, NVD and Trivy; never upstream."""
 
-    WINDOWS = {"stale": 90.0, "dormant": 365.0, "debian_grace": 8.0, "review": 182.0}   # ([upkeep]'s *_days, as a project sets them)
+    WINDOWS: ClassVar[dict[str, Any]] = {"stale": 90.0, "dormant": 365.0, "debian_grace": 8.0, "review": 182.0}   # ([upkeep]'s *_days, as a project sets them)
 
     NOW = 2_000_000_000.0
     DAY = 24 * 3600
@@ -12460,7 +12474,7 @@ class CVETests(unittest.TestCase):
         with mock.patch.object(cves, "get_json", answer), mock.patch.object(cves, "_saved", lambda name: os.path.join(d, name)), \
                 mock.patch.object(cves, "build_local", side_effect=AssertionError("no Dockerfile: nothing to build")), \
                 mock.patch.object(cves, "scan", side_effect=AssertionError("no image to look at")), mock.patch.object(cves.time, "sleep"):
-            vulns, released, notes = cves.look(inv, step=steps.append)
+            vulns, _released, notes = cves.look(inv, step=steps.append)
             self.assertEqual([(v.id, v.package, v.kind, v.fixed, v.dep) for v in vulns], [("CVE-2026-9", "Flask", "pin", "3.1.0", "Flask")])
             self.assertEqual((notes, len(steps), cves.parts(None, d)), ([], 3, 3))
             n = len(asked)
@@ -12664,7 +12678,7 @@ class PreviewsTests(unittest.TestCase):
         bar = progress.Progress(1, tty=False, stream=io.StringIO(), bar="future")
         with mock.patch.object(previews, "ROOT", folder), mock.patch.object(previews.subprocess, "run", fake), \
                 mock.patch.object(previews.home, "cache", lambda root=None, own=True: os.path.join(folder, "cache")), \
-                mock.patch("callboard.envcheck.dev_requirements", lambda: []):
+                mock.patch("callboard.envcheck.dev_requirements", list):
             self.assertEqual(previews.requirements(), ["-r", "requirements_test.txt"])
             python, said, why = previews.environment("/usr/bin/python3.16", "3.16.0a2", ["homeassistant", "pytest-homeassistant-custom-component"], False, bar)
             where = os.path.join(folder, "cache", "previews", "3.16.0a2")
@@ -12765,7 +12779,7 @@ class PreviewsHomeAssistantTests(unittest.TestCase):
         release asks for is the oldest its requires-python allows; a day after a moment of PyPI's is as pip takes it."""
         from callboard import previewsha as ha
         order = ["2024.11.0", "2026.12.0b3", "2026.12.0", "2026.12.1", "2027.1.0.dev202612090216", "2027.1.0b0", "2027.1.0"]
-        self.assertEqual(sorted(reversed(order), key=ha.key), order)
+        self.assertEqual(sorted(order, key=ha.key), order)
         self.assertEqual([v for v in order if ha.released(v)], ["2024.11.0", "2026.12.0", "2026.12.1", "2027.1.0"])
         self.assertEqual(ha.key("latest"), (0,))
         self.assertEqual((ha.floor(">=3.14.2"), ha.floor(">=3.12.0,<3.14"), ha.floor("")), ("3.14", "3.12", ""))
@@ -12805,10 +12819,10 @@ class PreviewsHomeAssistantTests(unittest.TestCase):
         def pin(kit: str) -> str:
             asked.append(kit)
             return pins[kit]
-        self.assertEqual(ha.old_kit("2024.6.3", dict.fromkeys(pins, {}), pin), ("0.13.53", "2024.6.3"))
+        self.assertEqual(ha.old_kit("2024.6.3", {k: {} for k in pins}, pin), ("0.13.53", "2024.6.3"))
         self.assertLess(len(asked), 10)
-        self.assertEqual(ha.old_kit("2024.6.30", dict.fromkeys(pins, {}), pin), ("0.13.60", "2024.7.0"))   # (none pins it: the next it has)
-        self.assertEqual(ha.old_kit("2030.1.0", dict.fromkeys(pins, {}), pin), ("", ""))
+        self.assertEqual(ha.old_kit("2024.6.30", {k: {} for k in pins}, pin), ("0.13.60", "2024.7.0"))   # (none pins it: the next it has)
+        self.assertEqual(ha.old_kit("2030.1.0", {k: {} for k in pins}, pin), ("", ""))
 
     def test_the_rows_are_kept_for_the_day(self):
         """The rows are asked of PyPI once a day: kept in the project's cache, asked again a day on, with --fresh, or
@@ -12845,7 +12859,7 @@ class PreviewsHomeAssistantTests(unittest.TestCase):
         last Home Assistant); and the integration's modules are each named to Python, a deprecation in one an error."""
         from callboard import previewsha as ha
         folder = self.project()
-        with mock.patch.object(ha, "ROOT", folder), mock.patch("callboard.envcheck.dev_requirements", lambda: []):
+        with mock.patch.object(ha, "ROOT", folder), mock.patch("callboard.envcheck.dev_requirements", list):
             self.assertEqual(ha.others(folder), ["freezegun>=1.5"])
             self.assertEqual(ha.names_old_kit(folder), "requirements_test.txt")
             self.assertEqual(ha.integration(folder), ("custom_components/demo", "demo"))
@@ -13068,11 +13082,11 @@ class PreviewsHomeAssistantTests(unittest.TestCase):
         clean = self.LOG.format(setup=self.SETUP, more="")
         errors, warnings_, up = ha.findings(clean, "demo", True)
         self.assertEqual((errors, up), ([], True))
-        self.assertEqual(warnings_, ["WARNING [homeassistant.helpers.frame] Detected that custom integration 'demo' calls async_forward_entry_setup, which is deprecated "
-                                     "and will stop working in Home Assistant 2027.6 at custom_components/demo/__init__.py, line 12"])
+        self.assertEqual(warnings_, [("WARNING [homeassistant.helpers.frame] Detected that custom integration 'demo' calls async_forward_entry_setup, which is deprecated "
+                                      "and will stop working in Home Assistant 2027.6 at custom_components/demo/__init__.py, line 12")])
         errors, _, _ = ha.findings(self.LOG.format(setup=self.SETUP, more=self.ERROR), "demo", True)
-        self.assertEqual(errors, ["ERROR [homeassistant.config_entries] Error setting up entry Demo for demo\nTraceback (most recent call last):\n"
-                                  "  File \"/config/custom_components/demo/__init__.py\", line 29, in async_setup_entry\n    hass.data[\"nope\"]\nKeyError: 'nope'"])
+        self.assertEqual(errors, [("ERROR [homeassistant.config_entries] Error setting up entry Demo for demo\nTraceback (most recent call last):\n"
+                                   "  File \"/config/custom_components/demo/__init__.py\", line 29, in async_setup_entry\n    hass.data[\"nope\"]\nKeyError: 'nope'")])
         self.assertEqual(ha.findings(self.LOG.format(setup="", more=""), "demo", True)[0], ["Home Assistant started, and never set up demo: its log says nothing of its setup"])
         self.assertEqual(ha.findings(self.LOG.format(setup="", more=""), "demo", False)[0], [])   # (no entry: nothing was to set it up)
         retry = "2026-12-09 20:05:42.100+00:00 WARNING (MainThread) [homeassistant.config_entries] Config entry 'Demo' for demo integration not ready yet: no answer; Retrying in background\n"
@@ -13289,7 +13303,7 @@ class PreviewsHomeAssistantTests(unittest.TestCase):
                                    ("started", lambda t, row, ref, pkg, domain, held: ran.append(("start", row.name, ref)) or "")):
                     stack.enter_context(mock.patch.object(ha, name, fake))
                 stack.enter_context(mock.patch.object(pi, "docker_up", lambda say=None: up))
-                stack.enter_context(mock.patch.object(pi, "sweep", lambda: []))
+                stack.enter_context(mock.patch.object(pi, "sweep", list))
                 stack.enter_context(mock.patch.object(ha.shutil, "which", lambda name: "/usr/bin/docker" if has else None))
                 return ha.in_images(t, kinds, "custom_components/demo", "demo", None, ["-k", "x"], (), False), t
         n, t = images(["image", "dev"])
@@ -13523,7 +13537,7 @@ class PreviewsImageTests(unittest.TestCase):
             def __exit__(self, *a):
                 return False
 
-        with self.image(image_tests=("OptimizerTests",), imports=("compression.zstd",), web="dev", env=("MY_TARGETS=future",)) as (pi, folder):
+        with self.image(image_tests=("OptimizerTests",), imports=("compression.zstd",), web="dev", env=("MY_TARGETS=future",)) as (pi, _folder):
             def build(tag, args, verbose):
                 line = pi.Line("Building")
                 line.show("#3 RUN x", 3, None)
@@ -13577,7 +13591,7 @@ class PreviewsImageTests(unittest.TestCase):
         self.assertEqual([r["said"] for r in recs if "said" in r][-1], f"Ran on {image_name}")
         # a project that names no classes for the image: every test may need its tools — the whole suite in it, once built
         runs.clear()
-        with self.image() as (pi, folder), mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}), mock.patch.object(sys, "stdout", io.StringIO()), \
+        with self.image() as (pi, _folder), mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}), mock.patch.object(sys, "stdout", io.StringIO()), \
                 mock.patch.object(pi, "TESTS", [20]), mock.patch.object(pi, "build_image", return_value=True), \
                 mock.patch.object(pi, "docker_cpus", return_value=2), mock.patch.object(pi.budget, "each", return_value=16), \
                 mock.patch.object(pi.subprocess, "Popen", Proc), mock.patch.object(pi.subprocess, "run", return_value=mock.Mock(returncode=0)):
@@ -13673,7 +13687,7 @@ class PreviewsImageTests(unittest.TestCase):
 
             def wait(self, timeout=None):
                 return 1
-        with self.image() as (pi, folder), mock.patch.object(future, "has_buildkit", return_value=True), mock.patch.object(future, "docker_cpus", return_value=0), \
+        with self.image() as (_pi, folder), mock.patch.object(future, "has_buildkit", return_value=True), mock.patch.object(future, "docker_cpus", return_value=0), \
                 mock.patch.object(future.subprocess, "Popen", Build), \
                 mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": ""}), contextlib.redirect_stdout(io.StringIO()) as shown, \
                 self.assertRaises(future.DockerBroken) as raised:
@@ -13686,12 +13700,12 @@ class PreviewsImageTests(unittest.TestCase):
         self.assertIn(io_error, shown.getvalue())
         # a download the build needs failing is not the code's doing either: not run, to run again
         out[1] = "curl: (6) Could not resolve host: ffmpeg.org"
-        with self.image() as (pi, folder), mock.patch.object(future, "has_buildkit", return_value=True), mock.patch.object(future, "docker_cpus", return_value=0), \
+        with self.image() as (_pi, folder), mock.patch.object(future, "has_buildkit", return_value=True), mock.patch.object(future, "docker_cpus", return_value=0), \
                 mock.patch.object(future.subprocess, "Popen", Build), mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": ""}), \
                 contextlib.redirect_stdout(io.StringIO()), self.assertRaises(future.FetchFailed):
             future.build_image("3.16.0a2-slim-trixie", [], False)
         # the route by hand: not run, Docker's failure and its fix said, never "no such tag yet, or the build fails there"
-        with self.image() as (pi, folder), mock.patch.object(future.shutil, "which", return_value="/usr/bin/docker"), mock.patch.object(future, "docker_up", return_value=""), \
+        with self.image() as (_pi, folder), mock.patch.object(future.shutil, "which", return_value="/usr/bin/docker"), mock.patch.object(future, "docker_up", return_value=""), \
                 mock.patch.object(future, "has_buildkit", return_value=True), mock.patch.object(future, "TESTS", [6]), \
                 mock.patch.object(future, "build_image", side_effect=future.DockerBroken(io_error)), \
                 contextlib.redirect_stdout(io.StringIO()) as shown:
@@ -13713,7 +13727,7 @@ class PreviewsImageTests(unittest.TestCase):
 
             def __exit__(self, *a):
                 return False
-        with self.image(image_tests=("OptimizerTests",)) as (pi, folder), mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}), contextlib.redirect_stdout(io.StringIO()) as shown, \
+        with self.image(image_tests=("OptimizerTests",)) as (_pi, folder), mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}), contextlib.redirect_stdout(io.StringIO()) as shown, \
                 mock.patch.object(future, "TESTS", [520]), mock.patch.object(future, "build_image", side_effect=future.DockerBroken(io_error)), \
                 mock.patch.object(future, "docker_cpus", return_value=1), mock.patch.object(future, "fetch_node", return_value=None), \
                 mock.patch.object(future, "install_web", return_value=[]), \
@@ -13781,7 +13795,7 @@ class PreviewsImageTests(unittest.TestCase):
         # an image whose Python lacks what the project needs of it: a failure, said, nothing run in it
         runs.clear()
         killed.set()
-        with self.image(imports=("compression.zstd",)) as (pi, folder), mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}), mock.patch.object(sys, "stdout", io.StringIO()) as out, \
+        with self.image(imports=("compression.zstd",)) as (_pi, _folder), mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}), mock.patch.object(sys, "stdout", io.StringIO()) as out, \
                 mock.patch.object(future, "build_image", return_value=True), mock.patch.object(future, "docker_cpus", return_value=1), \
                 mock.patch.object(future.subprocess, "Popen", Proc), mock.patch.object(future.subprocess, "run", return_value=mock.Mock(returncode=1)):
             rc = future.parallel_route("3.16.0a1-slim-trixie", [], [], None, [])
@@ -13885,7 +13899,7 @@ class PreviewsImageTests(unittest.TestCase):
         run's, its own, or anything else kept there — and does so even where Docker doesn't answer."""
         from callboard import previewsimage as future
         me = os.getpid()
-        with self.image() as (pi, folder):
+        with self.image() as (pi, _folder):
             for name in ("lent-111-image", "lent-111-plain", "lent-222-image", f"lent-{me}-web", "node", "lent-x-image"):
                 os.makedirs(os.path.join(pi.KEPT, name))
             _write(pi.KEPT, "lent-333-image", "a file, not a run's folder")
@@ -13935,7 +13949,7 @@ class PreviewsImageTests(unittest.TestCase):
         self.assertEqual((d["kind"], d["python"], d["build"]["ok"], d["picks"][0]["name"], d["picks"][0]["channel"]), ("future", "3.16.0a1-slim-trixie", True, "Python", "alpha"))
         self.assertEqual((d["parts"]["plain"]["passed"], d["parts"]["image"]["failed"]), (5, 1))
         self.assertEqual(d["results"], {"plain": {"rc": 0, "last": "ran on python:3.16.0a1-slim-trixie"}, "image": {"rc": 1, "last": f"ran on {image_name}"}})
-        mounted = runs[0][[i for i, a in enumerate(runs[0]) if a.startswith("CALLBOARD_DETAIL=/detail/")][0] - 2].split(":")[0]
+        mounted = runs[0][next(i for i, a in enumerate(runs[0]) if a.startswith("CALLBOARD_DETAIL=/detail/")) - 2].split(":")[0]
         self.assertFalse(os.path.exists(mounted))   # (the folder mounted in: gone once the page is written)
 
     def test_the_container_gets_a_node_that_starts(self):
@@ -13943,9 +13957,9 @@ class PreviewsImageTests(unittest.TestCase):
         image (the tests that need no tools, while the image builds) the libatomic it needs, which only the project's
         image has: a node that doesn't start is given it, tried again, and said when it still doesn't. A project that
         names no node gets none."""
-        with self.image(node_arg="NODE_TAG") as (pi, folder):
+        with self.image(node_arg="NODE_TAG") as (pi, _folder):
             setup = pi.setup_there()
-        with self.image() as (pi, folder):
+        with self.image() as (pi, _folder):
             plain = pi.setup_there()
             self.assertEqual(pi.browser_setup(), "true")
         self.assertNotIn("node", plain)
@@ -13971,7 +13985,7 @@ class PreviewsImageTests(unittest.TestCase):
         in the container, tried three times: a mirror or the network failing once leaves no test without them; failing
         every time, it's said, with what it means. Packages already there aren't asked for again."""
         true = shutil.which("true") or "/usr/bin/true"   # (a Mac has it in /usr/bin only, Linux in /bin too)
-        with self.image(packages=("rsync", "git")) as (pi, folder):
+        with self.image(packages=("rsync", "git")) as (pi, _folder):
             setup = pi.setup_there()
         for fails, added in ((2, True), (3, False), (-1, True)):
             with tempfile.TemporaryDirectory() as d:   # (an apt-get that fails ``fails`` times, then installs both; a dpkg that says whether both are there)
@@ -14001,7 +14015,7 @@ class PreviewsImageTests(unittest.TestCase):
         container went without rsync, git and Chromium's libraries, all of them the distribution's: it's set aside, said,
         and the packages come from the others. The distribution's own failing is never set aside: still not added, said."""
         true = shutil.which("true") or "/usr/bin/true"
-        with self.image(packages=("rsync", "git"), web="dev") as (pi, folder):
+        with self.image(packages=("rsync", "git"), web="dev") as (pi, _folder):
             for broken, added in (("mkvtoolnix.download", True), ("deb.debian.org", False)):
                 with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as bin_:
                     src = os.path.join(d, "sources.list.d")
@@ -14171,7 +14185,7 @@ class PreviewsImageTests(unittest.TestCase):
         self.assertEqual((p.version, p.channel, p.why, p.arg), ("104.0", "stable", "releases only upstream", "MKVTOOLNIX"))
         up.assert_called_once_with("page:https://example.org/ /v(\\d+)/")
         # what the choices become: the build's arguments (the Python's tag in its own ARG), and the table
-        with self.image(snapshots=(self.SNAPSHOT,)) as (pi, folder):
+        with self.image(snapshots=(self.SNAPSHOT,)) as (_pi, _folder):
             picks = [future.Pick("Python", "3.16.0a2", "alpha", "", "python:3.16.0a2-slim-trixie"), future.pick_snapshot(snap, True),
                      future.Pick("MKVToolNix", "103.0", "stable", "", "103.0", arg="MKVTOOLNIX"), future.Pick("oxipng", "10.2.1", "stable", "", "10.2.1", arg="OXIPNG"),
                      future.Pick("libjpeg-turbo", "3.2.90", "pre-release", "", "3.2.90", arg="LIBJPEG_TURBO"), future.Pick("Node", "27.0.0", "nightly", "", "https://x/node.tar.xz"),
@@ -14218,7 +14232,7 @@ class PreviewsImageTests(unittest.TestCase):
                 asked.append(source)
                 raise OSError("no network")
             return newest
-        with self.image(node_arg="NODE_TAG", web="dev", snapshots=(self.SNAPSHOT,)) as (pi, folder), \
+        with self.image(node_arg="NODE_TAG", web="dev", snapshots=(self.SNAPSHOT,)) as (pi, _folder), \
                 mock.patch.object(pi, "hub_tags", return_value=["3.16.0a2-slim-trixie"]), \
                 mock.patch.object(pi, "node_index", side_effect=lambda ch: [{"version": "v26.13.0", "files": ["linux-arm64"]}] if ch == "dist" else []), \
                 mock.patch.object(pi, "github_releases", return_value=[{"tag_name": "v10.3.0"}]), mock.patch.object(pi.upkeep, "_exists", return_value=False), \
@@ -14589,7 +14603,7 @@ class PreviewsImageTests(unittest.TestCase):
             if cmd[:3] == ["docker", "image", "ls"]:
                 return mock.Mock(returncode=0, stdout=f"previews\n{pi.READY}-20000101-abc\n{today}abc\n")
             return mock.Mock(returncode=0, stdout="")
-        with self.image(node_arg="NODE_TAG", web="dev", packages=("rsync", "git")) as (pi, folder), mock.patch.object(pi.subprocess, "run", side_effect=docker), \
+        with self.image(node_arg="NODE_TAG", web="dev", packages=("rsync", "git")) as (pi, _folder), mock.patch.object(pi.subprocess, "run", side_effect=docker), \
                 mock.patch.object(pi, "FRESH", [False]), mock.patch.dict(os.environ, {checks.FRESH_VAR: ""}), contextlib.redirect_stdout(io.StringIO()) as out:
             today = f"{pi.READY}-{time.strftime('%Y%m%d')}-"
             base, want, mount = "python:3.16.0a1-slim-trixie", {"typescript": "7.1.0-dev.1"}, ["-v", "/n/node-v29.tar.xz:/node.tar.xz:ro"]
@@ -14634,13 +14648,13 @@ class PreviewsImageTests(unittest.TestCase):
                 self.assertFalse(any(c[:2] == ["docker", "commit"] for c in calls))
                 self.assertIn(["docker", "rm", "-f", name], calls)
             self.assertIn("setup not kept as a ready image: each container sets itself up", out.getvalue())
-        with self.image() as (pi, folder):   # (nothing for a container to set up: no ready image, Docker not asked)
+        with self.image() as (pi, _folder):   # (nothing for a container to set up: no ready image, Docker not asked)
             self.assertEqual(pi.ready_tag("python:3.16.0a1-slim-trixie", {}, None), "")
 
     def test_a_ready_images_setup_is_passed_over(self):
         """In a ready image's container the setup finds itself done: node isn't unpacked again (it's there, from the
         same tarball: the ready image's key), Chromium's libraries aren't asked for again (marked there when added)."""
-        with self.image(node_arg="NODE_TAG", web="dev") as (pi, folder):
+        with self.image(node_arg="NODE_TAG", web="dev") as (pi, _folder):
             setup, browsers = pi.setup_there(), pi.browser_setup()
         with tempfile.TemporaryDirectory() as d:
             log = os.path.join(d, "log")
@@ -15904,7 +15918,7 @@ class ToolSettingsAtPinTests(unittest.TestCase):
 
     # A value each list and number setting is run with (a choice runs with each of its choices in turn, a switch on): a
     # setting with none here fails test_every_setting_has_a_sample, so a new one is run at its pin the day it's offered.
-    SAMPLES: dict[str, object] = {
+    SAMPLES: ClassVar[dict[str, object]] = {
         "stylelint_skip": ["vendor/**"], "ruff_rules": ["E", "F", "I"], "ruff_line": 100, "ruff_skip": ["build"],
         "pyright_skip": ["build"], "shellcheck_disable": ["SC2086"], "shellcheck_enable": ["require-variable-braces"],
         "actionlint_runners": ["gpu"], "actionlint_variables": ["DEPLOY_ENV"], "govet_skip": ["composites"], "gosec_exclude": ["G104"],
@@ -15918,7 +15932,7 @@ class ToolSettingsAtPinTests(unittest.TestCase):
     # it (said as the setting and its fix, not as the tool's last words), or "left out", where callboard's own reading
     # of it turns it away first (said beside what the tool found). A tool with none here fails
     # test_every_tool_has_a_bad_setting_said, so a new tool's own words for a bad setting are known the day it's added.
-    BAD: dict[str, tuple[str, object, str]] = {
+    BAD: ClassVar[dict[str, tuple[str, object, str]]] = {
         "stylelint": ("stylelint_rules", "stylelint-config-nosuch", "left out"), "eslint": ("eslint_scripts", "nosuch", "left out"),
         "htmlvalidate": ("htmlvalidate_rules", "html-validate:nosuch", "left out"), "typescript": ("typescript_strict", "yes", "left out"),
         "axe": ("axe_standard", "wcag9", "left out"), "pages": ("pages_wait", "soon", "left out"),
@@ -15931,9 +15945,9 @@ class ToolSettingsAtPinTests(unittest.TestCase):
         "bandit": ("bandit_skips", "B101", "left out"), "hadolint": ("hadolint_ignored", "DL3008", "left out"),
     }
     # What each runner's integration is, and a file each tool reads (so it reads its settings, not only starts)
-    INTEGRATION = {"webcheck": "dhtml", "typecheck": "types", "buildcheck": "build", "unittests": "unit"}
+    INTEGRATION: ClassVar[dict[str, str]] = {"webcheck": "dhtml", "typecheck": "types", "buildcheck": "build", "unittests": "unit"}
     PAGE = '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>T</title></head><body><main><h1>T</h1><p>hi</p></main></body></html>\n'
-    FILES = {"stylelint": {"a.css": "a { color: red; }\n"}, "eslint": {"a.js": "var x = 1;\nx += 1;\n", "index.html": '<!DOCTYPE html>\n<html lang="en"><head><title>T</title><script src="a.js"></script></head></html>\n'},
+    FILES: ClassVar[dict[str, Any]] = {"stylelint": {"a.css": "a { color: red; }\n"}, "eslint": {"a.js": "var x = 1;\nx += 1;\n", "index.html": '<!DOCTYPE html>\n<html lang="en"><head><title>T</title><script src="a.js"></script></head></html>\n'},
              "typescript": {"a.js": "export const x = 1;\n", "jsconfig.json": '{"include": ["*.js"]}\n'},
              "axe": {"index.html": PAGE}, "pages": {"index.html": PAGE},
              "htmlvalidate": {"index.html": '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>T</title></head><body><p>hi</p></body></html>\n'},
@@ -15944,8 +15958,8 @@ class ToolSettingsAtPinTests(unittest.TestCase):
              "gosec": {"go.mod": "module example.com/x\n\ngo 1.22\n", "x.go": "package x\n\n// X is one.\nconst X = 1\n"},
              "python": {"pytest.ini": "[pytest]\n", "tests/test_a.py": "def test_a():\n    assert True\n"},
              "go": {"go.mod": "module example.com/x\n\ngo 1.22\n", "x_test.go": "package x\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) {}\n"}}
-    PY = {"pkg/__init__.py": '"""A package."""\n\nX = 1\n'}
-    NEEDS = {"pyright": "node", "stylelint": "node", "eslint": "node", "htmlvalidate": "node", "govet": "go", "gosec": "go", "typescript": "node", "axe": "node", "pages": "node", "go": "go"}
+    PY: ClassVar[dict[str, str]] = {"pkg/__init__.py": '"""A package."""\n\nX = 1\n'}
+    NEEDS: ClassVar[dict[str, str]] = {"pyright": "node", "stylelint": "node", "eslint": "node", "htmlvalidate": "node", "govet": "go", "gosec": "go", "typescript": "node", "axe": "node", "pages": "node", "go": "go"}
 
     def project(self, tool: str, values: dict[str, object] | None = None, own: dict[str, object] | None = None, local: dict[str, object] | None = None,
                 files: dict[str, str] | None = None, rules: bool = False) -> str:
@@ -16104,9 +16118,9 @@ class ToolSettingsAtPinTests(unittest.TestCase):
         # a value it names that isn't the list's own: its key is run with more than the list (the standards' rules), so
         # it isn't said as the list's
         other = sc.explain("ruff", "error: invalid value 'UP045' for '--extend-select <RULE_CODE>'", [{"layer": "mine", "values": {"ruff_rules": ["E"]}}], {})
-        self.assertEqual((other and other.option, other and other.notice("0.1.0")), (None, "Ruff 0.1.0 couldn't start with the settings it was run with: invalid value 'UP045' for "
+        self.assertEqual((other and other.option, other and other.notice("0.1.0")), (None, ("Ruff 0.1.0 couldn't start with the settings it was run with: invalid value 'UP045' for "
                          "'--extend-select <RULE_CODE>'. To fix: check what Ruff is run with (its settings files, and the standards it's held to): a newer Ruff may have renamed "
-                         "or removed one of them, and its release notes say"))
+                         "or removed one of them, and its release notes say")))
         for why in ("npx: command not found", "no answer within 300 seconds", "Ruff didn't run: exit 2"):   # (not a setting's)
             self.assertIsNone(sc.explain("ruff", why, layers, files), why)
         self.assertEqual(sc.told("ERROR: Illegal convention 'nosuch'. Possible conventions: pep257, numpy, google\nERROR: in file: /p/.pydocstyle"),
@@ -16265,7 +16279,7 @@ class ToolSettingsAtPinTests(unittest.TestCase):
                     raise e
 
         def one(case):
-            name, _key, tool, files, own, local = case
+            _name, _key, tool, files, own, local = case
             folder = self.project(tool, own=own, local=local, files=files, rules=True)
             package = json.loads(_read(os.path.join(folder, "package.json"), encoding="utf-8")) if os.path.isfile(os.path.join(folder, "package.json")) else None
             own_files = toolsettings.files(folder, ("", package) if package is not None else None)
@@ -16680,7 +16694,7 @@ class CoverageReportTests(unittest.TestCase):
             fh.write(text)
         return path
 
-    WANT = {"src/m.x": {"code": [2, 3, 5], "ran": [2, 5]}}
+    WANT: ClassVar[dict[str, Any]] = {"src/m.x": {"code": [2, 3, 5], "ran": [2, 5]}}
 
     def test_whats_a_test_and_whats_outside(self):
         from callboard import covreport
@@ -16796,13 +16810,13 @@ class LanguageCoverageTests(unittest.TestCase):
     """Each language's functions (the units a fresh line needs a test to reach), what a language's tests saved, and what
     the block says of one its tests couldn't measure (callboard/coverage.py)."""
 
-    SAMPLES = {   # (each language's file, and the functions in it: name and the line it starts on)
+    SAMPLES: ClassVar[dict[str, Any]] = {   # (each language's file, and the functions in it: name and the line it starts on)
         "node": ("m.js", "function add(a, b) {\n  return a + b;\n}\nconst sub = (a, b) => {\n  return a - b;\n};\nclass K {\n  go(x) {\n    if (x) {\n      return 1;\n    }\n  }\n}\n",
                  [("add", 1), ("sub", 4), ("go", 8)]),
-        "jvm": ("M.java", "public class M {\n    public static int add(int a, int b) {\n        if (a > b) {\n            return a;\n        }\n        return a + b;\n    }\n"
-                          "    private String name() {\n        return foo(1);\n    }\n}\n", [("add", 2), ("name", 8)]),
-        "dotnet": ("M.cs", "public static class M\n{\n    public static int Add(int a, int b)\n    {\n        if (a > b)\n        {\n            return a;\n        }\n        return a + b;\n    }\n"
-                           "    private async Task<string> Name()\n    {\n        return await Foo(1);\n    }\n}\n", [("Add", 3), ("Name", 11)]),
+        "jvm": ("M.java", ("public class M {\n    public static int add(int a, int b) {\n        if (a > b) {\n            return a;\n        }\n        return a + b;\n    }\n"
+                           "    private String name() {\n        return foo(1);\n    }\n}\n"), [("add", 2), ("name", 8)]),
+        "dotnet": ("M.cs", ("public static class M\n{\n    public static int Add(int a, int b)\n    {\n        if (a > b)\n        {\n            return a;\n        }\n        return a + b;\n    }\n"
+                            "    private async Task<string> Name()\n    {\n        return await Foo(1);\n    }\n}\n"), [("Add", 3), ("Name", 11)]),
         "ruby": ("m.rb", "module M\n  def self.add(a, b)\n    a + b\n  end\n\n  def valid?\n    true\n  end\nend\n", [("add", 2), ("valid?", 6)]),
         "php": ("M.php", "<?php\nclass M {\n    public static function add(int $a): int {\n        return $a;\n    }\n}\nfunction helper() {\n    return 1;\n}\n", [("add", 3), ("helper", 7)]),
         "rust": ("lib.rs", "pub fn add(a: i32) -> i32 {\n    if a > 1 {\n        return 0;\n    }\n    a\n}\n\nasync fn later() {}\n", [("add", 1), ("later", 8)]),
@@ -16884,7 +16898,7 @@ class LanguageLintTests(unittest.TestCase):
     (callboard/languages.toml's validation), each a toggle of [types] on where that language's tests are set up, run through
     checks.command (a toolchain's own, or at its pin), what it says read as findings, and a run it couldn't make said."""
 
-    OTHERS = {"python", "go", "node", "shell"}   # (their checks: Python Validation's own tools, go vet, DHTML, Build Validation)
+    OTHERS: ClassVar[set[str]] = {"python", "go", "node", "shell"}   # (their checks: Python Validation's own tools, go vet, DHTML, Build Validation)
 
     def test_every_language_has_its_linter_on_with_its_tests(self):
         from callboard import catalog, checks, install, languages, typecheck
@@ -16980,7 +16994,7 @@ class LanguageLintTests(unittest.TestCase):
 
         t = unittests.Tally()
         with mock.patch.object(unittests, "ROOT", folder), mock.patch.object(unittests.subprocess, "run", run), mock.patch.object(unittests, "stream", stream), \
-                mock.patch.object(unittests, "xcode_env", lambda: {}), mock.patch.object(unittests.install, "tracked", lambda root: files):
+                mock.patch.object(unittests, "xcode_env", dict), mock.patch.object(unittests.install, "tracked", lambda root: files):
             unittests.run_swift(t)
         test = next(c for c in seen if c[:2] == ["xcodebuild", "test"])
         self.assertEqual(test[2:6], ["-project", "App.xcodeproj", "-scheme", "App"])
@@ -16992,7 +17006,7 @@ class LanguageLintTests(unittest.TestCase):
         t = unittests.Tally()
         with mock.patch.object(unittests, "ROOT", folder), mock.patch.object(unittests.subprocess, "run", run), \
                 mock.patch.object(unittests, "stream", lambda *a, **k: (66, "xcodebuild: error: Scheme App is not currently configured for the test action.\n")), \
-                mock.patch.object(unittests, "xcode_env", lambda: {}), mock.patch.object(unittests.install, "tracked", lambda root: files):
+                mock.patch.object(unittests, "xcode_env", dict), mock.patch.object(unittests.install, "tracked", lambda root: files):
             unittests.run_swift(t)
         self.assertEqual((t.failed, t.skipped, t.skips), (0, 1, [{"test": "xcodebuild test · App", "why": "no tests in scheme App"}]))
 
@@ -17143,7 +17157,7 @@ class LanguageLintTests(unittest.TestCase):
             self.assertEqual(len(calls), n + 1)   # (its jars gone from the build tool's cache: fetched again)
             self.assertEqual(checks.command("jacoco"), (None, "JaCoCo is put on by the project's own build tool (Maven or Gradle), not run alone"))
         tool = checks.tools()["clangtidy"]
-        venv, exe = checks._venv("clangtidy", tool, cache)
+        _venv, exe = checks._venv("clangtidy", tool, cache)
         os.makedirs(os.path.dirname(exe))
         open(exe, "w").close()
         with mock.patch.object(checks, "CACHE", cache):
@@ -17847,7 +17861,7 @@ class ReleaseEdgeTests(unittest.TestCase):
         [tags] has (alpha, beta, release candidate) with the tag it would make — made from the page, never pushed — and
         once there's work uncommitted, none of them, with why."""
         from callboard import devui
-        folder, _env_ = self.project(extra='[gate.release]\nbranches = ["main"]\ntags = ["release"]\n\n')
+        folder, _env = self.project(extra='[gate.release]\nbranches = ["main"]\ntags = ["release"]\n\n')
         toml = os.path.join(folder, "callboard.toml")
         _write(folder, "callboard.toml", _read(toml, encoding="utf-8").replace('[branches]\nrelease = "main"\n\n', "").replace('[tags]\nrelease = "v{version}"\n',
                '[tags]\nrelease = "v{version}"\nfreeze = "v{version}-rc.{n}"\npreview = "v{version}-beta.{n}"\nalpha = "v{version}-alpha.{n}"\n'))
@@ -17893,7 +17907,7 @@ class ReleaseEdgeTests(unittest.TestCase):
         (/api/config) where it goes, each saying it's being read meanwhile. Within one read git's asked each question
         once, and the integrations listed once for every rule asked of them."""
         from callboard import devui, memo, policy, release
-        folder, _env_ = self.project(extra='[gate.release]\nbranches = ["main"]\ntags = ["release"]\n\n')
+        folder, _env = self.project(extra='[gate.release]\nbranches = ["main"]\ntags = ["release"]\n\n')
         toml = os.path.join(folder, "callboard.toml")
         _write(folder, "callboard.toml", _read(toml, encoding="utf-8").replace('[branches]\nrelease = "main"\n\n', "").replace('[tags]\nrelease = "v{version}"\n',
                '[tags]\nrelease = "v{version}"\nfreeze = "v{version}-rc.{n}"\npreview = "v{version}-beta.{n}"\nalpha = "v{version}-alpha.{n}"\n'))
@@ -18146,7 +18160,7 @@ class ShippedPageChecksTests(unittest.TestCase):
         return popen
 
     # (the checks of a table of routes: a project with no copy of the routes has no table to hold, so they go with it)
-    NEEDS = {c: "needs routes_declared, left out here" for c in ("undeclared_refused", "limits_held", "malformed_no_fault", "outside_files_kept", "no_fetch_on_read", "no_command_on_read", "no_open_redirect", "asks_as_declared")}
+    NEEDS = dict.fromkeys(("undeclared_refused", "limits_held", "malformed_no_fault", "outside_files_kept", "no_fetch_on_read", "no_command_on_read", "no_open_redirect", "asks_as_declared"), "needs routes_declared, left out here")
 
     def test_what_a_project_leaves_out_needs_its_reason(self):
         mod, _ = self.shipped('[templates.pagechecks]\nopt_out = "no pages: a command line tool"\n')
@@ -18218,8 +18232,8 @@ class ShippedPageChecksTests(unittest.TestCase):
                          sorted([("test_left_out_focus_holds", "opted out in callboard.toml: the search box takes the focus on purpose"),
                                  *((f"test_left_out_{c}", f"opted out in callboard.toml: {why}") for c, why in self.NEEDS.items())]))
         self.assertEqual(sorted(t.id().rsplit(".", 1)[1] for t, _ in got.failures), ["test_page_1_x", "test_page_3_z"])
-        self.assertIn("the menu closed on a redraw, on /x", dict((t.id().rsplit(".", 1)[1], w) for t, w in got.failures)["test_page_1_x"])
-        self.assertIn("the page checks ended with this page not checked", dict((t.id().rsplit(".", 1)[1], w) for t, w in got.failures)["test_page_3_z"])
+        self.assertIn("the menu closed on a redraw, on /x", {t.id().rsplit(".", 1)[1]: w for t, w in got.failures}["test_page_1_x"])
+        self.assertIn("the page checks ended with this page not checked", {t.id().rsplit(".", 1)[1]: w for t, w in got.failures}["test_page_3_z"])
         self.assertEqual(len(ran), 1)   # (one run for every page's test)
         self.assertEqual(ran[0][3:], ["--stream", "--skip=focus_holds," + ",".join(self.NEEDS), "--leave-out=.clock"])
         for said, kind, why in (("not JSON at all", "failed", "the page checks didn't run: not JSON at all"),
@@ -18663,7 +18677,7 @@ class RunnerEdgeTests(unittest.TestCase):
 
     JUNIT = ('<testsuite><testcase classname="a.B" name="passes"/><testcase classname="a.B" name="fails"><failure message="no">at x</failure></testcase>'
              '<testcase classname="a.B" name="breaks"><error/></testcase><testcase name="skips"><skipped/></testcase></testsuite>')
-    RAN = {"src/a.x": {"code": [1, 2], "ran": [1]}}
+    RAN: ClassVar[dict[str, Any]] = {"src/a.x": {"code": [1, 2], "ran": [1]}}
     LCOV = "SF:{root}/src/a.x\nDA:1,1\nDA:2,0\nend_of_record\n"
     COBERTURA = ('<coverage><packages><package><classes><class filename="{root}/src/a.x"><lines><line number="1" hits="1"/>'
                  '<line number="2" hits="0"/></lines></class></classes></package></packages></coverage>')
@@ -18956,7 +18970,7 @@ class RunnerEdgeTests(unittest.TestCase):
         listing = '{"project": {"schemes": ["App"]}}'
 
         def went(run, said=(0, ""), files=files, covering=False, writes=None):
-            with mock.patch.object(u, "xcode_env", lambda: {}), mock.patch.object(u.install, "tracked", lambda root: files):
+            with mock.patch.object(u, "xcode_env", dict), mock.patch.object(u.install, "tracked", lambda root: files):
                 return self.went(u.run_swift, said, writes, covering=covering, run=run)
 
         def raising(err):
@@ -19058,7 +19072,7 @@ class RunnerEdgeTests(unittest.TestCase):
         self.assertTrue(asked[0][0].endswith("-coverage"))
         self.assertIn("-DCMAKE_C_FLAGS=--coverage", self.seen[-4])
 
-    TAP = ["t/basic.t .. ", "1..3", "ok 1 - adds", "not ok 2 - breaks", "#   Failed test 'breaks'", "#   at t/basic.t line 9.", "ok 3 # skip no network",
+    TAP: ClassVar[list[str]] = ["t/basic.t .. ", "1..3", "ok 1 - adds", "not ok 2 - breaks", "#   Failed test 'breaks'", "#   at t/basic.t line 9.", "ok 3 # skip no network",
            "t/more.t .. ok 1 - late", "not ok 2 - known # TODO later", "ok 3", "1..3"]
 
     def test_perls_tests_are_proves_tap_their_coverage_devel_covers(self):
@@ -19492,7 +19506,7 @@ class WardrobeEdgeTests(unittest.TestCase):
               '_NONE = {"colors": {}}\nBUILT_IN = [{"id": "classic", "light": _NONE, "dark": _NONE, "fonts": {"body": "Inter"}, "decor": {"vines": True}},\n'
               '            dict({"id": "night", "dark": _NONE}, decor={**{"stars": 3}})]\n'
               'NOT_DATA = os.sep\nLATER = NOT_DATA\nx, y = 1, 2\n\n\ndef css(theme):\n    """Left out."""\n    return "body{}"   # (and this)\n')
-    FILES = {"app/web/app.css": "body{color:#111}\n.btn{color:blue}\n#pop .x{margin:0}\n", "app/web/index.html": "<!doctype html><html><body><p>hi</p></body></html>\n",
+    FILES: ClassVar[dict[str, Any]] = {"app/web/app.css": "body{color:#111}\n.btn{color:blue}\n#pop .x{margin:0}\n", "app/web/index.html": "<!doctype html><html><body><p>hi</p></body></html>\n",
              "app/web/app.js": 'el.style.color = "red";\n', "app/web/logo.svg": "<svg/>", "app/themes.py": THEMES, "demo.py": "# the demo\n"}
 
     def app(self, settings: str | None = None, **files: str) -> tuple[str, Any]:
@@ -20444,10 +20458,10 @@ class OnlyAPersonTests(unittest.TestCase):
     def test_an_agent_anywhere_above_is_found_and_a_loop_or_a_gap_ends_the_walk(self):
         h = self.human
         tree = {10: (9, "bash -c callboard tool style approve"), 9: (8, "script -q /dev/null bash"), 8: (7, "zsh"), 7: (1, "claude"), 1: (0, "/sbin/launchd")}
-        self.assertEqual([p for p, _ in h.parents(10, ps=lambda pid: tree.get(pid))], [10, 9, 8, 7, 1])
+        self.assertEqual([p for p, _ in h.parents(10, ps=tree.get)], [10, 9, 8, 7, 1])
         with mock.patch.object(h.os, "getppid", lambda: 10):
-            self.assertEqual(h.agent_parent(ps=lambda pid: tree.get(pid)), "claude (process 7)")
-            self.assertIsNone(h.agent_parent(ps=lambda pid: {**tree, 7: (1, "Terminal")}.get(pid)))
+            self.assertEqual(h.agent_parent(ps=tree.get), "claude (process 7)")
+            self.assertIsNone(h.agent_parent(ps={**tree, 7: (1, "Terminal")}.get))
         self.assertEqual(len(h.parents(5, ps=lambda pid: (5, "zsh"))), 1)   # (its own parent: once)
         self.assertEqual(h.parents(5, ps=lambda pid: None), [])
 
@@ -21097,7 +21111,7 @@ class PageServerTests(unittest.TestCase):
         import http.server
 
         from callboard import devpage
-        seen, out = self.served(lambda b, seen, url, token: None, idle=(0.3, "callboard ui"))
+        _seen, out = self.served(lambda b, seen, url, token: None, idle=(0.3, "callboard ui"))
         self.assertIn("No one has used the page for 0 minutes, so it's closed: callboard ui opens it again.", out)
         with mock.patch.object(http.server.ThreadingHTTPServer, "serve_forever", mock.Mock(side_effect=KeyboardInterrupt)):
             self.assertEqual(_told(devpage.serve, "tests", lambda token: "", open_browser=False, table=self.table())[0], None)   # (Ctrl-C: stopped, nothing more said)
@@ -21436,7 +21450,7 @@ class DependenciesEdgeTests(unittest.TestCase):
     def test_a_key_is_not_carried_off_host_by_a_redirect(self):
         """GitHub's token and NVD's apiKey go on a redirect only to the scheme, host and port they were given for:
         upkeep's opener (cves.py's too) and pins.py's drop them anywhere else (F-4-2026-001)."""
-        folder, upkeep = self.tool()
+        _folder, upkeep = self.tool()
         from callboard import pins
         from callboard import upkeep as shared  # (the one pins.py opens with)
 
@@ -21464,11 +21478,11 @@ class DependenciesEdgeTests(unittest.TestCase):
         self.assertEqual(asked, ["https://api.github.com/repos/o/r/releases/latest"])
 
     def test_upstream_is_asked_over_https_ipv4_first(self):
-        folder, upkeep = self.tool()
+        _folder, upkeep = self.tool()
         import socket
 
         class Sock:
-            made: list = []
+            made: ClassVar[list[Any]] = []
 
             def __init__(self, family, kind, proto):
                 self.family, self.said = family, []
@@ -21660,7 +21674,7 @@ class CoverageEdgeTests(unittest.TestCase):
         with self.at(folder, coverage, "stable"):
             coverage.save({"src/a.py": [1, 4, 5, 6, 9], "src/b.py": [1, 2]}, "passed")
             with mock.patch.object(coverage, "measure_unedited", unedited), mock.patch("callboard.progress.feeding", lambda: True):
-                rc, out = _told(coverage.main, ["--callboard"])
+                _rc, out = _told(coverage.main, ["--callboard"])
             self.assertEqual(measured, [head], out)
             self.assertIn(f"(no coverage kept of the code before the edits: its tests run once on a copy of {head[:7]})", out)
             self.assertIn("every line 62.5%: the unedited code's was 100.0%", out)
@@ -21672,7 +21686,7 @@ class CoverageEdgeTests(unittest.TestCase):
             self.assertEqual(len(measured), 1)
             os.unlink(coverage.UNEDITED)
             with mock.patch.object(coverage, "measure_unedited", lambda commit: None):
-                rc, out = _told(coverage.main, ["--callboard"])
+                _rc, out = _told(coverage.main, ["--callboard"])
             self.assertIn("the code before the edits couldn't be measured", out)
             # (what another gate's rules make of the same numbers: its own bars, where it measures the same way)
             asked: dict = {}
@@ -21698,7 +21712,7 @@ class CoverageEdgeTests(unittest.TestCase):
                     _write(some(env)["CALLBOARD_CACHE"], "coverage.json", json.dumps(self.saves))
                 self.stdout = iter(["1 test passed\n"])
 
-            saves: Any = {"hit": {"src/a.py": [1, 4, 5, 6], "src/b.py": [1, 2]}}
+            saves: ClassVar[Any] = {"hit": {"src/a.py": [1, 4, 5, 6], "src/b.py": [1, 2]}}
 
             def __enter__(self):
                 return self
@@ -21899,7 +21913,7 @@ class CoverageEdgeTests(unittest.TestCase):
         with self.at(folder, coverage, "stable"):
             # (no git history here: said; where the branch began can't be told: held all the same)
             with mock.patch.object(coverage.checks, "repo_at", lambda: None), mock.patch.object(coverage.checks, "changed_base", mock.Mock(side_effect=OSError("no git"))):
-                rc, out = _told(coverage.main, ["--callboard"])
+                _rc, out = _told(coverage.main, ["--callboard"])
             self.assertIn("(no git history here: every line counted as settled)", out)
             judge, r, names = judged("--callboard")
             self.assertIn("Settled code", names)
@@ -22316,7 +22330,7 @@ class BoardEdgeTests(unittest.TestCase):
             b.frame()
             b.write_state()
 
-    STYLE = {"id": "style", "title": "Style Approval", "cmd": "echo 'looks: 2 waiting'; exit 1", "warn": {"rc": 1, "note": "looks waiting", "more": {"5": "not measured"}},
+    STYLE: ClassVar[dict[str, Any]] = {"id": "style", "title": "Style Approval", "cmd": "echo 'looks: 2 waiting'; exit 1", "warn": {"rc": 1, "note": "looks waiting", "more": {"5": "not measured"}},
              "key": {"key": "r", "cmd": "sleep 0.4; echo cannot open the page >&2; exit 3", "does": "Review", "opens": "the review page", "line": "press r"}}
 
     def test_a_sections_key_and_its_last_step(self):
@@ -22748,7 +22762,7 @@ class LinterEdgeTests(unittest.TestCase):
     """Each linter Code Validation runs (callboard/typecheck.py), when its tool isn't here or doesn't run: said as that,
     with why — never as no findings."""
 
-    FILES = {"a.py": "x = 1\n", "a.go": "package a\n", "a.rb": "x = 1\n", "a.lua": "x = 1\n", "a.swift": "let x = 1\n", "a.kt": "val x = 1\n", "A.java": "class A {}\n",
+    FILES: ClassVar[dict[str, str]] = {"a.py": "x = 1\n", "a.go": "package a\n", "a.rb": "x = 1\n", "a.lua": "x = 1\n", "a.swift": "let x = 1\n", "a.kt": "val x = 1\n", "A.java": "class A {}\n",
              "a.c": "int x;\n", "a.php": "<?php\n", "a.pl": "1;\n", "A.cs": "class A {}\n", "App.sln": "", "go.mod": "module a\n", "vendor/b.rb": "", "a.rockspec": "",
              "pyproject.toml": "[project]\nname = \"a\"\n", "requirements.txt": "x==1\n"}
 
@@ -22868,8 +22882,8 @@ class CVELookEdgeTests(unittest.TestCase):
         stack.enter_context(mock.patch.object(cves, "ROOT", self.folder))
         stack.enter_context(mock.patch.object(cves, "_saved", lambda name: os.path.join(self.kept, name)))
         stack.enter_context(mock.patch.dict(os.environ, {**_QUIET, "CALLBOARD_COPY": "", "NVD_API_KEY": ""}))
-        stack.enter_context(mock.patch.object(cves.time, "sleep", lambda s: self.slept.append(s)))
         self.slept: list = []
+        stack.enter_context(mock.patch.object(cves.time, "sleep", self.slept.append))
 
     def docker(self, info: Any = 0, buildx: Any = 0, build: Any = 0, said: Any = (), inspect: Any = (0, "sha256:abc\n")):
         """docker stood in for: what ``docker info``, ``buildx version``, the build and ``image inspect`` each come to
@@ -23820,7 +23834,7 @@ class PreviewsEdgeTests(unittest.TestCase):
         bar = progress.Progress(1, tty=False, stream=io.StringIO(), bar="future")
         with _run_in(folder, previews, **_QUIET), mock.patch.object(previews.subprocess, "run", run), \
                 mock.patch.object(previews.home, "cache", lambda root=None, own=True: os.path.join(folder, "cache")), \
-                mock.patch("callboard.envcheck.dev_requirements", lambda: []):
+                mock.patch("callboard.envcheck.dev_requirements", list):
             # (what pip lists can't be read: the pre-releases run, and aren't said)
             self.assertEqual(previews.environment("/bin/python3.99", "3.99.0", ["soon"], False, bar), (os.path.join(where, "bin", "python"), [], ""))
             _write(where, "callboard-previews.json", "{not json")   # (what's kept can't be read: made again)
@@ -23892,7 +23906,7 @@ class WebCheckEdgeTests(unittest.TestCase):
     """DHTML's run (callboard/webcheck.py) in this process, Node stood in for: a plan that can't be used, the page
     checks' copy as it stands, and a project with no settings of its own, measured instead of held."""
 
-    FILES = {"web/a.css": ".a { color: red; }\n", "web/index.html": "<!DOCTYPE html>\n<title>T</title>\n", "plan.py": "print('[1, 2]')\n"}
+    FILES: ClassVar[dict[str, str]] = {"web/a.css": ".a { color: red; }\n", "web/index.html": "<!DOCTYPE html>\n<title>T</title>\n", "plan.py": "print('[1, 2]')\n"}
     RULES = '[dhtml.dev]\nerrors = "fail"\nwarnings = "warn"\ninformation = "info"\n'
     DHTML = '[config]\nversion = 2\n\n[integrations.dhtml]\ntitle = "DHTML"\nkind = "checks"\ncmd = "callboard tool webcheck"\n\n'
 
@@ -24117,7 +24131,7 @@ class WebCheckEdgeTests(unittest.TestCase):
                 self.asked, self.count, self.closed = asked, 3, False
                 lent.append(self)
 
-            def __enter__(self) -> Held:
+            def __enter__(self) -> Self:
                 return self
 
             def __exit__(self, *exc: object) -> None:
@@ -24859,7 +24873,7 @@ class InstallEdgeTests(unittest.TestCase):
         self.assertEqual(_read(info, encoding="utf-8"), "*.log\n")
         bare = os.path.realpath(tempfile.mkdtemp(dir=TMP))   # (not a repository: no ignore list, no hook)
         self.assertEqual((install.exclude(bare, True), install.hook_state(bare), install.install_hook(bare)), (False, "nogit", "not a git repository: no hook"))
-        rc, said = _told(install.said_found, [])
+        _rc, said = _told(install.said_found, [])
         self.assertIn("no tests or checks found: add them under [integrations]", said)
 
     def test_the_hook_finds_callboard_where_a_git_app_gives_it_a_bare_path(self):
@@ -25093,7 +25107,7 @@ class PlanEdgeTests(unittest.TestCase):
                           CALLBOARD_COMMIT="abc1234")
         req = {"want": "check", "code": "local", "src": folder, "root": folder, "config": path, "self": "/x/callboard", "orig_args": ["local"],
                "env": env, "tty": True, "label": "Local Copy", "commit": "abc1234 + uncommitted", "action": "check", "sync": None, "checks_only": True}
-        got, ids = plan.build(req, cfg)
+        got, _ids = plan.build(req, cfg)
         self.assertEqual(got["commit"], "abc1234")
         aside = [s for s in got["sections"] if s.get("aside")]
         self.assertEqual([s["id"] for s in aside], ["coverage"])
@@ -26224,12 +26238,12 @@ class RunSpeedTests(unittest.TestCase):
                               "            with self.subTest(n=n):\n                if n:\n                    self.skipTest(f'no {n} today')\n\n"
                               "    @unittest.skip('whole')\n    def test_whole(self):\n        pass\n\n    def test_plain(self):\n        pass\n")
         for workers in ("1", "2"):
-            rc, lines = self.run_tool(folder, "--workers", workers)
+            _rc, lines = self.run_tool(folder, "--workers", workers)
             self.assertRegex(lines[-1], r"^1 skipped · 2 passed · 0 failed · 0 warnings · 3 total · Python \d", (workers, lines))
             self.assertEqual(sorted(x for x in lines if x.startswith("skipped: ")),
                              ["skipped: T.test_parts (n=1) (no 1 today)", "skipped: T.test_parts (n=2) (no 2 today)", "skipped: T.test_whole (whole)"], lines)
         from callboard.progress import FEED, record
-        rc, lines = self.run_tool(folder, "--workers", "1", feed=True)
+        _rc, lines = self.run_tool(folder, "--workers", "1", feed=True)
         last = [r for r in (record(x) for x in lines if x.startswith(FEED)) if r and r.get("bar") == "unit" and "done" in r][-1]
         self.assertEqual((last["done"], last["total"], last["skipped"], last.get("passed", last["done"] - last["skipped"])), (3, 3, 1, 2), last)
 
@@ -26680,7 +26694,7 @@ class RunSpeedTests(unittest.TestCase):
         self.assertTrue(got and all(busy == 4 for done, busy, _ in got if done <= 3), got)
         self.assertGreater(at_once(), 2, got)   # (more of its tests at once than its own part: the other run's, not in use)
         self.assertEqual(os.listdir(runs), [budget.MOST])
-        rc, lines = self.run_tool(folder, "--workers", "1", feed=True)   # (one worker: no queue, no share — at work, of one)
+        _rc, lines = self.run_tool(folder, "--workers", "1", feed=True)   # (one worker: no queue, no share — at work, of one)
         self.assertEqual({(r["workers"], r["busy"], r["has"]) for r in (record(x) for x in lines if x.startswith(FEED)) if r and "done" in r and r.get("label")}, {(1, 1, 1)})
         self.assertEqual(os.listdir(runs), [budget.MOST])
 
@@ -27001,7 +27015,7 @@ class BrowserNewsTests(unittest.TestCase):
         spec.loader.exec_module(mod)
         return mod
 
-    BCD = {"__compat": {}, "Integrity-Policy": {"__compat": {"mdn_url": "https://mdn/Integrity-Policy", "status": {"deprecated": False},
+    BCD: ClassVar[dict[str, Any]] = {"__compat": {}, "Integrity-Policy": {"__compat": {"mdn_url": "https://mdn/Integrity-Policy", "status": {"deprecated": False},
                                                              "support": {"chrome": {"version_added": "138"}, "firefox": [{"version_added": "145"}], "safari": {"version_added": False}}}},
            "X-XSS-Protection": {"__compat": {"status": {"deprecated": True}, "support": {"chrome": {"version_added": "4", "version_removed": "78"}}}},
            "Permissions-Policy": {"__compat": {"support": {}}, "camera": {"__compat": {"mdn_url": "https://mdn/camera", "support": {"chrome": {"version_added": True, "flags": [{}]}}}}}}
@@ -27092,7 +27106,7 @@ class BrowserNewsTests(unittest.TestCase):
         self.assertEqual(json.loads(first)["mdn"]["deprecated"], ["X-XSS-Protection"])
         self.assertEqual(b.Look(self.sources(b), snap).news(), {})
         newer = self.sources(b, chromium=["camera", "deferred-fetch", "new-thing"])
-        with mock.patch.object(b, "answers", lambda: {}), contextlib.redirect_stdout(io.StringIO()) as said:
+        with mock.patch.object(b, "answers", dict), contextlib.redirect_stdout(io.StringIO()) as said:
             self.assertEqual(b.take_snapshot(b.Look(newer, snap)), 1)
         self.assertIn("1 item not answered yet, so the snapshot wasn't taken", said.getvalue())
         self.assertEqual(_read(snap, encoding="utf-8"), first)
@@ -27184,7 +27198,7 @@ class HaQualityTests(unittest.TestCase):
         return "\n".join(out) + "\n"
 
     # (an integration whose code, documentation and tests meet every rule that has a check)
-    WHOLE = {
+    WHOLE: ClassVar[dict[str, str]] = {
         "brand/icon.png": "png",
         "__init__.py": ("async def async_setup(hass, config):\n    hass.services.async_register('stove', 'light', light)\n    return True\n\n\n"
                         "async def light(call):\n    raise HomeAssistantError(translation_domain='stove', translation_key='no_gas')\n\n\n"
@@ -27630,8 +27644,8 @@ class HaQualityTests(unittest.TestCase):
         changed = listed.replace('    Rule("brands", ScaledQualityScaleTiers.BRONZE, validator),\n', "").replace('Rule("devices", ScaledQualityScaleTiers.GOLD', 'Rule(\n        "devices", ScaledQualityScaleTiers.SILVER')
         changed = changed.replace("]\n", '    Rule("matter-ready", ScaledQualityScaleTiers.PLATINUM),\n]\n')
         rc, out = _told(haquality.scale, "2030.2.0", lambda url: changed)
-        self.assertEqual((rc, out), (1, "  matter-ready is new in Home Assistant's scale (platinum): not in callboard/haquality.toml\n  brands is no longer in Home Assistant's scale\n"
-                                        "  devices is silver in Home Assistant's scale, gold here\n54 rules in Home Assistant's scale at 2030.2.0 · 3 differences from callboard/haquality.toml\n"))
+        self.assertEqual((rc, out), (1, ("  matter-ready is new in Home Assistant's scale (platinum): not in callboard/haquality.toml\n  brands is no longer in Home Assistant's scale\n"
+                                         "  devices is silver in Home Assistant's scale, gold here\n54 rules in Home Assistant's scale at 2030.2.0 · 3 differences from callboard/haquality.toml\n")))
 
         def down(url: str) -> str:
             raise OSError("no network")
@@ -27817,9 +27831,9 @@ class HaQualityKitTests(unittest.TestCase):
     project's callboard.toml leaves it out."""
 
     BOARD = '[config]\npackage = "custom_components/stove"\n\n[integrations.haquality]\ntitle = "HA Quality Scale"\nkind = "haquality"\ncmd = "callboard tool haquality"\n'
-    ENTRY = {"title": "Stove", "unique_id": "stove", "data": {"host": "stove.local", "password": "hunter22"},
+    ENTRY: ClassVar[dict[str, Any]] = {"title": "Stove", "unique_id": "stove", "data": {"host": "stove.local", "password": "hunter22"},
              "options": {"auth": {"api_key": "k-123456", "tokens": ["tttt1"]}, "pin": 12, "password_shown": True}}
-    CHECKS = ["sets_up_and_unloads", "reloads", "entities_registered", "entities_named", "entities_in_devices", "diagnostics_redacted", "removes_cleanly"]
+    CHECKS: ClassVar[list[str]] = ["sets_up_and_unloads", "reloads", "entities_registered", "entities_named", "entities_in_devices", "diagnostics_redacted", "removes_cleanly"]
 
     def shipped(self, toml: str = "", entry: Any = ENTRY, **odd: Any) -> tuple[Any, Any, str]:
         """The shipped tests loaded as a project's copy would be, its project a new folder with an integration

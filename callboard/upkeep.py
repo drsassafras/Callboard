@@ -1013,7 +1013,7 @@ def lookup(fresh: bool = False, saved: bool = False, progress=None, extra: int =
     pending, started = {d.name: d for d in DEPS}, time.time()
     while pending:
         if progress is not None:
-            waiting = [n for n in pending]
+            waiting = list(pending)
             at = sorted({WHERE[n] for n in waiting if WHERE.get(n)})
             # (those still asking, of the threads started: the row's "3/9 workers"; the CVEs' one, where there is one, counted at work until the end)
             progress.busy, progress.has = min(len(waiting) + bool(extra), progress.workers or 1), progress.workers or 1

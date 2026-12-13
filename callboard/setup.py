@@ -255,8 +255,8 @@ def plan_here(retry: bool = False) -> Plan:
                         f"make a Python environment for this project in {folder}, from {tilde(sys.executable)}", make_venv(where)))
     todo = reqs + extra
     if todo:
-        p.steps.append((f"install {'this Python package' if len(todo) == 1 else 'these Python packages'} into "
-                        f"{os.path.basename(where)} using its pip: {' '.join(todo)}", pip_install(os.path.join(where, "bin", "python"), todo)))
+        p.steps.append(((f"install {'this Python package' if len(todo) == 1 else 'these Python packages'} into "
+                         f"{os.path.basename(where)} using its pip: {' '.join(todo)}"), pip_install(os.path.join(where, "bin", "python"), todo)))
         for name in extra:
             p.notes.append(f"a test needs {name}, but pyproject.toml's [dependency-groups] dev doesn't list it: add it there, so everyone gets it")
     commands: dict[str, list[str]] = {}

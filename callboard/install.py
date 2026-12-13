@@ -221,7 +221,7 @@ def unit_found(root: str, files: list[str] | None = None) -> dict[str, dict]:
         wrapper = "mvnw" if maven else "gradlew"
         out["jvm"] = {"what": "Java & Kotlin", "from": f"{build} · " + _n(len(jvm), "test file"),
                       "needs": "java" if wrapper in has else "mvn" if maven else "gradle"}
-    # C#: a project that references a test framework's SDK (dotnet test runs each)
+    # A C# project that references a test framework's SDK (dotnet test runs each)
     projs = [f for f in files if f.endswith((".csproj", ".fsproj", ".vbproj"))]
     tested = [f for f in projs if any(w in _text(root, f) for w in ("Microsoft.NET.Test.Sdk", "xunit", "NUnit", "MSTest"))]
     if tested:

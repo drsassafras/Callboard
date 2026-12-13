@@ -198,7 +198,7 @@ def test_classes(root: str) -> list[TestClass]:
         parts = re.split(r"(?m)^class (\w+)\b", _read(os.path.join(root, rel)))
         for i in range(1, len(parts), 2):
             name, body = parts[i], parts[i + 1]
-            if not (name.endswith("Tests") or name.endswith("Test") or name.startswith("Test")):
+            if not (name.endswith(("Tests", "Test")) or name.startswith("Test")):
                 continue
             # (the decorators just above the class are the end of the part before it)
             above = parts[i - 1][-600:].rsplit("\n\n", 1)[-1]

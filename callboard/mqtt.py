@@ -319,7 +319,7 @@ class Project:
         self.own = own_code(self.sources) or (bool(named) and not any(self.sources.values()))
         self.tests = tests_of(root) if self.sources else []
         cited = {PREFIX[key.split("-")[0]] for t in self.tests for key, _ in t["cites"]}
-        self.versions = [v for v in (versions or [])] or [v for v in SPECS if v in said_versions(self.text) or v in cited] or list(SPECS)[:1]
+        self.versions = list(versions or []) or [v for v in SPECS if v in said_versions(self.text) or v in cited] or list(SPECS)[:1]
         self.features = used(self.text, features)
         self.answers = dict(answers or {})
         self.failed = failed_tests(root) if self.tests else []
@@ -424,8 +424,8 @@ class Project:
             if ans is True or (isinstance(ans, str) and ans.strip()):
                 continue
             s = SPECS[v]
-            out.append((v, f"{s['title']} (an OASIS Standard since {s['standard']}) is newer than what this project speaks (MQTT {', '.join(self.versions)}): "
-                           f'answer it in {policy.FILE}, [mqtt.answers] "{v}" = true once it\'s spoken, or the words that say why not'))
+            out.append((v, (f"{s['title']} (an OASIS Standard since {s['standard']}) is newer than what this project speaks (MQTT {', '.join(self.versions)}): "
+                            f'answer it in {policy.FILE}, [mqtt.answers] "{v}" = true once it\'s spoken, or the words that say why not')))
         return out
 
 

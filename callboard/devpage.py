@@ -459,6 +459,7 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
                 return self._send(500, json.dumps({"error": f"{title} hit a fault answering this ({type(e).__name__}: {e}); "
                                                             "what it printed says more"}).encode(), "application/json")
             self._send(200, body, "application/json")
+            return None
 
         def do_GET(self):
             used[0] = time.time()
@@ -484,9 +485,10 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
                 return self._send(404 if where not in routes_get else 403, b"", "text/plain")
             with safewrites.allowed("read", "the dev pages' reads ask git and the tools what is there, with commands that only read"):
                 self._json(routes_get[where], dict(self.asked.query))
+            return None
 
         def do_POST(self):
-            where, _, query = self.path.partition("?")
+            where, _, _query = self.path.partition("?")
             if where == "/csp-report":   # (secureheaders.REPORTS: the browser's own report of something the page did that its policy stopped: said on the terminal. No token of the page's goes with a report: the page's browser alone is asked for)
                 if not self._host_ok():
                     return self._send(403, b"", "text/plain")
@@ -519,6 +521,7 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
             if not self._host_ok() or not self._token_ok() or where not in routes_post:
                 return self._send(403, b"", "text/plain")
             self._json(routes_post[where], dict(self.asked.body or {}))
+            return None
 
     safewrites.install()   # (every write made while a GET is answered is seen from here on)
     memo.serving()   # (pages served from here on: each request asks git itself, nothing kept for the process's life)

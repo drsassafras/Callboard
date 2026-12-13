@@ -167,7 +167,7 @@ TRIAL_WAIT = 900   # seconds a trial run may take (the tool fetched at its new v
 # Which of callboard's check tools runs each tool (its settings' runner, callboard/toolsettings.py's RUNNER; the web's
 # tools that have none of their own settings, here): a tool none of them runs (Trivy, callboard/cves.py's) isn't tried.
 RUNS = {"typescript": "webcheck", "axe": "webcheck", "pages": "webcheck", "caniuse": "webcheck",
-        **{k: "typecheck" for k in ("rubocop", "luacheck", "clangtidy", "ktlint", "pmd")}}   # (each language's linter: Code Validation's)
+        **dict.fromkeys(("rubocop", "luacheck", "clangtidy", "ktlint", "pmd"), "typecheck")}   # (each language's linter: Code Validation's)
 
 
 def _copy(root: str, scratch: str) -> None:
@@ -379,7 +379,7 @@ def main(args: list[str]) -> int:
         return 2
     moved = 0
     for r in rows:
-        said = r["error"] and f"couldn't ask: {r['error']}" or (f"{r['newest']} out ({r['step']})" if r["step"] else "current")
+        said = (r["error"] and f"couldn't ask: {r['error']}") or (f"{r['newest']} out ({r['step']})" if r["step"] else "current")
         print(f"  {r['name']:<12} {r['version']:<10} {said}")
         if args[:1] == ["--move"] and r["step"] and (only or r["step"] != "major"):
             try:

@@ -352,7 +352,7 @@ def css_looks(text: str, where: str = "") -> dict:
         if j == -1:
             break
         head = text[i:j].strip()
-        if head.startswith("@media") or head.startswith("@supports") or head.startswith("@layer"):
+        if head.startswith(("@media", "@supports", "@layer")):
             ctx.append(_head(head))
             i = j + 1
             continue
@@ -673,7 +673,7 @@ def look_files(root: str | None = None) -> list[str]:
     root = root or ROOT
     out = ([THEME_FILE] if THEME_FILE else []) + [f"{WEB_REL}/{n}" for n in STYLESHEETS + SCRIPTS + PAGES]
     out += [k[len("file "):] for k in file_looks(root)]
-    return sorted(set(p for p in out if os.path.lexists(own_file(root, p))))
+    return sorted({p for p in out if os.path.lexists(own_file(root, p))})
 
 
 def looks(root: str | None = None) -> dict:
@@ -887,7 +887,7 @@ def finder(look: str, value) -> dict:
             return {"how": "code"}
         if sel.startswith("@keyframes "):
             return {"how": "animation", "name": sel.split(" ", 1)[1].strip(), "width": 1280, "frames": list(FRAMES)}
-        if sel.startswith("@") or ctx.startswith("@") and not sel:
+        if sel.startswith("@") or (ctx.startswith("@") and not sel):
             return {"how": "code"}
         if "print" in ctx:
             return {"how": "code"}
@@ -1725,8 +1725,8 @@ def _drawing(markup: str) -> tuple[str, list] | None:
         if tag not in _SVG_TAGS or (el.text or "").strip():
             return None
         attrs = []
-        for k, v in el.attrib.items():
-            k = bare(k)
+        for name, v in el.attrib.items():
+            k = bare(name)
             if k not in _SVG_ATTRS or ("url(" in v and not _URL_REF.fullmatch(v.strip())):
                 return None
             attrs.append((k, v))

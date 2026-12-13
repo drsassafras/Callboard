@@ -6,6 +6,7 @@ project's own tools already hold it to, and the checks for the ones Ruff has no 
     found(root)               {key: where}: the standards and the linters the project's own settings say it keeps
     uses(root, key)           where one of them is said ("" none): a toggle's default where the file doesn't set it
     ruff_args(on, root)       Ruff's arguments for the standards that are on (--extend-select, --preview…)
+    pyright_rules(on, own)    pyright's rules the standards that are on turn on, those its own settings don't already set
     pep440(root, cfg) …       a Standards check's findings: [(path, line, col, message, code)]
 
 A standard's toggle is on where callboard.toml doesn't say for the recommended ones (``on``: held where there's Python);
@@ -57,7 +58,8 @@ def settings() -> dict:
     out = {}
     for key, s in catalog().items():
         peps = ", ".join(str(n) for n in s.get("pep") or [])
-        out[key] = policy.Setting("toggle", f"{s['about']} (PEP {peps}{': recommended' if s.get('on') else ''})", tool="typecheck",
+        where = f"PEP {peps}" if peps else s.get("source", "")   # (one that's no PEP's: the rule sets it's drawn from)
+        out[key] = policy.Setting("toggle", f"{s['about']} ({where}{': recommended' if s.get('on') else ''})", tool="typecheck",
                                   on=bool(s.get("on")), label=s["title"])
     return out
 
@@ -103,7 +105,10 @@ def _ruff_selects(cfg: dict, prefix: str) -> bool:
     got = cfg.get("lint")
     lint: dict = got if isinstance(got, dict) else {}
     picked = [str(c) for k in ("select", "extend-select") for c in (lint.get(k) or cfg.get(k) or [])]
-    return any(c == "ALL" or prefix.startswith(c) for c in picked)
+
+    def linter(code: str) -> str:   # (a code's linter, its letters: F is pyflakes, FURB another, so F doesn't cover FURB167)
+        return code.rstrip("0123456789")
+    return any(c == "ALL" or (prefix.startswith(c) and linter(c) == linter(prefix)) for c in picked)
 
 
 def docstring_convention(root: str) -> str:
@@ -272,6 +277,14 @@ def ruff_args(on: list[str], root: str, only: bool = False) -> list[str]:
     return args
 
 
+def pyright_rules(on: list[str], own: dict) -> dict[str, str]:
+    """pyright's rules these standards (their keys) turn on, {rule: level}, for its settings laid over the project's for
+    the run (callboard/typecheck.py's pyright_over): each one the project's own settings (``own``) don't set already,
+    since those hold as the project set them."""
+    cat = catalog()
+    return {rule: level for k in on for rule, level in (cat[k].get("pyright") or {}).items() if rule not in own}
+
+
 # ---------------------------------------------------------------- the Standards check: what Ruff has no rule for
 # PEP 440's version, as the PEP's appendix gives it (a leading v allowed, any case: what pip normalises)
 VERSION = re.compile(r"""
@@ -398,8 +411,7 @@ def pep508(root: str, files: list[str] | None = None) -> list[Problem]:
                 joined += line[:-1] + " "
                 continue
             line, joined = (joined + line).strip(), ""
-            if not line or line.startswith("-") or line.startswith((".", "/", "~")) or re.match(r"^[a-z+]+://", line) \
-                    or line.endswith((".whl", ".tar.gz", ".zip")):
+            if not line or line.startswith(("-", ".", "/", "~")) or re.match(r"^[a-z+]+://", line) or line.endswith((".whl", ".tar.gz", ".zip")):
                 continue
             line = re.split(r"\s+--", line, maxsplit=1)[0]   # (a per-requirement option: --hash=…)
             why = requirement_problem(line)

@@ -159,9 +159,9 @@ def installed(exe: str, names: list[str]) -> dict[str, str]:
             "    except m.PackageNotFoundError:\n        out[n] = ''\nprint(json.dumps(out))")
     try:
         got = subprocess.run([exe, "-c", code, *names], capture_output=True, text=True, timeout=60)
-        return json.loads(got.stdout) if got.returncode == 0 else {n: "" for n in names}
+        return json.loads(got.stdout) if got.returncode == 0 else dict.fromkeys(names, "")
     except (OSError, ValueError, subprocess.TimeoutExpired):
-        return {n: "" for n in names}
+        return dict.fromkeys(names, "")
 
 
 def version_of(exe: str) -> str:

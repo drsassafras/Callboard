@@ -645,7 +645,7 @@ def pick_python(tags: list[str], python: str, debian: str) -> Pick:
         return Pick("Python", finals[0][1].split("-")[0], "stable", f"{python} is released", f"python:{finals[0][1]}")
     if not pres:
         raise ValueError(f"no python:{python}… image on {debian} yet")
-    patch, stage, n, tag = pres[0]
+    _patch, stage, n, tag = pres[0]
     name = {0: "alpha", 1: "beta", 2: "rc"}[stage]
     return Pick("Python", tag.split("-")[0], name, f"{name} {n}", f"python:{tag}")
 
@@ -1120,7 +1120,6 @@ FETCH_FAILED = re.compile(r"curl: \(\d+\)|TLS connect error|Connection reset by 
 
 class FetchFailed(Exception):
     """A download the build needs failed: the run is said as not run, not as failing."""
-    pass
 
 
 def fetch_failed(lines: list[str]) -> bool:
@@ -1141,7 +1140,6 @@ DOCKER_FIX = ("so nothing can run in Docker till it's put right: restart Docker 
 
 class DockerBroken(Exception):
     """Docker doesn't work here: the run is said as not run."""
-    pass
 
 
 def docker_broken(lines: list[str]) -> str:

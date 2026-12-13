@@ -1257,8 +1257,9 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
         said (False off the board: printed with the rest, at the end)."""
         if o.findings is None:   # (it couldn't run: an error, said as that)
             return issue("error", o.why.strip() or f"{o.tool} didn't run", stream=stream, log=found(o))
-        return bool(o.findings) and all([issue(ISSUE_OF.get(f.level, "notice"), said_of(f), stream=stream,
-                                               log=say(f) + ("\n" + annotate(f) if ON_GITHUB else "")) for f in o.findings])
+        # (each one said first, every one of them: all() over a generator would stop saying them at the first one not said)
+        said = [issue(ISSUE_OF.get(f.level, "notice"), said_of(f), stream=stream, log=say(f) + ("\n" + annotate(f) if ON_GITHUB else "")) for f in o.findings]
+        return bool(said) and all(said)
 
     def judgeable(done: list[Outcome]) -> bool:
         """Whether every gate's light can be judged from what these checks found (the same test as at the end)."""

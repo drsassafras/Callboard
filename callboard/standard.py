@@ -112,8 +112,8 @@ def owners(std: dict) -> list[str]:
     """[standard] owners, each as "<host>/<owner>" in lower case (a bare name is GitHub's)."""
     said = (std.get("standard") or {}).get("owners") or []
     out = []
-    for o in said if isinstance(said, list) else []:
-        o = str(o).strip().strip("/").lower()
+    for owner in said if isinstance(said, list) else []:
+        o = str(owner).strip().strip("/").lower()
         if o:
             out.append(o if "/" in o else "github.com/" + o)
     return out
@@ -345,8 +345,8 @@ def page(cfg, std: dict) -> dict:
     own = ((std.get("mine") or {}).get("integrations") or {}) if isinstance(std.get("mine"), dict) else {}
     lacking = {line.split(": ", 1)[0]: line.split(": ", 1)[1] for line in cfg.missing}
     reqs = []
-    for id_, spec in asks.items():
-        spec = spec if isinstance(spec, dict) else {}
+    for id_, asked in asks.items():
+        spec = asked if isinstance(asked, dict) else {}
         title = str(spec.get("title") or id_)
         entry = known.get(catalog.match(known, spec, id_)) or {}
         why = lacking.get(f"{title} ({id_})", "")

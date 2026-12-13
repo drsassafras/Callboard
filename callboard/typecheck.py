@@ -28,8 +28,9 @@ that Python (Homebrew's takes no pip installs).
 The standards (callboard/standards.toml, each a toggle of [types]: the recommended ones on) hold the Python to the PEPs: the
 ones Ruff has rules for are added to Ruff's own run (its ruff.toml's ignores and noqa comments still hold), the rest are
 the Standards check here (PEP 440 versions, PEP 508 requirements, PEP 723 script metadata, PEP 621 metadata complete) and
-pyright's --verifytypes (PEP 561). The linters a project may keep beside Ruff (flake8, pylint, black, isort, pydocstyle,
-bandit) each run where it keeps their settings, as they are: its settings, its plugins (those tools.toml pins), at the
+pyright's --verifytypes (PEP 561). After the PEPs, the wider rule sets that are no PEP's (the likely bugs), each a
+toggle too: its Ruff rules added as the PEPs' are, its pyright rules laid over pyrightconfig.json for the run. The
+linters a project may keep beside Ruff (flake8, pylint, black, isort, pydocstyle, bandit) each run where it keeps their settings, as they are: its settings, its plugins (those tools.toml pins), at the
 version its own pre-commit hooks or requirements pin; black and isort only ever check, never write.
 
 Each runs through callboard/checks.py, the code every check tool shares: what they find is said one way
@@ -1102,7 +1103,8 @@ def main() -> int:
             extra[at] = ",".join(dict.fromkeys([*extra[at].split(","), *(str(x) for x in v)]))  # type: ignore[union-attr]
         elif on["ruff"]:
             extra += ["--extend-select", ",".join(str(x) for x in v)]  # type: ignore[union-attr]
-    pyright_over_ = toolsettings.overrides("pyright", tool_layers)
+    # (pyright's: the standards' rules, those its own settings don't set, then what the layers set, over them)
+    pyright_over_ = {**standards.pyright_rules(held, pyright_config()), **toolsettings.overrides("pyright", tool_layers)}
     govet_over = toolsettings.overrides("govet", tool_layers)
     gosec_flags = toolsettings.flags("gosec", tool_layers)
     LAID.clear()

@@ -228,8 +228,8 @@ def draw(root: str) -> str:
     late = threading.Timer(DRAW_LIMIT, proc.kill)
     late.start()
     said, now, done = [], "", 0
-    for line in proc.stdout or []:
-        line = line.strip()
+    for raw in proc.stdout or []:
+        line = raw.strip()
         if not line:
             continue
         said.append(line)

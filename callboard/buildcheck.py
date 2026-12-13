@@ -87,7 +87,8 @@ def shellcheck_reads(cmd: list[str], laid: list[str]) -> str:
             return ""
     folders = {os.path.dirname(os.path.join(os.path.realpath(ROOT), f)) for f in SCRIPTS}
     above: set[str] = set()
-    for folder in folders:
+    for start in folders:
+        folder = start
         while folder not in above:
             above.add(folder)
             folder = os.path.dirname(folder)

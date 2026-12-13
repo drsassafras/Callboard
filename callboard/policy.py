@@ -1608,7 +1608,7 @@ def changed_lines(base: str, root: str = "", paths: list[str] | None = None) -> 
     for line in text.splitlines():
         if line.startswith("+++ "):
             path = line[4:].strip()
-            path = path[2:] if path.startswith("b/") else path
+            path = path.removeprefix("b/")
             if path == "/dev/null":
                 path = ""
         elif line.startswith("@@") and path:
@@ -1675,8 +1675,8 @@ class Rules:
             return {}
         out: dict[str, float] = {}
         outer = max if s.kind == "threshold" else min
-        for level, n in rule["bars"].items():
-            level = self._capped(level)
+        for said, n in rule["bars"].items():
+            level = self._capped(said)
             out[level] = outer(out[level], n) if level in out else n
         return out
 

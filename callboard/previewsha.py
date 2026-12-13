@@ -236,7 +236,7 @@ def old_kit(version: str, kits: dict[str, dict], pin=pinned) -> tuple[str, str]:
 def day_after(stamp: str) -> str:
     """A day after a moment PyPI gives ("2024-11-07T05:05:11.113115Z"), as pip is told it; "" where it isn't one."""
     try:
-        at = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        at = datetime.datetime.fromisoformat(stamp)
     except ValueError:
         return ""
     if at.tzinfo is None:
@@ -270,10 +270,10 @@ def looked_up(root: str = "") -> list[Row]:
     if least and key(least) < key(stable):
         want.append(("minimum", least))
     out = []
-    for kind, version in want:
-        kit, before, real = kit_for(version, own)
-        if real and real != version and real in core:   # (the minimum between two of the old kit's: the one it has)
-            version = real
+    for kind, wanted in want:
+        kit, before, real = kit_for(wanted, own)
+        # (the minimum between two of the old kit's: the one it has)
+        version = real if real and real != wanted and real in core else wanted
         out.append(Row(kind, version, kit, floor(str((core.get(version) or {}).get("requires_python") or "")), before))
     return out
 
@@ -312,8 +312,8 @@ def others(root: str = "") -> list[str]:
             except OSError:
                 continue
     out = []
-    for line in lines:
-        line = line.split(" #")[0].strip()
+    for raw in lines:
+        line = raw.split(" #")[0].strip()
         m = re.match(r"([A-Za-z0-9][A-Za-z0-9._-]*)", line)
         if not m or line.startswith(("#", "-")):
             continue

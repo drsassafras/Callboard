@@ -1027,7 +1027,7 @@ class Tap:
             else:
                 self.end(name, False, False)
             return
-        if self.pending and (line.startswith("#") or line.startswith("  ")):
+        if self.pending and (line.startswith(("#", "  "))):
             self.pending[1].append(line.lstrip("# ").rstrip())
 
     def close(self) -> None:
@@ -1054,7 +1054,7 @@ def libtest(c: Counted):
                 c.end(m.group(1), False, m.group(2) == "ignored")
         elif (m := section.match(s)):
             state["in"] = m.group(1)
-        elif state["in"] and (s.startswith("failures:") or s.startswith("---- ")):
+        elif state["in"] and (s.startswith(("failures:", "---- "))):
             state["in"] = ""
         elif state["in"]:
             texts.setdefault(state["in"], []).append(s)

@@ -557,7 +557,7 @@ def blame(rel: str, where: tuple[str, str]) -> dict[int, float | None]:
                          capture_output=True, text=True, timeout=120)
     if got.returncode != 0 and "no such path" in got.stderr:   # (new, not committed: fresh, as a line changed and not committed is)
         with open(os.path.join(repo, rel) if os.path.isfile(os.path.join(repo, rel)) else os.path.join(ROOT, rel), encoding="utf-8") as fh:
-            return {n: None for n in range(1, sum(1 for _ in fh) + 1)}
+            return dict.fromkeys(range(1, sum(1 for _ in fh) + 1))
     if got.returncode != 0:
         raise OSError(got.stderr.strip().splitlines()[-1] if got.stderr.strip() else f"git blame {rel}: exit {got.returncode}")
     out: dict[int, float | None] = {}

@@ -80,7 +80,6 @@ WORKTREE = ""   # (a ``rev`` that's no commit: the checkout's files as they are,
 
 class KitError(Exception):
     """A theme kit that can't be made or read: said as it is."""
-    pass
 
 
 def source(given: str = "") -> str:
