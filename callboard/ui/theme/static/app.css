@@ -12,7 +12,7 @@
   color-scheme:light;
 }
 /* The look: these are Classic Light's colours, the fallback. The theme in use (System → Themes) sets every one of them,
-   and its fonts, from /theme.css (plexcache/themes.py), on <html data-theme="…">; /theme.js picks the theme and marks
+   and its fonts, from /theme.css (dionysus/themes.py), on <html data-theme="…">; /theme.js picks the theme and marks
    <html> with data-mode (light | dark) and the theme's decorations, which decor.js draws. Rules that differ in a dark
    theme go under :root[data-mode="dark"], never under the device's own light or dark setting. */
 @font-face{font-family:"Source Sans 3";font-style:normal;font-weight:200 900;font-display:swap;src:url(/static/fonts/sourcesans3-latin.woff2) format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
@@ -284,7 +284,7 @@ h2 .info{vertical-align:2px}
 .libmodes{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px 18px;margin-top:6px}
 .libmode{display:flex;flex-direction:column;gap:6px;font-size:14px;font-weight:500}
 .libmode select{font:inherit;font-size:14px;font-weight:400;min-height:44px;border:1px solid var(--line);border-radius:8px;padding:0 12px;background:var(--panel);color:var(--ink)}
-/* The settings' rows (the shared drawer, settings.js: plexcache/settings.toml), in the look the hand-made fields had: the
+/* The settings' rows (the shared drawer, settings.js: dionysus/settings.toml), in the look the hand-made fields had: the
    name, its ⓘ and its ↺ (only once it's changed) on the first line, the field below, its summary under that. A switch is
    a row of checks: the ⓘ, the box and its name, the summary under. Its bubble is the app's own (.infopop) */
 .set-row{display:grid;grid-template-columns:auto auto auto auto minmax(0,1fr);align-items:center;align-content:start}

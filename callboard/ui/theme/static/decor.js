@@ -1,4 +1,4 @@
-// Dionysus's decorations: what a theme's "decor" turns on (plexcache/themes.py), drawn on whatever page is open.
+// Dionysus's decorations: what a theme's "decor" turns on (dionysus/themes.py), drawn on whatever page is open.
 //
 // theme.js marks <html> with the theme's choices before the page draws: data-spots, data-vines and data-film (on | off).
 // This file draws them:
@@ -23,7 +23,7 @@
   function ease(a, b, t) { const x = Math.max(0, Math.min(1, (t - a) / (b - a))); return x * x * (3 - 2 * x); }
   function css(name) { return getComputedStyle(d).getPropertyValue(name).trim(); }
   // The drawings made here are handed to the page through a Trusted Types policy of this file's own, one the page's
-  // Content-Security-Policy names (plexcache/server.py SOURCES): this file is loaded by theme.js, before i18n.js and its
+  // Content-Security-Policy names (dionysus/server.py SOURCES): this file is loaded by theme.js, before i18n.js and its
   // policy may be there. A browser without Trusted Types takes the string.
   // What the policy lets through is the shared standard's one createHTML, word for word (secureheaders.STRICT_HTML):
   // it refuses HTML that could run a script, and the secure headers' tests hold it to that (policies_strict).
