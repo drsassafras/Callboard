@@ -104,7 +104,7 @@ PREFIX = {s["prefix"]: v for v, s in SPECS.items()}   # (MQTT: 3.1.1's, MQTT5: 5
 
 SKIPPED = (".git", ".venv", "venv", "node_modules", "__pycache__", "vendor", "dist", "build", ".tox")   # (folders nothing here reads)
 CODE = (".py", ".js", ".mjs", ".cjs", ".ts", ".go", ".rs", ".java", ".kt", ".c", ".h", ".cc", ".cpp", ".cs", ".rb", ".swift")
-BIG = 2 * 1024 * 1024   # (a file past this isn't read: no source that speaks MQTT is)
+BIG = 2 * 1024 * 1024   # (a source past this isn't read: no source that speaks MQTT is; a test file is read whatever its size)
 # A library that speaks MQTT for the project, by how its use reads in the code: a client's, a server's.
 CLIENT_LIBS = {"paho-mqtt": r"""(?m)^\s*(?:import|from)\s+paho\.mqtt\b|^\s*import\s+org\.eclipse\.paho\b|"github\.com/eclipse/paho(?:\.mqtt)?\.golang""",
                "aiomqtt": r"(?m)^\s*(?:import|from)\s+(?:aiomqtt|asyncio_mqtt)\b", "gmqtt": r"(?m)^\s*(?:import|from)\s+gmqtt\b",
@@ -121,10 +121,10 @@ SAYS = {"3.1.1": r"MQTT[\s_-]*(?:v|version\s*)?3[._]1[._]1|MQTTv311", "5.0": r"M
 
 
 # ---------------------------------------------------------------- the project: what speaks MQTT, and how
-def _text(path: str) -> str:
-    """A file's text, "" where it can't be read (or it's past BIG)."""
+def _text(path: str, most: int | None = BIG) -> str:
+    """A file's text, "" where it can't be read (or it's past ``most``: BIG for a source; None, any size)."""
     try:
-        if os.path.getsize(path) > BIG:
+        if most is not None and os.path.getsize(path) > most:
             return ""
         with open(path, encoding="utf-8", errors="replace") as fh:
             return fh.read()
@@ -244,7 +244,7 @@ def tests_of(root: str) -> list[dict]:
             rel = os.path.relpath(os.path.join(dirpath, n), root).replace(os.sep, "/")
             if not (n.endswith(CODE) and is_test(rel)):
                 continue
-            text = _text(os.path.join(dirpath, n))
+            text = _text(os.path.join(dirpath, n), None)   # (a project's tests can grow past BIG: their citations still count)
             if not (CITE.search(text) or MARK.search(text)):
                 continue
             lines = text.splitlines()

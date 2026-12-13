@@ -27419,6 +27419,8 @@ class MqttTests(unittest.TestCase):
         self.assertEqual(got, {"WireTests.test_connect": (["MQTT-3.1.0-1", "MQTT-3.1.3-3", "MQTT-3.1.3-4"], "tests/test_wire.py", 3),
                                "WireTests.test_no_will": (["MQTT-3.1.2-11"], "tests/test_wire.py", 7), "test_strings": (["MQTT-1.5.3-1"], "tests/test_wire.py", 11),
                                "TestTopics": (["MQTT-4.7.3-1"], "tests/wire_test.go", 1)})
+        big = self.project({"app/mqttclient.py": self.CLIENT, "tests/test_wire.py": self.TESTS + "\n# " + "x" * (mqtt.BIG + 1) + "\n"})
+        self.assertIn("WireTests.test_connect", {t["name"] for t in mqtt.tests_of(big)})   # (a test file past BIG still read: its citations count)
         test = {"name": "WireTests.test_connect"}
         self.assertTrue(mqtt.fails(test, ["tests.test_wire.WireTests.test_connect"]))
         self.assertTrue(mqtt.fails(test, ["tests/test_wire.py::WireTests::test_connect"]))
