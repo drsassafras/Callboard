@@ -1466,7 +1466,7 @@ class Detail:
             except (OSError, ValueError):
                 parts[name] = None
             for f in ((parts[name] or {}).get("failures") or []):
-                if rerun is not None and re.fullmatch(r"\w+(\.\w+)+", str(f.get("test", ""))):   # (a test by its name, as the runner says it: test_plexcache.A.test_b)
+                if rerun is not None and re.fullmatch(r"\w+(\.\w+)+", str(f.get("test", ""))):   # (a test by its name, as the runner says it: test_dionysus.A.test_b)
                     f["rerun"] = rerun(AGAIN + f["test"])
         detail({"kind": "future", "python": tag, "picks": [asdict(p) for p in picks], "build": {"ok": built, "steps": BUILD_STEPS[0]},
                 "parts": parts, "results": {name: {"rc": rc, "last": last} for name, (rc, last) in results.items()}, "note": note})

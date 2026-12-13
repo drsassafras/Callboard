@@ -22,7 +22,7 @@ settings for it where it keeps them, and checks, never writes.
 pyright (pyrightconfig.json, --warnings: a warning fails it, as an error does) runs through npx. Ruff (ruff.toml: unused
 imports and variables, likely bugs, what Python 3.15 says more simply, the import order, the security rules; kept at
 zero, a rule wrong for a line said so there: # noqa: <code> — why) is installed the first time, at its version, into a
-folder of its own in the cache (~/.cache/plex-cache/tools/ruff-<version>), by the Python that runs this: nothing goes into
+folder of its own in the cache (~/.cache/dionysus/tools/ruff-<version>), by the Python that runs this: nothing goes into
 that Python (Homebrew's takes no pip installs).
 
 The standards (callboard/standards.toml, each a toggle of [types]: the recommended ones on) hold the Python to the PEPs: the

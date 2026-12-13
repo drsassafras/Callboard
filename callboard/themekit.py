@@ -4,7 +4,7 @@
     callboard tool themekit sync <folder> [--from <Dionysus checkout>] [--rev <commit>] [--theme <id>] [--mode <mode>] [--decor off]
     callboard tool themekit check [<folder>] [--from <Dionysus checkout>]
 
-The themes are Dionysus's (plexcache/themes.py, with its stylesheet, the script that draws the decorations and the
+The themes are Dionysus's (dionysus/themes.py, with its stylesheet, the script that draws the decorations and the
 fonts): it is their one source, and its style guide holds them. Callboard's UI and Ghostlight's page wear them too, each
 from a copy it ships (so neither needs Dionysus beside it): the kit, written into a folder of the project by ``sync``
 and never edited by hand.
@@ -71,8 +71,9 @@ DEFAULT = {"theme": "classic", "mode": "auto"}   # (the dev apps' own: the app's
 ASSETS = re.compile(r'ASSETS=\{"decor\.js":\[[^\]]*\]\}')   # (what theme.js loads to draw the decorations)
 INTEGRITY = re.compile(r'INTEGRITY=\{[^{}]*\}')   # (and each one's integrity hash, which the page that serves it puts in: __SRI_<name>__)
 # what the kit is made from, in the Dionysus checkout (the package's __init__ and i18n are what themes.py imports)
-SOURCES = ("plexcache/__init__.py", "plexcache/i18n.py", "plexcache/themes.py", "plexcache/web/app.css", "plexcache/web/decor.js",
-           "plexcache/web/fonts")
+SOURCES = ("dionysus/__init__.py", "dionysus/i18n.py", "dionysus/themes.py", "dionysus/web/app.css", "dionysus/web/decor.js",
+           "dionysus/web/fonts")
+BEFORE = "plexcache"   # (what Dionysus's package was called before it was renamed: its commits from then keep the files there)
 CHECKOUT = "Dionysus-Media-Server-Manager"
 WORKTREE = ""   # (a ``rev`` that's no commit: the checkout's files as they are, committed or not)
 
@@ -86,10 +87,10 @@ def source(given: str = "") -> str:
     """The Dionysus checkout the kit is made from: given, else $CALLBOARD_THEMES_FROM, else beside the callboard install;
     "" where there's none."""
     for path in (given, os.environ.get("CALLBOARD_THEMES_FROM", ""), os.path.join(os.path.dirname(HOME), CHECKOUT)):
-        if path and os.path.isfile(os.path.join(path, "plexcache", "themes.py")):
+        if path and os.path.isfile(os.path.join(path, "dionysus", "themes.py")):
             return os.path.realpath(path)
         if given and path == given:
-            raise KitError(f"{given} isn't a Dionysus checkout (no plexcache/themes.py)")
+            raise KitError(f"{given} isn't a Dionysus checkout (no dionysus/themes.py)")
     return ""
 
 
@@ -103,9 +104,14 @@ def _git(src: str, *args: str) -> bytes:
 def _committed(src: str, rev: str, into: str) -> str:
     """Dionysus's files the kit is made from, as they are at ``rev``, unpacked into ``into``; the commit's full id."""
     commit = _git(src, "rev-parse", "--verify", rev + "^{commit}").decode().strip()
-    tar = _git(src, "archive", "--format=tar", commit, *SOURCES)
+    try:
+        tar, renamed = _git(src, "archive", "--format=tar", commit, *SOURCES), False
+    except KitError:   # (a commit from before the package was renamed: the same files, under its name then)
+        tar, renamed = _git(src, "archive", "--format=tar", commit, *(BEFORE + s[s.index("/"):] for s in SOURCES)), True
     with tarfile.open(fileobj=io.BytesIO(tar)) as t:
         t.extractall(into, filter="data")
+    if renamed:
+        os.rename(os.path.join(into, BEFORE), os.path.join(into, SOURCES[0].split("/")[0]))
     return commit
 
 
@@ -165,16 +171,16 @@ def approved(src: str) -> None:
 
 
 def _themes(tree: str):
-    """That checkout's plexcache.themes, imported from ``tree`` alone (and put back after, so nothing else sees it)."""
-    saved = {k: v for k, v in sys.modules.items() if k == "plexcache" or k.startswith("plexcache.")}
+    """That checkout's dionysus.themes, imported from ``tree`` alone (and put back after, so nothing else sees it)."""
+    saved = {k: v for k, v in sys.modules.items() if k == "dionysus" or k.startswith("dionysus.")}
     for k in saved:
         del sys.modules[k]
     sys.path.insert(0, tree)
     try:
-        return importlib.import_module("plexcache.themes")
+        return importlib.import_module("dionysus.themes")
     finally:
         sys.path.remove(tree)
-        for k in [k for k in sys.modules if k == "plexcache" or k.startswith("plexcache.")]:
+        for k in [k for k in sys.modules if k == "dionysus" or k.startswith("dionysus.")]:
             del sys.modules[k]
         sys.modules.update(saved)
 
@@ -213,7 +219,7 @@ def build(src: str, rev: str = WORKTREE, theme: str = DEFAULT["theme"], mode: st
                 "colors": themes.COLORS, "fonts": list(themes.FONTS), "decor": themes.DECOR}
         out = {"themes.css": themes.css(None).encode(), "theme.js": picked.encode(),
                "themes.json": (json.dumps(info, indent=1, ensure_ascii=False) + "\n").encode()}
-        web = os.path.join(tree, "plexcache", "web")
+        web = os.path.join(tree, "dionysus", "web")
         for rel in ("app.css", "decor.js"):
             with open(os.path.join(web, rel), "rb") as fh:
                 out[f"static/{rel}"] = fh.read()

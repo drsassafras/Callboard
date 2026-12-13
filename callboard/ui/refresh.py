@@ -20,7 +20,7 @@ from callboard import themekit  # noqa: E402 — the theme kit every dev app tak
 
 def main(args: list[str]) -> int:
     """The UI's copies of Dionysus's themes and identicon taken again from the checkout ``args[0]``."""
-    if len(args) != 1 or not os.path.isdir(os.path.join(args[0], "plexcache", "web")):
+    if len(args) != 1 or not os.path.isdir(os.path.join(args[0], "dionysus", "web")):
         print((__doc__ or "").split("\n\n")[1])
         return 2
     src = os.path.realpath(args[0])
@@ -29,7 +29,7 @@ def main(args: list[str]) -> int:
     except themekit.KitError as e:
         print(e)
         return 1
-    with open(os.path.join(src, "plexcache", "web", "app.js"), encoding="utf-8") as fh:
+    with open(os.path.join(src, "dionysus", "web", "app.js"), encoding="utf-8") as fh:
         got = re.search(r"\n( *)function stIdenticon\(id\) \{\n.*?\n\1\}\n", fh.read(), re.S)
     if got is None:
         print("app.js has no stIdenticon(id)")

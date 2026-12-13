@@ -33,7 +33,7 @@ sys.path.insert(0, ROOT)
 os.environ["CALLBOARD_HOME"] = ROOT
 # The board's context is the run's, not the tests': each test sets what it means callboard to have told it (a run of
 # these tests on callboard's own board, or by its gate, would otherwise feed the board from inside a test).
-for _k in [k for k in os.environ if (k.startswith("CALLBOARD_") and k != "CALLBOARD_HOME") or k.startswith("PLEXCACHE_")]:
+for _k in [k for k in os.environ if (k.startswith("CALLBOARD_") and k != "CALLBOARD_HOME") or k.startswith(("PLEXCACHE_", "DIONYSUS_"))]:
     del os.environ[_k]
 CALLBOARD = ROOT   # (the install under test: bin/callboard, and its Python in callboard/)
 DEVLIB = os.path.join(CALLBOARD, "callboard")
@@ -74,7 +74,7 @@ def bare_env() -> dict[str, str]:
     """This environment as a fresh run of callboard gets it, none of callboard's or the app's own settings (CALLBOARD_*,
     PLEXCACHE_*), but still never the person's own standard nor their MyStandards checkout (beside the install, it's
     found without a setting: its [everywhere] tables would add integrations and requirements to every test project)."""
-    return {k: v for k, v in os.environ.items() if not k.startswith(("CALLBOARD_", "PLEXCACHE_"))} | {
+    return {k: v for k, v in os.environ.items() if not k.startswith(("CALLBOARD_", "PLEXCACHE_", "DIONYSUS_"))} | {
         "CALLBOARD_STANDARD": os.environ["CALLBOARD_STANDARD"], "CALLBOARD_MYSTANDARDS": ""}
 
 
@@ -1523,16 +1523,16 @@ class UITests(unittest.TestCase):
 
         from callboard import themekit
         src = tempfile.mkdtemp(dir=TMP)
-        os.makedirs(os.path.join(src, "plexcache", "web", "fonts"))
+        os.makedirs(os.path.join(src, "dionysus", "web", "fonts"))
         # a stand-in Dionysus: what sync asks of its themes.py
-        files = {"plexcache/__init__.py": "", "plexcache/i18n.py": "def M(s, **k):\n    return s\n",
-                 "plexcache/themes.py": ('BUILT_IN_IDS = ("classic", "dionysus")\nBUILT_IN = [{"id": i, "name": i.title(), "fonts": {}, "decor": {}, '
+        files = {"dionysus/__init__.py": "", "dionysus/i18n.py": "def M(s, **k):\n    return s\n",
+                 "dionysus/themes.py": ('BUILT_IN_IDS = ("classic", "dionysus")\nBUILT_IN = [{"id": i, "name": i.title(), "fonts": {}, "decor": {}, '
                                          '"light": {"colors": {"bg": "#FFFFFF"}}, "dark": {"colors": {"bg": "#000000"}}} for i in BUILT_IN_IDS]\n'
                                          'COLORS, FONTS, DECOR = {"bg": "the page"}, ("System",), {}\n'
                                          'def css(s):\n    return ":root{--bg:#FFFFFF}\\n"\n'
                                          'def script(s):\n    return \'let SEL={"theme":"dionysus","mode":"light"},ASSETS={"decor.js":["vines"]};\\n\'\n'),
-                 "plexcache/web/app.css": '@font-face{font-family:"A";src:url(/static/fonts/a.woff2)}\nbody{}\n', "plexcache/web/decor.js": "//\n", "plexcache/web/fonts/a.woff2": "f",
-                 "plexcache/web/fonts/OFL.txt": "licence"}
+                 "dionysus/web/app.css": '@font-face{font-family:"A";src:url(/static/fonts/a.woff2)}\nbody{}\n', "dionysus/web/decor.js": "//\n", "dionysus/web/fonts/a.woff2": "f",
+                 "dionysus/web/fonts/OFL.txt": "licence"}
         for rel, text in files.items():
             with open(os.path.join(src, rel), "w", encoding="utf-8") as fh:
                 fh.write(text)
@@ -1541,7 +1541,7 @@ class UITests(unittest.TestCase):
         git("init", "-q")
         git("add", ".")
         git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "one")
-        with open(os.path.join(src, "plexcache", "web", "app.css"), "w", encoding="utf-8") as fh:
+        with open(os.path.join(src, "dionysus", "web", "app.css"), "w", encoding="utf-8") as fh:
             fh.write('@font-face{font-family:"A";src:url(/static/fonts/a.woff2)}\nbody{color:red}\n')   # (not committed: not in the kit)
         kit = os.path.join(tempfile.mkdtemp(dir=TMP), "theme")
         with self.assertRaises(themekit.KitError) as e:
@@ -2705,14 +2705,14 @@ class PolicyTests(unittest.TestCase):
         # says nothing about 0.16.22, however new it is among the tags
         import subprocess
         repo = os.path.realpath(tempfile.mkdtemp(dir=TMP))
-        os.makedirs(os.path.join(repo, "plexcache"))
-        with open(os.path.join(repo, "plexcache", "__init__.py"), "w", encoding="utf-8") as fh:
+        os.makedirs(os.path.join(repo, "dionysus"))
+        with open(os.path.join(repo, "dionysus", "__init__.py"), "w", encoding="utf-8") as fh:
             fh.write('__version__ = "0.16.0"\n')
         g = lambda *a: subprocess.run(["git", "-C", repo, *a], check=True, capture_output=True, text=True)
         g("init", "-q", "-b", "dev")
         g("-c", "user.name=t", "-c", "user.email=t@x", "commit", "-q", "--allow-empty", "-m", "one")
         g("tag", "v0.16.0-beta.2")
-        cfg = policy.Config(os.path.join(repo, "callboard.toml"), {**self.sample().data, "config": {"version": 2, "version_file": "plexcache/__init__.py"}})
+        cfg = policy.Config(os.path.join(repo, "callboard.toml"), {**self.sample().data, "config": {"version": 2, "version_file": "dionysus/__init__.py"}})
         self.assertEqual(cfg.version(), "0.16.0")
         self.assertEqual(policy.phase_tag(repo, cfg, "HEAD"), "v0.16.0-beta.2")   # (the beta of this very version: its preview)
         clean = {k: "" for k in os.environ if k.startswith(("CALLBOARD_", "GITHUB_"))}
@@ -2740,7 +2740,7 @@ class PolicyTests(unittest.TestCase):
         pr = policy.context(gate="merge", cfg=cfg, repo=repo, env=clean | {"GITHUB_ACTIONS": "true", "GITHUB_BASE_REF": "main", "GITHUB_HEAD_REF": "dev"})
         self.assertEqual((pr.rules, pr.into, pr.branch), ("stable", "main", "main"))
         g("tag", "-d", "v0.16.0", "v0.16.0-rc.1", "v0.16.0-alpha.1")
-        with open(os.path.join(repo, "plexcache", "__init__.py"), "w", encoding="utf-8") as fh:
+        with open(os.path.join(repo, "dionysus", "__init__.py"), "w", encoding="utf-8") as fh:
             fh.write('__version__ = "0.16.22"\n')
         self.assertEqual(policy.phase_tag(repo, cfg, "HEAD"), "")   # (dev has moved on: no phase)
         self.assertEqual(policy.context(cfg=cfg, repo=repo, env=clean).phase, "")
@@ -7044,7 +7044,7 @@ class CoverageTests(unittest.TestCase):
 
     def file(self, code, ran, fresh=(), units=()):
         from callboard import coverage
-        return coverage.File("plexcache/m.py", set(code), set(ran), set(fresh), list(units))
+        return coverage.File("dionysus/m.py", set(code), set(ran), set(fresh), list(units))
 
     def test_with_no_bar_the_shares_are_information(self):
         # a project that sets no bar of its own is never held to one: the shares told, nothing failed or warned
@@ -7052,7 +7052,7 @@ class CoverageTests(unittest.TestCase):
         files = [self.file({1, 2, 3, 4}, {1, 2}, fresh={3, 4})]
         got = coverage.shares(files)
         self.assertEqual((got.findings, got.facts), ([], ["every line 50.0%", "settled 100.0%", "no bar set"]))
-        with mock.patch.object(coverage.policy, "changed_lines", return_value={"plexcache/m.py": {3, 4}}):
+        with mock.patch.object(coverage.policy, "changed_lines", return_value={"dionysus/m.py": {3, 4}}):
             got = coverage.changed_check(files, "main", None)
         self.assertEqual([f.level for f in got.findings or []], ["info"])
         self.assertEqual(got.facts, ["changed 0.0% (of 2 lines since main)"])
@@ -7061,18 +7061,18 @@ class CoverageTests(unittest.TestCase):
         # with no bar of the project's own, the code before the edits is the bar: every line's share, and each file's
         # (a new file: the unedited code's lowest), a warning under either
         from callboard import coverage
-        before = {"every_line": 80.0, "files": {"plexcache/m.py": 75.0, "plexcache/b.py": 90.0}}
-        kept = [self.file({1, 2, 3, 4}, {1, 2, 3}), coverage.File("plexcache/b.py", set(range(10)), set(range(9)))]
+        before = {"every_line": 80.0, "files": {"dionysus/m.py": 75.0, "dionysus/b.py": 90.0}}
+        kept = [self.file({1, 2, 3, 4}, {1, 2, 3}), coverage.File("dionysus/b.py", set(range(10)), set(range(9)))]
         same = (coverage.unedited_every_line(kept, "abcdef123", {**before, "every_line": 85.7}), coverage.unedited_each_file(kept, "abcdef123", before))
         self.assertEqual([(o.findings, o.facts) for o in same], [([], ["every line 85.7% → 85.7% (before: abcdef1)"]), ([], ["lowest file 75.0% → 75.0%"])])
         # two checks, each its own rule and level: every line's share, and each file's
-        edited = [self.file({1, 2, 3, 4}, {1, 2}), coverage.File("plexcache/new.py", {1, 2}, {1})]
+        edited = [self.file({1, 2, 3, 4}, {1, 2}), coverage.File("dionysus/new.py", {1, 2}, {1})]
         lines, each = coverage.unedited_every_line(edited, "abcdef123", before, "warn"), coverage.unedited_each_file(edited, "abcdef123", before, "fail")
         self.assertEqual([(f.path, f.line, f.level, f.code, f.message) for f in lines.findings or []],
                          [("", 0, "warn", "unedited_every_line", "every line 50.0%: the unedited code's was 80.0%")])
         self.assertEqual([(f.path, f.line, f.level, f.code, f.message) for f in each.findings or []], [
-            ("plexcache/m.py", 3, "fail", "unedited_each_file", "50.0% of its lines run: it had 75.0% (not run: 3-4)"),
-            ("plexcache/new.py", 2, "fail", "unedited_each_file", "50.0% of its lines run: the unedited code's lowest file had 75.0% (not run: 2)")])
+            ("dionysus/m.py", 3, "fail", "unedited_each_file", "50.0% of its lines run: it had 75.0% (not run: 3-4)"),
+            ("dionysus/new.py", 2, "fail", "unedited_each_file", "50.0% of its lines run: the unedited code's lowest file had 75.0% (not run: 2)")])
         self.assertEqual((lines.facts, each.facts), (["every line 80.0% → 50.0% (before: abcdef1)"], ["lowest file 75.0% → 50.0%", "2 files under their own"]))
 
     def test_the_unedited_code_is_kept_once_and_found_from_the_edits(self):
@@ -7175,10 +7175,10 @@ class CoverageTests(unittest.TestCase):
         folder = tempfile.mkdtemp(dir=TMP)
         with mock.patch.object(coverage, "SAVED", os.path.join(folder, "coverage.json")):
             self.assertIn("no coverage saved yet", coverage.load()[1])
-            coverage.save(coverage.merge([{"plexcache/a.py": [1, 2]}, {"plexcache/a.py": [2, 3], "plexcache/b.py": [1]}]), "passed")
+            coverage.save(coverage.merge([{"dionysus/a.py": [1, 2]}, {"dionysus/a.py": [2, 3], "dionysus/b.py": [1]}]), "passed")
             got, why = coverage.load()
             assert got is not None
-            self.assertEqual((got["hit"], why), ({"plexcache/a.py": [1, 2, 3], "plexcache/b.py": [1]}, ""))
+            self.assertEqual((got["hit"], why), ({"dionysus/a.py": [1, 2, 3], "dionysus/b.py": [1]}, ""))
             with mock.patch.object(coverage, "code_signature", return_value="other code"):
                 self.assertIn("has changed since", coverage.load()[1])
 
@@ -22710,20 +22710,42 @@ class SharedEdgeTests(unittest.TestCase):
     def dionysus(self, **changed: str) -> str:
         """A stand-in Dionysus checkout, committed: what a kit is made from (``changed``: a file of it, as this test has it)."""
         src = os.path.realpath(tempfile.mkdtemp(dir=TMP))
-        files = {"plexcache/__init__.py": "", "plexcache/i18n.py": "def M(s, **k):\n    return s\n",
-                 "plexcache/themes.py": ('BUILT_IN_IDS = ("classic", "dionysus")\nBUILT_IN = [{"id": i, "name": i.title(), "fonts": {}, "decor": {}, '
+        files = {"dionysus/__init__.py": "", "dionysus/i18n.py": "def M(s, **k):\n    return s\n",
+                 "dionysus/themes.py": ('BUILT_IN_IDS = ("classic", "dionysus")\nBUILT_IN = [{"id": i, "name": i.title(), "fonts": {}, "decor": {}, '
                                          '"light": {"colors": {"bg": "#FFFFFF"}}, "dark": {"colors": {"bg": "#000000"}}} for i in BUILT_IN_IDS]\n'
                                          'COLORS, FONTS, DECOR = {"bg": "the page"}, ("System",), {}\n'
                                          'def css(s):\n    return ":root{--bg:#FFFFFF}\\n"\n'
                                          'def script(s):\n    return \'let SEL={"theme":"dionysus","mode":"light"},ASSETS={"decor.js":["vines"]};\\n\'\n'),
-                 "plexcache/web/app.css": '@font-face{font-family:"A";src:url(/static/fonts/a.woff2)}\nbody{}\n', "plexcache/web/decor.js": "//\n",
-                 "plexcache/web/fonts/a.woff2": "f", "plexcache/web/fonts/OFL.txt": "licence"}
+                 "dionysus/web/app.css": '@font-face{font-family:"A";src:url(/static/fonts/a.woff2)}\nbody{}\n', "dionysus/web/decor.js": "//\n",
+                 "dionysus/web/fonts/a.woff2": "f", "dionysus/web/fonts/OFL.txt": "licence"}
         for rel, text in {**files, **{k.replace("__", "/"): v for k, v in changed.items()}}.items():
             _write(src, rel, text)
         _git_in(src, "init", "-q")
         _git_in(src, "add", ".")
         _git_in(src, "commit", "-qm", "one")
         return src
+
+    def test_a_kit_is_made_from_a_commit_from_before_dionysus_was_renamed(self):
+        """Dionysus's package was plexcache: a commit from then keeps the kit's files there. A kit made from one (the
+        commit a kit already made names, checked against it) reads them from there, as the package it is now."""
+        from callboard import themekit
+        src = self.dionysus()
+        _git_in(src, "mv", "dionysus", themekit.BEFORE)
+        _git_in(src, "commit", "-qm", "as it was named before")
+        before = _git_in(src, "rev-parse", "HEAD").strip()
+        into = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        self.assertEqual(themekit._committed(src, "HEAD", into), before)
+        self.assertEqual(sorted(os.listdir(into)), ["dionysus"])
+        self.assertTrue(os.path.isfile(os.path.join(into, "dionysus", "web", "fonts", "a.woff2")))
+        _git_in(src, "mv", themekit.BEFORE, "dionysus")
+        _git_in(src, "commit", "-qm", "renamed")
+        now = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        self.assertNotEqual(themekit._committed(src, "HEAD", now), before)
+        self.assertEqual(sorted(os.listdir(now)), ["dionysus"])
+        with self.assertRaises(themekit.KitError):   # (a commit with neither: said as git says it)
+            _git_in(src, "rm", "-rq", "dionysus")
+            _git_in(src, "commit", "-qm", "gone")
+            themekit._committed(src, "HEAD", os.path.realpath(tempfile.mkdtemp(dir=TMP)))
 
     def project(self, rules: bool = True) -> str:
         folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
@@ -22791,7 +22813,7 @@ class SharedEdgeTests(unittest.TestCase):
         themekit.sync(kit, src, theme="dionysus", mode="dark", decor=False)
         rc, said = self.shared(folder, "sync", CALLBOARD_THEMES_FROM=src)   # (current: nothing written)
         self.assertEqual((rc, "Theme kit" in said), (0, False), said)
-        _write(src, "plexcache/web/app.css", '@font-face{font-family:"A";src:url(/static/fonts/a.woff2)}\nbody{color:red}\n')
+        _write(src, "dionysus/web/app.css", '@font-face{font-family:"A";src:url(/static/fonts/a.woff2)}\nbody{color:red}\n')
         _git_in(src, "commit", "-qam", "two")
         rc, said = self.shared(folder, "sync")   # (no Dionysus checkout here: kept as it is, and said)
         self.assertEqual(rc, 0, said)
@@ -22803,7 +22825,7 @@ class SharedEdgeTests(unittest.TestCase):
         m = themekit.manifest(kit)
         self.assertEqual((m["default"], m["decorations"]), ({"theme": "dionysus", "mode": "dark"}, False))
         # (a kit that can't be made again, and a source that can't be read: said, and nothing passed)
-        _write(src, "plexcache/web/app.css", "body{}\n")
+        _write(src, "dionysus/web/app.css", "body{}\n")
         _git_in(src, "commit", "-qam", "three")
         rc, said = self.shared(folder, "sync", CALLBOARD_THEMES_FROM=src)
         self.assertEqual(rc, policy.BROKEN, said)
@@ -22826,7 +22848,7 @@ class SharedEdgeTests(unittest.TestCase):
         kit = os.path.join(folder, "web", "theme")
         themekit.sync(kit, src)   # (as committed: nothing to approve, so nothing asked)
         red = '@font-face{font-family:"A";src:url(/static/fonts/a.woff2)}\nbody{color:red}\n'
-        _write(src, "plexcache/web/app.css", red)
+        _write(src, "dionysus/web/app.css", red)
         self.assertTrue(themekit.dirty(src))
         self.assertEqual(themekit.lines(kit, src, "web/theme"), [])   # (as committed: current, whatever is under way there)
         with mock.patch.object(themekit, "approved", side_effect=themekit.KitError("1 look in Dionysus not in its style guide yet")):
@@ -22854,15 +22876,15 @@ class SharedEdgeTests(unittest.TestCase):
         rc, said = self.shared(folder, "sync", CALLBOARD_THEMES_FROM=src)   # (as the checkout has it: nothing to write)
         self.assertEqual((rc, "Theme kit" in said), (0, False), said)
         # (that work thrown away: behind, so sync takes the kit back to Dionysus as committed)
-        _git_in(src, "checkout", "--", "plexcache/web/app.css")
+        _git_in(src, "checkout", "--", "dionysus/web/app.css")
         self.assertEqual(themekit.lines(kit, src, "web/theme"), [("web/theme/static/app.css: Dionysus has moved on", "test_behind")])
         # (committed as it was synced instead: current, with no sync again)
-        _write(src, "plexcache/web/app.css", red)
+        _write(src, "dionysus/web/app.css", red)
         _git_in(src, "commit", "-qam", "red")
         self.assertFalse(themekit.dirty(src))
         self.assertEqual(themekit.lines(kit, src, "web/theme"), [])
         # (changed again there, not committed: as committed, so current; shared sync still takes it in)
-        _write(src, "plexcache/web/app.css", red.replace("red", "blue"))
+        _write(src, "dionysus/web/app.css", red.replace("red", "blue"))
         self.assertEqual((themekit.standing(kit, src), themekit.as_checkout(kit, src)), (([], []), False))
         with mock.patch.object(themekit, "approved"):
             rc, said = self.shared(folder, "sync", CALLBOARD_THEMES_FROM=src)
@@ -22872,8 +22894,8 @@ class SharedEdgeTests(unittest.TestCase):
         _write(src, ".gitignore", "*.tmp\n")
         _git_in(src, "add", ".gitignore")
         _git_in(src, "commit", "-qm", "ignore")
-        _write(src, "plexcache/web/fonts/b.woff2", "g")
-        _write(src, "plexcache/web/fonts/c.tmp", "h")
+        _write(src, "dionysus/web/fonts/b.woff2", "g")
+        _write(src, "dionysus/web/fonts/c.tmp", "h")
         with mock.patch.object(themekit, "approved"):
             files, _ = themekit.build(src)
         self.assertIn("static/fonts/b.woff2", files)
@@ -22894,13 +22916,13 @@ class SharedEdgeTests(unittest.TestCase):
         kit = os.path.join(os.path.realpath(tempfile.mkdtemp(dir=TMP)), "theme")
         for said, made in (("the mode is one of auto, light, dark, not dim", lambda: themekit.build(src, mode="dim")),
                            ("the theme is one of classic, dionysus, not neon", lambda: themekit.build(src, theme="neon")),
-                           ("isn't a Dionysus checkout (no plexcache/themes.py)", lambda: themekit.source(kit)),
+                           ("isn't a Dionysus checkout (no dionysus/themes.py)", lambda: themekit.source(kit)),
                            (f"no kit in {kit} (manifest.json: ", lambda: themekit.manifest(kit)),
                            ("git rev-parse --verify nonesuch^{commit}: ", lambda: themekit.build(src, rev="nonesuch"))):
             with self.assertRaises(themekit.KitError) as e:
                 made()
             self.assertIn(said, str(e.exception))
-        themes = "plexcache/themes.py"
+        themes = "dionysus/themes.py"
         with open(os.path.join(src, themes), encoding="utf-8") as fh:
             was = fh.read()
         for said, text, decor in (("themes.py's script() has no SEL={…}", was.replace("let SEL=", "let PICKED="), True),
@@ -22913,10 +22935,10 @@ class SharedEdgeTests(unittest.TestCase):
         _write(src, themes, was)
         _git_in(src, "commit", "-qam", "themes.py as it was")
         # (the app's own plexcache, where this process has it loaded: put back after, never the kit's source)
-        mine = types.ModuleType("plexcache")
-        with mock.patch.dict(sys.modules, {"plexcache": mine, "plexcache.themes": types.ModuleType("plexcache.themes")}):
+        mine = types.ModuleType("dionysus")
+        with mock.patch.dict(sys.modules, {"dionysus": mine, "dionysus.themes": types.ModuleType("dionysus.themes")}):
             files, manifest = themekit.build(src)
-            self.assertIs(sys.modules["plexcache"], mine)
+            self.assertIs(sys.modules["dionysus"], mine)
         self.assertEqual(manifest["default"], themekit.DEFAULT)
         # (with nothing given and none beside the install: no checkout, said by what asks)
         with mock.patch.dict(os.environ, {"CALLBOARD_THEMES_FROM": ""}), mock.patch.object(themekit, "HOME", os.path.join(kit, "callboard")):
@@ -22955,13 +22977,13 @@ class SharedEdgeTests(unittest.TestCase):
         here = os.path.realpath(tempfile.mkdtemp(dir=TMP))
         with mock.patch.object(refresh, "HERE", here):
             self.assertEqual((_told(refresh.main, []), _told(refresh.main, [here])), ((2, usage), (2, usage)))
-            _write(here, "not-in-git/plexcache/web/app.js", "")
+            _write(here, "not-in-git/dionysus/web/app.js", "")
             rc, said = _told(refresh.main, [os.path.join(here, "not-in-git")])
             self.assertEqual((rc, said.startswith("git status")), (1, True), said)
             src = self.dionysus()
-            _write(src, "plexcache/web/app.js", "function other() {}\n")
+            _write(src, "dionysus/web/app.js", "function other() {}\n")
             self.assertEqual(_told(refresh.main, [src]), (1, "app.js has no stIdenticon(id)\n"))
-            _write(src, "plexcache/web/app.js", "(function () {\n  function stIdenticon(id) {\n    return id;\n  }\n  window.x = 1;\n})();\n")
+            _write(src, "dionysus/web/app.js", "(function () {\n  function stIdenticon(id) {\n    return id;\n  }\n  window.x = 1;\n})();\n")
             self.assertEqual(_told(refresh.main, [src]), (0, f"copied the themes and the identicon from {src}\n"))
             self.assertEqual(_read(os.path.join(here, "identicon.js"), encoding="utf-8"), "function stIdenticon(id) {\n    return id;\n  }\n")
             self.assertTrue(os.path.isfile(os.path.join(here, "theme", "manifest.json")))

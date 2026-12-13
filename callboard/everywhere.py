@@ -8,7 +8,7 @@ MyStandards says no lint rules of its own: each project's are the ones that hold
 each project (a folder beside the checkout with a callboard.toml, that keeps a copy of one of the templates), a scratch
 project is made of what its Code Validation reads (its ruff.toml, pyrightconfig.json, callboard.toml, tool pins …),
 with the templates written where the project has them: the copy's folder (tests/callboard_routes) and the app's own
-copy (its settings file's "runtime", plexcache/safewrites.py), each held to the rules of where it lives. Then
+copy (its settings file's "runtime", dionysus/safewrites.py), each held to the rules of where it lives. Then
 ``callboard tool typecheck`` runs there, as the project's board runs it, and what it finds in a template is said here.
 
 A project is checked again only when something its verdict depends on has changed since the last run: a template it

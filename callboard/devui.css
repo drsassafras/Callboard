@@ -1,5 +1,5 @@
-/* The callboard UI's own looks (callboard/devui.html), on top of the app's stylesheet (plexcache/web/app.css) and in its themes
-   (plexcache/themes.py). The dev tools' pages are outside the style guide: no approval is asked for these. */
+/* The callboard UI's own looks (callboard/devui.html), on top of the app's stylesheet (dionysus/web/app.css) and in its themes
+   (dionysus/themes.py). The dev tools' pages are outside the style guide: no approval is asked for these. */
 .side{position:sticky;top:0;max-height:100vh;overflow:auto}
 .nav .icon .pic{margin-right:0;opacity:.85}
 /* the Hub's checks: indented under it and a size smaller, so they read as its own (folded to icons, they stand centred as the rest) */

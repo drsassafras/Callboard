@@ -7,7 +7,7 @@ pnpm, yarn or npx install the build files or the code run, held to --ignore-scri
     callboard tool buildcheck
 
 All three run through callboard/checks.py, the code every check tool shares: each fetched at its version the first time (into
-~/.cache/plex-cache/tools/), what they find said one way (file:line:column - severity: message (Tool CODE)), then the
+~/.cache/dionysus/tools/), what they find said one way (file:line:column - severity: message (Tool CODE)), then the
 result line every dev tool says ("0 ShellCheck findings · 0 actionlint findings · 0 hadolint findings"). On callboard's board
 (CALLBOARD_PROGRESS=feed: its Build Validation section) its bar is the files checked. Every finding counts, ShellCheck's
 and hadolint's notes and style too: they're kept at zero, fixed in the code; a rule wrong for a line says so there

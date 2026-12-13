@@ -1,7 +1,7 @@
 [config]
 version = 2
 read_only = false
-version_file = "plexcache/__init__.py"
+version_file = "dionysus/__init__.py"
 
 [tags]
 release = "v{version}"
@@ -40,7 +40,7 @@ stop_with = ["unit"]
 [integrations.dhtml]
 title = "DHTML"
 kind = "checks"
-cmd = "python3 tests/run.py tests.test_plexcache.WebBuildTests"
+cmd = "python3 tests/run.py tests.test_dionysus.WebBuildTests"
 
 [integrations.types]
 title = "Python Validation"

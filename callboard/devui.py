@@ -27,7 +27,7 @@ since the last release, and the manual release items, ticked here: callboard too
 The board opens it too (u, or a block's letter: --record is that run's, --open the block; --from-board: what it says
 goes to ui.log in the record, the terminal being the board's), and tells an open page which block to show ("wanted" in
 the record). The page is served as the dev tools' pages are (callboard/devpage.py: this computer, the browser that opened it)
-in the app's own themes (plexcache/themes.py, plexcache/web/app.css; its own looks in callboard/devui.css, outside the style
+in the app's own themes (dionysus/themes.py, dionysus/web/app.css; its own looks in callboard/devui.css, outside the style
 guide: no approval is asked for the dev tools' pages). It closes once the page is closed and no run of its own is under way.
 
 Opened on a terminal (not the board's), a run of callboard started here draws its board there too, as it would run from it,
