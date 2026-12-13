@@ -198,10 +198,12 @@ information = {level = "info", git = false}
 
 [release]
 notes_dir = "changes"
+notes_from = "044dc45a86ab5cabf9e91d20a6a2e40c7c967173"   # (the last commit before typed change notes: every commit after it carries one)
 manual_items = ["Read the release notes through", "Check the README's screenshots still match"]
 
 [release.dev]
 version = "info"
+tags = "info"
 translations = "info"
 coverage = "info"
 audits = "info"
@@ -212,6 +214,7 @@ manual = "info"
 
 [release.release]
 version = "fail"
+tags = "fail"
 translations = "fail"
 coverage = "fail"
 audits = "fail"

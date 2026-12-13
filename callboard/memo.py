@@ -6,6 +6,7 @@ read's done. Outside one (a run of callboard on the command line) nothing is kep
     @kept                     a function whose answer, within a read, is the first one (a copy of it, so the caller's
                               changes stay its own)
     read(fn)                  ``fn``, each call of it one read (a page's request: /api/gates)
+    kept_on(obj, name, fn)    ``fn()`` worked out once for that object within a read (a copy each time)
     cleared(d)                a module's own cache (a dict), emptied as each read starts: what it kept for the last one
                               isn't taken for this one (the project may have changed between the two)
 
@@ -83,6 +84,20 @@ def kept[F: Callable[..., Any]](fn: F) -> F:
             store[key] = fn(*args, **kwargs)
         return copy.deepcopy(store[key])
     return wrapped  # type: ignore[return-value]
+
+
+def kept_on[T](obj: object, name: str, fn: Callable[[], T], copied: Callable[[T], T] = copy.deepcopy) -> T:
+    """``fn()``, worked out once for ``obj`` within a read and said again there (a copy each time: ``copied``, a whole
+    one unless a quicker one's given): what an object works out of itself again and again as a page is read (a
+    project's settings, listing its integrations for each of the rules it's asked). Kept for that object alone (the
+    read holds it, so no other takes its place); outside a read, ``fn()`` itself."""
+    store = getattr(_HERE, "kept", None)
+    if store is None:
+        return fn()
+    _, mine = store.setdefault(("on", id(obj)), (obj, {}))
+    if name not in mine:
+        mine[name] = fn()
+    return copied(mine[name])
 
 
 def cleared(d: dict) -> dict:

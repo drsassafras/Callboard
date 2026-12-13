@@ -6,6 +6,7 @@
 .nav.kid{padding:7px 12px 7px 30px;min-height:34px;font-size:13.5px;gap:10px}
 .nav.kid .pic{width:16px;height:16px}
 .kids{margin:2px 0 8px}
+.projlist .nav.kid{padding-left:12px}   /* (the switcher's rows, under the project's band: devui.html's projList) */
 .shell.collapsed .nav.kid{padding:7px 0}
 @media (max-width:720px){.shell.collapsed .nav.kid{padding:7px 12px 7px 30px}}
 .nav kbd{margin-left:auto;font:600 11px/1 var(--mono);color:var(--side-ink);opacity:.7;border:1px solid currentColor;border-radius:4px;padding:2px 5px}
@@ -361,11 +362,18 @@ button.addr{cursor:pointer}
 /* the project the page is for, under the logo (devui.html's showProject): its icon and name on a band of their own, as wide
    as the menu's (out past the logo's own indent, its icon over theirs), a long name wrapping to a second line; where it
    has no icon, its first letter on a colour of its own (the colour set by script) */
-.proj{display:flex;align-items:center;gap:10px;margin:4px -10px 0;padding:7px 12px;border-radius:8px;background:rgba(255,255,255,.06);width:calc(100% + 20px);box-sizing:border-box}
-.proj .pico{flex:none;width:25px;height:25px;border-radius:5px;display:block;overflow:hidden}
-.proj .pico img{display:block;width:100%;height:100%}
-.proj .pico.mono{display:grid;place-items:center;font:700 15px var(--sans,system-ui);color:#fff}
-.proj .pn{font:600 14px/1.2 var(--sans,system-ui);color:#E7EAE6;min-width:0;overflow-wrap:anywhere}
+.proj{display:flex;align-items:center;gap:10px;margin:4px -10px 0;padding:7px 12px;border:0;border-radius:8px;background:rgba(255,255,255,.06);width:calc(100% + 20px);box-sizing:border-box;font:inherit;color:inherit;text-align:left;cursor:pointer}
+.proj:hover,.proj:focus-visible{background:#2A302D}
+.pico{flex:none;width:25px;height:25px;border-radius:5px;display:block;overflow:hidden}
+.pico img{display:block;width:100%;height:100%}
+.pico.mono{display:grid;place-items:center;font:700 15px var(--sans,system-ui);color:#fff}
+.proj .pn{font:600 14px/1.2 var(--sans,system-ui);color:#E7EAE6;min-width:0;overflow-wrap:anywhere;flex:1}
+/* the switcher's list, under the project's band (devui.html's projList): the menu's own rows, a size smaller as the Hub's
+   checks are, each project's tile in the place of a page's icon */
+.projlist{margin:2px -10px 0;width:calc(100% + 20px);font-weight:400}
+.projlist .pico{width:16px;height:16px;border-radius:3px}
+.projlist .pico.mono{font-size:10px}
+.projlist small{padding:4px 12px}
 /* the target browsers (devui.html's browserTargets): the share of people a list covers, its controls a row each with
    the layer's button on the right, and what would clear what a run found */
 .btargets{border:1px solid var(--line2);border-radius:10px;padding:10px 14px 6px;background:var(--panel);margin-bottom:14px}
@@ -450,6 +458,7 @@ button.addr{cursor:pointer}
 .rhead{display:flex;gap:12px;align-items:center;padding:12px 16px;cursor:pointer;flex-wrap:wrap}
 .rhead:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:10px}
 .rhead .chev{flex:none;font-size:20px;margin:0}
+.proj .chev{font-size:18px;color:#A3ABA6}   /* (the project's band's arrow: devui.html's projList) */
 .rhead .light{margin-top:0}
 .rhead .rname{font-weight:700;font-size:15px}
 .rlook{min-width:0;overflow:hidden;margin:4px 0 14px;padding:10px 14px;border:1px solid var(--line2);border-radius:10px;background:var(--panel)}   /* (a remote looked at: its lights) */
@@ -534,6 +543,7 @@ h3 .lyr.rlocal{margin-left:10px;vertical-align:1px}
 .toollist .tmi .gsub{margin:0}
 .picker .mi .gsub{margin-top:0}
 .bmore[aria-expanded="true"] .chev{transform:rotate(90deg)}
+.proj[aria-expanded="true"] .chev{transform:rotate(90deg)}   /* (its list open) */
 .tset[aria-expanded=true] .chev,.remote.open .rhead .chev{transform:rotate(90deg)}   /* (after the plainer .chev rules above, as a longer selector goes after a shorter one) */
 .rule.hastset .gsub{padding-left:20px}
 .rule.editing.ib{grid-template-columns:auto 1fr;column-gap:12px}.rule.editing.ib>.info{grid-row:1;align-self:center}.rule.editing.ib>:not(.info){grid-column:2}   /* (an open rule's info button: beside its name, its fields under the name; after every plainer .info rule) */

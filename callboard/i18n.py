@@ -708,7 +708,8 @@ def spelling_gaps(code: str, keys: dict, cat: dict) -> list[str]:
         if not all(isinstance(f, str) for f in forms) or (isinstance(want, dict) and not isinstance(got, dict)):
             out.append(f"not respelled: {k[:80]!r}")
             continue
-        left = sorted({m.group(0).lower() for f in forms for part in _KEEP.split(f) if not _KEEP.fullmatch(part)
+        texts = [f for f in forms if isinstance(f, str)]
+        left = sorted({m.group(0).lower() for f in texts for part in _KEEP.split(f) if not _KEEP.fullmatch(part)
                        for m in (found.finditer(part) if found else [])})
         if left:
             out.append(f"still spells {', '.join(repr(w) for w in left)}: {k[:70]!r}")

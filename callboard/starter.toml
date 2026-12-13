@@ -231,6 +231,7 @@ manual_items = ["Read the release notes through", "Check the README's screenshot
 
 [release.dev]
 version = "info"
+tags = "info"
 translations = "info"
 own = "info"
 looks = "info"
@@ -239,6 +240,7 @@ manual = "info"
 
 [release.release]
 version = "fail"
+tags = "fail"
 translations = "fail"
 own = "fail"
 looks = "fail"

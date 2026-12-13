@@ -285,6 +285,7 @@ def entry(handler, session: Session, port: int, where: str, query: str) -> bool:
 
 
 # ---------------------------------------------------------------- the server itself
+SLEPT = 60.0   # (seconds a page's watch can wake late before it counts as the computer having slept: serve)
 TOKEN = "X-Page-Token"   # noqa: S105 — (the header a page's own script sends with each request: the token the page was served with)
 
 
@@ -366,7 +367,8 @@ TYPES = {".png": "image/png", ".svg": "image/svg+xml", ".css": "text/css; charse
 def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | None = None, *, files: dict[str, str] | None = None,
           title: str = "", note: str = "Ctrl-C to stop", img: str = "data:", gone: tuple[float, float] = (3.0, 10.0),
           idle: tuple[float, str] | None = None, busy=None, port: int = 0, open_browser: bool = True, ready=None,
-          ended=None, linger: float = 0.0, stale=None, kept: dict | None = None, keep=None, table: routes.Table) -> None:
+          ended=None, linger: float = 0.0, stale=None, kept: dict | None = None, keep=None, table: routes.Table,
+          slept: float | None = None) -> None:
     """A dev tool's page, served on 127.0.0.1 (a port of its own) to the browser that opened the address it printed
     (Session: its one-time code, its cookie, its own name), until the page is closed, Ctrl-C, or ``ended`` is set.
 
@@ -377,7 +379,8 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
     is (a picture of the sample, say). ``gone`` is how long after a tab's goodbye (a reload comes back sooner) and
     how long without any tab's beat the page counts as closed; ``busy()`` true keeps it up all the same (an audit
     running); ``idle`` is (seconds, the command that opens it again) to close it unused — the beats don't count as using
-    it. ``ready(server, url, token)`` is told once it's up (the url with its code: for a test's browser). ``linger``:
+    it. A computer that slept (the watch woken SLEPT s late) counts as neither: each open tab, and its use, start again
+    from waking, so a page whose server slept with it finds it still there (``slept``: those seconds, SLEPT unless given). ``ready(server, url, token)`` is told once it's up (the url with its code: for a test's browser). ``linger``:
     how long it stays up once its last tab is closed (a tab opened again meanwhile finds it still there). ``stale()``
     true answers each beat "stale": the page's code changed since the server started, and the page says to start it
     again. ``kept`` (port, host, secret, token, at) brings it back on the address and keys it had (a tab still open
@@ -547,8 +550,17 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
 
     def watch():   # (closes it once its page is closed (and linger has passed), or after idle's time unused)
         waits = [1.0, gone[0] / 2, gone[1] / 4] + ([idle[0]] if idle else [])
-        closed = None
+        closed, last = None, time.time()
         while not ended.wait(min(waits)):   # (often enough for the times it keeps to)
+            if time.time() - last > min(waits) + (SLEPT if slept is None else slept):   # (the computer slept: no tab could beat, nor anyone use it, meanwhile)
+                woke = time.time()
+                with lock:
+                    used[0] = woke
+                    for seen in tabs.values():
+                        if seen[1] is None:
+                            seen[0] = woke   # (each open tab given its time to beat again, as from now)
+                closed = None
+            last = time.time()
             if again and os.path.exists(again):   # (asked to open its page again: a tab, and the time for it to come)
                 with lock:
                     session.fresh()

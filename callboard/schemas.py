@@ -86,6 +86,8 @@ I18N = Schema("i18n", "Translations", {
 
 RELEASE = Schema("release", "Release checks", {
     "version": Setting("level", "the version a new X.Y.0 above what's released, or the next patch of what's released, not tagged yet", label="Release version isn't a new one"),
+    "tags": Setting("level", "tagged properly: the code's version's tags and the newest release tag on code saying their version, the version_also "
+                    "files saying the version file's, the release tag on the release branch, every version tag one of [tags]'", label="Release tags aren't right"),
     "translations": Setting("level", "what the Translations integration holds at the release gate met (every text translated)", reads="i18n", label="Texts aren't translated"),
     "coverage": Setting("level", "the coverage bars of the release role met", full_only=True, reads="coverage", label="Coverage bars aren't met"),
     "audits": Setting("level", "the security audits' release rules met", full_only=True, reads="audit", label="Audit release rules aren't met"),
@@ -93,10 +95,14 @@ RELEASE = Schema("release", "Release checks", {
     "own": Setting("level", "each of the project's own release checks (own_checks) met", label="Release check of the project's own isn't met"),
     "own_checks": Setting("list", "the project's own release checks, each \"Name: command\": met where the command, run from the project's root, exits 0"),
     "version_also": Setting("list", "other files that say the version themselves (a script run on its own): bump moves them too", detect="version_also"),
-    "change_notes": Setting("level", "a change note (a file under notes_dir) written and committed since the last release", label="Release has no change note"),
+    "change_notes": Setting("level", "a change note (a file under notes_dir) written and committed since the last release, each typed one's header right, and "
+                            "from notes_from on every note typed and every commit carrying one", label="Release has no change note"),
     "manual": Setting("level", "every manual release item (manual_items) ticked, on the UI's Gates page", label="Release item isn't ticked"),
     "manual_items": Setting("list", "what a person does for a release, each ticked in the UI before it goes"),
     "notes_dir": Setting("text", "where the change notes are written as the work goes (changes)"),
+    "notes_from": Setting("text", "the last commit before typed notes: after it, every note starts with its type and summary, and every commit since the "
+                          "last release carries one (or a Change-Note trailer saying none)"),
+    "areas": Setting("list", "the areas a change note may name (area = \"…\"), a word each; none: any"),
 }, "What has to be true before the code is released.")
 
 UPKEEP = Schema("upkeep", "Dependencies", {

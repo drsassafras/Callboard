@@ -1066,7 +1066,12 @@ class Config:
     def integrations(self, all_: bool = False) -> list[dict]:
         """The integrations, in the file's order, each as {"id", "title", "kind", "cmd", "after", "needs", "letter",
         "enabled", "ready", "branches", "gates"}: the ones on the board (enabled, and set up: every file in ``needs``
-        there, a cmd given), or every one with ``all_`` (the Integrations page). Their letters follow the menu (``letters``)."""
+        there, a cmd given), or every one with ``all_`` (the Integrations page). Their letters follow the menu (``letters``).
+        Within a page's read, listed once (each rule asked for lists them again: hundreds of times a read)."""
+        return memo.kept_on(self, f"integrations {all_}", lambda: self._integrations(all_),
+                            lambda got: [{k: list(v) if isinstance(v, list) else v for k, v in i.items()} for i in got])   # (each its own: lists of words, flat)
+
+    def _integrations(self, all_: bool) -> list[dict]:
         out = []
         for id_, spec in self.table("integrations").items():
             if not isinstance(spec, dict):

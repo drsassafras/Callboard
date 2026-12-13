@@ -66,11 +66,13 @@
     "layer": "text 40"
    }
   },
+  "GET /api/versioning": {},
   "GET /api/browsers": {
    "query": {
     "id": "text 200"
    }
   },
+  "GET /api/projects": {},
   "GET /api/look": {
    "query": {
     "remote": "text 200"
@@ -134,6 +136,27 @@
     "done": "bool"
    },
    "changes": "ticks a release item in the project's notes"
+  },
+  "POST /api/bump": {
+   "body": {
+    "to": "one of patch|minor|major|notes"
+   },
+   "changes": "moves the project's version on (its version file and the files that say it too)"
+  },
+  "POST /api/note": {
+   "body": {
+    "type!": "one of feature|fix|change|security|internal",
+    "summary!": "text 200",
+    "area": "text 40",
+    "breaking": "text 500"
+   },
+   "changes": "writes a change note under the project's notes folder"
+  },
+  "POST /api/tag": {
+   "body": {
+    "step": "one of alpha|start|candidate"
+   },
+   "changes": "tags the code an alpha, a preview or a release candidate (never pushed)"
   },
   "POST /api/hook": {
    "body": {
@@ -225,6 +248,12 @@
     "id": "text 200"
    },
    "changes": "starts a dev tool's own page and opens it"
+  },
+  "POST /api/open-project": {
+   "body": {
+    "path": "text 4096"
+   },
+   "changes": "starts the UI of another project callboard knows of and opens it"
   }
  }
 }

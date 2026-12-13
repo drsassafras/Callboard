@@ -15,7 +15,7 @@
   <aside class="side">
     <!-- the name, on the stage: the tab icon's tile (icon-128.svg) beside it, standing as tall as the name and its stage edge
          and a little more (fitLogo); the edge under the name carries the footlights -->
-    <div class="brand"><div class="logo"><svg class="mark" id="logotile" viewBox="0 0 16 16" width="34" height="34" aria-hidden="true" focusable="false"><defs><clipPath id="logoclip"><rect width="16" height="16" rx="3"/></clipPath></defs><g clip-path="url(#logoclip)"><rect width="16" height="16" fill="#f6e7c8"/><g><path d="M0 0h5.4c0 6-1.3 10.5-5.4 13z" fill="#a8232c"/><path d="M1.05 0C1.05 4.0 0.87 7.5 0 10C1.53 7.5 2.15 4.0 2.15 0z" fill="#7a1820"/><path d="M2.98 0C2.98 3.4 2.63 6.4 1.4 9C3.37 6.4 4.22 3.4 4.22 0z" fill="#7a1820"/></g><g transform="matrix(-1 0 0 1 16 0)"><path d="M0 0h5.4c0 6-1.3 10.5-5.4 13z" fill="#a8232c"/><path d="M1.05 0C1.05 4.0 0.87 7.5 0 10C1.53 7.5 2.15 4.0 2.15 0z" fill="#7a1820"/><path d="M2.98 0C2.98 3.4 2.63 6.4 1.4 9C3.37 6.4 4.22 3.4 4.22 0z" fill="#7a1820"/></g><path d="M0 0h16v2.2a2 2 0 0 1-4 0a2 2 0 0 1-4 0a2 2 0 0 1-4 0a2 2 0 0 1-4 0z" fill="#7a1820"/><rect y="13.6" width="16" height="2.4" fill="#8a6a3c"/><circle cx="4.0" cy="13.6" r="1.25" fill="#dc9a8c"/><circle cx="7.5" cy="13.6" r="1.25" fill="#ead795"/><circle cx="11.8" cy="13.4" r="2.0" fill="#3fb060" opacity=".38"/><circle cx="11.8" cy="13.4" r="1.35" fill="#3fb060"/><path d="M6.9 5.5l3 2.65-3 2.65" fill="none" stroke="#2a2620" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></g></svg><span class="stage"><span class="name" id="logoname">call<span class="b">board</span></span><span class="edge" aria-hidden="true"><i class="r"></i><i class="y"></i><i class="g"></i></span></span></div><div class="proj" id="proj"><span class="pico" id="projicon" aria-hidden="true"></span><span class="pn" id="projname"></span></div><small id="brandsub">the board, in the browser</small></div>
+    <div class="brand"><div class="logo"><svg class="mark" id="logotile" viewBox="0 0 16 16" width="34" height="34" aria-hidden="true" focusable="false"><defs><clipPath id="logoclip"><rect width="16" height="16" rx="3"/></clipPath></defs><g clip-path="url(#logoclip)"><rect width="16" height="16" fill="#f6e7c8"/><g><path d="M0 0h5.4c0 6-1.3 10.5-5.4 13z" fill="#a8232c"/><path d="M1.05 0C1.05 4.0 0.87 7.5 0 10C1.53 7.5 2.15 4.0 2.15 0z" fill="#7a1820"/><path d="M2.98 0C2.98 3.4 2.63 6.4 1.4 9C3.37 6.4 4.22 3.4 4.22 0z" fill="#7a1820"/></g><g transform="matrix(-1 0 0 1 16 0)"><path d="M0 0h5.4c0 6-1.3 10.5-5.4 13z" fill="#a8232c"/><path d="M1.05 0C1.05 4.0 0.87 7.5 0 10C1.53 7.5 2.15 4.0 2.15 0z" fill="#7a1820"/><path d="M2.98 0C2.98 3.4 2.63 6.4 1.4 9C3.37 6.4 4.22 3.4 4.22 0z" fill="#7a1820"/></g><path d="M0 0h16v2.2a2 2 0 0 1-4 0a2 2 0 0 1-4 0a2 2 0 0 1-4 0a2 2 0 0 1-4 0z" fill="#7a1820"/><rect y="13.6" width="16" height="2.4" fill="#8a6a3c"/><circle cx="4.0" cy="13.6" r="1.25" fill="#dc9a8c"/><circle cx="7.5" cy="13.6" r="1.25" fill="#ead795"/><circle cx="11.8" cy="13.4" r="2.0" fill="#3fb060" opacity=".38"/><circle cx="11.8" cy="13.4" r="1.35" fill="#3fb060"/><path d="M6.9 5.5l3 2.65-3 2.65" fill="none" stroke="#2a2620" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></g></svg><span class="stage"><span class="name" id="logoname">call<span class="b">board</span></span><span class="edge" aria-hidden="true"><i class="r"></i><i class="y"></i><i class="g"></i></span></span></div><button type="button" class="proj" id="proj" aria-haspopup="menu" aria-expanded="false" aria-controls="projlist"><span class="pico" id="projicon" aria-hidden="true"></span><span class="pn" id="projname"></span><span class="chev" aria-hidden="true">›</span></button><div class="projlist" id="projlist" role="menu" aria-label="Projects" hidden></div><small id="brandsub">the board, in the browser</small></div>
     <nav id="nav" aria-label="Pages"></nav>
     <div class="sidepick">
       <div class="seg small" role="tablist" aria-label="Theme" id="themepick"></div>
@@ -483,6 +483,48 @@ async function showProject() {
     } catch { /* (that size of the tab icon stays callboard's own) */ }
   }
 }
+// The project's name is the switcher: pressed, the projects callboard knows of on this computer are listed under it
+// (/api/projects: those the runs' records name and every one a UI was opened in), as the menu's own rows, this one
+// marked as the page shown is. One picked opens its own UI (/api/open-project: each project's UI is a server of its
+// own, with its own records and settings), in a tab of its own; this tab stays as it is. Escape or a click elsewhere
+// closes the list.
+function projTile(p) {
+  const box = h("span", {class: "pico" + (p.icon ? "" : " mono"), "aria-hidden": "true"});
+  if (p.icon) box.append(h("img", {src: p.icon, alt: ""}));
+  else { box.textContent = initial(p.name || ""); box.style.background = monoColor(p.name || ""); }
+  return box;
+}
+function projRows(list) {
+  const rows = list.map(p => h("a", {class: "nav kid" + (p.current ? " on" : ""), href: "#", role: "menuitem", title: p.path, "aria-current": p.current ? "true" : null,
+    onclick: (e) => { e.preventDefault(); pickProject(p); }}, h("span", {class: "icon"}, projTile(p)), p.name));
+  return list.length > 1 ? rows : [...rows, h("small", {}, "Another project is listed here once callboard has run in it.")];
+}
+function projList(open) {
+  const band = document.getElementById("proj"), list = document.getElementById("projlist");
+  open = open === undefined ? list.hidden : open;
+  band.setAttribute("aria-expanded", String(open)); list.hidden = !open;
+  if (!open) return;
+  list.replaceChildren(h("small", {}, "Looking for projects…"));
+  api("/api/projects").then(got => { if (!list.hidden) list.replaceChildren(...projRows(got.projects || [])); },
+    err => { if (!list.hidden) list.replaceChildren(h("small", {}, "The projects couldn't be listed: " + err.message)); });
+}
+function pickProject(p) {
+  if (p.current) { projList(false); return; }
+  api("/api/open-project", {path: p.path}).then(got => {
+    projList(false);
+    toast((got.already ? "Opened " : "Opening ") + got.name + " in a tab of its own");
+  }, err => toast(err.message, true));
+}
+document.getElementById("proj").addEventListener("click", () => projList());
+document.getElementById("projlist").addEventListener("keydown", (ev) => {   // (a menu's arrows: the next project, or the one before)
+  if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
+  const items = [...document.querySelectorAll("#projlist [role=menuitem]")], at = items.indexOf(document.activeElement);
+  if (!items.length) return;
+  ev.preventDefault();
+  items[(at + (ev.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus();
+});
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !document.getElementById("projlist").hidden) { projList(false); document.getElementById("proj").focus(); } });
+document.addEventListener("click", (ev) => { if (!document.getElementById("projlist").hidden && !(ev.target.closest && ev.target.closest("#proj, #projlist"))) projList(false); });
 // The hub's top row. A run by hand with a focus: the gate the page shows and the code checked, each a drop-down, and the
 // button beside them, named for what pressing it does with the two as they stand: Check again (the run as it was),
 // Confirm results (another gate picked: this run's results held to its rules are an estimate, and the checks are run as
@@ -1397,10 +1439,22 @@ function stdTree(id) {
   return ((DRAFT._scope || {})[id]) || (has("mine") ? "mine" : has("others") ? "others" : "everywhere");
 }
 function stdBrings(id) { const d = (CONFIG.standard || {}).data || {}; return STD_TREES.some(t => ((d[t] || {}).integrations || {})[id]); }
-function askGates(force) {
-  if (GATES !== null && !force) return;
-  GATES = null;
-  api("/api/gates?layer=" + encodeURIComponent(LAYER)).then(g => { GATES = g; render(); }).catch(err => { GATES = {error: err.message}; render(); });
+// The Gates page's Version card (/api/versioning: what bump and the tags would make), asked beside the page's own read,
+// which is drawn without waiting for it: null while asked, {bump, tagging} or {error}
+// Asked once at a time: the page is drawn again each second while it waits, and each of those asking again piled reads
+// on the server that held one another up. Another layer, or a forced ask, asks anew, and what an older ask brings is
+// then dropped. (GATES_ASKED: the layer being asked for, "" when nothing is) Asked with keep, what's drawn stays till the
+// answer's in: a reload's page drawn from what the tab kept of it (callboard.gates), as the board is (callboard.drawn)
+let VERSIONING = null, GATES_ASKED = "", GATES_SEQ = 0;
+function askGates(force, keep) {
+  if (!force && (GATES !== null || GATES_ASKED === LAYER)) return;
+  const mine = ++GATES_SEQ, fresh = () => mine === GATES_SEQ;
+  if (!keep) { GATES = null; VERSIONING = null; }
+  GATES_ASKED = LAYER;
+  const gotGates = (g) => { if (!fresh()) return; GATES_ASKED = ""; GATES = g; render(); };
+  const gotVersion = (v) => { if (!fresh()) return; VERSIONING = v; render(); };
+  api("/api/gates?layer=" + encodeURIComponent(LAYER)).then(gotGates, err => gotGates({error: err.message}));
+  api("/api/versioning").then(gotVersion, err => gotVersion({error: err.message}));
 }
 function loading(what, got, title) {   // the page while the server's asked, or when it can't say
   return h("div", {}, h("div", {class: "top"}, h("div", {}, h("h1", {}, title))),
@@ -3345,9 +3399,8 @@ document.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && CFGSAVE
 // hook here, GitHub, the branches, the tags), and a release's own: the change notes since the last one, the manual
 // items, ticked here.
 function gates() {
-  askGates(false); askConfig(false);   // (the layer row is drawn from callboard.toml's read: without it, every file looks missing)
+  askGates(false); askConfig(false);   // (asked together: the page is drawn once the gates are read, each slower part filling in after)
   if (!GATES || GATES.error) return loading("the gates", GATES, "Gates");
-  if (!CONFIG || CONFIG.error) return loading("callboard.toml", CONFIG, "Gates");
   const g = GATES, ro = g.read_only, gh = g.github.enabled;
   const local = g.local_only || ["mine", "standard"].includes(layer(g.local_only));   // (a local config: GitHub never reads it, so nothing of GitHub's per rule)
   const tag = (cls, text) => h("span", {class: "tag " + cls}, text);
@@ -3355,7 +3408,10 @@ function gates() {
   const page = h("div", {class: "stack gatespage"}, h("div", {class: "top"}, h("div", {}, h("h1", {}, "Gates"),
       h("div", {class: "sub"}, "The whole picture · set each one in its integration")),
       h("div", {class: "acts"}, h("button", {class: "btn", onclick: () => { askGates(true); askConfig(true); render(); }}, "Read again"))));
-  page.append(...layerPick(g.local_only, g.local_name, g.defaults).filter(x => x));   // (append says a null as "null": what isn't drawn is left out)
+  // (the layer row is drawn from callboard.toml's whole read, the Integrations page's, the slowest of them: without it every
+  // file looks missing, so until it's in, it says so where the row goes)
+  if (CONFIG && !CONFIG.error) page.append(...layerPick(g.local_only, g.local_name, g.defaults).filter(x => x));   // (append says a null as "null": what isn't drawn is left out)
+  else page.append(CONFIG ? h("div", {class: "banner bn-fail"}, h("span", {class: "light l-fail"}), CONFIG.error) : h("p", {class: "hint"}, "Reading callboard.toml…"));
   return gatesTail(stagedGates(page, g, ro, gh, local, act, tag), g);
 }
 // The Gates page's own: what belongs to each gate (its branches, its kinds of tag — or
@@ -3442,11 +3498,67 @@ function stagedGates(page, g, ro, gh, local, act, tag) {
       "callboard.toml's [tags]: " + Object.entries(tags).map(([k, v]) => k + " " + v).join(", ") + ".")));
   return page;
 }
-function gatesTail(page, g) {
-  page.append(h("div", {class: "card"}, h("h2", {}, "Change notes since " + (g.last_release || "the start")),
+// The Version card (callboard/release.py's bump and tagging steps, from the page): a button for each step the version
+// can be bumped by (patch, minor, major) with the version it moves to, the one bump takes by itself starred, one the
+// release's Version check wouldn't take greyed with why; then a button for each kind of tag [tags] has (alpha, beta,
+// release candidate) with the tag it would make, greyed with why where the code can't be tagged now. A tag is made
+// here, never pushed: pushing it starts the release on GitHub, so that stays the person's.
+function versionCard(g, act) {
+  if (!g.versioned) return null;
+  const head = h("div", {class: "head"}, h("h2", {}, "Version " + (g.version || "?")), h("span", {class: "badge b-info"}, g.last_release ? "last release " + g.last_release : "no release yet"));
+  if (!VERSIONING || VERSIONING.error) return h("div", {class: "card"}, head, VERSIONING ? h("div", {class: "banner bn-fail"}, h("span", {class: "light l-fail"}), VERSIONING.error)
+    : h("p", {class: "hint"}, "Working out what it can be bumped and tagged to…"));   // (asked of git beside the page's read: filled in once it's in)
+  g = Object.assign({}, g, VERSIONING);
+  if (!g.bump || !g.bump.length) return null;
+  const why = (list) => list.filter(o => o.why).map(o => h("div", {class: "muted small"}, o.label + ": " + o.why));
+  const bumps = g.bump.map(o => Object.assign({}, o, {label: o.step === "notes" ? "As the notes say" : o.step[0].toUpperCase() + o.step.slice(1)}));
+  const reason = (g.bump.find(o => o.reason) || {}).reason;
+  const tags = (g.tagging || []).map(o => Object.assign({}, o, {label: {alpha: "Alpha", preview: "Beta", freeze: "RC"}[o.phase] || o.words}));
+  const tagWhy = tags.length && tags.every(o => o.why && o.why === tags[0].why) ? [h("div", {class: "muted small"}, tags[0].why)] : why(tags);
+  return h("div", {class: "card"}, head,
+    h("p", {class: "hint"}, "Bump moves " + (g.version_files || []).join(" and ") + " together, to commit ('callboard tool release bump'). ★ is the step bump takes by itself: what the change notes' types suggest, else this branch's."),
+    h("div", {class: "acts"}, ...bumps.map(o => h("button", {class: "btn sm", disabled: o.ok ? null : true, title: o.why || null,
+      onclick: () => act("/api/bump", {to: o.step})}, o.label + " → " + o.to + (o.default ? " ★" : "")))),
+    reason ? h("div", {class: "muted small"}, "★ " + reason) : null,
+    ...why(bumps.filter(o => !o.ok)),
+    tags.length ? h("div", {class: "sub"}, "Tag this code") : null,
+    tags.length ? h("div", {class: "acts"}, ...tags.map(o => h("button", {class: "btn sm", disabled: o.why ? true : null, title: o.why || null,
+      onclick: () => act("/api/tag", {step: o.step})}, o.label + (o.tag ? " → " + o.tag : "")))) : null,
+    ...(tags.length ? tagWhy : []),
+    tags.length ? h("p", {class: "hint"}, "A tag is made here, not pushed: pushing it ('git push origin <tag>') starts the release on GitHub.") : null);
+}
+// The change notes since the last release: each with its type and summary (and what's wrong with it), the commit message
+// the ones not committed yet make, with Copy, and a note written from here (callboard/notes.py; 'callboard tool release notes add').
+function notesCard(g) {
+  const list = g.note_list || g.notes.map(p => ({path: p}));
+  const line = (n) => h("div", {}, n.typed ? (n.type + (n.breaking ? " (breaking)" : "") + ": " + n.summary + "  ·  " + n.path) : n.path);
+  const wrong = list.flatMap(n => (n.problems || []).map(p => h("div", {class: "muted small"}, n.path + ": " + p)));
+  const copy = (text) => { if (navigator.clipboard) navigator.clipboard.writeText(text).then(() => toast("Commit message copied")).catch(err => toast(err.message, true)); else toast("This browser can't copy: select the message and copy it yourself", true); };
+  // (the note being written, kept for this tab, so a reload or the page's own update doesn't lose what's typed)
+  let f = {type: "fix", summary: "", area: ""};
+  try { f = Object.assign(f, JSON.parse(sessionStorage.getItem("callboard.note") || "{}")); } catch (e) { /* (not kept) */ }
+  const keep = () => { try { sessionStorage.setItem("callboard.note", JSON.stringify(f)); } catch (e) { /* (not kept) */ } };
+  const add = h("div", {class: "acts"},
+    h("select", {"aria-label": "type", onchange: (e) => { f.type = e.target.value; keep(); }}, ...["feature", "fix", "change", "security", "internal"].map(t => h("option", {value: t, selected: t === f.type ? true : null}, t))),
+    h("input", {type: "text", value: f.summary, placeholder: "What changed, in a line, for the person who installs it", "aria-label": "summary", maxlength: "90", oninput: (e) => { f.summary = e.target.value; keep(); }}),
+    (g.areas || []).length ? h("select", {"aria-label": "area", onchange: (e) => { f.area = e.target.value; keep(); }}, h("option", {value: ""}, "no area"), ...g.areas.map(a => h("option", {value: a, selected: a === f.area ? true : null}, a))) : null,
+    h("button", {class: "btn sm", onclick: () => { if (!f.summary.trim()) { toast("Say what changed first", true); return; }
+      api("/api/note", {type: f.type, summary: f.summary.trim(), area: f.area}).then(got => { f.summary = ""; keep(); toast(got.said || "Done"); askGates(true); }, err => toast(err.message, true)); }}, "Add a note"));
+  return h("div", {class: "card"}, h("h2", {}, "Change notes since " + (g.last_release || "the start")),
     h("div", {class: "sub"}, ["version " + (g.version || "?"), g.last_release ? "last release " + g.last_release : "no release yet"].join(" · ")),
-    h("p", {class: "hint"}, "Written as the work goes, one file per change under " + g.notes_dir + "/; the release's notes are made of them ('callboard tool release notes')."),
-    g.notes.length ? h("div", {class: "log mono"}, ...g.notes.map(n => h("div", {}, n))) : h("div", {class: "banner bn-warn"}, h("span", {class: "light l-warn"}), "None yet: a release needs at least one.")));
+    h("p", {class: "hint"}, "Written as the work goes, one file per change under " + g.notes_dir + "/, each a type and a line: the release's notes are made of them ('callboard tool release notes'), and so is the suggested bump."),
+    list.length ? h("div", {class: "log mono"}, ...list.map(line)) : h("div", {class: "banner bn-warn"}, h("span", {class: "light l-warn"}), "None yet: a release needs at least one."),
+    ...wrong,
+    add,
+    g.message ? h("div", {class: "sub"}, "Commit message for what's not committed yet") : null,
+    g.message ? pre(g.message) : null,
+    g.message ? h("div", {class: "acts"}, h("button", {class: "btn sm", onclick: () => copy(g.message)}, "Copy")) : null);
+}
+function gatesTail(page, g) {
+  const act = async (path, body) => { try { const got = await api(path, body); toast(got.said || "Done"); askGates(true); } catch (err) { toast(err.message, true); } };
+  const ver = versionCard(g, act);
+  if (ver) page.append(ver);
+  page.append(notesCard(g));
   const left = g.manual.filter(m => !m.done).length;
   page.append(h("div", {class: "card"}, h("div", {class: "head"}, h("h2", {}, "Manual items for " + (g.version || "this version")), h("span", {class: "badge " + (g.manual.length && !left ? "b-pass" : left ? "b-warn" : "b-info")}, g.manual.length ? (left ? left + " to do" : "all done") : "none set")),
     h("p", {class: "hint"}, "What a person does for a release ([release] manual_items): tick each once it's done. The release check wants them all ticked for the version (the ticks are kept under " + g.notes_dir + "/, to commit)."),
@@ -3517,7 +3629,16 @@ addEventListener("pagehide", () => {
   keepOpen(document.getElementById("main"), h("div", {}));   // (the boxes as they are this moment, not at the last poll)
   try { sessionStorage.setItem("callboard.kept", JSON.stringify({open: OPEN, tset: TSET, gopen: DRAFT._gopen || {}, boxes: BOXES, scroll: Object.assign({}, KEPT.scroll, {[WHERE]: scrollY})})); } catch (e) { /* (not kept) */ }
   try { sessionStorage.removeItem("callboard.drawn"); if (VIEW) sessionStorage.setItem("callboard.drawn", JSON.stringify({view: VIEW, where: WHERE, detail: DETAILS[WHERE] || null})); } catch (e) { /* (not kept: the first poll draws it) */ }
+  try { sessionStorage.removeItem("callboard.gates"); if (WHERE === "gates" && GATES && !GATES.error) sessionStorage.setItem("callboard.gates", JSON.stringify({layer: LAYER, gates: GATES, versioning: VERSIONING && !VERSIONING.error ? VERSIONING : null})); } catch (e) { /* (not kept: asked afresh) */ }
 });
+// (the Gates page as the tab last had it, drawn at once on a reload — its change note's box with what was typed in it —
+// and asked again behind it; kept apart from the board's, and only for the layer it was read for)
+try {
+  const kept = JSON.parse(sessionStorage.getItem("callboard.gates") || "null");
+  if (WHERE === "gates" && kept && kept.layer === LAYER && kept.gates && typeof kept.gates === "object" && Array.isArray(kept.gates.manual)) {
+    GATES = kept.gates; VERSIONING = kept.versioning || null; askGates(true, true);
+  }
+} catch (e) { /* (no storage, or not ours: asked afresh) */ }
 // (put back the moment the page is tall enough for it, and again whenever it's drawn anew and the place slipped — the
 // board drawn from what the tab kept, then the server's answer drawn over it, shorter a moment as a part of it is asked
 // for again — however long the server takes on a busy computer, never a few seconds' tries that give up first. Until

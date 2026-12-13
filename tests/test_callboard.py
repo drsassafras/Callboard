@@ -1500,12 +1500,13 @@ class UITests(unittest.TestCase):
         self.assertIn('"name": "<\\/script><b>"', devui.page(empty))   # (the name can't end the page's script)
         html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
         brand = html[html.index('<div class="brand">'):html.index("</aside>")]
-        self.assertIn('<div class="proj" id="proj"><span class="pico" id="projicon" aria-hidden="true"></span><span class="pn" id="projname"></span></div><small id="brandsub">', brand)
+        self.assertIn('<button type="button" class="proj" id="proj" aria-haspopup="menu" aria-expanded="false" aria-controls="projlist"><span class="pico" id="projicon" aria-hidden="true"></span>'
+                      '<span class="pn" id="projname"></span><span class="chev" aria-hidden="true">›</span></button><div class="projlist" id="projlist" role="menu" aria-label="Projects" hidden></div><small id="brandsub">', brand)
         self.assertIn('[PROJECT.name, named[WHERE]', html)   # (the tab's title: the project first)
         for want in ("async function showProject()", "showProject();", 'document.querySelectorAll(\'link[rel="icon"]\')', "const BADGE = 0.522;"):
             self.assertIn(want, html)
         css = _read(os.path.join(DEVLIB, "devui.css"), encoding="utf-8")
-        for want in (".proj{", ".proj .pico{", ".proj .pico.mono{", ".proj .pn{"):
+        for want in (".proj{", ".pico{", ".pico.mono{", ".proj .pn{", ".projlist{", ".projlist .pico{"):
             self.assertIn(want, css)
 
     def test_the_ui_wears_the_theme_kit_as_sync_wrote_it(self):
@@ -1985,6 +1986,68 @@ class UITests(unittest.TestCase):
         self.assertIn('b.opens ? pageBtn(b, waitsOnYou(b)) : null, runBtn("Run again"', page)   # (its page's top: always, lit while it waits)
         self.assertIn('b.opens ? pageBtn(b, waitsOnYou(b)) : null, waitsOnYou(b) ? null : runBtn("Run again"', page)   # (its hub card: in Run again's place while it waits)
         self.assertIn('"/api/open-page": data.open_page', _read(os.path.join(DEVLIB, "devui.py"), encoding="utf-8"))
+
+    def test_the_project_name_switches_to_another_projects_ui(self):
+        """Pressed, the project's name lists every project callboard knows of on this computer (/api/projects): those the
+        runs' records name and those a UI was opened in (projects.json beside the records, so one whose records are gone
+        is still there), each folder once however its path is spelled, only those still there, this one marked. One
+        picked starts that project's own UI (callboard ui --no-scan, in that project, none of this one's CALLBOARD_
+        settings), which opens its own tab; picked again while it's up, it's asked to open its page again. A folder the
+        list doesn't name is refused."""
+        from callboard import devui, policy
+        here, other, kept, gone = (tempfile.mkdtemp(dir=TMP) for _ in range(4))
+        with open(os.path.join(other, policy.FILE), "w", encoding="utf-8") as fh:
+            fh.write('[config]\nversion = 2\nname = "Other"\n')
+        shutil.rmtree(gone)
+        state = tempfile.mkdtemp(dir=TMP)
+        runs = os.path.join(state, "runs")
+        os.makedirs(runs)
+        for name, project in (("20260101-100000-1", here), ("20260102-100000-1", other), ("20260103-100000-1", other + "/."), ("20260104-100000-1", gone)):
+            self.record(runs, name, {"kind": "checks", "mode": "local", "project": project, "header": [], "sections": []}, None)
+        with open(devui.known_file(runs), "w", encoding="utf-8") as fh:
+            json.dump([kept, 7], fh)
+        data = devui.Data(runs=runs, root=here, script="/x/bin/callboard")
+        got = data.projects({})["projects"]
+        real = os.path.realpath
+        self.assertEqual([(p["path"], p["name"], p["current"], p["open"]) for p in got],
+                         [(real(other), "Other", False, False), (real(here), os.path.basename(here), True, False), (real(kept), os.path.basename(kept), False, False)])
+        data.remember()   # (as the UI opens: this one first in the kept list, the rest after it)
+        self.assertEqual(json.loads(_read(devui.known_file(runs), encoding="utf-8")), [real(here), kept])
+        started: list = []
+        real_popen = devui.subprocess.Popen
+
+        class Proc:
+            def __new__(cls, args, **kw):   # (git, asked where a project is: itself)
+                return real_popen(args, **kw) if args[0] == "git" else super().__new__(cls)
+
+            def __init__(self, args, **kw):
+                started.append((args, kw))
+
+            def poll(self):
+                return None
+        env = devui.own_env({"CALLBOARD_PROJECT": here, "CALLBOARD_CONFIG": "x.toml", "HOME": "/h"})   # (none of this project's settings)
+        self.assertEqual((env["HOME"], "CALLBOARD_PROJECT" in env, "CALLBOARD_CONFIG" in env, env["CALLBOARD_HOME"]), ("/h", False, False, devui.home.HOME))
+        with mock.patch.object(devui.subprocess, "Popen", Proc):
+            self.assertEqual(data.open_project({"path": other}), {"ok": True, "name": "Other", "current": False, "already": False})
+            (args, kw), = started
+            self.assertEqual((args, kw["cwd"], kw["stdin"], kw["start_new_session"]), (["/x/bin/callboard", "ui", "--no-scan"], real(other), devui.subprocess.DEVNULL, True))
+            self.assertEqual({k: v for k, v in kw["env"].items() if k != devui.devpage.AGAIN}, devui.own_env(os.environ))
+            self.assertEqual(kw["env"][devui.devpage.AGAIN], data.pages["project:" + real(other)].log + ".again")
+            self.assertTrue(next(p for p in data.projects({})["projects"] if p["path"] == real(other))["open"])
+            with mock.patch.object(devui.Data, "_page_again", staticmethod(lambda proc, again, within=4.0: True)):
+                self.assertEqual(data.open_project({"path": other})["already"], True)   # (up: asked to open its page again, not started twice)
+            self.assertEqual(len(started), 1)
+            self.assertEqual(data.open_project({"path": here}), {"ok": True, "name": os.path.basename(here), "current": True, "already": True})
+            for wrong in (TMP, gone, ""):
+                with self.assertRaises(ValueError):
+                    data.open_project({"path": wrong})
+            self.assertEqual(len(started), 1)
+        source = _read(os.path.join(DEVLIB, "devui.py"), encoding="utf-8")
+        for want in ('"/api/projects": data.projects', '"/api/open-project": data.open_project', "data.remember()"):
+            self.assertIn(want, source)
+        page = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
+        for want in ('api("/api/projects")', 'api("/api/open-project", {path: p.path})', 'document.getElementById("proj").addEventListener("click", () => projList());'):
+            self.assertIn(want, page)
 
     def test_the_review_button_is_always_there_and_lit_once_looks_are_known_to_wait(self):
         """The Wardrobe's Review looks is on its block whatever its run is doing — under way, waiting its turn, or not run
@@ -2503,8 +2566,13 @@ global.setTimeout = (fn) => fn();
         self.assertEqual(r["retry"], 1)   # (Try again: the poll asks at once)
         self.assertEqual((r["got"], r["back"]), ({"run": "r"}, [False, 0]))
         self.assertIn("window.pageLost = ", html)   # (the beat not answered: callboard/devpage.py's beat calls it)
-        self.assertGreaterEqual(devui.BEAT_GONE, 120)
-        self.assertIn("gone=(3.0, BEAT_GONE)", _read(os.path.join(DEVLIB, "devui.py"), encoding="utf-8"))
+        self.assertGreaterEqual(devui.BEAT_GONE, 8 * 3600)   # (a tab set aside, frozen by its browser: its server still there for a working day)
+        self.assertGreaterEqual(devui.IDLE, 8 * 3600)
+        self.assertGreater(devui.LINGER, 0)   # (a tab closed and opened again from the browser's history finds it)
+        source = _read(os.path.join(DEVLIB, "devui.py"), encoding="utf-8")
+        self.assertIn("gone=(3.0, BEAT_GONE)", source)
+        self.assertIn("idle: float = IDLE", source)
+        self.assertIn("linger=LINGER", source)
 
     @needs(command="node")
     def test_a_read_that_got_no_answer_is_asked_again_not_called_the_server_gone(self):
@@ -9458,12 +9526,14 @@ class CatalogTests(unittest.TestCase):
 
     def test_the_gates_page_reads_callboard_toml_before_its_layer_row(self):
         """The Gates page draws its Viewing row (layerPick) from callboard.toml's read (CONFIG), so it asks for it as the
-        Integrations page does and waits for it: opened first, before any other page read it, it never offers to start a
-        project config the project has. What layerPick leaves out (null) is never appended, where it would show as "null"."""
+        Integrations page does, and the row waits for it (the rest of the page doesn't): opened first, before any other page
+        read it, it never offers to start a project config the project has. What layerPick leaves out (null) is never
+        appended, where it would show as "null"."""
         html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
         page = html[html.index("function gates() {"):html.index("function stagedGates(")]
         self.assertIn("askConfig(false);", page)
-        self.assertIn('if (!CONFIG || CONFIG.error) return loading("callboard.toml", CONFIG, "Gates");', page)
+        self.assertIn("if (CONFIG && !CONFIG.error) page.append(...layerPick(", page)   # (the row only once callboard.toml's read is in)
+        self.assertIn('"Reading callboard.toml…"', page)
         self.assertIn("askGates(true); askConfig(true);", page)   # (Read again reads both)
         self.assertIn("page.append(...layerPick(g.local_only, g.local_name, g.defaults).filter(x => x));", page)
 
@@ -11515,7 +11585,7 @@ class ReleaseToolTests(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("✘ Version: 0.2.5 isn't a new X.Y.0", out)
         self.assertIn("set the version in pkg/__init__.py to 0.3.0", out)
-        self.assertEqual(self.run_tool(folder, env, "bump"), (0, "0.3.0\n"))
+        self.assertEqual(self.run_tool(folder, env, "bump"), (0, "0.3.0\n  pkg/__init__.py: 0.2.5 → 0.3.0\n  tool.py: 0.2.5 → 0.3.0\n"))
         self.assertIn('__version__ = "0.3.0"', _read(os.path.join(folder, "pkg", "__init__.py"), encoding="utf-8"))
         self.assertIn('__version__ = "0.3.0"', _read(os.path.join(folder, "tool.py"), encoding="utf-8"))
         self.assertEqual(self.run_tool(folder, env, "notes"), (0, "A new thing.\n"))
@@ -17234,6 +17304,244 @@ class _Browser:
         self.ask(f"/bye?tab={tab}&t={self.token}", post=True)
 
 
+class ChangeNoteTests(unittest.TestCase):
+    """Typed change notes (callboard/notes.py, callboard/release.py): a note's header read and checked, the release notes
+    a section per type, a commit's message made of its notes, the bump the notes suggest, the commits since the last
+    release each carrying a note from [release] notes_from on, and the commit-msg hook."""
+
+    FIX = '+++\ntype = "fix"\narea = "datasets"\nsummary = "Plex restarts after a dataset move"\n+++\n\nBefore, it kept the old paths.\n'
+
+    def project(self, **kw: Any) -> tuple[str, dict[str, str]]:
+        folder, env = ReleaseToolTests.project(cast(Any, self), **kw)
+        return folder, {k: env[k] for k in ("CALLBOARD_INTEGRATION", "CALLBOARD_RULES", "XDG_STATE_HOME")}
+
+    def test_a_note_is_read_from_its_header_and_an_old_one_is_a_change(self):
+        from callboard import notes
+        n = notes.parse("changes/a.md", self.FIX)
+        self.assertEqual((n.type, n.summary, n.area, n.body, n.typed, n.problems), ("fix", "Plex restarts after a dataset move", "datasets", "Before, it kept the old paths.", True, []))
+        old = notes.parse("changes/b.md", "# A new thing\n\nMore of it.\n")
+        self.assertEqual((old.type, old.summary, old.body, old.typed, old.problems), ("change", "A new thing", "More of it.", False, []))
+        bad = notes.parse("x", '+++\ntype = "bug"\nsummary = "Ends."\nwho = 1\nbreaking = 3\n+++\n', areas=["https"])
+        self.assertEqual(bad.problems, ["who isn't a note's (type, summary, breaking, area)", "type 'bug' isn't one of feature, fix, change, security, internal",
+                                        "its summary ends in a full stop: it's a title", "breaking is true, or a sentence saying what a user must do"])
+        self.assertIn("isn't one of [release] areas (https)", notes.parse("x", self.FIX, areas=["https"]).problems[0])
+        self.assertIn("characters: 90 at most", notes.parse("x", '+++\ntype = "fix"\nsummary = "' + "x" * 91 + '"\n+++\n').problems[0])
+        self.assertEqual(notes.parse("x", "+++\ntype = \"fix\"\n").problems, ["its header isn't closed: no second +++ line"])
+        self.assertIn("isn't TOML", notes.parse("x", "+++\ntype = \n+++\n").problems[0])
+        self.assertEqual(notes.parse("x", '+++\nsummary = "A"\nbreaking = true\n+++').problems, ["no type (feature, fix, change, security, internal)"])
+        self.assertEqual(notes.parse("x", "").summary, "")
+
+    def test_release_notes_are_a_section_per_type_and_a_message_is_made_of_the_notes(self):
+        from callboard import notes
+        fix = notes.parse("changes/2-fix.md", self.FIX)
+        new = notes.parse("changes/1-new.md", '+++\ntype = "feature"\nsummary = "Child datasets"\nbreaking = "Pair the peers again"\n+++\n')
+        sec = notes.parse("changes/3-sec.md", '+++\ntype = "security"\nsummary = "Stricter headers"\n+++\n')
+        inner = [notes.parse(f"changes/{i}-t.md", '+++\ntype = "internal"\nsummary = "Tests"\n+++\n') for i in (4, 5)]
+        old = notes.parse("changes/0-old.md", "Something else.\n")
+        self.assertEqual(notes.release_notes([fix, new, sec, old, *inner]),
+                         "## Before you update\n\n- Child datasets (Pair the peers again)\n\n## Security\n\n- Stricter headers\n\n"
+                         "## Fixed\n\n- Plex restarts after a dataset move\n  Before, it kept the old paths.\n\n## Changed\n\n- Something else.\n\n"
+                         "Plus 2 internal changes (tests, tooling).")
+        self.assertEqual(notes.release_notes([old]), "Something else.")
+        self.assertEqual(notes.message([fix]), "fix: Plex restarts after a dataset move\n\nBefore, it kept the old paths.\n\nChange-Note: changes/2-fix.md\n")
+        self.assertEqual(notes.message([fix, new]), "feat!: Child datasets\n\nBREAKING CHANGE: Pair the peers again\n\nAlso:\n- fix: Plex restarts after a dataset move\n\n"
+                                                    "Change-Note: changes/1-new.md\nChange-Note: changes/2-fix.md\n")
+        self.assertEqual(notes.message([]), "")
+        long = notes.parse("x", '+++\ntype = "change"\nsummary = "A"\n+++\n\n' + "word " * 20 + "\n\n- a list\n- stays\n")
+        self.assertEqual(notes.message([long]).split("\n")[2:6], ["word word word word word word word word word word word word word word", "word word word word word word", "", "- a list"])
+
+    def test_a_note_is_written_by_its_type_and_summary(self):
+        from callboard import notes
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        self.assertEqual(notes.write(folder, "changes", "fix", "Plex restarts after a dataset move!", area="datasets", day="2026-12-13"), "changes/2026-12-13-plex-restarts-after-a-dataset-move.md")
+        self.assertEqual(notes.write(folder, "changes", "fix", "Plex restarts after a dataset move!", day="2026-12-13", breaking="Restart it", body="Why."), "changes/2026-12-13-plex-restarts-after-a-dataset-move-2.md")
+        n = notes.read(folder, ["changes/2026-12-13-plex-restarts-after-a-dataset-move.md", "changes/2026-12-13-plex-restarts-after-a-dataset-move-2.md", "changes/gone.md"])
+        self.assertEqual([(x.type, x.area, x.breaking, x.body, x.problems) for x in n], [("fix", "datasets", "", "", []), ("fix", "", "Restart it", "Why.", [])])
+        with self.assertRaisesRegex(ValueError, "'bug' isn't a note's type"):
+            notes.write(folder, "changes", "bug", "A")
+        with self.assertRaisesRegex(ValueError, "ends in a full stop"):
+            notes.write(folder, "changes", "fix", "A.")
+        self.assertEqual(notes.slug("!!"), "change")
+
+    def note(self, folder: str, kind: str, summary: str, breaking: str = "", commit: bool = True) -> str:
+        from callboard import notes
+        rel = notes.write(folder, "changes", kind, summary, breaking=breaking)
+        if commit:
+            _git_in(folder, "add", "-A")
+            _git_in(folder, "commit", "-qm", summary)
+        return rel
+
+    def test_the_notes_suggest_the_bump(self):
+        """A fix a patch of what's released (not of the version file, which says the next X.Y.0 already), a feature a
+        minor, a breaking one a major (a minor below 1.0.0, said); only internal ones, or none typed, the branch's step.
+        The Version card marks it, an option of its own where no step reaches it; the Version check says where the
+        version doesn't agree."""
+        from callboard import checks, memo, release
+        folder, env = self.project()
+        with _run_in(folder, release, checks, **env):
+            self.assertEqual(release.suggestion(), {"step": "", "to": "", "why": "", "warn": ""})   # (an old-style note: the branch says)
+            self.note(folder, "internal", "Faster tests")
+            memo.changed()
+            self.assertEqual(release.suggestion()["warn"], "only internal notes: nothing a user would see to release")
+            self.note(folder, "fix", "A fix")
+            memo.changed()
+            sug = release.suggestion()
+            self.assertEqual((sug["step"], sug["to"], sug["why"]), ("patch", "0.2.1", "1 fix, 1 internal change since v0.2.0"))
+            opts = release.bump_options()
+            self.assertEqual([(o["step"], o["to"], o["default"]) for o in opts], [("patch", "0.3.1", False), ("minor", "0.4.0", False), ("major", "1.0.0", False), ("notes", "0.2.1", True)])
+            self.assertEqual(opts[-1]["reason"], "the notes suggest a patch: 1 fix, 1 internal change since v0.2.0")
+            self.assertIn("; the notes suggest 0.2.1 (1 fix", release.check_version().line)
+            self.note(folder, "feature", "A feature")
+            memo.changed()
+            self.assertEqual(release.suggestion()["to"], "0.3.0")
+            self.assertTrue(release.check_version().line.endswith("(tag v0.2.0)"))   # (the version agrees: nothing more said)
+            with self.assertRaisesRegex(ValueError, r"the version is 0.3.0 already \(pkg/__init__.py\), as the notes suggest \(1 feature, 1 fix"):
+                release.bump()
+            self.assertEqual(release.bump_options()[0]["reason"], "the notes suggest a minor: 1 feature, 1 fix, 1 internal change since v0.2.0")
+            self.note(folder, "change", "A change", breaking="Do this")
+            memo.changed()
+            sug = release.suggestion()
+            self.assertEqual((sug["step"], sug["to"], sug["warn"]), ("minor", "0.3.0", "breaking below 1.0.0: a minor, as 0.x versions go (1.0.0 is a major you choose)"))
+            said: list[str] = []
+            _git_in(folder, "tag", "v1.0.0", "main")
+            memo.changed()
+            self.assertEqual(release.bump(said=said), "2.0.0")
+            self.assertEqual(said[0], "the notes suggest a major: 1 breaking, 1 feature, 1 fix, 1 change, 1 internal change since v1.0.0")
+            _git_in(folder, "checkout", "-q", "pkg/__init__.py")
+            _git_in(folder, "tag", "-d", "v1.0.0")
+            _git_in(folder, "checkout", "-q", "-b", "hotfix/x")
+            memo.changed()
+            sug = release.suggestion()
+            self.assertEqual((sug["step"], sug["to"]), ("patch", "0.2.1"))
+            self.assertIn("a breaking note on a hotfix branch", sug["warn"])
+            got = release.check_change_notes()
+            self.assertFalse(got.ok)
+            self.assertTrue(any("a breaking change on a hotfix branch" in t for t in got.todo), got.todo)
+            self.assertTrue(any("a feature on a hotfix branch" in t for t in got.todo), got.todo)
+
+    def test_nothing_released_suggests_nothing(self):
+        from callboard import checks, memo, release
+        folder, env = self.project()
+        with _run_in(folder, release, checks, **env):
+            _git_in(folder, "tag", "-d", "v0.2.0")
+            _git_in(folder, "update-ref", "-d", "refs/remotes/origin/main")
+            self.note(folder, "fix", "A fix")
+            memo.changed()
+            sug = release.suggestion()
+            self.assertEqual((sug["to"], sug["warn"], sug["why"]), ("", "nothing released yet: the first release is the version file's X.Y.0", "1 fix since the start"))
+
+    def test_from_notes_from_on_every_commit_carries_a_note(self):
+        """A typed note with a bad header isn't met; from [release] notes_from on an untyped note isn't either, nor a
+        commit carrying no note — unless it says Change-Note: none, or only moves the version or is a next-version one."""
+        from callboard import checks, memo, release
+        folder, env = self.project()
+        with _run_in(folder, release, checks, **env):
+            rel = self.note(folder, "fix", "A fix")
+            memo.changed()
+            self.assertTrue(release.check_change_notes().ok)
+            self.assertEqual(release.release_notes(), "## Fixed\n\n- A fix\n\n## Changed\n\n- A new thing.\n")
+            _write(folder, rel, '+++\ntype = "bug"\nsummary = "A fix"\n+++\n')
+            memo.changed()
+            got = release.check_change_notes()
+            self.assertEqual((got.ok, got.todo), (False, [f"{rel}: type 'bug' isn't one of feature, fix, change, security, internal"]))
+            _git_in(folder, "checkout", "-q", rel)
+            start = _git_in(folder, "rev-parse", "HEAD~1").strip()
+            _write(folder, "callboard.toml", _read(os.path.join(folder, "callboard.toml"), encoding="utf-8").replace('notes_dir = "changes"\n', f'notes_dir = "changes"\nnotes_from = "{start}"\n'))
+            _write(folder, "pkg/a.py", "a = 1\n")
+            _git_in(folder, "add", "-A")
+            _git_in(folder, "commit", "-qm", "no note")
+            sha = _git_in(folder, "rev-parse", "--short", "HEAD").strip()
+            _write(folder, "pkg/b.py", "b = 1\n")
+            _git_in(folder, "add", "-A")
+            _git_in(folder, "commit", "-qm", "typo", "-m", "Change-Note: none")
+            _write(folder, "pkg/__init__.py", '__version__ = "0.4.0"\n')
+            _git_in(folder, "commit", "-qam", "bump")
+            _write(folder, "pkg/__init__.py", '__version__ = "0.3.0"\n')
+            _git_in(folder, "commit", "-qam", "Next version: 0.3.0")
+            memo.changed()
+            got = release.check_change_notes()
+            self.assertEqual(got.line, "2 to put right in the notes since v0.2.0", got.todo)
+            self.assertEqual(got.todo[0], "changes/new-thing.md: no header (+++ type = \"fix\" summary = \"…\" +++): notes are typed after " + start[:12])
+            self.assertTrue(got.todo[1].startswith(f"commit {sha} (no note) carries no change note"), got.todo)
+            _write(folder, "callboard.toml", _read(os.path.join(folder, "callboard.toml"), encoding="utf-8").replace(start, "nope"))
+            memo.changed()
+            self.assertIn("[release] notes_from = 'nope' isn't a commit here", release.check_change_notes().todo[-1])
+
+    def test_the_note_and_message_commands_and_the_commit_msg_hook(self):
+        from callboard import checks, memo, release
+        folder, env = self.project()
+        with _run_in(folder, release, checks, **env):
+            self.assertEqual(_told(release.main, ["message"])[0], 1)
+            rc, out = _told(release.main, ["notes", "add", "fix", "A fix", "--area=x"])
+            self.assertEqual(rc, 0, out)
+            self.assertIn("wrote changes/", out)
+            self.assertEqual(_told(release.main, ["notes", "add", "fix"])[0], 2)
+            self.assertEqual(_told(release.main, ["notes", "add", "bug", "A"]), (1, "'bug' isn't a note's type: feature, fix, change, security, internal\n"))
+            _write(folder, "callboard.toml", _read(os.path.join(folder, "callboard.toml"), encoding="utf-8").replace('notes_dir = "changes"\n', 'notes_dir = "changes"\nareas = ["https"]\n'))
+            self.assertEqual(_told(release.main, ["notes", "add", "fix", "B", "--area", "x"]), (1, "'x' isn't one of [release] areas (https)\n"))
+            rc, out = _told(release.main, ["message"])
+            self.assertEqual((rc, out.split("\n")[0]), (0, "fix: A fix"))
+            msg = _write(folder, ".git/MSG", ".\n# a comment\n")
+            _git_in(folder, "add", "-A")
+            memo.changed()
+            self.assertEqual(_told(release.main, ["message", f"--hook={msg}"])[0], 0)
+            self.assertTrue(_read(msg, encoding="utf-8").startswith("fix: A fix\n\nChange-Note: changes/"))
+            _write(folder, ".git/MSG", "My title\n\nSigned-off-by: t\n")
+            release.main(["message", "--hook", msg])
+            self.assertRegex(_read(msg, encoding="utf-8"), r"^My title\n\nSigned-off-by: t\nChange-Note: changes/\S+\.md\n$")
+            before = _read(msg, encoding="utf-8")
+            release.main(["message", f"--hook={msg}"])
+            self.assertEqual(_read(msg, encoding="utf-8"), before)   # (its trailers there already: left as it is)
+            _git_in(folder, "commit", "-qm", "noted")
+            memo.changed()
+            _write(folder, ".git/MSG", "No note\n")
+            self.assertEqual(_told(release.main, ["message", f"--hook={msg}"]), (0, ""))   # (no notes_from: nothing said)
+            self.assertEqual(_told(release.main, ["message", "--hook=/no/such/file"])[1], "callboard: can't read the commit message (No such file or directory)\n")
+
+    def test_the_commit_msg_hook_is_installed_beside_the_pre_push_one(self):
+        from callboard import install
+        folder, _ = self.project()
+        self.assertIn("wrote", install.install_message_hook(folder))
+        self.assertEqual(install.install_message_hook(folder), "")
+        path = install.message_hook_path(folder)
+        self.assertIn(install.MESSAGE_MARK, _read(path, encoding="utf-8"))
+        _write(folder, os.path.relpath(path, folder), "#!/bin/sh\n# old callboard tool release message\n")
+        self.assertIn("updated", install.install_message_hook(folder))
+        self.assertEqual(install.remove_message_hook(folder), f"removed {path}")
+        self.assertEqual(install.remove_message_hook(folder), "")
+        _write(folder, os.path.relpath(path, folder), "#!/bin/sh\nexit 0\n")
+        self.assertIn("is a hook of your own", install.install_message_hook(folder))
+        self.assertIn("isn't callboard's", install.remove_message_hook(folder))
+        bare = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        self.assertEqual((install.install_message_hook(bare), install.remove_message_hook(bare)), ("", ""))
+        # (callboard gone: the commit goes on all the same)
+        hook = _write(bare, "commit-msg", install.message_hook_text("/no/callboard", "/usr/bin"))
+        got = subprocess.run(["sh", hook, "msg"], env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, timeout=30)
+        self.assertEqual(got.returncode, 0, got.stderr)
+
+    def test_the_gates_page_lists_the_notes_and_writes_one(self):
+        from callboard import devui, memo
+        folder, env = self.project(extra='[gate.release]\nbranches = ["main"]\ntags = ["release"]\n\n')
+        toml = os.path.join(folder, "callboard.toml")
+        _write(folder, "callboard.toml", _read(toml, encoding="utf-8").replace('[branches]\nrelease = "main"\n\n', ""))
+        _git_in(folder, "commit", "-qam", "gates")
+        page = devui.Data(runs=tempfile.mkdtemp(dir=TMP), root=folder)
+        with mock.patch.dict(os.environ, env):
+            self.note(folder, "fix", "A fix", commit=False)
+            g = page.gates({})
+            self.assertEqual([(n["path"], n.get("type")) for n in g["note_list"]][-1], ("changes/new-thing.md", "change"))
+            self.assertTrue(g["message"].startswith("fix: A fix\n"), g["message"])
+            said = page.note({"type": "feature", "summary": "A feature"})["said"]
+            self.assertIn("Wrote changes/", said)
+            memo.changed()
+            self.assertIn("feat: A feature", page.gates({})["message"])
+            with self.assertRaisesRegex(ValueError, "isn't a note's type"):
+                page.note({"type": "bug", "summary": "x"})
+            _write(folder, "callboard.toml", _read(os.path.join(folder, "callboard.toml"), encoding="utf-8").replace('notes_dir = "changes"\n', 'notes_dir = "changes"\nareas = ["https"]\n'))
+            with self.assertRaisesRegex(ValueError, "isn't one of"):
+                page.note({"type": "fix", "summary": "x", "area": "dns"})
+
+
 class ReleaseEdgeTests(unittest.TestCase):
     """The release checks' other answers (callboard/release.py): each way the version can be wrong, a check that can't
     be run, the manual items, and the release's own steps — a preview or candidate tag, a hotfix branch, a tick."""
@@ -17278,6 +17586,71 @@ class ReleaseEdgeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "doesn't say where the version is"):
                 release.bump()
             self.assertEqual(_told(release.main, ["bump"]), (1, 'callboard.toml doesn\'t say where the version is ([config] version_file = "…")\n'))
+
+    def test_bump_moves_by_a_step_or_to_a_version_held_to_the_version_rules(self):
+        """bump: a minor by default, a patch on a hotfix/ branch; patch, minor, major or an X.Y.Z when said. A version
+        the Version check wouldn't take (not above what's released, not a new X.Y.0 nor the next patch) isn't
+        moved to, unless --force. Its stdout is the new version alone (what the publish workflow takes), the files to
+        stderr."""
+        from callboard import checks, memo, release
+        folder, env = self.project(own='version_also = ["tool.py"]\n')
+        _write(folder, "tool.py", '__version__ = "0.3.0"\n')
+        with _run_in(folder, release, checks, **env):
+            for to, want in (("", "0.4.0"), ("minor", "0.4.0"), ("major", "1.0.0"), ("patch", "0.3.1"), ("2.5.0", "2.5.0"), ("v2.5.0", "2.5.0")):
+                self.assertEqual(release.next_version((0, 3, 0), to), want, to)
+            with self.assertRaisesRegex(ValueError, "'soon' isn't patch, minor, major or an X.Y.Z version"):
+                release.next_version((0, 3, 0), "soon")
+            rc, out = _told(release.main, ["bump", "patch"])
+            self.assertEqual(rc, 1, out)
+            self.assertIn("0.3.1 isn't a version to move to: 0.3.1 isn't a new X.Y.0 nor the next patch of 0.2.0", out)
+            self.assertIn("'--force' moves it all the same", out)
+            self.assertIn('"0.3.0"', _read(os.path.join(folder, "pkg", "__init__.py"), encoding="utf-8"))   # (nothing moved)
+            rc, out = _told(release.main, ["bump", "0.2.0"])
+            self.assertEqual((rc, "isn't above what's released" in out), (1, True), out)
+            self.assertEqual(_told(release.main, ["bump", "0.3.0"]), (1, "the version is 0.3.0 already (pkg/__init__.py)\n"))
+            self.assertEqual(_told(release.main, ["bump", "patch", "minor"])[0], 2)
+            said: list[str] = []
+            self.assertEqual(release.bump("patch", force=True, said=said), "0.3.1")
+            self.assertEqual(said, ["pkg/__init__.py: 0.3.0 → 0.3.1", "tool.py: 0.3.0 → 0.3.1"])
+            _write(folder, "tool.py", '__version__ = "0.2.9"\n')
+            self.assertEqual(_told(release.main, ["bump", "major"]), (0, "1.0.0\n  pkg/__init__.py: 0.3.1 → 1.0.0\n  tool.py: 0.2.9 → 1.0.0 (it said 0.2.9, not 0.3.1)\n"))
+            _git_in(folder, "commit", "-qam", "1.0.0")
+            _git_in(folder, "tag", "v1.1.0")
+            memo.changed()
+            rc, out = _told(release.main, ["bump"])
+            self.assertEqual((rc, "1.1.0 isn't a version to move to: 1.1.0 isn't above what's released (tag v1.1.0)" in out), (1, True), out)
+            _git_in(folder, "tag", "-d", "v1.1.0")
+            _git_in(folder, "checkout", "-q", "-b", "hotfix/oops", "main")
+            memo.changed()
+            self.assertEqual(release.bump(), "0.2.1")   # (a hotfix: the next patch of what's released)
+
+    def test_tags_are_on_code_saying_their_version(self):
+        """Tags: the newest release tag and each of the code's version on code whose version file says it, the
+        version_also files in step, and no tag that looks like a version but isn't one of [tags]'. Each wrong one said
+        with what to do; older tags aren't looked at."""
+        from callboard import checks, memo, release
+        folder, env = self.project(own='version_also = ["tool.py"]\n')
+        _write(folder, "tool.py", '__version__ = "0.3.0"\n')
+        with _run_in(folder, release, checks, **env):
+            got = release.check_tags()
+            self.assertEqual((got.ok, got.line), (True, "v0.2.0: each on code saying its version"), got.todo)
+            _write(folder, "tool.py", '__version__ = "0.2.9"\n')
+            got = release.check_tags()
+            self.assertEqual((got.ok, got.line), (False, "1 not right"))
+            self.assertIn("tool.py says 0.2.9, pkg/__init__.py 0.3.0: set it to 0.3.0", got.todo[0])
+            _write(folder, "tool.py", '__version__ = "0.3.0"\n')
+            _git_in(folder, "tag", "v0.3.0", "main")   # (0.3.0 tagged on code that says 0.2.0)
+            _git_in(folder, "tag", "0.3.0")            # (no v: not [tags]' release form)
+            memo.changed()
+            got = release.check_tags()
+            self.assertEqual(got.line, "2 not right", got.todo)
+            self.assertTrue(any(t.startswith("tag 0.3.0 looks like a version but isn't one of [tags]' (release)") for t in got.todo), got.todo)
+            self.assertTrue(any(t.startswith("tag v0.3.0 is on code whose pkg/__init__.py says 0.2.0, not 0.3.0") for t in got.todo), got.todo)
+            _git_in(folder, "tag", "-d", "v0.3.0", "0.3.0")
+            _git_in(folder, "tag", "v0.1.0", "main")   # (an older release tag: not looked at)
+            memo.changed()
+            self.assertTrue(release.check_tags().ok)
+            self.assertIn(("Tags", "tags"), [(n, k) for n, k, _ in release.the_checks(None)])
 
     def test_bump_and_the_notes_pass_over_what_is_not_there(self):
         """bump: a file [release] version_also names that isn't there is passed over, and a version file with no X.Y.Z
@@ -17341,6 +17714,101 @@ class ReleaseEdgeTests(unittest.TestCase):
             self.assertEqual((release.check_manual().ok, release.check_manual().line), (True, "all 2 ticked for 0.3.0"))
             self.assertIn("to do for 0.3.0", _told(release.step, "tick", ["Update the site", "--undo"])[1])
             self.assertEqual(release.step("publish", []), 2)   # (not a step there is)
+
+    def test_the_gates_page_bumps_the_version_and_tags_the_code(self):
+        """The Gates page's Version card: each step bump can take (patch, minor, major) with the version it moves to, one
+        the Version check wouldn't take refused with why, and the one bump takes by itself marked; each kind of tag
+        [tags] has (alpha, beta, release candidate) with the tag it would make — made from the page, never pushed — and
+        once there's work uncommitted, none of them, with why."""
+        from callboard import devui
+        folder, _env_ = self.project(extra='[gate.release]\nbranches = ["main"]\ntags = ["release"]\n\n')
+        toml = os.path.join(folder, "callboard.toml")
+        _write(folder, "callboard.toml", _read(toml, encoding="utf-8").replace('[branches]\nrelease = "main"\n\n', "").replace('[tags]\nrelease = "v{version}"\n',
+               '[tags]\nrelease = "v{version}"\nfreeze = "v{version}-rc.{n}"\npreview = "v{version}-beta.{n}"\nalpha = "v{version}-alpha.{n}"\n'))
+        _git_in(folder, "commit", "-qam", "tags")
+        page = devui.Data(runs=tempfile.mkdtemp(dir=TMP), root=folder)
+        self.assertTrue(page.gates({})["versioned"])   # (the card's there: its choices are asked beside the page, /api/versioning)
+        self.assertNotIn("bump", page.gates({}))
+        got = page.versioning({})
+        self.assertEqual([(b["step"], b["to"], b["ok"], b["default"]) for b in got["bump"]],
+                         [("patch", "0.3.1", False, False), ("minor", "0.4.0", True, True), ("major", "1.0.0", True, False)])
+        self.assertEqual(got["bump"][0]["why"], "0.3.1 isn't a new X.Y.0 nor the next patch of 0.2.0 (tag v0.2.0)")
+        self.assertEqual([(t["step"], t["tag"], t["why"]) for t in got["tagging"]],
+                         [("alpha", "v0.3.0-alpha.1", ""), ("start", "v0.3.0-beta.1", ""), ("candidate", "v0.3.0-rc.1", "")])
+        self.assertEqual(page.gates({})["version_files"], ["pkg/__init__.py"])
+        with mock.patch.dict(os.environ, {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}):
+            self.assertEqual(page.tag({"step": "alpha"})["said"], "tagged v0.3.0-alpha.1 (0.3.0 alpha). To start it on GitHub: 'git push origin v0.3.0-alpha.1'")
+        self.assertIn("v0.3.0-alpha.1", _git_in(folder, "tag", "-l"))
+        self.assertEqual(page.versioning({})["tagging"][0]["tag"], "v0.3.0-alpha.2")
+        with self.assertRaisesRegex(ValueError, "tag an alpha"):
+            page.tag({"step": "publish"})
+        with self.assertRaisesRegex(ValueError, "bump by patch, minor or major"):
+            page.bump({"to": "9.9.9"})
+        with self.assertRaisesRegex(ValueError, "0.3.1 isn't a version to move to"):
+            page.bump({"to": "patch"})
+        self.assertEqual(page.bump({"to": "minor"})["said"], "The version is 0.4.0 now: pkg/__init__.py: 0.3.0 → 0.4.0 (to commit)")
+        self.assertIn('__version__ = "0.4.0"', _read(os.path.join(folder, "pkg", "__init__.py"), encoding="utf-8"))
+        got = page.versioning({})
+        self.assertTrue(all(t["why"].startswith("uncommitted changes (pkg/__init__.py)") for t in got["tagging"]), got["tagging"])
+        with self.assertRaisesRegex(ValueError, "uncommitted changes"):
+            page.tag({"step": "candidate"})
+        html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
+        card = html[html.index("function versionCard("):html.index("function gatesTail(")]
+        for said in ('act("/api/bump", {to: o.step})', 'act("/api/tag", {step: o.step})', 'disabled: o.ok ? null : true', '(o.default ? " ★" : "")',
+                     '{alpha: "Alpha", preview: "Beta", freeze: "RC"}', "A tag is made here, not pushed"):
+            self.assertIn(said, card)
+        self.assertIn("const ver = versionCard(g, act);", html)
+        routes = json.loads(_read(os.path.join(DEVLIB, "routes_devui.json"), encoding="utf-8"))["routes"]
+        self.assertEqual((routes["POST /api/bump"]["body"], routes["POST /api/tag"]["body"]), ({"to": "one of patch|minor|major|notes"}, {"step": "one of alpha|start|candidate"}))
+
+    def test_the_gates_page_is_drawn_before_its_slower_parts(self):
+        """The Gates page is drawn once its own read is in: the Version card's choices (git asked for each bump and tag)
+        are a read of their own beside it (/api/versioning), and the layer row waits for callboard.toml's whole read
+        (/api/config) where it goes, each saying it's being read meanwhile. Within one read git's asked each question
+        once, and the integrations listed once for every rule asked of them."""
+        from callboard import devui, memo, policy, release
+        folder, _env_ = self.project(extra='[gate.release]\nbranches = ["main"]\ntags = ["release"]\n\n')
+        toml = os.path.join(folder, "callboard.toml")
+        _write(folder, "callboard.toml", _read(toml, encoding="utf-8").replace('[branches]\nrelease = "main"\n\n', "").replace('[tags]\nrelease = "v{version}"\n',
+               '[tags]\nrelease = "v{version}"\nfreeze = "v{version}-rc.{n}"\npreview = "v{version}-beta.{n}"\nalpha = "v{version}-alpha.{n}"\n'))
+        _git_in(folder, "commit", "-qam", "tags")
+        page = devui.Data(runs=tempfile.mkdtemp(dir=TMP), root=folder)
+        asked: list[tuple] = []
+        real = release.subprocess.run
+
+        def counted(cmd, **kw):
+            asked.append(tuple(cmd[3:]))
+            return real(cmd, **kw)
+        with mock.patch.object(release.subprocess, "run", counted):
+            alone = page.versioning({})
+            n = len(asked)
+            asked.clear()
+            self.assertEqual(memo.read(page.versioning)({}), alone)   # (the same answer, read once)
+        self.assertLess(len(asked), n)
+        self.assertEqual(len(asked), len(set(asked)), asked)   # (each question once)
+        cfg = policy.Config(os.path.join(folder, "callboard.toml"))
+        with mock.patch.object(cfg, "_integrations", wraps=cfg._integrations) as listed:
+            with memo.once():
+                first = cfg.integrations()
+                first[0]["title"] = "changed"   # (the caller's own copy)
+                self.assertNotEqual(cfg.integrations()[0]["title"], "changed")
+                cfg.integration(first[0]["id"])
+                self.assertEqual(listed.call_count, 2)   # (on the board, and all of them: each once)
+            cfg.integrations()
+            cfg.integrations()
+            self.assertEqual(listed.call_count, 4)   # (outside a read: listed each time)
+        routes = json.loads(_read(os.path.join(DEVLIB, "routes_devui.json"), encoding="utf-8"))["routes"]
+        self.assertIn("GET /api/versioning", routes)
+        self.assertIn('"/api/versioning": memo.read(data.versioning)', _read(os.path.join(DEVLIB, "devui.py"), encoding="utf-8"))
+        html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
+        body = html[html.index("function gates() {"):html.index("function stagedGates(")]
+        self.assertNotIn('loading("callboard.toml"', body)   # (never the whole page held for callboard.toml's read)
+        self.assertIn('"Reading callboard.toml…"', body)
+        card = html[html.index("function versionCard("):html.index("function gatesTail(")]
+        self.assertIn("Working out what it can be bumped and tagged to…", card)
+        ask = html[html.index("function askGates("):html.index("function loading(")]
+        self.assertIn('api("/api/versioning")', ask)
+        self.assertIn("GATES_ASKED === LAYER", ask)   # (asked once at a time: never again at each second's drawing while it waits)
 
     def test_a_fix_to_what_is_released_is_its_next_patch(self):
         """A patch version is a release where it's the next patch of what's released (a hotfix, a patch release); one that
@@ -20290,7 +20758,7 @@ class UIEdgeTests(unittest.TestCase):
     def quick(serve):
         """devpage.serve with a page's goodbye taken at once (a test's browser doesn't come back)."""
         def served(*a, **kw):
-            return serve(*a, **{**kw, "gone": (0.2, 0.6), "busy": None})
+            return serve(*a, **{**kw, "gone": (0.2, 0.6), "busy": None, "linger": 0.0})
         return served
 
     def test_the_uis_command_line_says_how_its_served(self):
@@ -20485,6 +20953,19 @@ class PageServerTests(unittest.TestCase):
             self.assertNotEqual(seen["token"], kept[-1]["token"])
             with self.assertRaises(OSError):
                 devpage.serve("tests", lambda token: "", port=taken.getsockname()[1], open_browser=False, table=self.table())
+
+    def test_a_page_whose_computer_slept_is_still_there_when_it_wakes(self):
+        """The computer slept with the page open (its watch woken late, SLEPT): no tab could beat meanwhile, nor anyone use
+        it, so neither counts — each open tab is given its time again from waking. It once closed the moment the computer
+        woke, under a tab still open."""
+        ended = threading.Event()
+
+        def visit(b, seen, url, token):
+            b.ask(f"/alive?tab=t1&t={token}", post=True)   # (one beat, then nothing: the tab asleep with the computer)
+            threading.Timer(1.5, ended.set).start()
+        _, out = self.served(visit, idle=(0.3, "callboard ui"), ended=ended, slept=-1.0)   # (every wake of the watch counts as the computer waking)
+        self.assertNotIn("was closed", out)
+        self.assertNotIn("No one has used the page", out)
 
     def test_a_page_left_unused_or_stopped_closes(self):
         import http.server

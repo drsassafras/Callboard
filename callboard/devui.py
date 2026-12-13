@@ -40,6 +40,8 @@ terminal's keys go back to the shell.
 import base64
 import contextlib
 import copy
+import hashlib
+import io
 import json
 import os
 import re
@@ -96,6 +98,23 @@ def runs_dir() -> str:
         return got
     state = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
     return os.path.join(state, "callboard", "runs")
+
+
+KNOWN = "projects.json"   # (beside the records: the projects a UI was opened in, newest first — the switcher's list)
+KNOWN_MOST = 60
+
+
+def own_env(environ) -> dict[str, str]:
+    """The environment another project's UI is started with: this one's, without any CALLBOARD_ setting of this project's
+    (its project, its config, its page's ask to open again: the other's are its own), and with this install's (home.env)."""
+    env = {k: v for k, v in environ.items() if not k.startswith("CALLBOARD_")}
+    env.update(home.env())
+    return env
+
+
+def known_file(runs: str) -> str:
+    """Where the projects a UI was opened in are kept (KNOWN): beside the records' folder."""
+    return os.path.join(os.path.dirname(runs), KNOWN)
 
 
 def _json(path: str):
@@ -603,37 +622,119 @@ class Data:
         if got is None:
             raise ValueError(f"{sid or 'no block'}: no page of its own to open")
         spec = TOOL_PAGES[got["kind"]]
+        cmd = str(got["cmd"])[: -len(" check")] + " " + spec["args"]
+        env = {k: v for k, v in os.environ.items() if k not in ("CALLBOARD_PROGRESS", "CALLBOARD_STEP")}
+        env.update(home.env(), CALLBOARD_INTEGRATION=sid)
+        already = self._launch(sid, ["bash", "-c", cmd], self.root, os.path.join(self.runs_dir, f"ui-page-{sid}.log"), spec["what"], env)
+        return {"ok": True, "what": spec["what"], "already": already}
+
+    def _launch(self, key: str, argv: list[str], cwd: str, log: str, what: str, env: dict[str, str]) -> bool:
+        """A page served by a process of its own (a block's tool page, another project's UI), started in a session of its
+        own so it opens its page in the browser and outlives this one; what it says goes to ``log``, a file of yours alone.
+        One at a time per ``key``: asked again while it's up, it's asked to open its page in a tab again (devpage.AGAIN: its
+        last tab may have just closed, and it not yet gone); one that's closing, as it was asked, is waited for (CLOSING s
+        at most) and then started afresh — never "already open" with no tab to show. Whether it was up already."""
         with self.lock:
-            job = self.pages.setdefault(sid, Job("page"))
+            job = self.pages.setdefault(key, Job("page"))
             proc, again = job.proc, job.log + ".again" if job.log else ""
             if job.running() and again:
                 with open(again, "w", encoding="utf-8"):
                     pass
         if proc is not None and proc.poll() is None and again:
             if self._page_again(proc, again):
-                return {"ok": True, "what": spec["what"], "already": True}
+                return True
             try:
                 proc.wait(CLOSING)
             except subprocess.TimeoutExpired:
-                raise ValueError(f"The {spec['what'].replace('the ', '', 1)} is still closing: press it again in a moment") from None
+                raise ValueError(f"The {what.replace('the ', '', 1)} is still closing: press it again in a moment") from None
         with self.lock:
             if job.proc is not proc and job.running():   # (another press started it meanwhile)
-                return {"ok": True, "what": spec["what"], "already": True}
-            cmd = str(got["cmd"])[: -len(" check")] + " " + spec["args"]
-            env = {k: v for k, v in os.environ.items() if k not in ("CALLBOARD_PROGRESS", "CALLBOARD_STEP")}
+                return True
             os.makedirs(self.runs_dir, exist_ok=True)
-            job.log = os.path.join(self.runs_dir, f"ui-page-{sid}.log")
+            job.log = log
             with contextlib.suppress(OSError):
                 os.remove(job.log + ".again")   # (a last one's ask, never taken: not this one's)
-            env.update(home.env(), CALLBOARD_INTEGRATION=sid, **{devpage.AGAIN: job.log + ".again"})
             out = devpage.private(job.log)
             try:
-                job.proc = subprocess.Popen(["bash", "-c", cmd], cwd=self.root, env=env, stdin=subprocess.DEVNULL, stdout=out,
-                                            stderr=subprocess.STDOUT, start_new_session=True)
+                job.proc = subprocess.Popen(argv, cwd=cwd, env={**env, devpage.AGAIN: job.log + ".again"}, stdin=subprocess.DEVNULL,
+                                            stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
             finally:
                 out.close()
-            job.what = spec["what"]
-        return {"ok": True, "what": spec["what"], "already": False}
+            job.what = what
+        return False
+
+    # ------------------------------------------------------------- the other projects: the switcher on the project's name
+    def _named_projects(self) -> list[str]:
+        """The projects callboard knows of on this computer, newest first: each one the runs' records name (their plans'),
+        then each one a UI was opened in (KNOWN, kept beside the records, so one whose records have all been cleared away
+        is still there); this one's always. Each folder once, however its path is spelled (a Mac's: Ghostlight and
+        ghostlight are one folder), and only those still there."""
+        try:
+            names = sorted((n for n in os.listdir(self.runs_dir) if n[:1].isdigit()), reverse=True)
+        except OSError:
+            names = []
+        paths = [Run(os.path.join(self.runs_dir, n)).project for n in names]
+        kept = _json(known_file(self.runs_dir))
+        paths += [p for p in kept if isinstance(p, str)] if isinstance(kept, list) else []
+        out, seen = [], set()
+        for p in [*paths, self.root]:
+            try:
+                st = os.stat(p) if p else None
+            except OSError:
+                continue
+            if st is None or not os.path.isdir(p) or (st.st_dev, st.st_ino) in seen:
+                continue
+            seen.add((st.st_dev, st.st_ino))
+            out.append(os.path.realpath(p))
+        return out
+
+    def remember(self) -> None:
+        """This project put first in the list of those a UI was opened in (KNOWN: the switcher's, as the records are), at most
+        KNOWN_MOST kept. Nothing said where it can't be written: the records still name it."""
+        path = known_file(self.runs_dir)
+        kept = _json(path)
+        here = os.path.realpath(self.root)
+        rest = [p for p in kept if isinstance(p, str) and p != here] if isinstance(kept, list) else []
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path + ".tmp", "w", encoding="utf-8") as fh:
+                json.dump([here, *rest][:KNOWN_MOST], fh, indent=1)
+            os.replace(path + ".tmp", path)
+        except OSError:
+            pass
+
+    def projects(self, q: dict) -> dict:
+        """The switcher's list: each project callboard knows of (_named_projects) with its name and icon as its own page
+        shows them (project), whether it's the one this page is for, and whether its UI started from here is up."""
+        here = os.stat(self.root)
+        out = []
+        for p in self._named_projects():
+            st = os.stat(p)
+            job = self.pages.get("project:" + p)
+            out.append({"path": p, **project(p), "current": (st.st_dev, st.st_ino) == (here.st_dev, here.st_ino),
+                        "open": bool(job and job.running())})
+        return {"projects": out}
+
+    def open_project(self, q: dict) -> dict:
+        """Another project's UI, picked on the switcher: ``callboard ui --no-scan`` started in that project, a server of its
+        own (each project's UI is its own: its records, its settings, its runs), which opens its page in a tab of its own;
+        one started from here already is asked to open its page again. Only a project the switcher lists (_named_projects),
+        never any folder asked for."""
+        asked = str(q.get("path") or "")
+        try:
+            st = os.stat(asked)
+        except OSError:
+            raise ValueError("that project isn't on this computer any more") from None
+        path = next((p for p in self._named_projects() if (os.stat(p).st_dev, os.stat(p).st_ino) == (st.st_dev, st.st_ino)), "")
+        if not path:
+            raise ValueError("that folder isn't a project callboard knows of")
+        name = project(path)["name"]
+        if os.path.samefile(path, self.root):
+            return {"ok": True, "name": name, "current": True, "already": True}
+        env = own_env(os.environ)
+        log = os.path.join(self.runs_dir, f"ui-project-{hashlib.sha256(path.encode()).hexdigest()[:12]}.log")
+        already = self._launch("project:" + path, [self.script, "ui", "--no-scan"], path, log, f"the {name} UI", env)
+        return {"ok": True, "name": name, "current": False, "already": already}
 
     @staticmethod
     def _page_again(proc: subprocess.Popen, again: str, within: float = 4.0) -> bool:
@@ -1164,7 +1265,9 @@ class Data:
         its rules there as rows — the level, the words, whether GitHub shows it too; None where it isn't that gate's),
         what each gate looks at, the project's setup (the pre-push hook here, GitHub's switch and its workflow, the
         branches, the tags), and — a release's — the version, the change notes written since the last release and the
-        manual release items with what's ticked of them for this version."""
+        manual release items with what's ticked of them for this version. The Version card's choices (what bump and the
+        tags would make) are asked of git at length: they're ``versioning``'s, asked beside this, so the page is drawn
+        without waiting for them (``versioned``: whether there's a card to fill in)."""
         cfg = self._cfg()
         env = dict(os.environ, CALLBOARD_REPO=self.root, CALLBOARD_CONFIG=cfg.path)
         with _env(env):
@@ -1173,10 +1276,13 @@ class Data:
                 r = cfg.rules("release", policy.Context(rules="release"))
                 items = r.items("manual_items")
                 notes_dir = r.text("notes_dir") or "changes"
+                areas = r.items("areas")
             except policy.ConfigError:
-                items, notes_dir = [], "changes"
+                items, notes_dir, areas = [], "changes", []
         tag = policy.newest_tag(self.root, cfg, pre=False)
         found = notes.change_notes(self.root, notes_dir, tag)
+        read = {n.path: n for n in notes.read(self.root, found, areas)}   # (each note's type and summary, and what's wrong with it)
+        waiting = notes.read(self.root, notes.uncommitted(self.root, notes_dir), areas)   # (what a commit made now carries: its message)
         ticked = notes.manual_state(self.root, notes_dir, version)
         gh = gate.github_config(cfg)
         shared = policy.Config(cfg.path, local=False) if cfg.local_path and not cfg.local_only else cfg   # (a gate reads callboard.toml alone)
@@ -1197,15 +1303,22 @@ class Data:
                 **stage_parts(shared, self.root),
                 "tags": cfg.table("tags"), "branches": {"release": cfg.release_branch(), "development": cfg.development_branch(),
                                                         "default": policy.default_branch(self.root).removeprefix("origin/")},
-                "version": version, "last_release": tag, "notes_dir": notes_dir, "notes": found,
+                "version": version, "last_release": tag, "notes_dir": notes_dir, "notes": found, "versioned": self._versioned(cfg),
+                "note_list": [{"path": p, **({"type": n.type, "summary": n.summary, "breaking": n.breaking, "typed": n.typed, "problems": n.problems} if (n := read.get(p)) else {})}
+                              for p in found],
+                "message": notes.message(waiting), "areas": areas,
+                "version_files": [x for x in [cfg.table("config").get("version_file"), *(release_also(cfg))] if x],
                 "manual": [{"item": i, "done": bool(ticked.get(i))} for i in items]}
 
     def hook(self, q: dict) -> dict:
-        """The pre-push hook in this checkout, installed or taken out (callboard/install.py: a hook of the project's own
-        is never written over): what was done, said."""
+        """The pre-push hook in this checkout, and the commit-msg hook beside it, installed or taken out
+        (callboard/install.py: a hook of the project's own is never written over): what was done, said."""
         if alone(self._cfg()):
             raise ValueError(f"this project is set up here only ({policy.LOCAL}): no gate reads it, so there's no hook to run")
-        said = install.install_hook(self.root) if q.get("on", True) else install.remove_hook(self.root)
+        on = q.get("on", True)
+        said = install.install_hook(self.root) if on else install.remove_hook(self.root)
+        msg = install.install_message_hook(self.root) if on else install.remove_message_hook(self.root)   # (the commit-msg hook beside it: messages made of the change notes)
+        said = "; ".join(x for x in (said, msg) if x)
         return {"ok": True, "said": said or "no hook of callboard's here", "hook": install.hook_state(self.root)}
 
     def stages(self, q: dict) -> dict:
@@ -1255,6 +1368,88 @@ class Data:
             said += f"; wrote {WORKFLOW} (commit it: GitHub runs the gates from the next push)"
         return {"ok": True, "said": said}
 
+    def _release(self, cfg: policy.Config):
+        """callboard/release.py, told the project this page serves (its root and its callboard.toml) for a while."""
+        from callboard import checks, release
+        env = dict(os.environ, CALLBOARD_REPO=self.root, CALLBOARD_CONFIG=cfg.path)
+        stack = contextlib.ExitStack()
+        stack.enter_context(_env(env))
+        stack.callback(setattr, release, "ROOT", release.ROOT)
+        stack.callback(setattr, checks, "ROOT", checks.ROOT)
+        release.ROOT = checks.ROOT = self.root
+        return stack, release
+
+    def versioning(self, q: dict) -> dict:
+        """The Gates page's Version card: what bump would move the version to by each step (``bump``), and the tags the
+        code could be given now (``tagging``). Asked beside the page's own read (gates), as it asks git the most."""
+        bumps, tagging = self._releasing(self._cfg())
+        return {"bump": bumps, "tagging": tagging}
+
+    @staticmethod
+    def _versioned(cfg: policy.Config) -> bool:
+        """Whether the project has a Version card: a version file, in a project a gate reads."""
+        return not alone(cfg) and bool(cfg.table("config").get("version_file"))
+
+    def _releasing(self, cfg: policy.Config) -> tuple[list[dict], list[dict]]:
+        """The Version card's choices: what bump would move the version to by each step, and the tags the code could be
+        given now (callboard/release.py's bump_options and tag_options); none where the project has no version file."""
+        if not self._versioned(cfg):
+            return [], []
+        stack, release = self._release(cfg)
+        with stack:
+            try:
+                return release.bump_options(), release.tag_options(cfg)
+            except (OSError, ValueError, policy.ConfigError):
+                return [], []
+
+    def bump(self, q: dict) -> dict:
+        """The version bumped from the Gates page (callboard tool release bump: ``to`` a step, patch, minor or major),
+        held to the Version check's rules: the files moved, said."""
+        to = str(q.get("to") or "")
+        if to not in ("patch", "minor", "major", "notes"):
+            raise ValueError("bump by patch, minor or major, or as the notes suggest")
+        to = "" if to == "notes" else to   # (bump's own way when it isn't told: what the notes suggest)
+        cfg = self._cfg()
+        stack, release = self._release(cfg)
+        said: list[str] = []
+        with stack:
+            new = release.bump(to, said=said)
+        memo.changed()
+        return {"ok": True, "said": f"The version is {new} now: " + "; ".join(said) + " (to commit)"}
+
+    def tag(self, q: dict) -> dict:
+        """The code tagged from the Gates page (callboard tool release alpha, start or candidate: ``step``), never pushed:
+        what git did, and the push to start it, said."""
+        from callboard import release
+        step = str(q.get("step") or "")
+        if step not in release.STEP_PHASES:   # (refused before the project's set for release: nothing of it left set)
+            raise ValueError("tag an alpha, a preview (start) or a release candidate (candidate)")
+        cfg = self._cfg()
+        stack, release = self._release(cfg)
+        out = io.StringIO()
+        with stack, contextlib.redirect_stdout(out):
+            rc = release.step(step, [])
+        said = " ".join(out.getvalue().split())
+        if rc != 0:
+            raise ValueError(said or f"the {step} tag couldn't be made")
+        return {"ok": True, "said": said}
+
+    def note(self, q: dict) -> dict:
+        """A change note written from the Gates page (callboard tool release notes add): its type, summary, and the area and
+        what a user must do where it's breaking; its path said."""
+        cfg = self._cfg()
+        try:
+            r = cfg.rules("release", policy.Context(rules="release"))
+            where, areas = r.text("notes_dir") or "changes", r.items("areas")
+        except policy.ConfigError:
+            where, areas = "changes", []
+        area = str(q.get("area") or "").strip()
+        if area and areas and area not in areas:
+            raise ValueError(f"{area!r} isn't one of [release] areas ({', '.join(areas)})")
+        path = notes.write(self.root, where, str(q.get("type") or ""), str(q.get("summary") or ""), area=area, breaking=str(q.get("breaking") or "").strip())
+        memo.changed()
+        return {"ok": True, "said": f"Wrote {path} (to commit with the work)"}
+
     def tick(self, q: dict) -> dict:
         """A manual release item ticked (or unticked: done = false) for this version (callboard/notes.py: the file a project's release tool reads)."""
         item = str(q.get("item") or "")
@@ -1266,6 +1461,14 @@ class Data:
         except policy.ConfigError:
             where = "changes"
         return {"ok": True, "said": notes.tick(self.root, where, cfg.version(), item, bool(q.get("done", True)))}
+
+
+def release_also(cfg: policy.Config) -> list[str]:
+    """The files besides the version file that say the version ([release] version_also): bump moves them too."""
+    try:
+        return cfg.rules("release", policy.Context(rules="release")).items("version_also")
+    except policy.ConfigError:
+        return []
 
 
 def gate_list(cfg: policy.Config) -> list[dict]:
@@ -1795,13 +1998,17 @@ def files() -> dict[str, str]:
 
 # How long the page can go without a tab's beat before it counts as closed (a tab that said goodbye counts sooner).
 # A browser holds back a tab that's out of sight: Chrome lets its timers run once a minute after five minutes hidden
-# (and on a Mac, a window covered by another is hidden). Shorter, the server stopped under a tab still open, and
-# everything the page asked for after was "Failed to fetch".
-BEAT_GONE = 150.0
+# (and on a Mac, a window covered by another is hidden), and freezes or discards one left in the background long enough
+# (Safari too): no beat at all until it's looked at again. At 150 seconds the server stopped under a tab still open but
+# set aside, and everything the page asked for after was "Failed to fetch". Now a working day: a tab looked at again
+# within it finds its server there. Closing the tab still closes the server (its goodbye) once LINGER has passed.
+BEAT_GONE = 12 * 3600.0
+IDLE = 12 * 3600.0   # (seconds with nothing asked of the server — no tab polling — before it closes unused: devpage's idle)
+LINGER = 10 * 60.0   # (seconds it stays up once its last tab is closed: a tab opened again from the browser's history finds it)
 
 
 def serve(data: Data, open_browser: bool = True, port: int = 0, ready=None, first: str = "", scan: bool = True,
-          idle: float = 3600.0) -> int:
+          idle: float = IDLE) -> int:
     """The page, until it's closed (or Ctrl-C): a fresh scan of the checks started first when nothing is under way (once
     the page's address is said, so a board drawn on the terminal comes under it)."""
     scan = scan and not data.busy() and not any(r.live for r in data.runs())
@@ -1816,6 +2023,7 @@ def serve(data: Data, open_browser: bool = True, port: int = 0, ready=None, firs
             ready(*got)
     if first:
         data.wanted = first
+    data.remember()   # (this project on the switcher's list of every UI's)
     memo.serving()   # (from here on, as the pages are served: the warming below keeps nothing for the process's life but what's checked)
     threading.Thread(target=data.warm, name="callboard-warm", daemon=True).start()   # (the Integrations page's read, ready before it's clicked)
     html = page(data.root)
@@ -1824,17 +2032,18 @@ def serve(data: Data, open_browser: bool = True, port: int = 0, ready=None, firs
         return html.replace("__TOKEN__", token, 1).replace("/*BEAT*/", devpage.beat(token, 5), 1)
     routes_get = {"/api/run": lambda q: data.view(), "/api/output": data.log, "/api/detail": data.detail, "/api/status": data.status, "/api/hello": data.knock, "/api/edits": data.edits,
                   "/api/config": data.config, "/api/pins": data.pins, "/api/gates": memo.read(data.gates),   # (the Gates page: one read, as /api/config is)
-                  "/api/browsers": data.browsers, "/api/look": data.look}
+                  "/api/versioning": memo.read(data.versioning),   # (its Version card: a read of its own, asked beside it)
+                  "/api/browsers": data.browsers, "/api/look": data.look, "/api/projects": data.projects}
     routes_post = {"/api/scan": data.scan, "/api/rerun": data.rerun, "/api/push": data.push, "/api/restart": data.restart, "/api/setup": data.setup,
-                   "/api/config": data.save_config, "/api/integration": data.switch, "/api/pins": data.move_pin, "/api/tick": data.tick,
+                   "/api/config": data.save_config, "/api/integration": data.switch, "/api/pins": data.move_pin, "/api/tick": data.tick, "/api/bump": data.bump, "/api/note": data.note, "/api/tag": data.tag,
                    "/api/hook": data.hook, "/api/stages": data.stages, "/api/github": data.github, "/api/project-file": data.make_project, "/api/mine": data.mark_mine,
                    "/api/template": data.template, "/api/websecurity": data.websecurity, "/api/browsers": data.browsers, "/api/fetch-tools": data.fetch_tools,
                    "/api/tool-setting": data.tool_setting, "/api/tour": data.tour, "/api/ssh-key": data.ssh_key, "/api/look": data.look,
-                   "/api/open-page": data.open_page}
+                   "/api/open-page": data.open_page, "/api/open-project": data.open_project}
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "routes_devui.json"), encoding="utf-8") as fh:
         table = devpage.routes.load(fh.read())   # (everything the page can be asked: what isn't there is refused at the door)
     devpage.serve("callboard", served, routes_get, routes_post, table=table, files=files(), gone=(3.0, BEAT_GONE), busy=data.busy,
-                  idle=(idle, "callboard ui"), port=port, open_browser=open_browser, ready=started,
+                  idle=(idle, "callboard ui"), linger=LINGER, port=port, open_browser=open_browser, ready=started,
                   note="Ctrl-C to stop; it stops by itself once the page is closed and nothing is running")
     for line in data.leave():
         print(line)

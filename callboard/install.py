@@ -80,6 +80,33 @@ def hook() -> str:
     return hook_text(os.path.join(HOME, "bin", "callboard"), os.environ.get("PATH", ""))
 
 
+MESSAGE_MARK = "callboard tool release message"   # (what makes a commit-msg hook callboard's)
+
+
+def message_hook_text(callboard: str, path: str) -> str:
+    """The commit-msg hook: a commit's message made of the change notes it carries (callboard/release.py's message
+    --hook: one left empty or "." filled in, any other given its Change-Note trailers). The PATH and callboard as the
+    pre-push hook has them; it never stops a commit, callboard found or not."""
+    seen: list[str] = []
+    for d in path.split(os.pathsep):
+        if os.path.isabs(d) and d not in seen and os.path.isdir(d):
+            seen.append(d)
+    q = shlex.quote
+    return ('#!/bin/sh\n'
+            f'# callboard: a commit\'s message made of its change notes ({MESSAGE_MARK}). callboard hook remove takes this out.\n'
+            '# Written by callboard hook install with your PATH and the callboard of then; it never stops a commit.\n'
+            + (f'PATH={q(os.pathsep.join(seen))}:"$PATH"; export PATH\n' if seen else '')
+            + f'cb={q(callboard)}\n'
+            '[ -x "$cb" ] || cb="$(command -v callboard 2>/dev/null)" || exit 0\n'
+            '"$cb" tool release message --hook="$1" || true\n'
+            'exit 0\n')
+
+
+def message_hook() -> str:
+    """This callboard's commit-msg hook."""
+    return message_hook_text(os.path.join(HOME, "bin", "callboard"), os.environ.get("PATH", ""))
+
+
 HEADER = """# callboard.toml — what this project's checks are, and what each finding is held to. Written by `callboard init` from
 # what it found here; yours to change (by hand, or the Config tabs of `callboard ui`). A rule not set here is off.
 # The shape, and every setting: `callboard config --help`, and callboard's README.
@@ -659,6 +686,48 @@ def remove_hook(root: str) -> str:
     return f"removed {path}"
 
 
+def message_hook_path(root: str) -> str:
+    """Where this checkout's commit-msg hook is, "" when it's not a repository."""
+    path = git(["rev-parse", "--git-path", "hooks/commit-msg"], root)
+    return os.path.join(root, path) if path else ""
+
+
+def install_message_hook(root: str) -> str:
+    """The commit-msg hook (a commit's message made of its change notes), beside the pre-push one: one of the project's
+    own is left as it is. What was done, said; "" for nothing."""
+    path = message_hook_path(root)
+    if not path:
+        return ""
+    text = message_hook()
+    if os.path.exists(path):
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            had = fh.read()
+        if MESSAGE_MARK not in had:
+            return f"{path} is a hook of your own: left as it is (add `callboard tool release message --hook=\"$1\"` to it for messages made of the change notes)"
+        if had == text:
+            return ""
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return f"updated {path}"
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.chmod(path, 0o755)  # noqa: S103 — (a hook is a command git runs: executable, as git's own samples are)
+    return f"wrote {path}: a commit left with no message (or \".\") gets the one its change notes make, and every commit their Change-Note lines"
+
+
+def remove_message_hook(root: str) -> str:
+    """The commit-msg hook taken out where it's callboard's; what was done, "" for nothing."""
+    path = message_hook_path(root)
+    if not path or not os.path.exists(path):
+        return ""
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        if MESSAGE_MARK not in fh.read():
+            return f"{path} isn't callboard's: left as it is"
+    os.remove(path)
+    return f"removed {path}"
+
+
 def ask(question: str, default: bool, yes: bool) -> bool:
     """A yes or no asked on the terminal, ``default`` on Enter; without a terminal, or with ``yes``, the default."""
     if yes or not sys.stdin.isatty():
@@ -770,6 +839,9 @@ def init(root: str, local: bool, yes: bool) -> int:
         return 0
     if ask("Run a push's checks before each push (a pre-push hook in this checkout)?", True, yes):
         print(install_hook(root))
+        msg = install_message_hook(root)
+        if msg:
+            print(msg)
     else:
         print("no hook: callboard hook install adds it later")
     return 0
@@ -822,9 +894,9 @@ def offer(root: str) -> int:
 def remove(root: str, yes: bool) -> int:
     """``callboard remove``: callboard's pre-push hook taken out, and this computer's callboard.local.toml deleted when
     you say so."""
-    said = remove_hook(root)
-    if said:
-        print(said)
+    for said in (remove_hook(root), remove_message_hook(root)):
+        if said:
+            print(said)
     own = os.path.join(root, policy.LOCAL)
     if os.path.exists(own) and ask(f"Delete {own} (this computer's setup: it isn't in git, so it can't be had back)?", False, yes):
         os.remove(own)
@@ -847,6 +919,9 @@ def main(argv: list[str] | None = None) -> int:
             print("callboard hook: not in a git repository", file=sys.stderr)
             return 1
         print((install_hook(root) if args[1] == "install" else remove_hook(root)) or "no pre-push hook here")
+        msg = install_message_hook(root) if args[1] == "install" else remove_message_hook(root)
+        if msg:
+            print(msg)
         return 0
     if args[:1] in (["defaults"], ["offer"]) and len(args) == 1:   # (bin/callboard's, in defaults mode: the file, then the commands to set it up)
         root = git(["rev-parse", "--show-toplevel"], os.getcwd())

@@ -8,12 +8,27 @@ releases can't fail on what only a release needs.
     callboard tool release --callboard  # callboard's Release block: the same checks as an overall readiness — what's
                                         # still to go (how many are ready is its bar) — grey between releases, red
                                         # where the gate holds them as failures
+    callboard tool release alpha        # tag the code an alpha (callboard.toml's [tags]): the earliest look at a version
     callboard tool release start        # tag the code a preview (callboard.toml's [tags]); push the tag to start it
     callboard tool release candidate    # tag a release candidate: the freeze, and the release pull request
     callboard tool release hotfix <name>    # a hotfix/<name> branch off the release branch
     callboard tool release tick <item>      # a manual release item done (the UI's Gates page does the same)
-    callboard tool release notes        # the release notes: the change notes written since the last release, joined
-    callboard tool release bump         # after a release: the version to the next X.Y.0
+    callboard tool release notes        # the release notes: the change notes written since the last release, a
+                                        # section per type (breaking first, then security, new, fixed, changed)
+    callboard tool release notes add <type> "<summary>" [--area=<area>] [--breaking=<what a user must do>]
+                                        # a change note written under the notes folder: feature, fix, change, security
+                                        # or internal, its summary a line (the release notes' and the commit's title)
+    callboard tool release message [--hook=<file>]
+                                        # the commit message made of the notes not committed yet (the staged ones
+                                        # where any are); --hook: a commit-msg hook's, the message file filled in
+                                        # where it's empty or "." and given its Change-Note trailers
+    callboard tool release bump [patch|minor|major|X.Y.Z] [--force]
+                                        # the version moved on, in the version file and each version_also file: when
+                                        # not said, what the typed notes since the last release suggest (a breaking
+                                        # one a major — a minor below 1.0.0 —, a feature a minor, else a patch), and
+                                        # with none, a patch on a hotfix/ branch, else a minor (the next X.Y.0);
+                                        # held to the Version check's rules first (--force: moved all the same). The
+                                        # new version is the one line it prints; what it changed goes to stderr
 
 The checks:
 * the version: the file [config] version_file names (a ``__version__ = "X.Y.Z"`` or ``version = "X.Y.Z"`` line, a JSON
@@ -21,13 +36,19 @@ The checks:
   released, or a fix to what's released (its next patch, X.Y.Z+1), and isn't tagged yet. What's released is the newest
   release tag and, where the work lands on a branch of its own, the release branch's version; with nothing released
   yet, any X.Y.0 is the first release;
+* the tags: tagged properly — each tag of the code's version and the newest release tag on code whose version file says
+  that tag's version, every file [release] version_also names saying the same version as the version file, the newest
+  release tag on the release branch, and no tag that looks like a version but doesn't follow [tags];
 * the translations, the coverage, the security audits, the looks: where the project has that integration (Translations,
   Coverage, Security Audit, Wardrobe), what it holds at the release gate is met — its own command, run as a release
   holds it; a project without one hasn't that check;
 * the project's own ([release] own_checks: each "Name: command"): the command, run from the project's root, exits 0;
   its last line is what came of it, the lines before what to do;
 * the change notes: one written and committed since the last release (a file under [release] notes_dir): a release is
-  made of what's committed;
+  made of what's committed. Each typed note's header right (callboard/notes.py), and none a feature or breaking on a
+  hotfix/ branch; after the commit [release] notes_from names, every note typed and every commit since the last
+  release carrying one (adding or changing a note, or a ``Change-Note:`` trailer: ``Change-Note: none`` for one that
+  needs none);
 * the manual items: each of [release] manual_items ticked for the version (the UI's Gates page, or tick).
 
 The released version is read from git: the repository callboard runs in (CALLBOARD_REPO, which callboard sets, since
@@ -85,8 +106,15 @@ def version_file(cfg: policy.Config | None = None) -> str:
 
 
 def _git(*args: str) -> str | None:
+    """What git says to ``args`` in the repository worked on (None where it fails). Within a page's read (the Gates
+    page: the Version card asks the same of git again for each bump and each tag) each is asked once."""
+    return _git_in(_repo(), args)
+
+
+@memo.kept
+def _git_in(repo: str, args: tuple[str, ...]) -> str | None:
     try:
-        got = subprocess.run(["git", "-C", _repo(), *args], capture_output=True, text=True, timeout=20)
+        got = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, timeout=20)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return got.stdout if got.returncode == 0 else None
@@ -184,7 +212,11 @@ def check_version(text: str | None = None) -> Result:
         return Result(name, key, False, f"{have} isn't above what's released ({where})", [f"Set the version in {rel} to {nxt} (or a new major, {top[0] + 1}.0.0)."])
     if (_git("tag", "-l", f"v{have}") or "").strip():
         return Result(name, key, False, f"{have} is tagged already", [f"v{have} exists: set the version to {fix if patch else nxt}."])
-    return Result(name, key, True, f"{have}, {'a fix to what is released' if patch else 'a new release'} ({where})")
+    line = f"{have}, {'a fix to what is released' if patch else 'a new release'} ({where})"
+    sug = suggestion()
+    if sug["to"] and sug["to"] != have:
+        line += f"; the notes suggest {sug['to']} ({sug['why']})"
+    return Result(name, key, True, line)
 
 
 def _as_release() -> dict[str, str]:
@@ -255,6 +287,7 @@ def last_release_tag() -> str:
     return policy.newest_tag(_repo(), cfg, pre=False) if cfg else ""
 
 
+@memo.kept
 def change_notes(committed: bool = False) -> list[str]:
     """The change notes written since the last release: the .md files added under the notes folder since the release tag
     (committed or not; ``committed``: those committed alone), in name order (callboard/notes.py: what the UI's Gates
@@ -262,8 +295,30 @@ def change_notes(committed: bool = False) -> list[str]:
     return notes.change_notes(_repo(), notes_dir(), last_release_tag(), committed=committed)
 
 
+def areas() -> list[str]:
+    """The areas a note may name ([release] areas); none: any."""
+    r = checks.levels("release")
+    return r.items("areas") if r else []
+
+
+def notes_from() -> str:
+    """The commit typed notes are held to after ([release] notes_from: the last one before them), "" where they aren't."""
+    r = checks.levels("release")
+    return (r.text("notes_from") if r else "") or ""
+
+
+def the_notes(committed: bool = False) -> list[notes.Note]:
+    """The change notes since the last release, read (callboard/notes.py)."""
+    return notes.read(_repo(), change_notes(committed=committed), areas())
+
+
 def release_notes() -> str:
-    """The release notes: each change note's text, in name order, joined with a blank line."""
+    """The release notes: the notes since the last release a section per type (callboard/notes.py's release_notes);
+    where none is typed, each note's text as it is, in name order, joined with a blank line."""
+    found = the_notes()
+    if any(n.typed for n in found):
+        got = notes.release_notes(found)
+        return got + "\n" if got else ""
     parts = []
     for rel in change_notes():
         try:
@@ -274,27 +329,201 @@ def release_notes() -> str:
     return "\n\n".join(p for p in parts if p) + ("\n" if parts else "")
 
 
-def bump() -> str:
-    """The version to the next minor (X.Y+1.0) after a release, in [config] version_file and each file [release]
-    version_also names (a script that says its release itself). Returns the new version."""
+def suggestion() -> dict:
+    """The bump the typed notes since the last release suggest: ``step`` (patch, minor, major; "" for none), ``to`` (the
+    version, from what's released, not from the version file: after a release dev says the next X.Y.0 already),
+    ``why`` in a line, and ``warn`` where the notes and the branch don't agree. None typed, or nothing released yet:
+    no step, and the branch says (bump's own rule)."""
+    found = [n for n in the_notes() if n.typed]
+    out = {"step": "", "to": "", "why": "", "warn": ""}
+    if not found:
+        return out
+    cfg = _cfg()
+    rel = version_file(cfg)
+    top, _ = released(rel, released_on(cfg), tags_only=one_branch(cfg)) if rel else (None, "")
+    tag = last_release_tag()
+    counts: dict[str, int] = {}
+    for n in found:
+        counts[n.type] = counts.get(n.type, 0) + 1
+    words = {"feature": "feature", "fix": "fix", "change": "change", "security": "security fix", "internal": "internal change"}
+    said = ", ".join(f"{counts[k]} {words[k]}{'es' if words[k].endswith('fix') and counts[k] != 1 else 's' if counts[k] != 1 else ''}"
+                     for k in notes.TYPES if counts.get(k))
+    broken = sum(1 for n in found if n.breaking)
+    out["why"] = (f"{broken} breaking, " if broken else "") + said + f" since {tag or 'the start'}"
+    if top is None:
+        out["warn"] = "nothing released yet: the first release is the version file's X.Y.0"
+        return out
+    if broken:
+        step = "major" if top[0] else "minor"
+        if not top[0]:
+            out["warn"] = "breaking below 1.0.0: a minor, as 0.x versions go (1.0.0 is a major you choose)"
+    elif counts.get("feature"):
+        step = "minor"
+    elif any(counts.get(k) for k in ("fix", "security", "change")):
+        step = "patch"
+    else:
+        out["warn"] = "only internal notes: nothing a user would see to release"
+        return out
+    if branch().startswith("hotfix/") and step != "patch":
+        out["warn"] = f"{'a breaking note' if broken else 'a feature'} on a hotfix branch: a hotfix is a patch (move it to dev, or release it as a {step})"
+        step = "patch"
+    out["step"], out["to"] = step, next_from(top, step)
+    return out
+
+
+def next_from(have: tuple[int, int, int], step: str) -> str:
+    """The version a step moves ``have`` to."""
+    return {"major": f"{have[0] + 1}.0.0", "minor": f"{have[0]}.{have[1] + 1}.0"}.get(step, f"{have[0]}.{have[1]}.{have[2] + 1}")
+
+
+STEPS = ("patch", "minor", "major")   # (what bump moves the version by, when it isn't given one)
+
+
+def branch() -> str:
+    """The branch checked out ("HEAD" when none is)."""
+    return (_git("rev-parse", "--abbrev-ref", "HEAD") or "").strip()
+
+
+def next_version(have: tuple[int, int, int], to: str = "") -> str:
+    """The version a bump moves to: ``to`` a step (patch, minor, major) or an X.Y.Z; when it isn't said, a patch on a
+    hotfix/ branch (a fix to what's released) and a minor anywhere else (a release from the development branch is a new
+    X.Y.0)."""
+    to = to or ("patch" if branch().startswith("hotfix/") else "minor")
+    if to == "major":
+        return f"{have[0] + 1}.0.0"
+    if to == "minor":
+        return f"{have[0]}.{have[1] + 1}.0"
+    if to == "patch":
+        return f"{have[0]}.{have[1]}.{have[2] + 1}"
+    v = parse(to)
+    if not v:
+        raise ValueError(f"{to!r} isn't {', '.join(STEPS)} or an X.Y.Z version")
+    return ".".join(map(str, v))
+
+
+def _set_version(text: str, new: str) -> str:
+    return re.sub(VERSION, lambda m: f"{m.group(1)}{new}{m.group(3)}", text, count=1, flags=re.M)
+
+
+def bump(to: str = "", force: bool = False, said: list[str] | None = None) -> str:
+    """The version moved on (next_version: ``to``, else by the branch), in [config] version_file and each file [release]
+    version_also names (a script that says its release itself). The new version is held to the Version check's rules
+    first — above what's released (a new X.Y.0, or the next patch of what's released) and not tagged — and isn't moved
+    where it fails them, unless ``force``. Returns the new version; what changed, a line each, goes in ``said``."""
+    said = [] if said is None else said
     rel = version_file()
     if not rel:
         raise ValueError('callboard.toml doesn\'t say where the version is ([config] version_file = "…")')
-    have = parse(current(rel))
+    was = current(rel)
+    have = parse(was)
     if not have:
         raise ValueError(f"no X.Y.Z version in {rel}")
-    new = f"{have[0]}.{have[1] + 1}.0"
+    sug = suggestion() if not to else {}
+    new = next_version(have, sug.get("to") or to)
+    if new == was:
+        raise ValueError(f"the version is {new} already ({rel})" + (f", as the notes suggest ({sug['why']})" if sug.get("to") else ""))
+    if sug.get("to"):
+        said.append(f"the notes suggest a {sug['step']}: {sug['why']}" + (f" ({sug['warn']})" if sug["warn"] else ""))
+    if not force:
+        with open(os.path.join(ROOT, rel), encoding="utf-8") as fh:
+            r = check_version(_set_version(fh.read(), new))
+        if not r.ok:
+            raise ValueError("\n".join([f"{new} isn't a version to move to: {r.line}", *r.todo, "('--force' moves it all the same.)"]))
     r = checks.levels("release")
     for path in [rel, *(r.items("version_also") if r else [])]:
         full = os.path.join(ROOT, path)
         if not os.path.isfile(full):
+            said.append(f"{path}: not there, passed over")
             continue
         with open(full, encoding="utf-8") as fh:
             text = fh.read()
-        text = re.sub(VERSION, lambda m: f"{m.group(1)}{new}{m.group(3)}", text, count=1, flags=re.M)
+        old = version_of(text)
+        if old is None:
+            said.append(f"{path}: no version line, passed over")
+            continue
         with open(full, "w", encoding="utf-8") as fh:
-            fh.write(text)
+            fh.write(_set_version(text, new))
+        said.append(f"{path}: {old} → {new}" + (f" (it said {old}, not {was})" if old != was else ""))
     return new
+
+
+def bump_options() -> list[dict]:
+    """What the Gates page offers to bump to: each step (patch, minor, major) with the version it moves to, whether the
+    Version check would take it (``ok``, and ``why`` not), and the one bump takes when it isn't told (``default``): what
+    the typed notes suggest where they do (``reason``: why, and what doesn't agree), else the branch's step. A suggested
+    version that no step from the version file reaches (a patch of what's released, once dev says the next X.Y.0) is an
+    option of its own, its step "notes"."""
+    rel = version_file()
+    have = parse(current(rel)) if rel else None
+    if not rel or not have:
+        return []
+    with open(os.path.join(ROOT, rel), encoding="utf-8") as fh:
+        text = fh.read()
+    sug = suggestion()
+    mine = sug["to"] or next_version(have)
+    reason = "; ".join(x for x in (f"the notes suggest a {sug['step']}: {sug['why']}" if sug["to"] else "", sug["warn"]) if x)
+    out = []
+    for to in STEPS:
+        new = next_version(have, to)
+        r = check_version(_set_version(text, new))
+        out.append({"step": to, "to": new, "ok": r.ok, "why": "" if r.ok else r.line, "default": new == mine, "reason": reason if new == mine else ""})
+    if sug["to"] and not any(o["default"] for o in out) and sug["to"] != current(rel):
+        r = check_version(_set_version(text, sug["to"]))
+        out.append({"step": "notes", "to": sug["to"], "ok": r.ok, "why": "" if r.ok else r.line, "default": True, "reason": reason})
+    elif reason and not any(o["default"] for o in out):
+        out[0]["reason"] = reason   # (the version file says the suggestion already: said all the same)
+    return out
+
+
+def check_tags() -> Result:
+    """The Tags check: tagged properly. Each tag of the code's version (any phase: [tags]) and the newest release tag is
+    on code whose version file says that tag's version; every file [release] version_also names says the version file's
+    version; the newest release tag is on the release branch (where there's one of its own); and no tag that looks like a
+    version doesn't follow [tags]. Older tags aren't looked at: what they're on was checked when they were the newest."""
+    name, key = "Tags", "tags"
+    cfg = _cfg()
+    rel = version_file(cfg)
+    if cfg is None or not rel:
+        return Result(name, key, False, "callboard.toml doesn't say where the version is",
+                      ['Name the file that says it: [config] version_file = "…" (a __version__ = "X.Y.Z" or version = "X.Y.Z" line).'])
+    have = current(rel)
+    wrong: list[str] = []
+    r = checks.levels("release")
+    for path in (r.items("version_also") if r else []):
+        full = os.path.join(ROOT, path)
+        try:
+            with open(full, encoding="utf-8") as fh:
+                theirs = version_of(fh.read())
+        except OSError:
+            wrong.append(f"{path} ([release] version_also) isn't there: take it out of version_also, or put it back.")
+            continue
+        if theirs != have:
+            wrong.append(f"{path} says {theirs or 'no version'}, {rel} {have}: set it to {have} ('callboard tool release bump' moves both).")
+    newest = last_release_tag()
+    looked: list[str] = []
+    for t in policy.tags_sorted(_repo()):
+        phase, v = cfg.tag_phase(t)
+        if not phase:
+            if re.match(r"^v?\d+\.\d+", t):
+                wrong.append(f"tag {t} looks like a version but isn't one of [tags]' ({', '.join(p for p in ('release', *policy.PHASES) if cfg.tag_pattern(p))}): "
+                             f"'git tag -d {t}', then tag it as [tags] says.")
+            continue
+        if v != have and t != newest:
+            continue
+        looked.append(t)
+        theirs = version_of(_git("show", f"{t}:{rel}") or "")
+        if theirs != v:
+            wrong.append(f"tag {t} is on code whose {rel} says {theirs or 'no version'}, not {v}: "
+                         f"'git tag -d {t}', then tag the commit that says {v} (and 'git push origin :refs/tags/{t}' if it was pushed).")
+    on = released_on(cfg)
+    if newest and not one_branch(cfg) and _git("rev-parse", "--verify", "--quiet", on) is not None:
+        if _git("merge-base", "--is-ancestor", newest, on) is None:
+            wrong.append(f"the release tag {newest} isn't on {on.split('/')[-1]}: a release is tagged on the release branch, once its pull request is merged.")
+    if wrong:
+        return Result(name, key, False, f"{len(wrong)} not right", wrong)
+    if not looked:
+        return Result(name, key, True, f"nothing tagged for {have} yet" + (f"; files in step at {have}" if r and r.items("version_also") else ""))
+    return Result(name, key, True, f"{', '.join(looked[:4])}{'…' if len(looked) > 4 else ''}: each on code saying its version")
 
 
 def check_change_notes() -> Result:
@@ -303,6 +532,9 @@ def check_change_notes() -> Result:
     committed isn't met: a release is made of what's committed."""
     name, key = "Change notes", "change_notes"
     where, tag, added = notes_dir(), last_release_tag(), change_notes(committed=True)
+    wrong = note_problems()
+    if added and wrong:
+        return Result(name, key, False, f"{len(wrong)} to put right in the notes since {tag or 'the start'}", wrong)
     if added:
         return Result(name, key, True, f"{len(added)} written since {tag or 'the start'}: " + ", ".join(sorted(os.path.basename(a) for a in added)[:5]))
     waiting = change_notes()
@@ -311,6 +543,52 @@ def check_change_notes() -> Result:
                       [f"Commit {', '.join(waiting[:5])}: a release is made of what's committed."])
     return Result(name, key, False, f"none written since {tag or 'the start'}",
                   [f"Write what changed, for the release notes, as a file under {where}/ (one per change: {where}/<name>.md)."])
+
+
+def note_problems() -> list[str]:
+    """What's wrong with the notes since the last release, a line each: a typed note's header, a feature or breaking
+    note on a hotfix/ branch, and — from [release] notes_from on — an untyped note, and a commit carrying none."""
+    out = []
+    found = the_notes()
+    hotfix = branch().startswith("hotfix/")
+    start = notes_from()
+    for n in found:
+        out += [f"{n.path}: {p}" for p in n.problems]
+        if hotfix and n.typed and (n.breaking or n.type == "feature"):
+            out.append(f"{n.path}: {'a breaking change' if n.breaking else 'a feature'} on a hotfix branch: a hotfix is a fix (move it to dev)")
+        if start and not n.typed:
+            out.append(f"{n.path}: no header (+++ type = \"fix\" summary = \"…\" +++): notes are typed after {start[:12]}")
+    if start:
+        out += uncovered(start)
+    return out
+
+
+def uncovered(start: str) -> list[str]:
+    """The commits since the last release and after ``start`` that carry no note: one changing files outside the notes
+    folder that neither adds nor changes a note nor has a ``Change-Note:`` trailer. Merges, the next-version commits
+    and those that only move the version are passed over."""
+    tag, where = last_release_tag(), notes_dir().rstrip("/") + "/"
+    got = _git("log", "--no-merges", "--format=%x1e%h%x1f%s%x1f%(trailers:key=Change-Note,valueonly,separator=%x2c)",
+               "--name-only", "HEAD", "--not", start, *([tag] if tag else []))
+    if got is None:
+        return [f"[release] notes_from = {start!r} isn't a commit here: name the commit typed notes start from"]
+    cfg = _cfg()
+    r = checks.levels("release")
+    versions = {version_file(cfg), *(r.items("version_also") if r else [])}
+    out = []
+    for rec in got.split("\x1e"):
+        if not rec.strip():
+            continue
+        head, _, rest = rec.partition("\n")
+        sha, subject, trailer = (head.split("\x1f") + ["", "", ""])[:3]
+        files = [ln.strip() for ln in rest.splitlines() if ln.strip()]
+        if trailer.strip() or any(f.startswith(where) and f.endswith(".md") for f in files):
+            continue
+        if not files or subject.startswith("Next version:") or set(files) <= versions or all(f.startswith(where) for f in files):
+            continue
+        out.append(f"commit {sha} ({subject[:60]}) carries no change note: write one ('callboard tool release notes add fix \"…\"'), "
+                   "or say it needs none with a 'Change-Note: none' trailer")
+    return out
 
 
 def check_manual() -> Result:
@@ -330,9 +608,9 @@ def check_manual() -> Result:
 
 
 def the_checks(rules: policy.Rules | None) -> list[tuple[str, str, Callable[[], Result]]]:
-    """Every check there is here, in order, as (name, the rule that holds it, the check): the version, the other
+    """Every check there is here, in order, as (name, the rule that holds it, the check): the version, the tags, the other
     integrations' the project has, its own, the change notes, the manual items."""
-    out: list[tuple[str, str, Callable[[], Result]]] = [("Version", "version", check_version)]
+    out: list[tuple[str, str, Callable[[], Result]]] = [("Version", "version", check_version), ("Tags", "tags", check_tags)]
     for kind, (key, name) in OTHERS.items():
         c = check_other(kind)
         if c is not None:
@@ -352,17 +630,29 @@ def summary(results: list[Result]) -> str:
 def main(argv: list[str] | None = None) -> int:
     """``callboard tool release``: the release checks, or one of its commands."""
     args = list(sys.argv[1:] if argv is None else argv)
+    if args[:2] == ["notes", "add"]:
+        return write_note(args[2:])
     if args[:1] == ["notes"]:
         sys.stdout.write(release_notes())
         return 0
+    if args[:1] == ["message"]:
+        return commit_message(args[1:])
     if args[:1] == ["bump"]:
+        rest = [a for a in args[1:] if a != "--force"]
+        if len(rest) > 1:
+            print("usage: callboard tool release bump [patch|minor|major|X.Y.Z] [--force]", file=sys.stderr)
+            return 2
+        said: list[str] = []
         try:
-            print(bump())
+            new = bump(rest[0] if rest else "", force="--force" in args, said=said)
         except (OSError, ValueError) as e:
             print(e)
             return 1
+        print(new)   # (the one line on stdout: what a workflow takes as the new version)
+        for line in said:
+            print(f"  {line}", file=sys.stderr)
         return 0
-    if args[:1] and args[0] in ("start", "candidate", "hotfix", "tick"):
+    if args[:1] and args[0] in ("alpha", "start", "candidate", "hotfix", "tick"):
         try:
             return step(args[0], args[1:])
         except policy.ConfigError as e:
@@ -419,7 +709,92 @@ def main(argv: list[str] | None = None) -> int:
                       notes={"info": "in progress", "fail": "not ready", "warn": "to go"}, judge=judge)
 
 
-QUICK = ("version", "change_notes", "manual")   # (the requirements that run no command: looked at for another gate's light alone)
+QUICK = ("version", "tags", "change_notes", "manual")
+
+
+def _option(args: list[str], name: str) -> str | None:
+    """An option's value (``--name=value`` or ``--name value``), None where it isn't given."""
+    for i, a in enumerate(args):
+        if a.startswith(f"--{name}="):
+            return a.split("=", 1)[1]
+        if a == f"--{name}" and i + 1 < len(args):
+            return args[i + 1]
+    return None
+
+
+def _plain(args: list[str], *named: str) -> list[str]:
+    """The arguments that aren't those options nor their values."""
+    out, skip = [], False
+    for a in args:
+        if skip:
+            skip = False
+            continue
+        if a in tuple(f"--{n}" for n in named):
+            skip = True
+            continue
+        if not any(a.startswith(f"--{n}=") for n in named):
+            out.append(a)
+    return out
+
+
+def write_note(args: list[str]) -> int:
+    """``notes add <type> "<summary>" [--area=…] [--breaking=…]``: a change note written; its path said."""
+    rest = _plain(args, "area", "breaking")
+    if len(rest) != 2:
+        print(f'usage: callboard tool release notes add <{"|".join(notes.TYPES)}> "<summary>" [--area=<area>] [--breaking=<what a user must do>]', file=sys.stderr)
+        return 2
+    area = _option(args, "area") or ""
+    if area and areas() and area not in areas():
+        print(f"{area!r} isn't one of [release] areas ({', '.join(areas())})")
+        return 1
+    try:
+        path = notes.write(_repo(), notes_dir(), rest[0], rest[1], area=area, breaking=_option(args, "breaking") or "")
+    except (OSError, ValueError) as e:
+        print(e)
+        return 1
+    print(f"wrote {path}: commit it with the work ('callboard tool release message' makes the commit's message)")
+    return 0
+
+
+def commit_message(args: list[str]) -> int:
+    """``message``: the commit message made of the notes not committed yet (the staged ones where any are). With
+    ``--hook=<file>`` (a commit-msg hook's: the notes staged alone), the message file filled in where it says nothing or
+    "." and otherwise given the Change-Note trailers it hasn't; a commit with no note is said (where [release] notes_from
+    holds commits to notes), never stopped."""
+    hook = _option(args, "hook")
+    repo, where = _repo(), notes_dir()
+    staged = notes.uncommitted(repo, where, staged=True)
+    found = notes.read(repo, staged if (staged or hook) else notes.uncommitted(repo, where), areas())
+    made = notes.message(found)
+    if hook is None:
+        if not made:
+            print(f"no change note waiting to be committed: write one ('callboard tool release notes add fix \"…\"') under {where}/")
+            return 1
+        sys.stdout.write(made)
+        return 0
+    try:
+        with open(hook, encoding="utf-8") as fh:
+            had = fh.read()
+    except OSError as e:
+        print(f"callboard: can't read the commit message ({e.strerror})", file=sys.stderr)
+        return 0
+    typed = "\n".join(ln for ln in had.split("\n") if not ln.startswith("#")).strip()
+    if not made:
+        if typed and notes_from() and not re.search(r"^Change-Note:", typed, re.M):   # (said where the project holds commits to notes)
+            print(f"callboard: this commit carries no change note ({where}/): 'callboard tool release notes add' writes one", file=sys.stderr)
+        return 0
+    if typed in ("", "."):
+        new = made
+    else:
+        trailers = [f"Change-Note: {n.path}" for n in found if f"Change-Note: {n.path}" not in typed]
+        if not trailers:
+            return 0
+        last = typed.split("\n\n")[-1]
+        own = "\n\n" in typed and all(re.match(r"[A-Za-z-]+: ", ln) for ln in last.split("\n") if ln)   # (a block of trailers already: one more line)
+        new = typed + ("\n" if own else "\n\n") + "\n".join(trailers) + "\n"
+    with open(hook, "w", encoding="utf-8") as fh:
+        fh.write(new)
+    return 0   # (the requirements that run no command: looked at for another gate's light alone)
 
 
 def unit(r: Result, level: str) -> Callable[[], Outcome]:
@@ -448,36 +823,59 @@ def next_tag(cfg: policy.Config, phase: str, version: str) -> str:
     return tag_named(cfg, phase, version, highest + 1)
 
 
+STEP_PHASES = {"alpha": "alpha", "start": "preview", "candidate": "freeze"}   # (the release's tagging steps: the phase of tag each makes)
+PHASE_WORDS = {"alpha": "alpha", "preview": "preview", "freeze": "release candidate"}
+
+
+def tag_blocker(cfg: policy.Config, phase: str) -> str:
+    """Why the code can't be tagged that phase now, "" where it can: the version a new X.Y.0, [tags] with a pattern for
+    it, nothing uncommitted and nothing unpushed (the tag is the code as it is, and on what's there)."""
+    rel, version = version_file(cfg), cfg.version()
+    v = parse(version)
+    if not v or v[2] != 0:
+        return f"the version is {version!r}: a release is a new X.Y.0 (set it in {rel or '[config] version_file'} first)"
+    if not cfg.tag_pattern(phase):
+        return f"[tags] has no {phase} tag in callboard.toml: a {phase} tag can't be made"
+    if (dirty := [ln[3:] for ln in (_git("status", "--porcelain", "--untracked-files=no") or "").splitlines() if ln.strip()]):
+        return f"uncommitted changes ({', '.join(dirty[:5])}): commit them first, so the {phase} tag is the code as it is"
+    if (ahead := (_git("rev-list", "--count", "@{u}..HEAD") or "0").strip()) != "0":
+        return f"{ahead} commit{'s' if ahead != '1' else ''} not pushed: push the branch first ('git push'), so the {phase} tag is on what's there"
+    return ""
+
+
+def tag_options(cfg: policy.Config) -> list[dict]:
+    """What the Gates page offers to tag the code: each phase [tags] has a pattern for (alpha, preview, freeze), in the
+    order a version goes through them, with its step, the tag it would make and why it can't be made now ("" where it can)."""
+    out = []
+    for step_, phase in STEP_PHASES.items():
+        if not cfg.tag_pattern(phase):
+            continue
+        why = tag_blocker(cfg, phase)
+        out.append({"step": step_, "phase": phase, "words": PHASE_WORDS[phase], "tag": "" if why.startswith("the version is") else next_tag(cfg, phase, cfg.version()), "why": why})
+    return out
+
+
 def step(cmd: str, args: list[str]) -> int:
-    """start: tag the code a preview (a beta); candidate: a release candidate (the freeze); hotfix <name>: a branch off
+    """alpha: tag the code an alpha; start: a preview (a beta); candidate: a release candidate (the freeze); hotfix <name>: a branch off
     the release branch for a fix to what's released; tick <item>: a manual item done. The tag is made here, not pushed:
     the push is yours (it starts the release process on GitHub), and the command to run is printed."""
     cfg = policy.Config(policy.find_file())
-    rel = version_file(cfg)
     version = cfg.version()
-    if cmd in ("start", "candidate"):
-        v = parse(version)
-        if not v or v[2] != 0:
-            print(f"the version is {version!r}: a release is a new X.Y.0 (set it in {rel or '[config] version_file'} first)")
-            return 1
-        phase = "preview" if cmd == "start" else "freeze"
-        if not cfg.tag_pattern(phase):
-            print(f"[tags] has no {phase} tag in callboard.toml: a {phase} tag can't be made")
-            return 1
-        if (dirty := [ln[3:] for ln in (_git("status", "--porcelain", "--untracked-files=no") or "").splitlines() if ln.strip()]):
-            print(f"uncommitted changes ({', '.join(dirty[:5])}): commit them first, so the {phase} tag is the code as it is")
-            return 1
-        if (ahead := (_git("rev-list", "--count", "@{u}..HEAD") or "0").strip()) != "0":
-            print(f"{ahead} commit{'s' if ahead != '1' else ''} not pushed: push the branch first ('git push'), so the {phase} tag is on what's there")
+    if cmd in STEP_PHASES:
+        phase = STEP_PHASES[cmd]
+        why = tag_blocker(cfg, phase)
+        if why:
+            print(why)
             return 1
         tag = next_tag(cfg, phase, version)
-        msg = f"{version} {'preview' if phase == 'preview' else 'release candidate'}"
+        msg = f"{version} {PHASE_WORDS[phase]}"
         got = subprocess.run(["git", "-C", ROOT, "tag", "-a", tag, "-m", msg], capture_output=True, text=True)
         memo.changed()   # (a tag made: what git said of the tags before is dropped)
         if got.returncode != 0:
             print(got.stderr.strip() or f"git tag {tag} failed")
             return 1
-        print(f"tagged {tag} ({msg}): the code is in its {phase} phase from here — the release gate's rules hold{' (as warnings)' if phase == 'preview' else ''}.")
+        print(f"tagged {tag} ({msg})." if phase == "alpha" else
+              f"tagged {tag} ({msg}): the code is in its {phase} phase from here — the release gate's rules hold{' (as warnings)' if phase == 'preview' else ''}.")
         print(f"To start it on GitHub: 'git push origin {tag}'")
         return 0
     if cmd == "hotfix":
@@ -505,5 +903,6 @@ def step(cmd: str, args: list[str]) -> int:
 
 if __name__ == "__main__":
     from callboard import cli  # (callboard/cli.py: what every tool's command line does the same)
-    _rc = cli.front(sys.argv[1:], __doc__, "callboard tool release", options=("--callboard", "--undo"), commands=("notes", "bump", "start", "candidate", "hotfix", "tick"))
+    _rc = cli.front(sys.argv[1:], __doc__, "callboard tool release", options=("--callboard", "--undo", "--force", "--area=", "--breaking=", "--hook="),
+                       commands=("notes", "message", "bump", "alpha", "start", "candidate", "hotfix", "tick"))
     sys.exit(main() if _rc is None else _rc)
