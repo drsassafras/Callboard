@@ -22,7 +22,7 @@
 # The Home Assistant release these rules were read at. Upkeep watches for a newer one ([upkeep] also, in callboard's own
 # callboard.toml) and moves this only once 'callboard tool haquality scale <release>' finds Home Assistant's list of
 # rules there the same as this file's: a rule added, dropped or moved to another tier is said first.
-scale = "2026.12.1"
+scale = "2026.12.2"
 
 [[rule]]
 id = "action-setup"

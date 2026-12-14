@@ -4740,7 +4740,9 @@ class WebSecurityTests(unittest.TestCase):
         got = self._run(folder)
         self.assertEqual(got.returncode, 4, got.stdout + got.stderr)
         lines = _assert_standard_block(self, got.stdout, got.returncode, total=77, title="Web Security")
-        self.assertIn("web security checks held", lines[1])
+        # (the bar never says they're held while the line under it names one that isn't: it counts the ones held)
+        self.assertIn("76/77 web security checks held", lines[1])
+        self.assertNotRegex(lines[1], r"(?<![\d/]\d) web security checks held")
         self.assertIn("no run of the page checks to go by", got.stdout)
         self.assertIn("Not held: the page checks' last run", lines[2])   # (which isn't held, by name: the bar has the count)
         self.assertNotIn("web security check not held", lines[2])
@@ -4795,6 +4797,9 @@ class WebSecurityTests(unittest.TestCase):
         self.assertNotIn("is set without what keeps it from scripts", got.stdout)   # (what it found of the old code isn't said)
         self.assertNotIn("pages conform", got.stdout)
         self.assertIn("Not held: the page checks' last run", got.stdout)
+        lines = _assert_standard_block(self, got.stdout, got.returncode, title="Web Security")   # (one thing said: the bar counts what's held, never "held" bare over a line saying one isn't)
+        self.assertRegex(lines[1], r"\d+/\d+ web security checks held")
+        self.assertNotRegex(lines[1], r"(?<![\d/]\d) web security checks held")
         keep(websecurity.served(folder))   # (drawn again, from the code as it is)
         self.assertIn("2 of 3 pages conform", self._run(folder).stdout)
 
@@ -21846,7 +21851,7 @@ class DependenciesEdgeTests(unittest.TestCase):
             problems = list(upkeep.PROBLEMS)
         self.assertIn(f"{first}: not a version: 'latest' (pinned {found[first][0]!r}, upstream 'latest'): left out this time", problems)
         self.assertEqual(len(r.lines), len(found) - 1, r.lines)
-        self.assertFalse(any(line.startswith(first + " ") or line.startswith(first + ":") for line in r.lines), r.lines)
+        self.assertFalse(any(line.startswith((first + " ", first + ":")) for line in r.lines), r.lines)
 
     def test_a_run_by_hand_says_what_it_moved_and_whats_left_to_you(self):
         folder, upkeep = self.tool()

@@ -1186,18 +1186,7 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
     # (a tool run as a command, with several checks: its checks among the computer's workers, one pool with the tests'
     # and every other tool's — callboard/budget.py; a single check, or the code called from another program, as ever)
     places = budget.Places(len(checks)) if len(checks) > 1 and memo.command() else None
-    progress = None
-    _READY.pop(bar, None)   # (its bar as it got ready: these checks carry on on it)
-    if feeding():
-        progress = Progress(len(readers), unit="files checked", bar=bar, stream=stream) if readers else \
-            Progress(len(checks), unit="checks done", bar=bar, stream=stream)
-        # (its workers: its checks — with a place among the computer's workers, no more than one tool has (budget.each):
-        # the row's "16 workers" for 52 small checks; those at work, of them, as they go — ``moved``)
-        progress.workers = places.asked if places is not None else len(checks)
-        progress.has = progress.workers
-        progress.busy = 0 if places is not None else progress.workers   # (with places, none at work until one takes its place: the row's count once done is the most that were)
-        progress.show(", ".join(c.name for c in checks), ticking=True)
-        _BAR.append(progress)
+    progress = _bar(checks, readers, places, bar, stream)
     working: set[int] = set()   # (the checks in a place now)
     outcomes: list[Outcome | None] = [None] * len(checks)
     told = [False] * len(checks)   # (what a check found, said as it came: ``report``)
@@ -1339,11 +1328,14 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
         progress.unit = met
         # (the bar: every requirement looked at, so it ends full; the counts: those met, and those missed at each level —
         # one only noted in the grey count with what's skipped, neither passed nor failed)
-        progress.judged(missed, sum(1 for lv in missed if not lv))
-        progress.at(len(done), len(checks), met)
+        kept = sum(1 for lv in missed if not lv)
+        progress.judged(missed, kept)
+        # (its label says how many are met where one isn't — "112/113 web security checks held" — never "… checks held"
+        # bare above a line naming one that isn't: the bar never says the opposite of the result line)
+        progress.at(len(done), len(checks), met if kept == len(checks) else counted(kept, met, met, of=len(checks)))
     if progress:
         _BAR.remove(progress)
-        progress.finished = met or " · ".join(f"{o.tool} {o.version}".strip() for o in done)
+        progress.finished = (progress.label if met else "") or " · ".join(f"{o.tool} {o.version}".strip() for o in done)
         progress.clear()
     if clean is not None:   # (a whole clean run, kept for the next of the same; anything else: none kept)
         keep_clean(clean[0], clean[1] if clean[1] and len(done) == len(checks) and not others and clean[1] == clean[2]() else "", list(zip(checks, done, strict=False)))
@@ -1369,6 +1361,24 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
             "rules": rules.said() if rules is not None else [], "skipped": list(rules.skipped_rules) if rules is not None else [],
             "tools": [_tool_detail(checks[i], o, trying, measured) for i, o in enumerate(outcomes) if o is not None], **(more or {})})
     return rc
+
+
+def _bar(checks: list[Check], readers: dict[str, set[int]], places: budget.Places | None, bar: str, stream) -> Progress | None:
+    """run()'s bar, shown as its checks start (none off the board): the files the checks read, when every check says
+    which; else the checks."""
+    _READY.pop(bar, None)   # (its bar as it got ready: these checks carry on on it)
+    if not feeding():
+        return None
+    progress = Progress(len(readers), unit="files checked", bar=bar, stream=stream) if readers else \
+        Progress(len(checks), unit="checks done", bar=bar, stream=stream)
+    # (its workers: its checks — with a place among the computer's workers, no more than one tool has (budget.each):
+    # the row's "16 workers" for 52 small checks; those at work, of them, as they go — run()'s ``moved``)
+    progress.workers = places.asked if places is not None else len(checks)
+    progress.has = progress.workers
+    progress.busy = 0 if places is not None else progress.workers   # (with places, none at work until one takes its place: the row's count once done is the most that were)
+    progress.show(", ".join(c.name for c in checks), ticking=True)
+    _BAR.append(progress)
+    return progress
 
 
 def _note(notes: dict[str, str] | None, worst: str, done: list[Outcome], findings: list[Finding]) -> str:

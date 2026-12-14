@@ -200,8 +200,16 @@ def main(argv: list[str]) -> int:
         kw.update(gone=(1e9, 1e9), idle=None, open_browser=False)
         return real(*args, **kw)
     devpage.serve = serve
+
+    class Held(devui.Code):
+        """Its code as it started, whatever changes in the checkout meanwhile: the real one starts again on new code,
+        and work going on in the checkout under the checks restarted it under a page being checked, which then couldn't
+        load (a reload's timeout, or the connection refused)."""
+
+        def changed(self) -> bool:
+            return False
     data = devui.Data(runs=os.path.join(os.path.dirname(project), "runs"), root=project)
-    return devui.serve(data, open_browser=False, port=int(argv[0]), scan=False)
+    return devui.serve(data, open_browser=False, port=int(argv[0]), scan=False, code=Held())
 
 
 if __name__ == "__main__":
