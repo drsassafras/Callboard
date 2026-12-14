@@ -4466,7 +4466,7 @@ class TemplateTests(unittest.TestCase):
             fh.write('[config]\nversion = 2\n\n[templates.pagechecks.checks]\nsteady_clicks = "nothing on the page opens or closes"\nnot_a_check = "x"\n')
         st = templates.state(root, "pagechecks")
         self.assertEqual(st["state"], "current")
-        self.assertEqual(len(st["unexplained"]), 84)   # (82 left out by its probes, info_popovers by its skip — steady_clicks has its reason — and a check it hasn't got)
+        self.assertEqual(len(st["unexplained"]), 95)   # (93 left out by its probes, info_popovers by its skip — steady_clicks has its reason — and a check it hasn't got)
         self.assertIn("tests/pagechecks.json leaves info_popovers out (skip) with no reason: say why in callboard.toml [templates.pagechecks.checks]", st["unexplained"])
         self.assertNotIn("steady_clicks", " ".join(st["unexplained"][:-1]))
         self.assertIn("[templates.pagechecks.checks] not_a_check: Page checks has no such check", st["unexplained"][-1])
@@ -4739,7 +4739,7 @@ class WebSecurityTests(unittest.TestCase):
         folder = self._project()
         got = self._run(folder)
         self.assertEqual(got.returncode, 4, got.stdout + got.stderr)
-        lines = _assert_standard_block(self, got.stdout, got.returncode, total=65, title="Web Security")
+        lines = _assert_standard_block(self, got.stdout, got.returncode, total=75, title="Web Security")
         self.assertIn("web security checks held", lines[1])
         self.assertIn("no run of the page checks to go by", got.stdout)
         self.assertIn("Not held: the page checks' last run", lines[2])   # (which isn't held, by name: the bar has the count)
@@ -4747,8 +4747,8 @@ class WebSecurityTests(unittest.TestCase):
         self._record(folder)
         got = self._run(folder)
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
-        lines = _assert_standard_block(self, got.stdout, got.returncode, total=64, title="Web Security")
-        self.assertIn("64 web security checks held", lines[2])
+        lines = _assert_standard_block(self, got.stdout, got.returncode, total=74, title="Web Security")
+        self.assertIn("74 web security checks held", lines[2])
         self.assertIn("3 of 3 pages conform", lines[2])
         self._record(folder, [self._finding("cookies_httponly", 'the cookie "seen" (no HttpOnly) is set without what keeps it from scripts', "login")])
         got = self._run(folder)
@@ -5147,11 +5147,11 @@ class WebSecurityTests(unittest.TestCase):
             sets = {st["id"]: st for st in websecurity.settings(folder, listed)}
         idle = sorted(r["id"] for r in listed if r["state"] == "needs")
         self.assertEqual(idle, sorted(c for c, of in needs.items() if of in (["csp_one"], ["routes.routes_declared"])))   # (nothing_spare: two of the three it needs are still on; the checks of a table of routes: this project's standard has none)
-        self.assertEqual(len(idle), 24)
+        self.assertEqual(len(idle), 25)
         self.assertEqual((sets["content_policy"]["on"], sets["content_policy"]["state"], sets["let_in"]["on"]), (0, "off", 3))
         got = self._run(folder)
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)   # (what was found of base-uri: nothing to hold it to)
-        self.assertIn("24 with nothing to check, the check they need being left out", got.stdout)
+        self.assertIn("25 with nothing to check, the check they need being left out", got.stdout)
         spec = importlib.util.spec_from_file_location("_needing_pagechecks", os.path.join(ROOT, "tests", "callboard_pagechecks", "test_pagechecks.py"))
         assert spec is not None and spec.loader is not None
         mod = importlib.util.module_from_spec(spec)
@@ -10743,6 +10743,155 @@ ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
             ("errors_stay_plain", "loud asked for a method there's none of (BREW) (Python's stock error page)", "loud"),
             ("errors_stay_plain", "loud asked for a first line that isn't HTTP (Python's stock error page)", "loud"),
             ("errors_stay_plain", "loud asked for an address that can't be read (%zz) (a Python traceback)", "loud")]), said)
+
+    def test_the_page_checks_find_what_a_server_gives_away_and_a_sign_in_that_can_be_guessed(self):
+        """The checks of what a page and its server give away (no_script_urls, no_clobbering, storage_holds_no_secrets,
+        source_not_served, no_listings, no_dev_endpoints, no_jsonp) and of how a sign-in's session is made
+        (scripts_same_signed_out, session_unguessable, no_default_accounts), on two servers made here: the careless one
+        has a javascript: link, a form named "cookie" and a field named "submit", keeps a signed token in localStorage,
+        hands out its .git/HEAD and its own code, lists its folder, answers /metrics, sends JSON as script when asked
+        with ?callback=, puts the person in its script, makes short sessions it takes with a character changed, and lets
+        admin/admin in; each is found. The careful one has nothing found."""
+        needs(command="node")()
+        needs(tool="pages")()
+        from callboard import checks
+        folder, why = checks.packages("pages")
+        if folder is None:
+            self.fail(f"the page checks didn't run: {why}")
+        server = r"""
+import json, secrets, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+CARE = sys.argv[2] == "careful"
+LIVE = set()
+PAGE = '<!doctype html><html lang=en><title>t</title><body><p>a page</p>%s<script src="/static/app.js"></script></body></html>'
+BAD = '<a href="javascript:void(0)">x</a><form name="cookie"></form><form><input name="submit"></form>'
+GOOD = '<a href="/other">x</a><form name="settings"><input name="volume"></form>'
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def out(self, code, body, kind="text/html; charset=utf-8", more=()):
+        body = body.encode() if isinstance(body, str) else body
+        self.send_response(code); self.send_header("Content-Type", kind); self.send_header("Content-Length", str(len(body)))
+        for k, v in more: self.send_header(k, v)
+        self.end_headers(); self.wfile.write(body)
+    def held(self):
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == "sid": return v
+        return ""
+    def signed(self):
+        sid = self.held()
+        return sid in LIVE or (not CARE and sid.startswith("s1-"))
+    def do_GET(self):
+        path, _, query = self.path.partition("?")
+        if path == "/": return self.out(200, PAGE % (GOOD if CARE else BAD))
+        if path == "/static/app.js":
+            js = "fetch('/api/data');" + ("" if CARE else "localStorage.setItem('auth_token', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop');")
+            if not CARE and self.signed(): js += "var who = 'me';"
+            return self.out(200, js, "text/javascript")
+        if path == "/api/data":
+            if not CARE and "callback=" in query: return self.out(200, "cbjsonp({\"a\": 1})", "application/javascript")
+            return self.out(200, '{"a": 1}', "application/json")
+        if path == "/api/mine": return self.out(200 if self.signed() else 401, "{}", "application/json")
+        if not CARE:
+            if path == "/.git/HEAD": return self.out(200, "ref: refs/heads/main\n", "text/plain")
+            if path in ("/server.py",): return self.out(200, open(__file__).read(), "text/plain")
+            if path in ("/static/", "/static"): return self.out(200, "<html><title>Directory listing for /static/</title><ul><li><a href=app.js>app.js</a></ul></html>")
+            if path == "/metrics": return self.out(200, "requests_total 3\n", "text/plain")
+        self.out(404, "not found\n", "text/plain")
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        if self.path == "/login":
+            ok = body.get("password") == "right-word" or (not CARE and body.get("username") == "admin" and body.get("password") == "admin")
+            if not ok: return self.out(401, "{}", "application/json")
+            sid = secrets.token_hex(16) if CARE else "s1-" + secrets.token_hex(4)
+            LIVE.add(sid)
+            return self.out(200, "{}", "application/json", [("Set-Cookie", "sid=%s; Path=/; HttpOnly; SameSite=Strict" % sid)])
+        self.out(404, "not found\n", "text/plain")
+ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+"""
+        how = {"path": "/login", "body": {"username": "me", "password": "right-word"}, "wrong": {"password": "cb-wrong"}, "behind": "/api/mine"}
+        probes = ["no_script_urls", "no_clobbering", "storage_holds_no_secrets", "source_not_served", "no_listings", "no_dev_endpoints", "no_jsonp",
+                  "scripts_same_signed_out", "session_unguessable", "no_default_accounts"]
+        with tempfile.TemporaryDirectory() as tmp:
+            _write(tmp, "server.py", server)
+            subprocess.run(["git", "init", "-q", "."], cwd=tmp, check=True)
+            subprocess.run(["git", "add", "server.py"], cwd=tmp, check=True)   # (the project's own code: what source_not_served asks for)
+            cmd = [sys.executable, os.path.join(tmp, "server.py"), "{port}"]
+            _write(tmp, "plan.json", json.dumps({"servers": {n: {"cmd": [*cmd, n], "ready": "/", "sign_in": how} for n in ("careless", "careful")},
+                                                 "pages": [{"server": n, "path": "/", "label": n} for n in ("careless", "careful")], "probes": probes, "live_wait": 500}))
+            env = dict(os.environ, NODE_PATH=os.pathsep.join(p for p in (os.path.join(folder, "node_modules"), os.environ.get("NODE_PATH", "")) if p))
+            js = os.path.join(DEVLIB, "templates", "pagechecks", "pagechecks.js")
+            got = subprocess.run(["node", js, os.path.join(tmp, "plan.json"), "--json"], capture_output=True, text=True, timeout=300, env=env, cwd=tmp)
+        said = json.loads(got.stdout)
+        self.assertNotIn("error", said, got.stdout + got.stderr)
+        found = sorted((f["code"], re.split(r",? (?:points at it|stands in for it|is kept in the browser|was handed out|was answered(?:,| with a list)|was sent as script|where )", f["message"])[0], f["message"].rsplit(", on ", 1)[1]) for f in said["findings"])
+        self.assertEqual(found, sorted([
+            ("no_script_urls", "a <a> whose href is javascript:void(0)", "careless"),
+            ("no_clobbering", 'a <form> named "cookie" (document.cookie)', "careless"),
+            ("no_clobbering", 'a form\'s field named "submit" (the form\'s submit)', "careless"),
+            ("storage_holds_no_secrets", 'a signed token (JWT), in localStorage "auth_token"', "careless"),
+            ("source_not_served", "GET /.git/HEAD", "careless"),
+            ("source_not_served", "GET /server.py (the project's server.py)", "careless"),
+            ("no_listings", "GET /static/", "careless"),
+            ("no_dev_endpoints", "GET /metrics (text/plain)", "careless"),
+            ("no_jsonp", "GET /api/data?callback=cbjsonp", "careless"),
+            ("scripts_same_signed_out", "GET /static/app.js was another script without the session", "careless"),
+            ("session_unguessable", "the cookie sid holds 57 bits at most (11 characters of 38 kinds)", "careless"),
+            ("session_unguessable", "GET /api/mine was answered 200 to a session with a character of it changed", "careless"),
+            ("no_default_accounts", "signing in as admin/admin was let in", "careless")]), said)
+
+    def test_the_page_checks_find_a_field_sent_twice_let_through(self):
+        """A field sent twice (repeats_refused), on two servers made here with a table of routes: the careless one takes
+        a reading route's field twice, and a changing route's in its address as well as its body; the careful one refuses
+        both. Each of the careless one's is found, and nothing of the careful one's."""
+        needs(command="node")()
+        needs(tool="pages")()
+        from callboard import checks
+        folder, why = checks.packages("pages")
+        if folder is None:
+            self.fail(f"the page checks didn't run: {why}")
+        server = r"""
+import json, sys, urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+CARE = sys.argv[2] == "careful"
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def out(self, code, body=b"{}", ctype="application/json"):
+        self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def query(self):
+        u = urllib.parse.urlsplit(self.path); q = urllib.parse.parse_qs(u.query)
+        if any(k not in ("n", "name") for k in q): return u.path, None
+        if CARE and any(len(v) > 1 for v in q.values()): return u.path, None
+        return u.path, q
+    def do_GET(self):
+        path, q = self.query()
+        if path == "/": return self.out(200, b"<!doctype html><html lang=en><title>t</title><body><p>a page</p></body></html>", "text/html; charset=utf-8")
+        if path == "/api/item": return self.out(400 if q is None else 200)
+        self.out(404)
+    def do_POST(self):
+        path, q = self.query()
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        if path == "/api/name":
+            if q is None or set(body) - {"name"} or (CARE and q): return self.out(400)
+            return self.out(200)
+        self.out(404)
+ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+"""
+        table = {"routes": {"GET /": {"serves": "the page"}, "GET /api/item": {"query": {"n": "int 0..9"}}, "POST /api/name": {"body": {"name": "text 40"}, "changes": "the name"}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            _write(tmp, "server.py", server)
+            _write(tmp, "routes.json", json.dumps(table))
+            cmd = [sys.executable, os.path.join(tmp, "server.py"), "{port}"]
+            _write(tmp, "plan.json", json.dumps({"servers": {n: {"cmd": [*cmd, n], "ready": "/", "table": "routes.json"} for n in ("careless", "careful")},
+                                                 "pages": [{"server": n, "path": "/", "label": n} for n in ("careless", "careful")], "probes": ["repeats_refused"], "live_wait": 500}))
+            env = dict(os.environ, NODE_PATH=os.pathsep.join(p for p in (os.path.join(folder, "node_modules"), os.environ.get("NODE_PATH", "")) if p))
+            js = os.path.join(DEVLIB, "templates", "pagechecks", "pagechecks.js")
+            got = subprocess.run(["node", js, os.path.join(tmp, "plan.json"), "--json"], capture_output=True, text=True, timeout=300, env=env, cwd=tmp)
+        said = json.loads(got.stdout)
+        self.assertNotIn("error", said, got.stdout + got.stderr)
+        found = sorted((f["code"], f["message"].split(" wasn't refused")[0], f["message"].rsplit(", on ", 1)[1]) for f in said["findings"])
+        self.assertEqual(found, [("repeats_refused", "GET /api/item with n twice (answered 200)", "careless"),
+                                 ("repeats_refused", "POST /api/name with name in its address and its body (answered 200)", "careless")], said)
 
     def test_the_page_checks_find_what_a_server_leaves_readable(self):
         """What a server leaves on a disk for others to read (secrets_owner_only, data_not_stored), on two servers
@@ -18452,7 +18601,7 @@ class ShippedPageChecksTests(unittest.TestCase):
             mod.PageChecks.setUpClass()
             got = unittest.TestResult()
             unittest.defaultTestLoader.loadTestsFromTestCase(mod.PageChecks).run(got)
-        self.assertEqual(got.testsRun, 14)   # (the plan's, a page's each, the pages together's — passed: a warning isn't its failure — the one left out, and the eight with no table of routes to hold)
+        self.assertEqual(got.testsRun, 15)   # (the plan's, a page's each, the pages together's — passed: a warning isn't its failure — the one left out, and the nine with no table of routes to hold)
         self.assertEqual([(t.id().rsplit(".", 1)[1], why) for t, why in got.skipped],
                          sorted([("test_left_out_focus_holds", "opted out in callboard.toml: the search box takes the focus on purpose"),
                                  *((f"test_left_out_{c}", f"opted out in callboard.toml: {why}") for c, why in self.NEEDS.items())]))
