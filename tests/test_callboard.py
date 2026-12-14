@@ -5085,6 +5085,48 @@ class WebSecurityTests(unittest.TestCase):
         self.assertEqual(next(t for t in out["threats"] if t["id"] == "clickjacking")["asvs"], ["3.4.6"])
         self.assertEqual(out["asvs"]["requirements"]["3.4.6"]["level"], 2)
 
+    def test_every_security_check_is_mapped_and_a_new_one_is_said_until_it_is(self):
+        """websecurity.unmapped, the one code that holds the mapping: every check guards against an attack, names its
+        CWEs, and names the ASVS requirements it verifies or says why none fits; every check a shared test ships is
+        mapped, or (a page check) said not to be about security. A new check, or one that loses its mapping, is said."""
+        import copy
+
+        from callboard import templates, websecurity
+        self.assertEqual(websecurity.unmapped(templates.registry()), [])
+        # (the shared tests as they ship them: every check read from the code, every page check, mapped or said elsewhere)
+        reg = {"secureheaders": {"title": "Secure headers", "checks": dict.fromkeys(websecurity.IN_CODE, "")}, "safewrites": {"title": "Safe writes", "checks": {}},
+               "routes": {"title": "Routes", "checks": {}}, "pagechecks": {"title": "Page checks", "checks": dict.fromkeys([*websecurity.SENT, *websecurity.ELSEWHERE["pagechecks"]], "")}}
+        self.assertEqual(websecurity.unmapped(reg), [])
+        self.assertEqual(websecurity.ASVS["writes_behind_writers"], ("3.5.3",))
+        self.assertIn("frame-ancestors", websecurity.ASVS_NONE["frame_refused"])
+        self.assertIn("steady_clicks", websecurity.ELSEWHERE["pagechecks"])
+        grown = copy.deepcopy(reg)
+        grown["pagechecks"]["checks"]["brand_new"] = "a check written today"
+        grown["secureheaders"]["checks"]["also_new"] = "another"
+        said = websecurity.unmapped(grown)
+        self.assertTrue(any(line.startswith("brand_new (") and "[elsewhere.pagechecks]" in line for line in said), said)
+        self.assertTrue(any(line.startswith("also_new (") and "[elsewhere" not in line for line in said), said)
+        self.assertIn("also_new: read from the code (Secure headers), but not in websecurity.py's IN_CODE", said)
+        with mock.patch.dict(websecurity.ASVS, {"no_sniffing": ()}):
+            self.assertEqual(websecurity.unmapped(reg), ["no_sniffing: names no OWASP ASVS requirement it verifies, and doesn't say why none fits (asvs_none)"])
+        with mock.patch.dict(websecurity.ASVS, {"no_sniffing": ("3.4.6",)}):   # (clickjacking's: not an attack it guards against)
+            self.assertEqual(websecurity.unmapped(reg), ["no_sniffing: ASVS 3.4.6 isn't in the area of an attack it guards against"])
+        with mock.patch.dict(websecurity.ASVS_NONE, {"no_sniffing": "none fits"}):
+            self.assertEqual(websecurity.unmapped(reg), ["no_sniffing: names ASVS requirements and says it verifies none (asvs_none): one or the other"])
+
+    def test_a_new_owasp_asvs_release_is_watched_for(self):
+        """The dependencies (callboard/upkeep.py) watch OWASP ASVS like any dependency: callboard.toml's [upkeep] also
+        reads the version Web Security maps to from websecurity-asvs.json, and asks GitHub for OWASP's newest release; a
+        new one is a prompt (manual), never moved by itself, since its new requirements need mapping first."""
+        from callboard import upkeep, websecurity
+        with open(os.path.join(CALLBOARD, "callboard.toml"), "rb") as fh:
+            also = tomllib.load(fh)["upkeep"]["also"]
+        line = next(a for a in also if a.startswith("OWASP ASVS: "))
+        dep = upkeep.listed(line, CALLBOARD, "Dockerfile")
+        self.assertEqual(dep.have(), websecurity.ASVS_DATA["version"])
+        self.assertIsNone(dep.bump)
+        self.assertEqual((dep.major, dep.repo), (0, "OWASP/ASVS"))
+
     def test_browser_support_is_said_by_the_targets_and_the_people_it_reaches(self):
         """callboard/browsers.py's support: the web checks' targets, and for each feature, through callboard/browsers.js,
         the people whose browser has every part of it, those whose browser lacks one (of everyone, and on a target browser),
@@ -17950,7 +17992,8 @@ class ChangeNoteTests(unittest.TestCase):
             self.assertTrue(release.check_version().line.endswith("(tag v0.2.0)"))   # (the version agrees: nothing more said)
             with self.assertRaisesRegex(ValueError, r"the version is 0.3.0 already \(pkg/__init__.py\), as the notes suggest \(1 feature, 1 fix"):
                 release.bump()
-            self.assertEqual(release.bump_options()[0]["reason"], "the notes suggest a minor: 1 feature, 1 fix, 1 internal change since v0.2.0")
+            self.assertFalse(any(o["default"] or o["reason"] for o in release.bump_options()))   # (the version says it already: no step's the one)
+            self.assertEqual(release.up_to_date(), "0.3.0 isn't released yet, so it's the next release (above 0.2.0), as the notes suggest (1 feature, 1 fix, 1 internal change since v0.2.0)")
             self.note(folder, "change", "A change", breaking="Do this")
             memo.changed()
             sug = release.suggestion()
@@ -17982,6 +18025,36 @@ class ChangeNoteTests(unittest.TestCase):
             memo.changed()
             sug = release.suggestion()
             self.assertEqual((sug["to"], sug["warn"], sug["why"]), ("", "nothing released yet: the first release is the version file's X.Y.0", "1 fix since the start"))
+
+    def test_a_version_not_released_yet_is_not_bumped_again(self):
+        """Just bumped (committed or not) to a version not released yet: that's the release to make, so no step is the one
+        bump takes by itself and bump alone refuses, the Version card saying what's next (commit the bump, then tag it);
+        once that version's released, the next bump is the one again."""
+        from callboard import checks, memo, policy, release
+        folder, env = self.project()
+        with _run_in(folder, release, checks, **env):
+            _git_in(folder, "tag", "-d", "v0.2.0")
+            _git_in(folder, "update-ref", "-d", "refs/remotes/origin/main")
+            memo.changed()
+            cfg = policy.Config(os.path.join(folder, "callboard.toml"))
+            self.assertEqual(release.up_to_date(), "0.3.0 isn't released yet, so it's the next release (nothing released yet)")
+            self.assertFalse(any(o["default"] for o in release.bump_options()))
+            self.assertEqual(release.next_up(cfg), "0.3.0 isn't released yet, so it's the next release (nothing released yet): no bump needed. Next: release it.")
+            with self.assertRaisesRegex(ValueError, r"no bump needed\. Name a step to move it on all the same \('callboard tool release bump minor'\)"):
+                release.bump()
+            self.assertEqual(release.bump("minor"), "0.4.0")   # (a step named: moved all the same)
+            memo.changed()
+            self.assertEqual(release.next_up(cfg), "0.4.0 isn't released yet, so it's the next release (nothing released yet): no bump needed. Next: commit pkg/__init__.py, then release it.")
+            _write(folder, "pkg/__init__.py", '__version__ = "0.4.1"\n')   # (not an X.Y.0: no release, so a bump's the one)
+            memo.changed()
+            self.assertEqual(release.up_to_date(), "")
+            self.assertEqual([o["step"] for o in release.bump_options() if o["default"]], ["minor"])
+            _write(folder, "pkg/__init__.py", '__version__ = "0.4.0"\n')
+            _git_in(folder, "commit", "-qam", "0.4.0")
+            _git_in(folder, "tag", "v0.4.0")   # (released: the next bump's the one again)
+            memo.changed()
+            self.assertEqual((release.up_to_date(), release.next_up(cfg)), ("", ""))
+            self.assertEqual([(o["step"], o["to"]) for o in release.bump_options() if o["default"]], [("minor", "0.5.0")])
 
     def test_from_notes_from_on_every_commit_carries_a_note(self):
         """A typed note with a bad header isn't met; from [release] notes_from on an untyped note isn't either, nor a
@@ -18161,6 +18234,8 @@ class ReleaseEdgeTests(unittest.TestCase):
             rc, out = _told(release.main, ["bump", "0.2.0"])
             self.assertEqual((rc, "isn't above what's released" in out), (1, True), out)
             self.assertEqual(_told(release.main, ["bump", "0.3.0"]), (1, "the version is 0.3.0 already (pkg/__init__.py)\n"))
+            rc, out = _told(release.main, ["bump"])   # (0.3.0 isn't released yet: it's the release to make, not bumped again by itself)
+            self.assertEqual((rc, out.startswith("0.3.0 isn't released yet, so it's the next release (above 0.2.0): no bump needed.")), (1, True), out)
             self.assertEqual(_told(release.main, ["bump", "patch", "minor"])[0], 2)
             said: list[str] = []
             self.assertEqual(release.bump("patch", force=True, said=said), "0.3.1")
@@ -18211,7 +18286,7 @@ class ReleaseEdgeTests(unittest.TestCase):
         from callboard import checks, release
         folder, env = self.project(own='version_also = ["gone.py"]\n')
         with _run_in(folder, release, checks, **env):
-            self.assertEqual(release.bump(), "0.4.0")
+            self.assertEqual(release.bump("minor"), "0.4.0")
             _write(folder, "pkg/__init__.py", '__version__ = "soon"\n')
             with self.assertRaisesRegex(ValueError, "no X.Y.Z version in pkg/__init__.py"):
                 release.bump()
@@ -18270,7 +18345,8 @@ class ReleaseEdgeTests(unittest.TestCase):
 
     def test_the_gates_page_bumps_the_version_and_tags_the_code(self):
         """The Gates page's Version card: each step bump can take (patch, minor, major) with the version it moves to, one
-        the Version check wouldn't take refused with why, and the one bump takes by itself marked; each kind of tag
+        the Version check wouldn't take refused with why, and none marked as the one bump takes by itself while the
+        version's the next release already (what's next said instead: commit it, then tag it); each kind of tag
         [tags] has (alpha, beta, release candidate) with the tag it would make — made from the page, never pushed — and
         once there's work uncommitted, none of them, with why."""
         from callboard import devui
@@ -18284,7 +18360,8 @@ class ReleaseEdgeTests(unittest.TestCase):
         self.assertNotIn("bump", page.gates({}))
         got = page.versioning({})
         self.assertEqual([(b["step"], b["to"], b["ok"], b["default"]) for b in got["bump"]],
-                         [("patch", "0.3.1", False, False), ("minor", "0.4.0", True, True), ("major", "1.0.0", True, False)])
+                         [("patch", "0.3.1", False, False), ("minor", "0.4.0", True, False), ("major", "1.0.0", True, False)])
+        self.assertEqual(got["next"], "0.3.0 isn't released yet, so it's the next release (above 0.2.0): no bump needed. Next: tag it below.")
         self.assertEqual(got["bump"][0]["why"], "0.3.1 isn't a new X.Y.0 nor the next patch of 0.2.0 (tag v0.2.0)")
         self.assertEqual([(t["step"], t["tag"], t["why"]) for t in got["tagging"]],
                          [("alpha", "v0.3.0-alpha.1", ""), ("start", "v0.3.0-beta.1", ""), ("candidate", "v0.3.0-rc.1", "")])
@@ -18303,11 +18380,12 @@ class ReleaseEdgeTests(unittest.TestCase):
         self.assertIn('__version__ = "0.4.0"', _read(os.path.join(folder, "pkg", "__init__.py"), encoding="utf-8"))
         got = page.versioning({})
         self.assertTrue(all(t["why"].startswith("uncommitted changes (pkg/__init__.py)") for t in got["tagging"]), got["tagging"])
+        self.assertEqual(got["next"], "0.4.0 isn't released yet, so it's the next release (above 0.2.0): no bump needed. Next: commit pkg/__init__.py, then tag it below.")
         with self.assertRaisesRegex(ValueError, "uncommitted changes"):
             page.tag({"step": "candidate"})
         html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
         card = html[html.index("function versionCard("):html.index("function gatesTail(")]
-        for said in ('act("/api/bump", {to: o.step})', 'act("/api/tag", {step: o.step})', 'disabled: o.ok ? null : true', '(o.default ? " ★" : "")',
+        for said in ('act("/api/bump", {to: o.step})', 'act("/api/tag", {step: o.step})', 'g.next ? h("div", {class: "banner bn-ok"}', 'disabled: o.ok ? null : true', '(o.default ? " ★" : "")',
                      '{alpha: "Alpha", preview: "Beta", freeze: "RC"}', "A tag is made here, not pushed"):
             self.assertIn(said, card)
         self.assertIn("const ver = versionCard(g, act);", html)
@@ -18406,7 +18484,7 @@ class ReleaseEdgeTests(unittest.TestCase):
         with _run_in(folder, release, checks, **env):
             self.assertEqual(policy.Config(os.path.join(folder, "callboard.toml")).version(), "0.3.0")
             self.assertEqual(release.check_version().line, "0.3.0, a new release (tag v0.2.0)")
-            self.assertEqual(release.bump(), "0.4.0")
+            self.assertEqual(release.bump("minor"), "0.4.0")
         self.assertEqual(_read(os.path.join(folder, "manifest.json"), encoding="utf-8"), '{\n  "domain": "x",\n  "version": "0.4.0"\n}\n')
 
     def test_a_change_note_that_is_not_committed_is_not_met(self):

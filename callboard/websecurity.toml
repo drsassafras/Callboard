@@ -235,6 +235,7 @@ checks = ["asks_as_declared"]
 # Without it, the check holds what the server or the code does, in every browser alike.
 # And asvs: the OWASP ASVS 5.0 requirements it verifies, by number (callboard/websecurity-asvs.json has each one's
 # words and level), each in its attacks' areas.
+# Where it verifies none, asvs_none says why, instead: every check says one or the other (websecurity.py's unmapped).
 
 [[setting]]
 id = "run"
@@ -262,6 +263,7 @@ checks = ["secrets_owner_only", "data_not_stored"]
 [check.runtime_copy]
 guards = ["upkeep"]
 cwe = [1104, 693]
+asvs_none = "Upkeep of the shared code: the header requirements themselves are verified by the checks of each header, and this keeps the copy that sends them current."
 plain = "The app runs the shared code exactly as shipped"
 looks_for = "the app's copy of the library"
 why = "The security headers are written once, in shared code, and each app carries a copy of it. If this app's copy has been edited or has fallen behind, a fix made to the shared code never reaches it, and the app goes on sending whatever the old copy sends. Comparing the two file for file is the only way to know they still match."
@@ -270,6 +272,7 @@ unless = "Leave it out only while you are deliberately trying a change to the sh
 [check.only_source]
 guards = ["upkeep"]
 cwe = [693]
+asvs_none = "Upkeep of the shared code: it keeps the headers in one place, and the header requirements are verified by the checks of each header."
 plain = "No other code writes a security header"
 looks_for = "code that names a header"
 why = "When two pieces of code set the same header, the browser may get it twice or get whichever ran last, and the result can be weaker than either intended. It also means a later tightening of the shared code silently doesn't apply to that page. Keeping every header in one place is what makes the other checks trustworthy."
@@ -278,6 +281,7 @@ unless = "A third-party component you can't edit, such as a bundled admin panel 
 [check.every_server]
 guards = ["upkeep"]
 cwe = [693]
+asvs_none = "Upkeep of the shared code: it makes the headers reach every response, and the header requirements are verified by the checks of each header."
 plain = "Every file that answers a request sends them"
 looks_for = "files that answer requests"
 why = "An attacker doesn't need every page to be weak, only one. A forgotten endpoint that answers without the headers, such as an old download route or an error handler, is exactly where framing or script injection gets tried. This check looks at every file that answers requests, including the ones that are easy to forget."
@@ -286,6 +290,7 @@ unless = "A file that never answers a browser, for example a health check polled
 [check.frame_refused]
 guards = ["clickjacking"]
 cwe = [1021]
+asvs_none = "ASVS 5.0 asks for the policy's frame-ancestors (3.4.6, verified by csp_frame_ancestors) and no longer names X-Frame-Options, which this keeps for older browsers."
 plain = "Pages can't be put in a frame by another site"
 looks_for = "X-Frame-Options"
 why = "Clickjacking works by loading your page invisibly inside another site and placing a harmless-looking button over one of yours. You think you're clicking their button, and you are really pressing Delete or Approve on your own page while signed in. Refusing to be framed removes the attack entirely."
@@ -325,6 +330,7 @@ browser = ["http.headers.Cross-Origin-Resource-Policy"]
 [check.no_plugin_policies]
 guards = ["leaks"]
 cwe = [942]
+asvs_none = "No ASVS 5.0 requirement names the plug-in cross-domain policy; 3.7.1 asks that plug-ins not be used at all, which no header can show."
 plain = "Plug-ins such as Flash and PDF readers get no cross-site access"
 looks_for = "X-Permitted-Cross-Domain-Policies"
 why = "Old browser plug-ins such as Flash and Adobe's PDF reader had their own rules for reading data across sites, set by a policy file on the server. An attacker who could place such a file on your server could let their own site read your pages through the plug-in. This header tells those plug-ins that no policy file is to be honoured."
@@ -374,6 +380,7 @@ browser = ["http.headers.Cross-Origin-Opener-Policy"]
 [check.embedder_isolated]
 guards = ["isolation", "leaks"]
 cwe = [653, 203]
+asvs_none = "No ASVS 5.0 requirement names Cross-Origin-Embedder-Policy; 3.4.8 is the opener policy, verified by its own check."
 plain = "Your page only loads outside files that agreed to be loaded"
 looks_for = "Cross-Origin-Embedder-Policy"
 why = "This is the second half of full isolation. It makes the browser refuse to load any outside file into your page unless that file's server has said it may be used this way. With both halves on, the browser puts your page in its own process, which is the real defence against Spectre-style memory reading."
@@ -383,6 +390,7 @@ browser = ["http.headers.Cross-Origin-Embedder-Policy"]
 [check.own_agent_cluster]
 guards = ["isolation"]
 cwe = [653]
+asvs_none = "No ASVS 5.0 requirement names Origin-Agent-Cluster."
 plain = "The browser keeps the page apart from sibling sites on the same domain"
 looks_for = "Origin-Agent-Cluster"
 why = "By default a browser may run pages from related addresses, such as two sub-domains of one domain, in the same process, where they can loosen the rules between themselves. This header asks the browser to treat this exact address as its own unit. It matters most where several apps share a domain, as on a home server with one app per sub-domain."
@@ -392,6 +400,7 @@ browser = ["http.headers.Origin-Agent-Cluster"]
 [check.permissions_policy]
 guards = ["features"]
 cwe = [250]
+asvs_none = "No ASVS 5.0 requirement names Permissions-Policy or browser features."
 plain = "Every browser feature is off, except what the page itself declares"
 looks_for = "Permissions-Policy"
 why = "Browsers offer pages powerful features such as the camera, microphone, location, USB and payments. A page that never uses them gains nothing from having them available, but a script injected into it would. Switching every feature off means there is nothing there to abuse."
@@ -431,6 +440,7 @@ browser = ["http.headers.Content-Security-Policy"]
 [check.nothing_blocked]
 guards = ["upkeep"]
 cwe = [693]
+asvs_none = "Bookkeeping: a page that works under its own policy. The policy's requirements are verified by the policy's checks."
 plain = "Nothing the page needs is refused by its own list"
 looks_for = "what the browser refused"
 why = "This is the practical side of the list. While the checks click through each page they watch for anything the browser refused because of the page's own list. A refusal means a feature is quietly broken for real users, and it is also what tempts people to loosen the list in a hurry."
@@ -487,6 +497,7 @@ asvs = ["3.7.1"]
 [check.headers_retired]
 guards = ["upkeep", "xss"]
 cwe = [477, 693]
+asvs_none = "No ASVS 5.0 requirement names the headers browsers have dropped."
 plain = "No header that browsers have dropped"
 looks_for = "a header, or a part of one, on the standard's list of what isn't sent"
 why = "Some headers live on in old setup guides long after browsers dropped them. X-XSS-Protection switched on a filter that could itself be used to cut a page's own scripts out; Public-Key-Pins could lock visitors out of a site for months; Feature-Policy and the prefixed X-WebKit-CSP were replaced by headers with other rules. Sending them protects nothing and suggests a protection that isn't there. The list also holds a few the standard leaves out because they break things for no gain: Document-Policy force-load-at-top (a reload loses its place), CSP webrtc (no engine enforces it, and Chromium logs an error on every page) and the ad features Chromium doesn't recognise. Each entry says why and what to use instead (MDN's browser-compat-data, read 2026-12-05)."
@@ -505,6 +516,7 @@ browser = ["http.headers.Content-Security-Policy.script-src"]
 [check.no_dns_prefetch]
 guards = ["leaks"]
 cwe = [200]
+asvs_none = "No ASVS 5.0 requirement names DNS prefetching."
 plain = "The browser doesn't look up names ahead of time"
 looks_for = "X-DNS-Prefetch-Control: off"
 why = "Browsers look up the names of links on a page before anyone clicks them, to save a moment. Those lookups tell your network's name server, and anyone watching it, which addresses the page mentions, even ones never opened. Turning it off keeps that list to the pages actually visited. Chromium and Firefox follow it; Safari ignores it (MDN's browser-compat-data, read 2026-12-05), so there it changes nothing."
@@ -632,6 +644,7 @@ asvs = ["3.2.2"]
 [check.sources_declared]
 guards = ["upkeep", "xss"]
 cwe = [829]
+asvs_none = "Bookkeeping: each source the policy lets in is listed with why. The policy itself is verified against 3.4.3 by the policy's checks."
 plain = "Every outside source is listed"
 looks_for = "sources"
 why = "Each outside site your headers allow is a site you are trusting with your users' pages. Keeping them in a written file means the trust is visible in one place and shows up when it changes. Without it, a host added during a late-night fix stays forever and nobody remembers why."
@@ -640,6 +653,7 @@ unless = "There is little reason to leave this out, since listing a source is on
 [check.policies_declared]
 guards = ["upkeep", "xss"]
 cwe = [79]
+asvs_none = "Bookkeeping: each Trusted Types policy is listed. Trusted Types themselves are verified against 3.4.3 by trusted_types_required and trusted_types_named."
 plain = "Every helper allowed to build HTML is listed"
 looks_for = "Trusted Types policies"
 why = "Each helper allowed to build HTML is a place where text becomes part of the page. That makes each one a spot worth reviewing, and a new one appearing should be noticed. The list is what makes it noticeable."
@@ -648,6 +662,7 @@ unless = "As with outside sources, listing one is a single line. Leave it out on
 [check.features_declared]
 guards = ["upkeep", "features"]
 cwe = [250]
+asvs_none = "No ASVS 5.0 requirement names Permissions-Policy or browser features."
 plain = "Every browser feature a page keeps on is listed"
 looks_for = "browser features"
 why = "A browser feature a page keeps on, such as the clipboard or full screen, is something an injected script could use too. Writing it down makes keeping it a decision. It also shows a reviewer at a glance what the app can do on a user's device."
@@ -656,6 +671,7 @@ unless = "Listing one is a single line, so the only real case is a project that 
 [check.allowances_explained]
 guards = ["upkeep"]
 cwe = [693]
+asvs_none = "Bookkeeping: each exception says why. The requirements the exceptions loosen are verified by the checks they belong to."
 plain = "Every entry on the list has its reason"
 looks_for = "each entry's why"
 why = "An exception with no reason can't be reviewed. Nobody can tell later whether it is still needed or was only for something long since removed. One sentence of why is what lets it be safely deleted one day."
@@ -664,6 +680,7 @@ unless = "The only cost is writing a sentence. It might be left out briefly when
 [check.nothing_spare]
 guards = ["upkeep"]
 cwe = [693]
+asvs_none = "Bookkeeping: each exception is used. The requirements the exceptions loosen are verified by the checks they belong to."
 plain = "Some page used each entry while the checks ran"
 looks_for = "what the pages used"
 why = "Exceptions pile up. A font host gets allowed, the font is later bundled into the app, and the permission stays. Each leftover is an open door that nothing uses and nobody watches, so removing them keeps the list as small as the app really needs."
@@ -747,6 +764,7 @@ asvs = ["3.5.1"]
 [check.writers_declared]
 guards = ["csrf"]
 cwe = [650]
+asvs_none = "Bookkeeping: the code that writes is listed. 3.5.3, that a read never changes anything, is verified by writes_behind_writers and the page checks."
 plain = "The code that changes data is declared"
 looks_for = "the write guard and the list of writers"
 why = "To know that reading never changes anything, you first have to know everything that can change something. This check holds three things in place: the app runs the shared write guard exactly as shipped, every file that answers requests tells the guard which request it is answering, and the project lists each file that writes with a few words on what it changes. That list is the one place to look when you ask what in this app can alter data."
@@ -755,6 +773,7 @@ unless = "A project that serves no pages at all has nothing to guard. For anythi
 [check.writes_behind_writers]
 guards = ["csrf"]
 cwe = [650]
+asvs = ["3.5.3"]
 plain = "Nothing writes except a declared writer"
 looks_for = "write calls outside the declared files"
 why = "The list of writers is only worth trusting if nothing writes behind its back. This check reads the code for every call known to change something, such as writing, renaming or removing a file, starting a process, running a database statement or sending a change to another server, and reports any found in a file that is not on the list. A new file that starts writing shows up here the day it is added, so the list cannot quietly fall out of date."
@@ -763,6 +782,7 @@ unless = "Seldom needed. If a file writes, declare it with what it changes, whic
 [check.exceptions_explained]
 guards = ["csrf", "upkeep"]
 cwe = [650]
+asvs_none = "Bookkeeping: each write a read is let make says why. 3.5.3 is verified by writes_behind_writers and the page checks."
 plain = "Every write a read is allowed says why"
 looks_for = "allowed writes in the code"
 why = "Some writes during a read are harmless and expected: adding a line to a log, filling a cache that can be thrown away, working in a scratch file, or running a command that only looks. The guard lets these through where the code marks them, and each mark must give its kind and a reason in plain words. Without the reason, an exception is just a hole someone opened and nobody can later judge whether it should still be there."
@@ -789,6 +809,7 @@ asvs = ["3.5.3"]
 [check.routes_declared]
 guards = ["input"]
 cwe = [20]
+asvs_none = "Bookkeeping: the table matches the code. What the door refuses is verified against 2.2.1, 4.1.4 and 15.3.3 by undeclared_refused."
 plain = "Every route is in the table"
 looks_for = "the route table and the paths the code names"
 why = "A server is easiest to defend when there is one short list of everything it can be asked. This check holds that list to the code in both directions: every address the code that answers requests names must be a route of the table, and every route of the table must be one the code names. It also confirms the app runs the shared door exactly as shipped. A new address added without declaring it shows up here the day it is written."
@@ -797,6 +818,7 @@ unless = "A project still at the Found level, where routes are found by reading 
 [check.changes_said]
 guards = ["input", "csrf"]
 cwe = [650]
+asvs_none = "Bookkeeping: each changing route says what it changes. 3.5.3 is verified by writes_behind_writers and the page checks."
 plain = "Each route that changes something says what"
 looks_for = "the \"changes\" line of each route"
 why = "The table is also where you look to learn what a request can alter. Every route that is not a plain read must say in a few words what it changes, and no read may claim to change anything. Together with the list of files that write, this gives a full answer to what in this app can alter data, and by which address."
@@ -814,6 +836,7 @@ asvs = ["2.2.2"]
 [check.signin_said]
 guards = ["signin"]
 cwe = [287]
+asvs_none = "Bookkeeping: the plan says how each server is signed in to, so the sign-in checks can verify 7.2.1 to 7.2.4 and 6.3.2."
 plain = "Each server says how it is signed in to"
 looks_for = "a server in the page plan with no sign-in described"
 why = "The sign-in checks can only try a sign-in they have been told about. Each server in tests/pagechecks.json either describes its sign-in (where it is sent, what is sent, where signing out is sent, and an address only a signed-in person is given) or says in a sentence why it has none. A server that says neither is shown as a warning, so no sign-in goes untried without a word."
@@ -1441,6 +1464,25 @@ layers = [
   {title = "One source, run as shipped", checks = ["runtime_copy", "only_source", "every_server"]},
   {title = "Exceptions explained and used", checks = ["allowances_explained", "nothing_spare"]},
 ]
+
+# The shared tests' checks that aren't about security, by shared test: why each isn't on this page. Every check a
+# shared test ships is mapped above (a setting's group, guards, cwe, and asvs or asvs_none) or said here; a new
+# one that is neither is said by every project's Web Security until it is (websecurity.py's unmapped).
+[elsewhere.pagechecks]
+steady_clicks = "How the page answers a click, for the person using it."
+stays_open = "Whether what was opened stays open, for the person using it."
+survives_reload = "Whether what was opened comes back after a reload, for the person using it."
+keeps_typing = "Whether typing is kept while the page updates, for the person using it."
+search_holds = "Whether a search holds while the page updates, for the person using it."
+focus_holds = "Whether focus stays put while the page updates, for the person using it."
+no_surprise_scroll = "Whether the page scrolls by itself, for the person using it."
+keeps_selection = "Whether a selection is kept while the page updates, for the person using it."
+all_pages = "Which pages the checks reached: the coverage of every other check."
+info_buttons = "Whether each setting has its help, for the person using it."
+info_popovers = "Whether each help opens, for the person using it."
+info_paragraphs = "How each help is written, for the person using it."
+revert_buttons = "Whether each changed setting can be put back, for the person using it."
+no_default_words = "Whether the page's words are its own, for the person using it."
 
 # Each CWE number the checks and attacks name, with MITRE's name for it (https://cwe.mitre.org/data/definitions/<n>.html).
 

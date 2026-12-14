@@ -36,6 +36,10 @@ Its rules (SCHEMA): ``not_held`` a check that found something, ``no_reason`` a c
 ``spare`` something the project declares it lets in that no page used, ``not_run`` no run of the page checks to go
 by. Nothing is held that no file says: with no rule at a gate, nothing is.
 
+Every check is mapped (``unmapped``): to the attacks it guards against, its CWEs, and the OWASP ASVS requirements it
+verifies or why it verifies none; and every check a shared test ships is one of them, or said not to be about security.
+What isn't is said as a check not held ("every check mapped"), in every project, until websecurity.toml maps it.
+
 Reported through the common code every check tool uses (callboard/checks.py's run): a requirement for each check, its
 bar counting the ones held. Its page (``page``): how many pages conform, each check and how it stands, what the
 project lets in (why, and which pages used it), what can change data (the declared writers, and the writes a read is let make), what can be asked (the routes, found or declared, and how far the door holds them), and the pages in groups — the ones
@@ -86,6 +90,10 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "websecurity-
     ASVS_DATA = json.load(_fh)
 ASVS = {check: tuple(said.get("asvs") or ()) for check, said in _WORDS["check"].items()}
 AREA = {tid: tuple(t.get("asvs") or ()) for tid, t in _WORDS["threat"].items()}
+# (each check that verifies no ASVS requirement: why none fits. Every check names its requirements or says why it has none)
+ASVS_NONE = {check: str(said.get("asvs_none") or "") for check, said in _WORDS["check"].items()}
+# (the shared tests' checks that aren't about security, by shared test: {check: why it isn't on this page})
+ELSEWHERE = {name: {str(c): str(why) for c, why in checks.items()} for name, checks in (_WORDS.get("elsewhere") or {}).items()}
 # (how strongly each attack is guarded against: whether every layer on stops it outright, and its layers — the defences
 # an attack has to get through, each its title and checks)
 LAYERS = {tid: (bool(t["shuts"]), tuple((layer["title"], tuple(layer["checks"])) for layer in t["layers"])) for tid, t in _WORDS["threat"].items()}
@@ -272,6 +280,61 @@ def _json(path: str) -> dict:
     except (OSError, ValueError):
         return {}
     return got if isinstance(got, dict) else {}
+
+
+def unmapped(reg: dict | None = None) -> list[str]:
+    """What of the mapping is missing, a line each ([] when nothing is): the one code that holds every web security
+    check to it, in every project's Web Security (``check``: said as a check not held) and in Callboard's own tests.
+    Each check here guards against a listed attack, names its CWEs (each in [cwe]), and names the OWASP ASVS
+    requirements it verifies (each in websecurity-asvs.json and in the area of an attack it guards against) or says why
+    it verifies none (asvs_none), and sits in a setting's group. Every check a shared test ships (``reg``: the
+    templates, callboard/templates.py's registry) is one of them, or, for the page checks, said under [elsewhere] with
+    why it isn't about security; IN_CODE is every check read from the code. So a new check can't reach a project
+    without its mapping."""
+    if reg is None:
+        from callboard import templates
+        reg = templates.registry()
+    reqs = ASVS_DATA.get("requirements") or {}
+    out = []
+    for check in SAID:
+        guards, cwe = TAGS[check]
+        if not guards or any(g not in THREATS for g in guards):
+            out.append(f"{check}: guards against no attack that's listed ([threat])")
+        if not cwe or any(n not in CWE for n in cwe):
+            out.append(f"{check}: names no CWE, or one [cwe] doesn't name")
+        ids, none = ASVS[check], ASVS_NONE[check].strip()
+        if ids and none:
+            out.append(f"{check}: names ASVS requirements and says it verifies none (asvs_none): one or the other")
+        elif not ids and not none:
+            out.append(f"{check}: names no OWASP ASVS requirement it verifies, and doesn't say why none fits (asvs_none)")
+        for n in ids:
+            if n not in reqs:
+                out.append(f"{check}: ASVS {n} isn't in websecurity-asvs.json")
+            elif not any(n in AREA.get(g, ()) for g in guards):
+                out.append(f"{check}: ASVS {n} isn't in the area of an attack it guards against")
+        if check not in PLACE:
+            out.append(f"{check}: in no setting's group")
+    shipped: set[str] = set()
+    for name in (*CODE, PAGES):
+        t = reg.get(name)
+        if not t or t.get("error"):
+            continue
+        aside = ELSEWHERE.get(name) or {}
+        for check in t["checks"]:
+            shipped.add(check)
+            if check in aside:
+                if check in PLACE:
+                    out.append(f"{check}: both on this page and said to be elsewhere ([elsewhere.{name}])")
+                elif not aside[check].strip():
+                    out.append(f"{check}: [elsewhere.{name}] says no reason")
+            elif check not in SAID:
+                out.append(f"{check} ({t.get('title') or name}): a check Web Security doesn't map: give it guards, cwe, asvs and a group in "
+                           "callboard/websecurity.toml" + (f", or say why it isn't about security under [elsewhere.{name}]" if name == PAGES else ""))
+            if name in CODE and check not in IN_CODE:
+                out.append(f"{check}: read from the code ({t.get('title') or name}), but not in websecurity.py's IN_CODE")
+    if all(reg.get(n) and not reg[n].get("error") for n in (*CODE, PAGES)):
+        out += [f"{check}: mapped, but no shared test has it" for check in SAID if check not in shipped]
+    return out
 
 
 def code_checks(root: str, name: str = HEADERS) -> dict[str, list[str]] | str:
@@ -715,6 +778,9 @@ def check() -> int:
             reqs[-1][1][0] = (f"no run of the page checks to go by: {why_none}", "not_run", "warning")
         if old is not None:
             reqs[-1][1][0] = (f"out of date: the code changed since the page checks drew the pages ({_ago(old.get('at'))}): run the project's tests here, which draw them again", "not_run", "warning")
+    gaps = unmapped()
+    if gaps:   # (a check the shared tests ship that isn't mapped, or a mapping that's wrong: said until it's put right)
+        reqs.append(("every check mapped", [(line, "not_held", "error") for line in gaps]))
     off = [n for n, lines in reqs if lines]
     left = sum(r["state"] == "left_out" for r in listed)
     # (the bar counts how many aren't held; the line says which: the first few by name, and how many more)

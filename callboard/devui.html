@@ -3591,7 +3591,8 @@ function stagedGates(page, g, ro, gh, local, act, tag) {
   return page;
 }
 // The Version card (callboard/release.py's bump and tagging steps, from the page): a button for each step the version
-// can be bumped by (patch, minor, major) with the version it moves to, the one bump takes by itself starred, one the
+// can be bumped by (patch, minor, major) with the version it moves to, the one bump takes by itself starred (none where
+// the version's the next release already: what to do next said instead, commit it and tag it), one the
 // release's Version check wouldn't take greyed with why; then a button for each kind of tag [tags] has (alpha, beta,
 // release candidate) with the tag it would make, greyed with why where the code can't be tagged now. A tag is made
 // here, never pushed: pushing it starts the release on GitHub, so that stays the person's.
@@ -3608,7 +3609,9 @@ function versionCard(g, act) {
   const tags = (g.tagging || []).map(o => Object.assign({}, o, {label: {alpha: "Alpha", preview: "Beta", freeze: "RC"}[o.phase] || o.words}));
   const tagWhy = tags.length && tags.every(o => o.why && o.why === tags[0].why) ? [h("div", {class: "muted small"}, tags[0].why)] : why(tags);
   return h("div", {class: "card"}, head,
-    h("p", {class: "hint"}, "Bump moves " + (g.version_files || []).join(" and ") + " together, to commit ('callboard tool release bump'). ★ is the step bump takes by itself: what the change notes' types suggest, else this branch's."),
+    g.next ? h("div", {class: "banner bn-ok"}, h("span", {class: "light l-ok"}), g.next) : null,
+    h("p", {class: "hint"}, "Bump moves " + (g.version_files || []).join(" and ") + " together, to commit ('callboard tool release bump'). " +
+      (g.next ? "None is needed now: bump only to skip ahead to a later version." : "★ is the step bump takes by itself: what the change notes' types suggest, else this branch's.")),
     h("div", {class: "acts"}, ...bumps.map(o => h("button", {class: "btn sm", disabled: o.ok ? null : true, title: o.why || null,
       onclick: () => act("/api/bump", {to: o.step})}, o.label + " → " + o.to + (o.default ? " ★" : "")))),
     reason ? h("div", {class: "muted small"}, "★ " + reason) : null,

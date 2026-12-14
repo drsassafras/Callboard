@@ -1442,26 +1442,28 @@ class Data:
 
     def versioning(self, q: dict) -> dict:
         """The Gates page's Version card: what bump would move the version to by each step (``bump``), and the tags the
-        code could be given now (``tagging``). Asked beside the page's own read (gates), as it asks git the most."""
-        bumps, tagging = self._releasing(self._cfg())
-        return {"bump": bumps, "tagging": tagging}
+        code could be given now (``tagging``), and what to do next where the version's the next release already
+        (``next``: no bump, commit it and tag it). Asked beside the page's own read (gates), as it asks git the most."""
+        bumps, tagging, nxt = self._releasing(self._cfg())
+        return {"bump": bumps, "tagging": tagging, "next": nxt}
 
     @staticmethod
     def _versioned(cfg: policy.Config) -> bool:
         """Whether the project has a Version card: a version file, in a project a gate reads."""
         return not alone(cfg) and bool(cfg.table("config").get("version_file"))
 
-    def _releasing(self, cfg: policy.Config) -> tuple[list[dict], list[dict]]:
-        """The Version card's choices: what bump would move the version to by each step, and the tags the code could be
-        given now (callboard/release.py's bump_options and tag_options); none where the project has no version file."""
+    def _releasing(self, cfg: policy.Config) -> tuple[list[dict], list[dict], str]:
+        """The Version card's choices: what bump would move the version to by each step, the tags the code could be
+        given now, and what's next where no bump is (callboard/release.py's bump_options, tag_options and next_up); none
+        where the project has no version file."""
         if not self._versioned(cfg):
-            return [], []
+            return [], [], ""
         stack, release = self._release(cfg)
         with stack:
             try:
-                return release.bump_options(), release.tag_options(cfg)
+                return release.bump_options(), release.tag_options(cfg), release.next_up(cfg)
             except (OSError, ValueError, policy.ConfigError):
-                return [], []
+                return [], [], ""
 
     def bump(self, q: dict) -> dict:
         """The version bumped from the Gates page (callboard tool release bump: ``to`` a step, patch, minor or major),

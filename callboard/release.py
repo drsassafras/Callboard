@@ -27,7 +27,9 @@ releases can't fail on what only a release needs.
                                         # not said, what the typed notes since the last release suggest (a breaking
                                         # one a major — a minor below 1.0.0 —, a feature a minor, else a patch), and
                                         # with none, a patch on a hotfix/ branch, else a minor (the next X.Y.0);
-                                        # held to the Version check's rules first (--force: moved all the same). The
+                                        # not told, it leaves a version not released yet that the Version check takes
+                                        # and the notes agree with as it is (that's the release to make: commit it and
+                                        # tag it); held to the Version check's rules first (--force: moved all the same). The
                                         # new version is the one line it prints; what it changed goes to stderr
 
 The checks:
@@ -429,6 +431,8 @@ def bump(to: str = "", force: bool = False, said: list[str] | None = None) -> st
     new = next_version(have, sug.get("to") or to)
     if new == was:
         raise ValueError(f"the version is {new} already ({rel})" + (f", as the notes suggest ({sug['why']})" if sug.get("to") else ""))
+    if not to and (up := up_to_date(sug)):
+        raise ValueError(f"{up}: no bump needed. Name a step to move it on all the same ('callboard tool release bump minor').")
     if sug.get("to"):
         said.append(f"the notes suggest a {sug['step']}: {sug['why']}" + (f" ({sug['warn']})" if sug["warn"] else ""))
     if not force:
@@ -467,19 +471,50 @@ def bump_options() -> list[dict]:
     with open(os.path.join(ROOT, rel), encoding="utf-8") as fh:
         text = fh.read()
     sug = suggestion()
-    mine = sug["to"] or next_version(have)
-    reason = "; ".join(x for x in (f"the notes suggest a {sug['step']}: {sug['why']}" if sug["to"] else "", sug["warn"]) if x)
+    mine = "" if up_to_date(sug) else (sug["to"] or next_version(have))   # (the version's the next release already: no step's the one)
+    reason = "; ".join(x for x in (f"the notes suggest a {sug['step']}: {sug['why']}" if sug["to"] else "", sug["warn"]) if x) if mine else ""
     out = []
     for to in STEPS:
         new = next_version(have, to)
         r = check_version(_set_version(text, new))
         out.append({"step": to, "to": new, "ok": r.ok, "why": "" if r.ok else r.line, "default": new == mine, "reason": reason if new == mine else ""})
-    if sug["to"] and not any(o["default"] for o in out) and sug["to"] != current(rel):
+    if mine and sug["to"] and not any(o["default"] for o in out):
         r = check_version(_set_version(text, sug["to"]))
         out.append({"step": "notes", "to": sug["to"], "ok": r.ok, "why": "" if r.ok else r.line, "default": True, "reason": reason})
-    elif reason and not any(o["default"] for o in out):
-        out[0]["reason"] = reason   # (the version file says the suggestion already: said all the same)
     return out
+
+
+def up_to_date(sug: dict | None = None) -> str:
+    """Why the version file needs no bump, "" where it does: it says a version not released yet that the Version check
+    takes (the release to make — bumped already, committed or not) and that the typed notes since the last release
+    agree with (they suggest it, or nothing: none typed, or nothing released yet). Notes are counted from the last release, never from the bump, so
+    a note written after the bump is held to the version the bump set."""
+    rel = version_file()
+    have = parse(current(rel)) if rel else None
+    if not have or not check_version().ok:
+        return ""
+    sug = suggestion() if sug is None else sug
+    want = parse(sug["to"]) if sug["to"] else None
+    if want and want != have:   # (more than it, or less: a patch of what's released is enough, its own option)
+        return ""
+    cfg = _cfg()
+    top, _ = released(rel, released_on(cfg), tags_only=one_branch(cfg))
+    was = f"above {'.'.join(map(str, top))}" if top else "nothing released yet"
+    said = f", as the notes suggest ({sug['why']})" if want else ""
+    return f"{'.'.join(map(str, have))} isn't released yet, so it's the next release ({was}){said}"
+
+
+def next_up(cfg: policy.Config) -> str:
+    """What the Version card says to do next, "" where a bump is what's next (its ★ says which): with the version the
+    next release already, no bump — commit the version files where the bump isn't committed, then tag it."""
+    up = up_to_date()
+    if not up:
+        return ""
+    r = checks.levels("release")
+    files = [version_file(cfg), *(r.items("version_also") if r else [])]
+    dirty = {ln[3:].strip() for ln in (_git("status", "--porcelain", "--untracked-files=no", "--", *files) or "").splitlines() if ln.strip()}
+    todo = [f"commit {' and '.join(f for f in files if f in dirty)}" if dirty else "", "tag it below" if any(cfg.tag_pattern(p) for p in STEP_PHASES.values()) else "release it"]
+    return f"{up}: no bump needed. Next: " + ", then ".join(t for t in todo if t) + "."
 
 
 def check_tags() -> Result:
