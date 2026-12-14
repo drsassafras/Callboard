@@ -3590,12 +3590,13 @@ function stagedGates(page, g, ro, gh, local, act, tag) {
       "callboard.toml's [tags]: " + Object.entries(tags).map(([k, v]) => k + " " + v).join(", ") + ".")));
   return page;
 }
-// The Version card (callboard/release.py's bump and tagging steps, from the page): a button for each step the version
-// can be bumped by (patch, minor, major) with the version it moves to, the one bump takes by itself starred (none where
-// the version's the next release already: what to do next said instead, commit it and tag it), one the
-// release's Version check wouldn't take greyed with why; then a button for each kind of tag [tags] has (alpha, beta,
-// release candidate) with the tag it would make, greyed with why where the code can't be tagged now. A tag is made
-// here, never pushed: pushing it starts the release on GitHub, so that stays the person's.
+// The Version card (callboard/release.py's bump and tagging steps, from the page): where the next release stands (the
+// next version and how far it's got); a button for each kind of tag [tags] has (alpha, beta, release candidate, the
+// release) with the tag it would make and, where the version files don't say its version yet, the "Version X.Y.Z"
+// commit it makes first (said on the button and under it: a commit is never made unsaid), greyed with why where the
+// code can't be tagged now; then bump's steps (patch, minor, major), for choosing another version than the one tagging
+// takes, the one bump takes by itself starred, one the Version check wouldn't take greyed with why. A tag and its
+// commit are made here, never pushed: pushing starts the release on GitHub, so that stays the person's.
 function versionCard(g, act) {
   if (!g.versioned) return null;
   const head = h("div", {class: "head"}, h("h2", {}, "Version " + (g.version || "?")), h("span", {class: "badge b-info"}, g.last_release ? "last release " + g.last_release : "no release yet"));
@@ -3606,21 +3607,25 @@ function versionCard(g, act) {
   const why = (list) => list.filter(o => o.why).map(o => h("div", {class: "muted small"}, o.label + ": " + o.why));
   const bumps = g.bump.map(o => Object.assign({}, o, {label: o.step === "notes" ? "As the notes say" : o.step[0].toUpperCase() + o.step.slice(1)}));
   const reason = (g.bump.find(o => o.reason) || {}).reason;
-  const tags = (g.tagging || []).map(o => Object.assign({}, o, {label: {alpha: "Alpha", preview: "Beta", freeze: "RC"}[o.phase] || o.words}));
+  const tags = (g.tagging || []).map(o => Object.assign({}, o, {label: {alpha: "Alpha", preview: "Beta", freeze: "RC", release: "Release"}[o.phase] || o.words}));
   const tagWhy = tags.length && tags.every(o => o.why && o.why === tags[0].why) ? [h("div", {class: "muted small"}, tags[0].why)] : why(tags);
+  const commits = (tags.find(o => o.commits && !o.why) || {}).commits;
+  const files = (g.version_files || []).join(" and ");
   return h("div", {class: "card"}, head,
     g.next ? h("div", {class: "banner bn-ok"}, h("span", {class: "light l-ok"}), g.next) : null,
-    h("p", {class: "hint"}, "Bump moves " + (g.version_files || []).join(" and ") + " together, to commit ('callboard tool release bump'). " +
-      (g.next ? "None is needed now: bump only to skip ahead to a later version." : "★ is the step bump takes by itself: what the change notes' types suggest, else this branch's.")),
+    tags.length ? h("div", {class: "sub"}, "Tag a release") : null,
+    tags.length ? h("div", {class: "acts"}, ...tags.map(o => h("button", {class: "btn sm", disabled: o.why ? true : null, title: o.why || null,
+      onclick: () => act("/api/tag", {step: o.step})}, o.label + (o.tag ? " → " + o.tag : "") + (o.commits && !o.why ? ", commits Version " + o.commits + " first" : "")))) : null,
+    ...(tags.length ? tagWhy : []),
+    commits ? h("div", {class: "muted small"}, "Tagging makes a commit first: \u201cVersion " + commits + "\u201d, moving " + files + " to " + commits + ". It stays on this computer until you push it.") : null,
+    tags.length ? h("p", {class: "hint"}, "A tag is made here, not pushed: once it's made, the push to run is said, and pushing starts the release on GitHub.") : null,
+    h("div", {class: "sub"}, "Choose another version"),
+    h("p", {class: "hint"}, "Tagging moves the version by itself, from the change notes. Bump moves " + files + " to another version, to commit ('callboard tool release bump'). " +
+      (g.next ? "" : "★ is the step bump takes by itself: what the change notes' types suggest, else this branch's.")),
     h("div", {class: "acts"}, ...bumps.map(o => h("button", {class: "btn sm", disabled: o.ok ? null : true, title: o.why || null,
       onclick: () => act("/api/bump", {to: o.step})}, o.label + " → " + o.to + (o.default ? " ★" : "")))),
     reason ? h("div", {class: "muted small"}, "★ " + reason) : null,
-    ...why(bumps.filter(o => !o.ok)),
-    tags.length ? h("div", {class: "sub"}, "Tag this code") : null,
-    tags.length ? h("div", {class: "acts"}, ...tags.map(o => h("button", {class: "btn sm", disabled: o.why ? true : null, title: o.why || null,
-      onclick: () => act("/api/tag", {step: o.step})}, o.label + (o.tag ? " → " + o.tag : "")))) : null,
-    ...(tags.length ? tagWhy : []),
-    tags.length ? h("p", {class: "hint"}, "A tag is made here, not pushed: pushing it ('git push origin <tag>') starts the release on GitHub.") : null);
+    ...why(bumps.filter(o => !o.ok)));
 }
 // The change notes since the last release: each with its type and summary (and what's wrong with it), the commit message
 // the ones not committed yet make, with Copy, and a note written from here (callboard/notes.py; 'callboard tool release notes add').

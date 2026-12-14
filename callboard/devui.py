@@ -1441,9 +1441,9 @@ class Data:
         return stack, release
 
     def versioning(self, q: dict) -> dict:
-        """The Gates page's Version card: what bump would move the version to by each step (``bump``), and the tags the
-        code could be given now (``tagging``), and what to do next where the version's the next release already
-        (``next``: no bump, commit it and tag it). Asked beside the page's own read (gates), as it asks git the most."""
+        """The Gates page's Version card: where the next release stands (``next``), the tags the code could be given now
+        and the commit each makes first (``tagging``), and what bump would move the version to by each step (``bump``).
+        Asked beside the page's own read (gates), as it asks git the most."""
         bumps, tagging, nxt = self._releasing(self._cfg())
         return {"bump": bumps, "tagging": tagging, "next": nxt}
 
@@ -1454,7 +1454,7 @@ class Data:
 
     def _releasing(self, cfg: policy.Config) -> tuple[list[dict], list[dict], str]:
         """The Version card's choices: what bump would move the version to by each step, the tags the code could be
-        given now, and what's next where no bump is (callboard/release.py's bump_options, tag_options and next_up); none
+        given now, and where the next release stands (callboard/release.py's bump_options, tag_options and next_up); none
         where the project has no version file."""
         if not self._versioned(cfg):
             return [], [], ""
@@ -1481,12 +1481,13 @@ class Data:
         return {"ok": True, "said": f"The version is {new} now: " + "; ".join(said) + " (to commit)"}
 
     def tag(self, q: dict) -> dict:
-        """The code tagged from the Gates page (callboard tool release alpha, start or candidate: ``step``), never pushed:
-        what git did, and the push to start it, said."""
+        """The code tagged from the Gates page (callboard tool release alpha, start, candidate or final: ``step``), the
+        version files committed first where they don't say its version, never pushed: what git did, and the push to
+        start it, said."""
         from callboard import release
         step = str(q.get("step") or "")
         if step not in release.STEP_PHASES:   # (refused before the project's set for release: nothing of it left set)
-            raise ValueError("tag an alpha, a preview (start) or a release candidate (candidate)")
+            raise ValueError("tag an alpha, a preview (start), a release candidate (candidate) or the release (final)")
         cfg = self._cfg()
         stack, release = self._release(cfg)
         out = io.StringIO()

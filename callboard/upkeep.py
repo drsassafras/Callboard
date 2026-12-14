@@ -1154,7 +1154,11 @@ def check(apply: bool = True, fresh: bool = False, saved: bool = False, progress
     plan = []  # (dep, have, newest, what, part): what is current, held, move, report or behind; part major, minor or patch
     for d in DEPS:
         have, newest = found[d.name]
-        h, n = parse(have), parse(newest)
+        try:
+            h, n = parse(have), parse(newest)
+        except ValueError as e:   # (one answer that's no version, here or upstream: said of that one, and the rest looked at as ever)
+            PROBLEMS.append(f"{d.name}: {e} (pinned {have!r}, upstream {newest!r}): left out this time")
+            continue
         if n <= h:
             plan.append((d, have, newest, "current", ""))
             continue

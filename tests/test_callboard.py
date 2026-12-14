@@ -18061,7 +18061,7 @@ class ChangeNoteTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, r"the version is 0.3.0 already \(pkg/__init__.py\), as the notes suggest \(1 feature, 1 fix"):
                 release.bump()
             self.assertFalse(any(o["default"] or o["reason"] for o in release.bump_options()))   # (the version says it already: no step's the one)
-            self.assertEqual(release.up_to_date(), "0.3.0 isn't released yet, so it's the next release (above 0.2.0), as the notes suggest (1 feature, 1 fix, 1 internal change since v0.2.0)")
+            self.assertEqual(release.up_to_date(), "0.3.0 is the next release (above 0.2.0), as the notes suggest (1 feature, 1 fix, 1 internal change since v0.2.0)")
             self.note(folder, "change", "A change", breaking="Do this")
             memo.changed()
             sug = release.suggestion()
@@ -18105,14 +18105,14 @@ class ChangeNoteTests(unittest.TestCase):
             _git_in(folder, "update-ref", "-d", "refs/remotes/origin/main")
             memo.changed()
             cfg = policy.Config(os.path.join(folder, "callboard.toml"))
-            self.assertEqual(release.up_to_date(), "0.3.0 isn't released yet, so it's the next release (nothing released yet)")
+            self.assertEqual(release.up_to_date(), "0.3.0 is the next release (nothing released yet)")
             self.assertFalse(any(o["default"] for o in release.bump_options()))
-            self.assertEqual(release.next_up(cfg), "0.3.0 isn't released yet, so it's the next release (nothing released yet): no bump needed. Next: release it.")
-            with self.assertRaisesRegex(ValueError, r"no bump needed\. Name a step to move it on all the same \('callboard tool release bump minor'\)"):
+            self.assertEqual(release.next_up(cfg), "Next release: 0.3.0, 2 commits since the start. Tag it below when it's ready.")
+            with self.assertRaisesRegex(ValueError, r"no bump needed, tagging releases it\. Name a step to move it on all the same \('callboard tool release bump minor'\)"):
                 release.bump()
             self.assertEqual(release.bump("minor"), "0.4.0")   # (a step named: moved all the same)
             memo.changed()
-            self.assertEqual(release.next_up(cfg), "0.4.0 isn't released yet, so it's the next release (nothing released yet): no bump needed. Next: commit pkg/__init__.py, then release it.")
+            self.assertEqual(release.next_up(cfg), "Next release: 0.4.0, 2 commits since the start. pkg/__init__.py not committed: tagging commits it first. Tag it below when it's ready.")
             _write(folder, "pkg/__init__.py", '__version__ = "0.4.1"\n')   # (not an X.Y.0: no release, so a bump's the one)
             memo.changed()
             self.assertEqual(release.up_to_date(), "")
@@ -18121,7 +18121,7 @@ class ChangeNoteTests(unittest.TestCase):
             _git_in(folder, "commit", "-qam", "0.4.0")
             _git_in(folder, "tag", "v0.4.0")   # (released: the next bump's the one again)
             memo.changed()
-            self.assertEqual((release.up_to_date(), release.next_up(cfg)), ("", ""))
+            self.assertEqual((release.up_to_date(), release.next_up(cfg)), ("", "v0.4.0 is released. The next release is worked out from the change notes when you tag it (0.5.0 so far)."))
             self.assertEqual([(o["step"], o["to"]) for o in release.bump_options() if o["default"]], [("minor", "0.5.0")])
 
     def test_from_notes_from_on_every_commit_carries_a_note(self):
@@ -18303,7 +18303,7 @@ class ReleaseEdgeTests(unittest.TestCase):
             self.assertEqual((rc, "isn't above what's released" in out), (1, True), out)
             self.assertEqual(_told(release.main, ["bump", "0.3.0"]), (1, "the version is 0.3.0 already (pkg/__init__.py)\n"))
             rc, out = _told(release.main, ["bump"])   # (0.3.0 isn't released yet: it's the release to make, not bumped again by itself)
-            self.assertEqual((rc, out.startswith("0.3.0 isn't released yet, so it's the next release (above 0.2.0): no bump needed.")), (1, True), out)
+            self.assertEqual((rc, out.startswith("0.3.0 is the next release (above 0.2.0): no bump needed, tagging releases it.")), (1, True), out)
             self.assertEqual(_told(release.main, ["bump", "patch", "minor"])[0], 2)
             said: list[str] = []
             self.assertEqual(release.bump("patch", force=True, said=said), "0.3.1")
@@ -18429,10 +18429,10 @@ class ReleaseEdgeTests(unittest.TestCase):
         got = page.versioning({})
         self.assertEqual([(b["step"], b["to"], b["ok"], b["default"]) for b in got["bump"]],
                          [("patch", "0.3.1", False, False), ("minor", "0.4.0", True, False), ("major", "1.0.0", True, False)])
-        self.assertEqual(got["next"], "0.3.0 isn't released yet, so it's the next release (above 0.2.0): no bump needed. Next: tag it below.")
+        self.assertEqual(got["next"], "Next release: 0.3.0, 2 commits since v0.2.0. Tag it below when it's ready.")
         self.assertEqual(got["bump"][0]["why"], "0.3.1 isn't a new X.Y.0 nor the next patch of 0.2.0 (tag v0.2.0)")
         self.assertEqual([(t["step"], t["tag"], t["why"]) for t in got["tagging"]],
-                         [("alpha", "v0.3.0-alpha.1", ""), ("start", "v0.3.0-beta.1", ""), ("candidate", "v0.3.0-rc.1", "")])
+                         [("alpha", "v0.3.0-alpha.1", ""), ("start", "v0.3.0-beta.1", ""), ("candidate", "v0.3.0-rc.1", ""), ("final", "v0.3.0", "")])
         self.assertEqual(page.gates({})["version_files"], ["pkg/__init__.py"])
         with mock.patch.dict(os.environ, {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}):
             self.assertEqual(page.tag({"step": "alpha"})["said"], "tagged v0.3.0-alpha.1 (0.3.0 alpha). To start it on GitHub: 'git push origin v0.3.0-alpha.1'")
@@ -18447,18 +18447,29 @@ class ReleaseEdgeTests(unittest.TestCase):
         self.assertEqual(page.bump({"to": "minor"})["said"], "The version is 0.4.0 now: pkg/__init__.py: 0.3.0 → 0.4.0 (to commit)")
         self.assertIn('__version__ = "0.4.0"', _read(os.path.join(folder, "pkg", "__init__.py"), encoding="utf-8"))
         got = page.versioning({})
-        self.assertTrue(all(t["why"].startswith("uncommitted changes (pkg/__init__.py)") for t in got["tagging"]), got["tagging"])
-        self.assertEqual(got["next"], "0.4.0 isn't released yet, so it's the next release (above 0.2.0): no bump needed. Next: commit pkg/__init__.py, then tag it below.")
+        self.assertEqual([(t["step"], t["tag"], t["commits"]) for t in got["tagging"] if not t["why"]],   # (the version line alone changed: tagging commits it first, and says so)
+                         [("alpha", "v0.4.0-alpha.1", "0.4.0"), ("start", "v0.4.0-beta.1", "0.4.0"), ("candidate", "v0.4.0-rc.1", "0.4.0"), ("final", "v0.4.0", "0.4.0")])
+        self.assertEqual(got["next"], "Next release: 0.4.0, 2 commits since v0.2.0. pkg/__init__.py not committed: tagging commits it first. Tag it below when it's ready.")
+        with mock.patch.dict(os.environ, {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}):
+            said = page.tag({"step": "candidate"})["said"]
+        self.assertTrue(said.startswith('committed "Version 0.4.0" (pkg/__init__.py): a local commit, not pushed. tagged v0.4.0-rc.1'), said)
+        self.assertEqual(_git_in(folder, "log", "-1", "--format=%s").strip(), "Version 0.4.0")
+        self.assertEqual(_git_in(folder, "status", "--porcelain", "--untracked-files=no"), "")
+        got = page.versioning({})
+        self.assertTrue(got["next"].startswith("0.4.0 is in release candidate: v0.4.0-rc.1 is its newest tag, 0 commits since."), got["next"])
+        self.assertEqual({t["commits"] for t in got["tagging"]}, {""})
+        _write(folder, "pkg/__init__.py", '__version__ = "0.4.0"\nSOON = 1\n')   # (more than the version line: work to commit)
         with self.assertRaisesRegex(ValueError, "uncommitted changes"):
             page.tag({"step": "candidate"})
         html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
         card = html[html.index("function versionCard("):html.index("function gatesTail(")]
         for said in ('act("/api/bump", {to: o.step})', 'act("/api/tag", {step: o.step})', 'g.next ? h("div", {class: "banner bn-ok"}', 'disabled: o.ok ? null : true', '(o.default ? " ★" : "")',
-                     '{alpha: "Alpha", preview: "Beta", freeze: "RC"}', "A tag is made here, not pushed"):
+                     '{alpha: "Alpha", preview: "Beta", freeze: "RC", release: "Release"}', "A tag is made here, not pushed", '", commits Version " + o.commits + " first"',
+                     "Tagging makes a commit first"):
             self.assertIn(said, card)
         self.assertIn("const ver = versionCard(g, act);", html)
         routes = json.loads(_read(os.path.join(DEVLIB, "routes_devui.json"), encoding="utf-8"))["routes"]
-        self.assertEqual((routes["POST /api/bump"]["body"], routes["POST /api/tag"]["body"]), ({"to": "one of patch|minor|major|notes"}, {"step": "one of alpha|start|candidate"}))
+        self.assertEqual((routes["POST /api/bump"]["body"], routes["POST /api/tag"]["body"]), ({"to": "one of patch|minor|major|notes"}, {"step": "one of alpha|start|candidate|final"}))
 
     def test_the_gates_page_is_drawn_before_its_slower_parts(self):
         """The Gates page is drawn once its own read is in: the Version card's choices (git asked for each bump and tag)
@@ -18574,9 +18585,10 @@ class ReleaseEdgeTests(unittest.TestCase):
             _git_in(folder, "commit", "-qm", "note")
             self.assertEqual(release.change_notes(committed=True), ["changes/later.md"])
 
-    def test_a_preview_or_candidate_is_not_tagged_with_uncommitted_or_unpushed_work(self):
-        """start and candidate tag the code as committed and pushed: uncommitted changes, or commits the branch's upstream
-        hasn't got, are said and nothing is tagged."""
+    def test_a_preview_or_candidate_is_not_tagged_with_uncommitted_work(self):
+        """start and candidate tag the code as committed: uncommitted changes (in a version file too, beside its version
+        line) are said and nothing is tagged; commits the branch's upstream hasn't got are tagged, the push said being
+        one that sends them with the tag."""
         from callboard import checks, release
         folder, env = self.project()
         toml = _read(os.path.join(folder, "callboard.toml"), encoding="utf-8")
@@ -18591,11 +18603,33 @@ class ReleaseEdgeTests(unittest.TestCase):
             _git_in(folder, "remote", "add", "origin", os.path.join(folder, "nowhere.git"))   # (a remote never reached: its branch is a ref here)
             _git_in(folder, "update-ref", "refs/remotes/origin/dev", "HEAD~1")
             _git_in(folder, "branch", "-q", "--set-upstream-to=origin/dev")
-            rc, out = _told(release.main, ["candidate"])
-            self.assertEqual((rc, out), (1, "1 commit not pushed: push the branch first ('git push'), so the freeze tag is on what's there\n"))
-            self.assertEqual(_git_in(folder, "tag", "-l", "v0.3.0-*"), "")
+            rc, out = _told(release.main, ["candidate"])   # (a commit not pushed: tagged, the push said sending both)
+            self.assertEqual(rc, 0, out)
+            self.assertIn("tagged v0.3.0-rc.1", out)
+            self.assertIn("To start it on GitHub: 'git push --follow-tags' (sends the branch's commits and the tag)", out)
             _git_in(folder, "update-ref", "refs/remotes/origin/dev", "HEAD")
-            self.assertIn("tagged v0.3.0-rc.1", _told(release.main, ["candidate"])[1])
+            self.assertIn("To start it on GitHub: 'git push origin v0.3.0-rc.2'", _told(release.main, ["candidate"])[1])   # (all pushed: the tag alone)
+
+    def test_the_release_is_tagged_on_the_release_branch(self):
+        """final: where the work lands on a branch of its own, the release is tagged on the release branch once its pull
+        request is merged, of the version that branch says (no version commit made there); off it, and once tagged,
+        it's refused with why."""
+        from callboard import checks, release
+        folder, env = self.project()
+        toml = _read(os.path.join(folder, "callboard.toml"), encoding="utf-8")
+        _write(folder, "callboard.toml", toml.replace("[tags]", '[gate.dev]\nbranches = ["dev"]\n\n[gate.stable]\nbranches = ["main"]\n\n[tags]'))
+        _git_in(folder, "commit", "-qam", "gates")
+        with _run_in(folder, release, checks, **env, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t"):
+            rc, out = _told(release.main, ["final"])
+            self.assertEqual((rc, out), (1, "a release is tagged on main, once its pull request is merged: check out main to tag it\n"))
+            _git_in(folder, "checkout", "-q", "-B", "main")
+            head = _git_in(folder, "rev-parse", "HEAD")
+            rc, out = _told(release.main, ["final"])
+            self.assertEqual(rc, 0, out)
+            self.assertIn("tagged v0.3.0 (0.3.0 release).", out)
+            self.assertEqual(_git_in(folder, "rev-parse", "HEAD"), head)   # (no commit made on the release branch)
+            rc, out = _told(release.main, ["final"])
+            self.assertEqual((rc, out), (1, "0.3.0 is released already (v0.3.0)\n"))
 
     def test_a_preview_a_candidate_and_a_hotfix_are_started(self):
         """callboard tool release start, candidate: the next beta or rc tag of the version (a new X.Y.0 only, and only
@@ -18630,10 +18664,9 @@ class ReleaseEdgeTests(unittest.TestCase):
             self.assertEqual(_git_in(folder, "rev-parse", "--abbrev-ref", "HEAD").strip(), "hotfix/crash")
             rc, out = _told(release.main, ["hotfix", "crash"])   # (the branch is there already: git's own words)
             self.assertEqual(rc, 1, out)
-            _write(folder, "pkg/__init__.py", '__version__ = "0.3.1"\n')
+            _write(folder, "pkg/__init__.py", '__version__ = "0.2.1"\n')   # (a fix to what's released: no pre-release of it)
             rc, out = _told(release.main, ["start"])
-            self.assertEqual(rc, 1, out)
-            self.assertIn("a release is a new X.Y.0 (set it in pkg/__init__.py first)", out)
+            self.assertEqual((rc, out), (1, "the next release is 0.2.1, a patch: a patch is released as it is, with no alpha, beta or rc\n"))
             _write(folder, "pkg/__init__.py", '__version__ = "0.3.0"\n')
             _write(folder, "callboard.toml", toml)   # (no preview tag in [tags])
             rc, out = _told(release.main, ["start"])
@@ -21792,6 +21825,23 @@ class DependenciesEdgeTests(unittest.TestCase):
             self.assertEqual(out.splitlines()[0], "behind", out)
             r = upkeep.check(apply=False, fresh=True, where="dev")
             self.assertIn(("notice", "upstream not reached now: the last day's answers", ""), upkeep.found(r))
+
+    def test_an_answer_thats_no_version_is_said_of_its_dependency_alone(self):
+        """One answer that isn't a version (upstream's latest release tagged "latest", kept from a day's look) is said
+        of that dependency, which is left out this time; every other dependency is looked at as ever, and the report
+        still comes."""
+        folder, upkeep = self.tool()
+        with self.at(folder, upkeep):
+            upkeep._setup()
+            found = {d.name: [d.have(), d.have()] for d in upkeep.DEPS}
+            first = upkeep.DEPS[0].name
+            found[first] = [found[first][0], "latest"]
+            with mock.patch.object(upkeep, "lookup", return_value=(found, False)):
+                r = upkeep.check(apply=False, where="dev")
+            problems = list(upkeep.PROBLEMS)
+        self.assertIn(f"{first}: not a version: 'latest' (pinned {found[first][0]!r}, upstream 'latest'): left out this time", problems)
+        self.assertEqual(len(r.lines), len(found) - 1, r.lines)
+        self.assertFalse(any(line.startswith(first + " ") or line.startswith(first + ":") for line in r.lines), r.lines)
 
     def test_a_run_by_hand_says_what_it_moved_and_whats_left_to_you(self):
         folder, upkeep = self.tool()

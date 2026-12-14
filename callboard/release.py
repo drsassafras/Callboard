@@ -11,6 +11,11 @@ releases can't fail on what only a release needs.
     callboard tool release alpha        # tag the code an alpha (callboard.toml's [tags]): the earliest look at a version
     callboard tool release start        # tag the code a preview (callboard.toml's [tags]); push the tag to start it
     callboard tool release candidate    # tag a release candidate: the freeze, and the release pull request
+    callboard tool release final        # tag the release itself ([tags] release): on the release branch once its
+                                        # pull request is merged (on the one branch where there's no other).
+                                        # Each tag is of the next release: where the version files don't say it yet,
+                                        # they're moved to it and committed ("Version X.Y.Z") first, and it says so;
+                                        # nothing is pushed: it prints the push to run
     callboard tool release hotfix <name>    # a hotfix/<name> branch off the release branch
     callboard tool release tick <item>      # a manual release item done (the UI's Gates page does the same)
     callboard tool release notes        # the release notes: the change notes written since the last release, a
@@ -28,8 +33,9 @@ releases can't fail on what only a release needs.
                                         # one a major — a minor below 1.0.0 —, a feature a minor, else a patch), and
                                         # with none, a patch on a hotfix/ branch, else a minor (the next X.Y.0);
                                         # not told, it leaves a version not released yet that the Version check takes
-                                        # and the notes agree with as it is (that's the release to make: commit it and
-                                        # tag it); held to the Version check's rules first (--force: moved all the same). The
+                                        # and the notes agree with as it is (that's the next release: tagging it is
+                                        # what's next). Bump is never needed — a tag moves the version itself — it's
+                                        # for choosing another version; held to the Version check's rules first (--force: moved all the same). The
                                         # new version is the one line it prints; what it changed goes to stderr
 
 The checks:
@@ -432,7 +438,7 @@ def bump(to: str = "", force: bool = False, said: list[str] | None = None) -> st
     if new == was:
         raise ValueError(f"the version is {new} already ({rel})" + (f", as the notes suggest ({sug['why']})" if sug.get("to") else ""))
     if not to and (up := up_to_date(sug)):
-        raise ValueError(f"{up}: no bump needed. Name a step to move it on all the same ('callboard tool release bump minor').")
+        raise ValueError(f"{up}: no bump needed, tagging releases it. Name a step to move it on all the same ('callboard tool release bump minor').")
     if sug.get("to"):
         said.append(f"the notes suggest a {sug['step']}: {sug['why']}" + (f" ({sug['warn']})" if sug["warn"] else ""))
     if not force:
@@ -501,20 +507,106 @@ def up_to_date(sug: dict | None = None) -> str:
     top, _ = released(rel, released_on(cfg), tags_only=one_branch(cfg))
     was = f"above {'.'.join(map(str, top))}" if top else "nothing released yet"
     said = f", as the notes suggest ({sug['why']})" if want else ""
-    return f"{'.'.join(map(str, have))} isn't released yet, so it's the next release ({was}){said}"
+    return f"{'.'.join(map(str, have))} is the next release ({was}){said}"
+
+
+def release_files(cfg: policy.Config | None) -> list[str]:
+    """The files that say the version: [config] version_file and each file [release] version_also names."""
+    r = checks.levels("release")
+    return [f for f in [version_file(cfg), *(r.items("version_also") if r else [])] if f]
+
+
+def cycle_tags(cfg: policy.Config, version: str) -> list[str]:
+    """That version's pre-release tags (alpha, beta, rc), newest first; none once it's released (its release tag made)."""
+    if not version or (cfg.tag_pattern("release") and (_git("tag", "-l", tag_named(cfg, "release", version, 0)) or "").strip()):
+        return []
+    return [t for t in policy.tags_sorted(_repo()) if cfg.tag_phase(t)[0] in policy.PHASES and cfg.tag_phase(t)[1] == version]
+
+
+def target(cfg: policy.Config) -> tuple[str, str]:
+    """The version the next tag is of, and "" — or "" and why there's none. The version the files say, where it's one
+    the Version check takes and either a pre-release of it is tagged already (its cycle: later notes don't move it) or the
+    typed notes ask no more of it (a version chosen above what they suggest is kept); else where the notes suggest
+    (bump's own step where they don't)."""
+    rel = version_file(cfg)
+    was = current(rel) if rel else ""
+    have = parse(was)
+    if not have:
+        return "", f"no X.Y.Z version in {rel or '[config] version_file'}"
+    sug = suggestion()
+    if check_version().ok:
+        want = parse(sug["to"]) if sug["to"] else None
+        if cycle_tags(cfg, was) or not want or want <= have:
+            return was, ""
+        new = sug["to"]
+    else:
+        new = next_version(have, sug["to"])
+    with open(os.path.join(ROOT, rel), encoding="utf-8") as fh:
+        r = check_version(_set_version(fh.read(), new))
+    return (new, "") if r.ok else ("", f"{new} isn't a version to release: {r.line}")
+
+
+def only_version_moved(path: str) -> bool:
+    """Whether that file's uncommitted change is its version line alone (what a tag commits first; anything else in it
+    is work to commit yourself)."""
+    try:
+        with open(os.path.join(ROOT, path), encoding="utf-8") as fh:
+            now = fh.read()
+    except OSError:
+        return False
+    was = _git("show", f"HEAD:{path}")
+    return was is not None and _set_version(now, version_of(was) or "") == was
+
+
+def commits_needed(cfg: policy.Config, new: str) -> bool:
+    """Whether tagging ``new`` makes a commit first: the version files don't say it yet, or say it uncommitted."""
+    files = release_files(cfg)
+    return current(version_file(cfg)) != new or bool((_git("status", "--porcelain", "--untracked-files=no", "--", *files) or "").strip())
+
+
+def move_to(cfg: policy.Config, new: str, said: list[str]) -> None:
+    """The version files moved to ``new`` (where they don't say it) and committed: "Version X.Y.Z" (a commit that only
+    moves the version needs no change note). Local only: nothing is pushed."""
+    if current(version_file(cfg)) != new:
+        bump(new, said=said)
+    files = release_files(cfg)
+    got = subprocess.run(["git", "-C", ROOT, "commit", "-q", "-m", f"Version {new}", "--", *files], capture_output=True, text=True)
+    memo.changed()   # (a commit made: what git said before is dropped)
+    if got.returncode != 0:
+        raise ValueError(got.stderr.strip() or got.stdout.strip() or f"'git commit' of {', '.join(files)} failed")
 
 
 def next_up(cfg: policy.Config) -> str:
-    """What the Version card says to do next, "" where a bump is what's next (its ★ says which): with the version the
-    next release already, no bump — commit the version files where the bump isn't committed, then tag it."""
-    up = up_to_date()
-    if not up:
+    """What the Version card says: the next release and how far it's got — nothing tagged yet (commits and notes since
+    the last release; where the files don't say it yet, that tagging commits it first), or in a pre-release phase (its
+    newest tag and the commits since; notes that now suggest more, said); "" where there's no version to release (the
+    bump buttons say why)."""
+    rel = version_file(cfg)
+    was = current(rel) if rel else ""
+    new, _why = target(cfg)
+    if not new:
         return ""
-    r = checks.levels("release")
-    files = [version_file(cfg), *(r.items("version_also") if r else [])]
-    dirty = {ln[3:].strip() for ln in (_git("status", "--porcelain", "--untracked-files=no", "--", *files) or "").splitlines() if ln.strip()}
-    todo = [f"commit {' and '.join(f for f in files if f in dirty)}" if dirty else "", "tag it below" if any(cfg.tag_pattern(p) for p in STEP_PHASES.values()) else "release it"]
-    return f"{up}: no bump needed. Next: " + ", then ".join(t for t in todo if t) + "."
+    plural = lambda n, w: f"{n} {w}{'' if n == '1' else 's'}"   # noqa: E731
+    count = lambda since: (_git("rev-list", "--count", f"{since}..HEAD" if since else "HEAD") or "0").strip()   # noqa: E731
+    sug = suggestion()
+    tagged = cycle_tags(cfg, new)
+    if tagged:
+        words = {"alpha": "alpha", "preview": "beta", "freeze": "release candidate"}[cfg.tag_phase(tagged[0])[0]]
+        line = f"{new} is in {words}: {tagged[0]} is its newest tag, {plural(count(tagged[0]), 'commit')} since. Next: another, a later phase or the release, below."
+        if sug["to"] and (parse(sug["to"]) or (0, 0, 0)) > (parse(new) or (0, 0, 0)):
+            line += f" The notes now suggest {sug['to']} ({sug['why']}): bump to move to it, or tag {new} as it is."
+        return line
+    since = last_release_tag()
+    n = count(since)
+    if since and n == "0":
+        return f"{since} is released. The next release is worked out from the change notes when you tag it ({new} so far)."
+    line = f"Next release: {new}, {plural(n, 'commit')} since {since or 'the start'}" + (f"; the notes: {sug['why'].rsplit(' since ', 1)[0]}" if sug["why"] else "") + "."
+    files = release_files(cfg)
+    if was != new:
+        line += f" The files say {was}: tagging moves them to {new} and commits that first."
+    elif commits_needed(cfg, new):
+        line += f" {' and '.join(files)} not committed: tagging commits {'them' if len(files) > 1 else 'it'} first."
+    return line + " Tag it below when it's ready."
 
 
 def check_tags() -> Result:
@@ -694,7 +786,7 @@ def main(argv: list[str] | None = None) -> int:
         for line in said:
             print(f"  {line}", file=sys.stderr)
         return 0
-    if args[:1] and args[0] in ("alpha", "start", "candidate", "hotfix", "tick"):
+    if args[:1] and args[0] in ("alpha", "start", "candidate", "final", "hotfix", "tick"):
         try:
             return step(args[0], args[1:])
         except policy.ConfigError as e:
@@ -865,40 +957,71 @@ def next_tag(cfg: policy.Config, phase: str, version: str) -> str:
     return tag_named(cfg, phase, version, highest + 1)
 
 
-STEP_PHASES = {"alpha": "alpha", "start": "preview", "candidate": "freeze"}   # (the release's tagging steps: the phase of tag each makes)
-PHASE_WORDS = {"alpha": "alpha", "preview": "preview", "freeze": "release candidate"}
+STEP_PHASES = {"alpha": "alpha", "start": "preview", "candidate": "freeze", "final": "release"}   # (the release's tagging steps: the phase of tag each makes)
+PHASE_WORDS = {"alpha": "alpha", "preview": "preview", "freeze": "release candidate", "release": "release"}
+
+
+def merged_release(cfg: policy.Config, phase: str) -> bool:
+    """Whether that tag is the release made on a release branch of its own: of the version it says, merged in."""
+    return phase == "release" and not one_branch(cfg)
+
+
+def tag_version(cfg: policy.Config, phase: str) -> str:
+    """The version a tag of that phase is of: the next release (target); the release on a release branch of its own,
+    the version it says (merged in from the development branch, which says the next one from then on)."""
+    return current(version_file(cfg)) if merged_release(cfg, phase) else target(cfg)[0]
 
 
 def tag_blocker(cfg: policy.Config, phase: str) -> str:
-    """Why the code can't be tagged that phase now, "" where it can: the version a new X.Y.0, [tags] with a pattern for
-    it, nothing uncommitted and nothing unpushed (the tag is the code as it is, and on what's there)."""
-    rel, version = version_file(cfg), cfg.version()
-    v = parse(version)
-    if not v or v[2] != 0:
-        return f"the version is {version!r}: a release is a new X.Y.0 (set it in {rel or '[config] version_file'} first)"
+    """Why the code can't be tagged that phase now, "" where it can: a version to release (target), a pre-release only of
+    a new X.Y.0, [tags] with a pattern for it, nothing uncommitted but the version files (the tag is the code as it is;
+    those it commits first), and the release itself on the release branch (once its pull request is merged) where the
+    work lands on a branch of its own, saying the version already (no version commit made on it)."""
+    if merged_release(cfg, phase):
+        main, have = cfg.release_branch() or "main", current(version_file(cfg))
+        if branch() != main:
+            return f"a release is tagged on {main}, once its pull request is merged: check out {main} to tag it"
+        if not parse(have):
+            return f"{main} says {have or 'no version'}: a release is an X.Y.Z"
+        if not cfg.tag_pattern(phase):
+            return f"[tags] has no {phase} tag in callboard.toml: a {phase} tag can't be made"
+        if (_git("tag", "-l", tag_named(cfg, phase, have, 0)) or "").strip():
+            return f"{have} is released already ({tag_named(cfg, phase, have, 0)})"
+        if (dirty := [ln[3:] for ln in (_git("status", "--porcelain", "--untracked-files=no") or "").splitlines() if ln.strip()]):
+            return f"uncommitted changes ({', '.join(dirty[:5])}): commit them first, so the release tag is the code as it is"
+        return ""
+    new, why = target(cfg)
+    if not new:
+        return why
+    if phase != "release" and (parse(new) or (0, 0, 1))[2] != 0:
+        return f"the next release is {new}, a patch: a patch is released as it is, with no alpha, beta or rc"
     if not cfg.tag_pattern(phase):
         return f"[tags] has no {phase} tag in callboard.toml: a {phase} tag can't be made"
-    if (dirty := [ln[3:] for ln in (_git("status", "--porcelain", "--untracked-files=no") or "").splitlines() if ln.strip()]):
+    files = release_files(cfg)
+    if (dirty := [ln[3:] for ln in (_git("status", "--porcelain", "--untracked-files=no") or "").splitlines() if ln.strip() and not (ln[3:].strip() in files and only_version_moved(ln[3:].strip()))]):
         return f"uncommitted changes ({', '.join(dirty[:5])}): commit them first, so the {phase} tag is the code as it is"
-    if (ahead := (_git("rev-list", "--count", "@{u}..HEAD") or "0").strip()) != "0":
-        return f"{ahead} commit{'s' if ahead != '1' else ''} not pushed: push the branch first ('git push'), so the {phase} tag is on what's there"
     return ""
 
 
 def tag_options(cfg: policy.Config) -> list[dict]:
-    """What the Gates page offers to tag the code: each phase [tags] has a pattern for (alpha, preview, freeze), in the
-    order a version goes through them, with its step, the tag it would make and why it can't be made now ("" where it can)."""
+    """What the Gates page offers to tag the code: each phase [tags] has a pattern for (alpha, preview, freeze, release),
+    in the order a version goes through them, with its step, the tag it would make, the version it commits first
+    (``commits``: "" where none) and why it can't be made now ("" where it can)."""
     out = []
     for step_, phase in STEP_PHASES.items():
         if not cfg.tag_pattern(phase):
             continue
         why = tag_blocker(cfg, phase)
-        out.append({"step": step_, "phase": phase, "words": PHASE_WORDS[phase], "tag": "" if why.startswith("the version is") else next_tag(cfg, phase, cfg.version()), "why": why})
+        new = tag_version(cfg, phase)
+        commit = new if new and not merged_release(cfg, phase) and commits_needed(cfg, new) else ""
+        tag = "" if not parse(new) else tag_named(cfg, "release", new, 0) if phase == "release" else next_tag(cfg, phase, new)
+        out.append({"step": step_, "phase": phase, "words": PHASE_WORDS[phase], "tag": tag, "commits": commit, "why": why})
     return out
 
 
 def step(cmd: str, args: list[str]) -> int:
-    """alpha: tag the code an alpha; start: a preview (a beta); candidate: a release candidate (the freeze); hotfix <name>: a branch off
+    """alpha: tag the code an alpha; start: a preview (a beta); candidate: a release candidate (the freeze); final: the
+    release (each of the next release, its version files committed first where they don't say it); hotfix <name>: a branch off
     the release branch for a fix to what's released; tick <item>: a manual item done. The tag is made here, not pushed:
     the push is yours (it starts the release process on GitHub), and the command to run is printed."""
     cfg = policy.Config(policy.find_file())
@@ -909,16 +1032,31 @@ def step(cmd: str, args: list[str]) -> int:
         if why:
             print(why)
             return 1
-        tag = next_tag(cfg, phase, version)
+        version = tag_version(cfg, phase)
+        moved = not merged_release(cfg, phase) and commits_needed(cfg, version)
+        if moved:
+            said: list[str] = []
+            try:
+                move_to(cfg, version, said)
+            except (OSError, ValueError) as e:
+                print(e)
+                return 1
+            print(f"committed \"Version {version}\" ({'; '.join(said) or ', '.join(release_files(cfg))}): a local commit, not pushed.")
+        tag = tag_named(cfg, "release", version, 0) if phase == "release" else next_tag(cfg, phase, version)
         msg = f"{version} {PHASE_WORDS[phase]}"
-        got = subprocess.run(["git", "-C", ROOT, "tag", "-a", tag, "-m", msg], capture_output=True, text=True)
+        body = release_notes().strip()
+        got = subprocess.run(["git", "-C", ROOT, "tag", "-a", tag, "-m", msg + (f"\n\n{body}" if body else "")], capture_output=True, text=True)
         memo.changed()   # (a tag made: what git said of the tags before is dropped)
         if got.returncode != 0:
             print(got.stderr.strip() or f"git tag {tag} failed")
             return 1
-        print(f"tagged {tag} ({msg})." if phase == "alpha" else
+        print(f"tagged {tag} ({msg})." if phase in ("alpha", "release") else
               f"tagged {tag} ({msg}): the code is in its {phase} phase from here — the release gate's rules hold{' (as warnings)' if phase == 'preview' else ''}.")
-        print(f"To start it on GitHub: 'git push origin {tag}'")
+        ahead = (_git("rev-list", "--count", "@{u}..HEAD") or "").strip()
+        if moved or ahead not in ("", "0"):
+            print("To start it on GitHub: 'git push --follow-tags' (sends the branch's commits and the tag)")
+        else:
+            print(f"To start it on GitHub: 'git push origin {tag}'")
         return 0
     if cmd == "hotfix":
         if not args:
@@ -946,5 +1084,5 @@ def step(cmd: str, args: list[str]) -> int:
 if __name__ == "__main__":
     from callboard import cli  # (callboard/cli.py: what every tool's command line does the same)
     _rc = cli.front(sys.argv[1:], __doc__, "callboard tool release", options=("--callboard", "--undo", "--force", "--area=", "--breaking=", "--hook="),
-                       commands=("notes", "message", "bump", "alpha", "start", "candidate", "hotfix", "tick"))
+                       commands=("notes", "message", "bump", "alpha", "start", "candidate", "final", "hotfix", "tick"))
     sys.exit(main() if _rc is None else _rc)

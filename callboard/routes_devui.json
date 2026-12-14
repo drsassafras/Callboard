@@ -154,9 +154,9 @@
   },
   "POST /api/tag": {
    "body": {
-    "step": "one of alpha|start|candidate"
+    "step": "one of alpha|start|candidate|final"
    },
-   "changes": "tags the code an alpha, a preview or a release candidate (never pushed)"
+   "changes": "tags the code an alpha, a preview, a release candidate or the release, committing the version files first where they don't say its version (never pushed)"
   },
   "POST /api/hook": {
    "body": {
