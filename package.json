@@ -1,7 +1,15 @@
 {
   "htmlvalidate": {
     "extends": [
-      "html-validate:standard"
-    ]
+      "html-validate:recommended"
+    ],
+    "rules": {
+      "doctype-style": [
+        "error",
+        {
+          "style": "lowercase"
+        }
+      ]
+    }
   }
 }

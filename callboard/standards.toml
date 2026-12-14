@@ -28,6 +28,10 @@
 #             settings), laid over the project's pyrightconfig.json for the run; a rule the project's own settings
 #             already set is left as they set it
 #   inline    (DHTML's) the script inside each page's <script> tags is read by ESLint too, as the .js files are
+#   eslint    (DHTML's) ESLint's rules it turns on ({rule = level}, or [level, options] as ESLint takes them), laid over
+#             the project's own eslint settings for the run; a rule those already set is left as they set it
+#   eslint_plugins   the ESLint plugins its rules are from ({prefix = "npm package"}: "regexp/…" is eslint-plugin-regexp's),
+#             installed beside ESLint (callboard/tools.toml's [eslint.with]; a project's own install of ESLint keeps them too)
 #
 # Order is the page's.
 
@@ -189,3 +193,25 @@ on = false
 tool = "webcheck"
 needs = ["HTML"]
 inline = true
+
+[js_conventions]
+title = "Script conventions"
+source = "ESLint's own rules"
+about = "== only where == null is meant, no var, const where a name never changes, no name hiding another, no global made by accident, nothing declared and never used"
+why = "The habits that keep a script's names honest: a name that means one thing where it's read, set once where it can be, and no global another script can trip on."
+on = false
+tool = "webcheck"
+needs = ["JavaScript", "HTML"]
+eslint = { eqeqeq = ["error", "smart"], no-var = "error", prefer-const = "error", no-shadow = "error", no-implicit-globals = "error", no-unused-vars = ["error", { args = "after-used" }] }
+
+[js_likely_bugs]
+title = "Likely bugs in scripts"
+source = "ESLint's own rules, eslint-plugin-regexp"
+about = "A promise that returns from its executor, a function that returns a value only sometimes, a regular expression that can take forever or never match as meant"
+why = "The mistakes that parse and run and still go wrong: each said where it's written, before a page meets it."
+on = false
+tool = "webcheck"
+needs = ["JavaScript", "HTML"]
+eslint = { array-callback-return = "error", no-promise-executor-return = "error", consistent-return = "error", no-unmodified-loop-condition = "error", no-sequences = "error", no-unused-expressions = "error", no-useless-return = "error", no-self-compare = "error", no-template-curly-in-string = "error", no-constructor-return = "error", no-unreachable-loop = "error", no-eval = "error", no-implied-eval = "error", no-new-func = "error", no-throw-literal = "error", radix = "error", "regexp/no-dupe-characters-character-class" = "error", "regexp/no-empty-alternative" = "error", "regexp/no-super-linear-backtracking" = "error", "regexp/no-obscure-range" = "error", "regexp/no-dupe-disjunctions" = "error", "regexp/no-empty-character-class" = "error", "regexp/no-invalid-regexp" = "error", "regexp/no-useless-backreference" = "error", "regexp/no-misleading-capturing-group" = "error", "regexp/no-potentially-useless-backreference" = "error" }
+eslint_plugins = { regexp = "eslint-plugin-regexp" }
+

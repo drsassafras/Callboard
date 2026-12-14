@@ -8,6 +8,7 @@ the web's code to.
     uses(root, key)           where one of them is said ("" none): a toggle's default where the file doesn't set it
     ruff_args(on, root)       Ruff's arguments for the standards that are on (--extend-select, --preview…)
     pyright_rules(on, own)    pyright's rules the standards that are on turn on, those its own settings don't already set
+    rules_of(on, tool, own)   the same for any tool's rules (eslint: DHTML's); eslint_plugins(on) the plugins they're from
     pep440(root, cfg) …       a Standards check's findings: [(path, line, col, message, code)]
 
 A standard's toggle is on where callboard.toml doesn't say for the recommended ones (``on``: held where there's Python);
@@ -316,12 +317,24 @@ def ruff_args(on: list[str], root: str, only: bool = False) -> list[str]:
     return args
 
 
+def rules_of(on: list[str], tool: str, own: dict) -> dict:
+    """A tool's rules these standards (their keys) turn on (``tool``: their key in standards.toml, pyright or eslint), {rule: level}, for its settings laid over the project's for the run: each one the project's own settings
+    (``own``, the rules they set) don't set already, since those hold as the project set them."""
+    cat = catalog()
+    return {rule: level for k in on for rule, level in (cat[k].get(tool) or {}).items() if rule not in own}
+
+
 def pyright_rules(on: list[str], own: dict) -> dict[str, str | bool]:
     """pyright's rules these standards (their keys) turn on, {rule: level} (or {setting: True}, a strict inference one), for its settings laid over the project's for
     the run (callboard/typecheck.py's pyright_over): each one the project's own settings (``own``) don't set already,
     since those hold as the project set them."""
+    return rules_of(on, "pyright", own)
+
+
+def eslint_plugins(on: list[str]) -> dict[str, str]:
+    """The ESLint plugins these standards' rules are from, {prefix: npm package}."""
     cat = catalog()
-    return {rule: level for k in on for rule, level in (cat[k].get("pyright") or {}).items() if rule not in own}
+    return {p: pkg for k in on for p, pkg in (cat[k].get("eslint_plugins") or {}).items()}
 
 
 # ---------------------------------------------------------------- the Standards check: what Ruff has no rule for

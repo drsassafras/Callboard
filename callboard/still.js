@@ -67,7 +67,7 @@ function frozen(answers, change) {
 }
 
 function fontsFirst(target) {
-  return target.addInitScript((DATA) => {
+  return target.addInitScript((pageData) => {
     const real = globalThis.fetch;
     let ready = null;
     const fonts = () => ready || (ready = new Promise((ok) => {
@@ -75,7 +75,7 @@ function fontsFirst(target) {
     }).then(() => Promise.all([...globalThis.document.fonts].map((f) => f.load().catch(() => null)))));
     globalThis.fetch = function (input, init) {
       const u = new URL(typeof input === "string" ? input : input.url, globalThis.location.href);
-      return u.pathname.startsWith(DATA) ? fonts().then(() => real.call(this, input, init)) : real.call(this, input, init);
+      return u.pathname.startsWith(pageData) ? fonts().then(() => real.call(this, input, init)) : real.call(this, input, init);
     };
   }, DATA);
 }
@@ -83,7 +83,7 @@ function fontsFirst(target) {
 async function settle(page) {
   await page.evaluate(async () => {
     await globalThis.document.fonts.ready;
-    await new Promise((ok) => globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(ok)));
+    await new Promise((ok) => { globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(ok)); });
   });
 }
 
@@ -110,10 +110,10 @@ function watch(ctx) {
 }
 
 async function unfinished(page, words) {
-  return page.evaluate((words) => {
+  return page.evaluate((sought) => {
     const blocked = globalThis.__stillBlocked || [];
     if (blocked.length) return "its security policy blocked " + blocked.slice(0, 3).join("; ") + (blocked.length > 3 ? ` (and ${blocked.length - 3} more)` : "");
-    const want = new Set((words || []).map((w) => String(w).replace(/\s+/g, " ").trim()).filter(Boolean));
+    const want = new Set((sought || []).map((w) => String(w).replace(/\s+/g, " ").trim()).filter(Boolean));
     if (!want.size || !globalThis.document.body) return "";
     const longest = Math.max(...[...want].map((w) => w.length));
     for (const el of globalThis.document.body.querySelectorAll("*")) {

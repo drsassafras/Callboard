@@ -1294,9 +1294,9 @@ class UITests(unittest.TestCase):
         self.assertIn('"name": "<\\/script><b>"', devui.page(empty))   # (the name can't end the page's script)
         html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
         brand = html[html.index('<div class="brand">'):html.index("</aside>")]
-        self.assertIn('<button type="button" class="proj" id="proj" aria-haspopup="menu" aria-expanded="false" aria-controls="projlist"><span class="pico" id="projicon" aria-hidden="true"></span>'
+        self.assertIn('<button type="button" class="proj" id="proj" aria-label="Switch project" aria-haspopup="menu" aria-expanded="false" aria-controls="projlist"><span class="pico" id="projicon" aria-hidden="true"></span>'
                       '<span class="pn" id="projname"></span><span class="chev" aria-hidden="true">›</span></button><div class="projlist" id="projlist" role="menu" aria-label="Projects" hidden></div><small id="brandsub">', brand)
-        self.assertIn('[PROJECT.name, named[WHERE]', html)   # (the tab's title: the project first)
+        self.assertIn('[PROJECT.name, pageNames[WHERE]', html)   # (the tab's title: the project first)
         for want in ("async function showProject()", "showProject();", 'document.querySelectorAll(\'link[rel="icon"]\')', "const BADGE = 0.522;"):
             self.assertIn(want, html)
         css = _read(os.path.join(DEVLIB, "devui.css"), encoding="utf-8")
@@ -8496,12 +8496,12 @@ class WebCheckTests(unittest.TestCase):
         for said in ('"How far back"', '"Limited browsers"', 'v === "off" ? ["off"]', '"Don\'t check"', 'h("select", {"aria-label": "How far back"', 'h("option", {value: "", selected: cur === "" ? true : null}, "Not set")', 'const holds = (e) =>', "if (!rows.length) continue;"):
             self.assertIn(said, page)
         self.assertNotIn('"Callboard defaults"', page)
-        for said in ('CONFIG.has_project ? null : h("span", {}, h("i", {class: "baseline"}), "Measured")', "(web && !!got && !named && !CONFIG.has_project)"):
+        for said in ('CONFIG.has_project ? null : h("span", {}, h("i", {class: "baseline"}), "Measured")', "(web && !!got && !hasBaseline && !CONFIG.has_project)"):
             self.assertIn(said, page)   # (Baseline in a project with a callboard.toml: Configured alone)
         self.assertIn("and (cfg is None or cfg.defaults or cfg.local_only) else None", _read(os.path.join(DEVLIB, "browsers.py"), encoding="utf-8"))
         # the gates are named as they are: where the code is
         self.assertIn('const GATE_NAMES = {dev: "Dev", stable: "Stable", release: "Release"};', page)
-        self.assertIn('mode === "baseline" ? g.id === CONFIG.gates[0].id', page)
+        self.assertIn('mode === "baseline" ? gt.id === CONFIG.gates[0].id', page)
         self.assertIn('if (folds.length === 1 && !(id in opened))', page)   # (a panel's only section opens by itself)
         # the year choices are a drop-down; a choice not saved yet is laid over the share as saved; Baseline always has its bar
         self.assertIn('const far = h("select", {"aria-label": "How far back"', page)   # (a drop-down of the years: the app's own select)
@@ -8570,6 +8570,25 @@ class WebCheckTests(unittest.TestCase):
             self.assertRegex(got.stdout, r"web/index\.html:7:30 - error: 'zz' is not defined\. \(ESLint no-undef\)")
             self.assertRegex(got.stdout, r"web/index\.html:8:49 - error: 'qq' is not defined\. \(ESLint no-undef\)")
             self.assertNotIn("web/index.html:4", got.stdout)   # (JSON: not a script)
+
+    def test_the_scripts_standards_are_eslints_rules_a_plugins_too(self):
+        """[dhtml] js_likely_bugs (standards.toml's, a toggle of DHTML's): ESLint runs its rules, a plugin's too
+        (eslint-plugin-regexp, pinned beside it), over the project's own settings; off, neither is said."""
+        from callboard import checks
+        needs(command="node")()
+        toml = ('[config]\nversion = 2\n\n[integrations.dhtml]\ntitle = "DHTML"\nkind = "checks"\ncmd = "callboard tool webcheck"\n\n'
+                '[dhtml]\njs_likely_bugs = {on}\nhtmlvalidate = false\n\n[dhtml.dev]\nerrors = "fail"\nwarnings = "warn"\ninformation = "info"\n')
+        js = 'export const wait = () => new Promise((ok) => setTimeout(ok, 5));\nexport const tidy = (s) => s.replace(/[^!-\uffff]+/g, "");\n'
+        for on in (True, False):
+            folder = self.project(**{"callboard.toml": toml.replace("{on}", str(on).lower()), "web__a.js": js,
+                                     "web__index.html": '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>T</title></head><body><p>hi</p></body></html>\n'})
+            cache = os.path.join(checks.home.cache(folder), "tools")
+            needs(tool="eslint", cache=cache)()
+            got = subprocess.run([sys.executable, os.path.join(DEVLIB, "webcheck.py")], cwd=folder, capture_output=True, text=True, timeout=300,
+                                 env={k: v for k, v in os.environ.items() if not k.startswith("CALLBOARD_")} | {"CALLBOARD_CONFIG": os.path.join(folder, "callboard.toml")})
+            said = ("ESLint no-promise-executor-return", "ESLint regexp/no-obscure-range")
+            for what in said:
+                (self.assertIn if on else self.assertNotIn)(what, got.stdout, got.stdout + got.stderr)
 
 
     def test_browser_targets_each_layer_adds_and_none_drops(self):
@@ -9005,7 +9024,12 @@ class StandardsTests(unittest.TestCase):
         self.assertIn("inline_scripts", web)
         for key, st in web.items():
             self.assertTrue(st["title"] and st.get("source") and not st.get("pep") and st["about"] and st["why"], key)
-            self.assertTrue(st.get("inline"), f"{key}: held by something webcheck.js does")
+            self.assertTrue(st.get("inline") or st.get("eslint"), f"{key}: held by something webcheck.js does")
+            self.assertTrue(all(isinstance(r, str) and (lvl in ("error", "warn") or (isinstance(lvl, list) and lvl[0] == "error"))
+                                for r, lvl in (st.get("eslint") or {}).items()), key)   # (rules at a level, or a list of the level and its options)
+            plugins = st.get("eslint_plugins") or {}   # (each rule a plugin's is from a plugin it names, pinned beside ESLint)
+            self.assertTrue(all(r.split("/")[0] in plugins for r in st.get("eslint") or {} if "/" in r), key)
+            self.assertTrue(all(pkg in checks.tools()["eslint"]["with"] for pkg in plugins.values()), key)
             self.assertFalse(st.get("ruff") or st.get("pyright") or st.get("check"), key)   # (none of Code Validation's)
             s = checks.SCHEMA.settings[key]
             self.assertEqual((s.kind, s.tool, s.on), ("toggle", "webcheck", bool(st.get("on"))), key)
@@ -9025,6 +9049,21 @@ class StandardsTests(unittest.TestCase):
             self.assertEqual((s.kind, s.tool, s.found), ("toggle", "typecheck", key), key)
             self.assertEqual(checks.tools()[key]["get"], "pip", key)
         self.assertEqual(set(checks.tools()["flake8"]["plugins"]), set(standards.FLAKE8_PLUGINS))
+
+    def test_a_tools_rules_from_the_standards_leave_the_projects_own_as_they_are(self):
+        """rules_of: each rule of a standard that's on, but one the project's own settings set; eslint_plugins: the
+        plugins their rules are from."""
+        from callboard import standards
+        self.assertEqual(standards.rules_of([], "eslint", {}), {})
+        bugs = standards.rules_of(["js_likely_bugs"], "eslint", {"radix": "off"})
+        self.assertEqual(bugs["no-promise-executor-return"], "error")
+        self.assertEqual(bugs["regexp/no-super-linear-backtracking"], "error")
+        self.assertNotIn("radix", bugs)   # (the project's own: off, as it set it)
+        self.assertEqual(standards.rules_of(["js_conventions"], "eslint", {})["eqeqeq"], ["error", "smart"])
+        self.assertEqual(standards.rules_of(["js_conventions"], "pyright", {}), {})
+        self.assertEqual(standards.eslint_plugins(["js_conventions"]), {})
+        self.assertEqual(standards.eslint_plugins(["js_conventions", "js_likely_bugs"]), {"regexp": "eslint-plugin-regexp"})
+        self.assertEqual(standards.pyright_rules(["likely_bugs"], {}), standards.rules_of(["likely_bugs"], "pyright", {}))
 
     def test_ruff_is_told_the_standards_rules_beside_the_projects_own(self):
         from callboard import standards
@@ -9687,7 +9726,7 @@ class CatalogTests(unittest.TestCase):
         css = _read(os.path.join(DEVLIB, "devui.css"), encoding="utf-8")
         body = html[html.index("function ruleList("):html.index("function gateCard(")]
         for said in ('class: "rx pen"', '"aria-label": "Change: " + ruleWords(r)', 'class: "rule editing", onfocusout: left', 'ev.key === "Escape"', 'ev.key === "Enter"',
-                     '" (set on another row)"', "stricterRow(now, r.floor)", "barsClash(now, m, s.kind)", 'h("div", {class: "ehead"}, words)', 'h("b", {class: "val"}',
+                     '" (set on another row)"', "stricterRow(nowRow, r.floor)", "barsClash(nowRow, m, s.kind)", 'h("div", {class: "ehead"}, words)', 'h("b", {class: "val"}',
                      "DRAFT._edit = {at: key, row,", "if (!keep()) return;"):
             self.assertIn(said, body)
         self.assertNotIn('"Save"', body)   # (kept as it's left: the page's own Save writes the file)
@@ -9754,7 +9793,7 @@ class CatalogTests(unittest.TestCase):
         self.assertNotIn('"In effect"', pill[:600])   # (the file's own rule holding says nothing: only a winner is named)
         self.assertIn('return won ? pill("lyr " + won.from, LAYER_NAMES[won.from] + " \\u00b7 " + ruleValue(won), key) : h("span", {});', pill[:600])
         rules = html[html.index("function ruleList("):html.index("function gateCard(")]
-        for said in ("if (r.ghost && !editing) continue;", "lyrPill(now, r, eff, rkey)", "openEdit(under)"):
+        for said in ("if (r.ghost && !isEditing) continue;", "lyrPill(now, r, eff, rkey)", "openEdit(under)"):
             self.assertIn(said, rules)
         # In effect and Baseline go through the file tabs' own layout (catRow, catPanel, gatesSec, ruleList), read only:
         # their rules are a draft built from what holds (viewDraft), and no list of their own is kept beside it
@@ -9900,7 +9939,7 @@ class CatalogTests(unittest.TestCase):
                      'x.matches(":popover-open")', 'if (want.has("info_popovers") && opened === false) say("info_popovers"'):
             self.assertIn(said, probes)
         # every builder of an option's row goes through it: none draws a row with a field and no info button
-        for row in ('const row = (what, sub, body, pill) => withInfo(h("div", {class: "brow"}', 'const srow = (what, det, field) => withInfo(h("div", {class: "row"}',
+        for row in ('const row = (what, sub, body, trailer) => withInfo(h("div", {class: "brow"}', 'const srow = (what, det, field) => withInfo(h("div", {class: "row"}',
                     '(folded.has(name) ? awayRows : rows).push(withInfo(h("div", {class: "row"}', 'out.push(withInfo(h("div", {class: "rule"}'):
             self.assertIn(row, html)
         self.assertEqual(html.count('h("div", {class: "brow"}'), html.count('withInfo(h("div", {class: "brow"}'))
@@ -12469,7 +12508,7 @@ const doc = (...els) => ({ body: { querySelectorAll: () => els } });
         # (style-sample.js asks it of every page it opens, opens one that hasn't finished once more, and compares none that still hasn't)
         js = _read(os.path.join(DEVLIB, "style-sample.js"), encoding="utf-8")
         for bit in ("await watch(ctx);", "const failed = await unfinished(p, NOT_DRAWN);", "return open(browser, look, page, width, side, media, true);", 'if (side === "before" && !ofData(req)) {',
-                    'const c = failed ? { same: false } : await compared(before, after, tag + "-diff.png");', "plan.not_drawn"):
+                    'const c = sideFailed ? { same: false } : await compared(before, after, tag + "-diff.png");', "plan.not_drawn"):
             self.assertIn(bit, js, bit)
 
     def test_a_look_missing_on_one_side_is_cropped_round_the_same_part_of_its_page(self):
@@ -24334,6 +24373,22 @@ class WebCheckEdgeTests(unittest.TestCase):
             self.assertEqual("eslint" in self.jobs, on, self.jobs)
             if on:
                 self.assertTrue(self.jobs["eslint"]["inline"])
+
+    def test_the_standards_that_are_on_lay_their_rules_over_the_projects_own(self):
+        """[dhtml] js_likely_bugs on: the job carries its ESLint rules (with the plugin they're from), but a rule the
+        package.json's own settings set, which holds as it's set there; off, nothing."""
+        own = '{"eslint": {"rules": {"radix": "off"}}}'
+        for on in (True, False):
+            folder = self.project(f"[dhtml]\nfolders = [\"web\"]\njs_likely_bugs = {str(on).lower()}\n\n",
+                                  **{"package.json": own, "web/a.js": "export const a = 1;\n"})
+            self.web(folder)
+            std = self.jobs["eslint"]["standards"]
+            if on:
+                self.assertEqual(std["eslint"]["rules"]["no-promise-executor-return"], "error")
+                self.assertNotIn("radix", std["eslint"]["rules"])
+                self.assertEqual(std["eslint"]["plugins"], {"regexp": "eslint-plugin-regexp"})
+            else:
+                self.assertEqual(std, {"eslint": {"rules": {}, "plugins": {}}})
 
     def test_a_run_waiting_its_turn_shows_the_other_runs_bar_as_it_goes(self):
         """The turn's bar (checks.under_way's ``bar``): the run holding the turn shares its bar's changes beside it

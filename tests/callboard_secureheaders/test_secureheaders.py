@@ -673,7 +673,7 @@ def _repeat_in_repeat(p: str) -> str:
     i, n = 0, len(p)
 
     def take(atom, unbounded: bool, optional: bool) -> None:
-        start, chars, repeats, must, _ = atom
+        _, chars, repeats, must, _ = atom
         stack[-1][2][-1].append((set(chars), set(chars) if unbounded else set(repeats), must and not optional))
 
     while i < n:

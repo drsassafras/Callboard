@@ -172,6 +172,8 @@ not_run = "fail"
 
 [dhtml]
 inline_scripts = true
+js_conventions = true
+js_likely_bugs = true
 
 [dhtml.dev]
 errors = "fail"

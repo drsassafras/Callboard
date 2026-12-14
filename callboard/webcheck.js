@@ -9,8 +9,8 @@
 // in a finding; "made": true for one the project's plan made, which has no line of the project's to name), "targets"
 // (the browsers, a Browserslist query), "graceful" (what a target lacks but the pages can do without: {feature: why}; a CSS feature by its caniuse name, a
 // page's by its MDN path (html.…), a script's as js.<what the script asks for>),
-// "settings" (the tool's own, from the project's package.json), "inline" (ESLint reads each page's own script too), and
-// for TypeScript "tsconfig", for axe-core "a11y".
+// "settings" (the tool's own, from the project's package.json), "inline" (ESLint reads each page's own script too),
+// "standards" (the rules the standards that are on lay over ESLint's own: {"eslint": {"rules", "plugins"}}), and for TypeScript "tsconfig", for axe-core "a11y".
 // What it prints: one JSON object, {"version", "findings": [{"path", "line", "col", "severity", "message", "code"}]}
 // or {"error": why it couldn't run}. Nothing here decides what a finding is held as: callboard.toml's rules do.
 //
@@ -141,6 +141,8 @@ function eslintConfig(node = []) {
   const presets = { "@eslint/js:recommended": () => need("@eslint/js").configs.recommended,
     "eslint-plugin-compat:flat/recommended": () => need("eslint-plugin-compat").configs["flat/recommended"] };
   const globals = need("globals");
+  const std = (JOB.standards || {}).eslint || {};   // (the standards' rules, and the plugins they're from: under the project's own)
+  const plugins = Object.fromEntries(Object.entries(std.plugins || {}).map(([prefix, pkg]) => [prefix, need(pkg)]));
   // (what a target lacks but the scripts can do without, as "graceful" names it: js.<what the script asks for>, the
   // name eslint-plugin-compat finds it by. The script asks whether it's there first: that's what makes it one)
   const graceful = Object.keys(JOB.graceful || {}).filter((id) => id.startsWith("js.")).map((id) => id.slice(3));
@@ -151,7 +153,7 @@ function eslintConfig(node = []) {
     }),
     { languageOptions: { ecmaVersion: own.ecmaVersion, sourceType: own.sourceType },
       ...(own.reportUnusedDisableDirectives === undefined ? {} : { linterOptions: { reportUnusedDisableDirectives: own.reportUnusedDisableDirectives ? "error" : "off" } }),
-      settings: { browserslistOpts: { path: JOB.packages }, lintAllEsApis: true, polyfills: graceful }, rules: own.rules || {} },
+      settings: { browserslistOpts: { path: JOB.packages }, lintAllEsApis: true, polyfills: graceful }, plugins, rules: { ...(std.rules || {}), ...(own.rules || {}) } },
     { ...(node.length ? { ignores: node } : {}), languageOptions: { globals: { ...globals.browser, ...(own.globals || {}) } } },
     ...(node.length ? [{ files: node, languageOptions: { sourceType: "commonjs", globals: { ...globals.node, ...(own.globals || {}) } } }] : []),
   ];

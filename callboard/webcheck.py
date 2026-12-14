@@ -28,7 +28,9 @@ What it reads:
                        makes) and {"a11y": {"servers", "pages", "wait_for", "settle"}} (the pages the accessibility check
                        draws: callboard/webcheck.js's axe); without one, axe-core draws each .html file as it is.
     [dhtml] <standard> the rule sets of callboard/standards.toml that are DHTML's (``tool = "webcheck"``), each a toggle:
-                       inline_scripts, ESLint on the script inside each page's <script> tags too.
+                       inline_scripts, ESLint on the script inside each page's <script> tags too; js_conventions,
+                       js_likely_bugs, ESLint's rules (and a plugin's) laid over the project's own: a rule
+                       the project's own settings set holds as they set it.
 
 CALLBOARD_WEB_TARGETS names another key of the package.json to take the targets from (a run a year ahead:
 "futureBrowserslist"); CALLBOARD_CHROMIUM a Chromium of this computer's for the accessibility check, in place of
@@ -77,6 +79,14 @@ def standards_on(rules) -> list[str]:
     if rules is None:
         return []
     return [k for k in standards.catalog("webcheck") if checks.ticked(rules, k)]
+
+
+def standard_rules(rules, package: dict) -> dict:
+    """What the standards that are on add to ESLint's own settings for the run: {"eslint": {"rules", "plugins"}}, each
+    rule one the project's own settings (``package``'s) don't set already."""
+    on = standards_on(rules)
+    own = (package.get("eslint") or {}).get("rules") or {}
+    return {"eslint": {"rules": standards.rules_of(on, "eslint", own), "plugins": standards.eslint_plugins(on)}}
 
 
 def inline(rules) -> bool:
@@ -468,6 +478,7 @@ def main() -> int:
                # its run's options, the page checks' when they're run here: the checks to leave out, how long each page is watched)
                "flags": {"typescript": toolsettings.flags("typescript", tool_layers)},
                "inline": inline(rules),   # (ESLint on each page's own script too: standards.toml's inline)
+               "standards": standard_rules(rules, package),   # (the rules the standards that are on lay over each tool's own)
                "axe": toolsettings.overrides("axe", tool_layers),
                "skip": (toolsettings.in_effect(tool_layers).get("pages_skip") or {}).get("value")}
         waits = (toolsettings.in_effect(tool_layers).get("pages_wait") or {}).get("value")

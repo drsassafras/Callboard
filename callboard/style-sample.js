@@ -146,29 +146,29 @@ const failures = (opened) => {
 // opened ({id, index}), opened here too, its bubble marked whether it wears the look or not (the Before may not have
 // it at all). Then {opened: {id, index}}, the part left open for the pictures (shut closes it).
 async function find(p, f, want) {
-  return p.evaluate(([f, want, part]) => {
+  return p.evaluate(([spec, sought, part]) => {
     const seen = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
     const wearing = () => {
       let els = [];
-      if (f.how === "selector") {
-        for (const s of f.selectors) { try { els = els.concat([...globalThis.document.querySelectorAll(s)]); } catch { /* a selector the browser can't take */ } }
-      } else if (f.how === "animation") {   // (an @keyframes: the first element running it)
-        els = [...globalThis.document.querySelectorAll("*")].filter((el) => globalThis.getComputedStyle(el).animationName.split(/,\s*/).includes(f.name));
-      } else if (f.how === "style") {
-        const re = new RegExp(f.pattern);
+      if (spec.how === "selector") {
+        for (const s of spec.selectors) { try { els = els.concat([...globalThis.document.querySelectorAll(s)]); } catch { /* a selector the browser can't take */ } }
+      } else if (spec.how === "animation") {   // (an @keyframes: the first element running it)
+        els = [...globalThis.document.querySelectorAll("*")].filter((el) => globalThis.getComputedStyle(el).animationName.split(/,\s*/).includes(spec.name));
+      } else if (spec.how === "style") {
+        const re = new RegExp(spec.pattern);
         els = [...globalThis.document.querySelectorAll("[style]")].filter((el) => re.test((el.getAttribute("style") || "").replace(/\s*([:;,])\s*/g, "$1")));
       }
       return els.find(seen);
     };
     globalThis.document.querySelectorAll("[data-style-sample]").forEach((x) => x.removeAttribute("data-style-sample"));
-    if (f.open && part) {   // ([style] opens: the part, what opens it, the attribute that names each opener)
+    if (spec.open && part) {   // ([style] opens: the part, what opens it, the attribute that names each opener)
       const pop = globalThis.document.querySelector(part.part);
       const btns = [...globalThis.document.querySelectorAll(part.by)].filter(seen);
       const idOf = (b) => (part.id ? b.getAttribute(part.id) : null);
-      const tries = want ? [btns.find((b) => part.id && idOf(b) === want.id) || btns[want.index]].filter(Boolean) : btns;
+      const tries = sought ? [btns.find((b) => part.id && idOf(b) === sought.id) || btns[sought.index]].filter(Boolean) : btns;
       for (const b of tries) {
         b.click();   // (pinned open, as the app does it)
-        if (pop && seen(pop) && (want || wearing())) {
+        if (pop && seen(pop) && (sought || wearing())) {
           pop.setAttribute("data-style-sample", "");
           return { opened: { id: idOf(b), index: btns.indexOf(b) } };
         }
@@ -195,10 +195,10 @@ async function shut(p) {
 const FORCED = ["hover", "focus", "focus-visible", "focus-within", "active"];
 async function force(p, f, on) {
   if (!f.states || !f.states.length) return true;
-  const got = await p.evaluate(([targets, on]) => {
+  const got = await p.evaluate(([targets, toForce]) => {
     const el = globalThis.document.querySelector("[data-style-sample]");
     const marked = [...globalThis.document.querySelectorAll("[data-style-state]")];
-    if (!on) {
+    if (!toForce) {
       for (const t of marked) {
         for (const s of ["checked", "disabled", "indeterminate"]) if (t.hasAttribute("data-was-" + s)) { t[s] = t.getAttribute("data-was-" + s) === "1"; t.removeAttribute("data-was-" + s); }
         t.removeAttribute("data-style-state");
@@ -233,23 +233,23 @@ async function force(p, f, on) {
   const root = (await cdp.send("DOM.getDocument", { depth: -1 })).root.nodeId;
   const ids = (await cdp.send("DOM.querySelectorAll", { nodeId: root, selector: on ? "[data-style-state]" : "[data-style-forced]" })).nodeIds;
   for (const nodeId of ids) await cdp.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: on ? got.pseudo.filter((s) => FORCED.includes(s)) : [] });
-  await p.evaluate((on) => {   // (which elements are forced, so they're let go of after)
-    if (on) globalThis.document.querySelectorAll("[data-style-state]").forEach((t) => t.setAttribute("data-style-forced", ""));
+  await p.evaluate((toForce) => {   // (which elements are forced, so they're let go of after)
+    if (toForce) globalThis.document.querySelectorAll("[data-style-state]").forEach((t) => t.setAttribute("data-style-forced", ""));
     else globalThis.document.querySelectorAll("[data-style-forced]").forEach((t) => t.removeAttribute("data-style-forced"));
   }, on);
-  await p.evaluate(() => new Promise((ok) => globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(ok))));   // (its styles, and any transition, begun)
+  await p.evaluate(() => new Promise((ok) => { globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(ok)); }));   // (its styles, and any transition, begun)
   return got.ok;
 }
 // Every animation and transition on the page paused ``at`` (0 to 1) of its run (one round of one that repeats):
 // how many there were, so a filmstrip of a look that moves nothing says it caught nothing.
 async function seek(p, at) {
-  return p.evaluate((at) => {
+  return p.evaluate((seekAt) => {
     const all = globalThis.document.getAnimations();
     for (const a of all) {
       a.pause();
       const t = a.effect ? a.effect.getComputedTiming() : null, delay = a.effect ? a.effect.getTiming().delay || 0 : 0;
       const d = t ? (isFinite(t.activeDuration) && t.activeDuration > 0 ? t.activeDuration : Number(t.duration) || 0) : 0;
-      a.currentTime = delay + d * at;
+      a.currentTime = delay + d * seekAt;
     }
     return all.length;
   }, at);
@@ -261,13 +261,13 @@ async function seek(p, at) {
 // coming out the same Before and After, so it isn't "the same" (caught: false), and the maintainer judges it. Whether
 // the rule was found.
 async function rule(p, look, off) {
-  return p.evaluate(([look, off]) => {
+  return p.evaluate(([theLook, turnedOff]) => {
     const norm = (s) => String(s || "").replace(/'/g, '"').replace(/\s*([,>+~])\s*/g, "$1").replace(/\s+/g, " ").trim();
-    const body = look.slice(4), cut = body.lastIndexOf(" | ");
+    const body = theLook.slice(4), cut = body.lastIndexOf(" | ");
     const ctx = cut >= 0 ? norm(body.slice(0, cut)) : "", sel = norm(cut >= 0 ? body.slice(cut + 3) : body);
     globalThis.__sampleOff = globalThis.__sampleOff || [];
-    if (!off) {
-      for (const [r, text] of globalThis.__sampleOff) r.style ? (r.style.cssText = text) : null;
+    if (!turnedOff) {
+      for (const [r, text] of globalThis.__sampleOff) if (r.style) r.style.cssText = text;
       for (const [sheet, at, text] of globalThis.__sampleOff.filter((x) => x.length === 3).reverse()) sheet.insertRule(text, at);
       globalThis.__sampleOff = [];
       return true;
@@ -346,20 +346,20 @@ async function anchor(ss) {
 // another mark framed (the anchor of a side the look isn't on: anchor), as another.
 const FRAME_H = 160;
 async function frame(p, fit, from, to) {
-  return p.evaluate(([least, fit, from, to]) => {
+  return p.evaluate(([least, fitTo, fromAt, toAt]) => {
     const doc = globalThis.document;
-    doc.querySelectorAll("[" + to + "]").forEach((x) => x.removeAttribute(to));
-    const el = doc.querySelector("[" + from + "]");
+    doc.querySelectorAll("[" + toAt + "]").forEach((x) => x.removeAttribute(toAt));
+    const el = doc.querySelector("[" + fromAt + "]");
     if (!el) return false;
     let f = el;
     for (let a = el; a && a !== doc.body && a !== doc.documentElement; a = a.parentElement) {
       const r = a.getBoundingClientRect();
-      if (r.height > fit) break;
+      if (r.height > fitTo) break;
       if (!r.width || !r.height) continue;   // (display: contents, drawn by its children)
       f = a;
       if (r.height >= least) break;
     }
-    f.setAttribute(to, "");
+    f.setAttribute(toAt, "");
     return true;
   }, [FRAME_H, fit, from || "data-style-sample", to || "data-style-frame"]);
 }
@@ -367,12 +367,12 @@ async function frame(p, fit, from, to) {
 // Where the marked element is on the page (page coordinates), or null (``mark``: another mark, data-style-anchor). The
 // look's own mark is given with its frame (frame): the box round both; another, with the frame ``framed`` names.
 async function box(p, mark, framed) {
-  return p.evaluate(([mark, framed]) => {
+  return p.evaluate(([markSel, inFrame]) => {
     const doc = globalThis.document;
-    const el = doc.querySelector("[" + mark + "]");
+    const el = doc.querySelector("[" + markSel + "]");
     if (!el) return null;
     const rect = (e) => { const r = e.getBoundingClientRect(); return r.width && r.height ? { x: r.left + globalThis.scrollX, y: r.top + globalThis.scrollY, w: r.width, h: r.height } : null; };
-    const b = rect(el), f = framed ? doc.querySelector("[" + framed + "]") : null, fb = f && f !== el ? rect(f) : null;
+    const b = rect(el), f = inFrame ? doc.querySelector("[" + inFrame + "]") : null, fb = f && f !== el ? rect(f) : null;
     if (!b || !fb) return b;
     const x = Math.min(b.x, fb.x), y = Math.min(b.y, fb.y);
     return { x, y, w: Math.max(b.x + b.w, fb.x + fb.w) - x, h: Math.max(b.y + b.h, fb.y + fb.h) - y };
@@ -428,9 +428,9 @@ async function compare(before, after, diffFile) {
   if (!before || !after) return { same: false };
   const a = fs.readFileSync(path.join(OUT, before)), b = fs.readFileSync(path.join(OUT, after));
   if (a.equals(b)) return { same: true };
-  const r = await judge.evaluate(async ([a, b]) => {
+  const r = await judge.evaluate(async ([srcA, srcB]) => {
     const load = (src) => new Promise((ok, no) => { const i = new globalThis.Image(); i.onload = () => ok(i); i.onerror = no; i.src = src; });
-    const [ia, ib] = await Promise.all([load(a), load(b)]);
+    const [ia, ib] = await Promise.all([load(srcA), load(srcB)]);
     const w = Math.max(ia.width, ib.width), h = Math.max(ia.height, ib.height);
     const px = (img) => { const c = globalThis.document.createElement("canvas"); c.width = w; c.height = h; const g = c.getContext("2d"); g.drawImage(img, 0, 0); return g.getImageData(0, 0, w, h); };
     const da = px(ia), db = px(ib), out = new globalThis.ImageData(w, h);
@@ -502,7 +502,7 @@ async function drained() {
       if (failed) throw failed;
       if (!tasks.length) {
         if (!busy) { wake(); return; }
-        await new Promise((ok) => idle.push(ok));
+        await new Promise((ok) => { idle.push(ok); });
         continue;
       }
       tasks.sort((a, b) => a.rank - b.rank || a.seq - b.seq);
@@ -536,11 +536,11 @@ async function drained() {
     comparing = c.catch(() => {});
     return c;
   };
-  const pair = async (label, before, after, tag, clip, aligned, caught, failed, placed) => {
+  const pair = async (label, before, after, tag, clip, aligned, caught, sideFailed, placed) => {
     // (a side that didn't finish drawing: not compared, and never "the same" — the capture failed, not the look)
-    const c = failed ? { same: false } : await compared(before, after, tag + "-diff.png");
+    const c = sideFailed ? { same: false } : await compared(before, after, tag + "-diff.png");
     return { label, before, after, same: c.same, diff: c.diff || null, px: c.px || 0, areas: c.areas || 0, clip: clip || null,
-      ...(aligned === false ? { aligned: false } : {}), ...(caught === false ? { caught: false } : {}), ...(failed ? { failed } : {}),
+      ...(aligned === false ? { aligned: false } : {}), ...(caught === false ? { caught: false } : {}), ...(sideFailed ? { failed: sideFailed } : {}),
       ...(placed ? { placed } : {}) };
   };
   const done = new Set();
@@ -587,7 +587,7 @@ async function drained() {
   // known for a page once it and every page before it have been looked through (settled)
   const found = plan.pages.map(() => ({})), waiting = {};   // (found: each page's looks, by side; waiting: its pictures still to take)
   let settled = 0;
-  const settle = () => {
+  const drain = () => {
     while (settled < plan.pages.length && sides.every((sd) => found[settled][sd])) {
       const pg = plan.pages[settled], groups = {};
       for (const sd of sides) for (const id of found[settled][sd]) if (!(id in where)) where[id] = pg;
@@ -618,10 +618,10 @@ async function drained() {
       // (a look that can't be photographed — its page didn't open, or something on it threw — is said on that look alone,
       // error: why; every other look goes on: the sample isn't lost for one)
       const why = (e) => String((e && e.message) || e).split("\n")[0].slice(0, 300);
-      let failed = null;
+      let lookFailed = null;
       try {
         for (const side of SIDES) open_[side] = await open(browser, look, pg, Number(width), side, media);
-        failed = failures(open_);
+        lookFailed = failures(open_);
       } catch (e) {
         for (const it of list) got.push({ it, pg, g: {}, label: "", part: "", error: "the page didn't open: " + why(e) });
       }
@@ -641,30 +641,30 @@ async function drained() {
           if (!opened && await anchor(ss)) for (const side of SIDES) ss[side].anchored = true;   // (a side it isn't on: cropped round the same part of the page)
           const states = (it.find.states || []).map((t) => t[1].join("+")).join(", ");
           const frames = it.find.frames || [null];
-          for (const at of frames) {
+          for (const frameAt of frames) {
             let moving = 0;
-            if (at !== null) for (const side of SIDES) moving += await seek(ss[side].p, at);
-            const part = (at === null ? "" : "-f" + Math.round(at * 100)) + (states ? "-state" : "");
-            const opts = at === null ? null : { animations: "allow" };   // (a filmstrip's frame: everything paused just there, by seek)
+            if (frameAt !== null) for (const side of SIDES) moving += await seek(ss[side].p, frameAt);
+            const part = (frameAt === null ? "" : "-f" + Math.round(frameAt * 100)) + (states ? "-state" : "");
+            const opts = frameAt === null ? null : { animations: "allow" };   // (a filmstrip's frame: everything paused just there, by seek)
             const g = await shoot(ss, (side) => "look" + it.id + "-" + tag + part + "-" + side + ".png", opts);
-            const label = (states ? " · " + states : "") + (at === null ? "" : " · " + Math.round(at * 100) + "% through");
+            const label = (states ? " · " + states : "") + (frameAt === null ? "" : " · " + Math.round(frameAt * 100) + "% through");
             // (a stylesheet's look: photographed again without it, After; the same picture means this spot doesn't show it)
             let shows = true;
             if (it.look.startsWith("css ") && g.after && ss.after && ss.after.box) {
               const p = ss.after.p;
               if (await rule(p, it.look, true)) {
-                if (at !== null) await seek(p, at);
+                if (frameAt !== null) await seek(p, frameAt);
                 const bare = "look" + it.id + "-" + tag + part + "-bare.png";
                 let took = true;   // (the same crop as the After's, so the two line up pixel for pixel)
                 try { await p.screenshot({ ...SHOT, ...(opts || {}), path: path.join(OUT, bare), clip: g.clips.after, fullPage: true, timeout: 15000 }); }
                 catch { took = false; }
                 await rule(p, it.look, false);
-                if (at !== null) await seek(p, at);
+                if (frameAt !== null) await seek(p, frameAt);
                 shows = !took || !(await compared(g.after, bare, bare.replace(".png", "-diff.png"))).same;
                 for (const f of [bare, bare.replace(".png", "-diff.png")]) fs.rmSync(path.join(OUT, f), { force: true });
               } else shows = false;   // (its rule not found on the page to take off: nothing proves the picture shows it)
             }
-            got.push({ it, pg, g, label, part, caught: caught && shows && (at === null || moving > 0) });
+            got.push({ it, pg, g, label, part, caught: caught && shows && (frameAt === null || moving > 0) });
           }
           for (const side of SIDES) await force(ss[side].p, it.find, false);
           if (opened) for (const side of SIDES) await shut(ss[side].p);
@@ -676,7 +676,7 @@ async function drained() {
       for (const side of SIDES) if (open_[side]) await open_[side].ctx.close().catch(() => {});
       say({ page: lookName(look) + ": " + pg, busy: busy });
       for (const x of got) {
-        x.pair = x.error ? { label: lookName(look) + " · " + pageName(pg), before: null, after: null, same: false, error: x.error } : x.g.before || x.g.after ? await pair(lookName(look) + " · " + pageName(pg) + x.label, x.g.before || null, x.g.after || null, "look" + x.it.id + "-" + tag + x.part, x.g.clip, x.g.aligned, x.caught, failed, x.g.placed) : null;
+        x.pair = x.error ? { label: lookName(look) + " · " + pageName(pg), before: null, after: null, same: false, error: x.error } : x.g.before || x.g.after ? await pair(lookName(look) + " · " + pageName(pg) + x.label, x.g.before || null, x.g.after || null, "look" + x.it.id + "-" + tag + x.part, x.g.clip, x.g.aligned, x.caught, lookFailed, x.g.placed) : null;
       }
       shot[n] = { look, got };
       if (!--waiting[pg]) {
@@ -686,7 +686,7 @@ async function drained() {
       }
     });
   }
-  if (!items.length) settle();
+  if (!items.length) drain();
   for (const side of sides) {
     plan.pages.forEach((pg, at) => queue(at + 0.5, async () => {
       const { ctx, p } = await open(browser, first, pg, 1280, side);
@@ -700,7 +700,7 @@ async function drained() {
       await ctx.close();
       say({ page: "finding the looks: " + pg + (side === "before" ? " (before)" : ""), busy: busy });
       found[at][side] = ids;
-      settle();
+      drain();
     }));
   }
   // Each look seen on whole pages: the page Before (the approved app, whole) and After, once for all of them.
@@ -713,24 +713,24 @@ async function drained() {
       queue(Infinity, async () => {
         const file = (side) => "page-" + pg + "-" + tag + "-" + side + ".png";
         const after = file("after");
-        let ctx, p, failed;
-        ({ ctx, p, failed } = await open(browser, look, pg, 1280, "after"));
-        const afterFailed = failed;
+        let ctx, p, openFailed;
+        ({ ctx, p, failed: openFailed } = await open(browser, look, pg, 1280, "after"));
+        const afterFailed = openFailed;
         await p.screenshot({ ...SHOT, path: path.join(OUT, after) });
         await ctx.close();
-        let pair;
-        if (!plan.before) pair = { before: null, same: false, diff: null, ...(afterFailed ? { failed: { after: afterFailed } } : {}) };
+        let fixedPair;
+        if (!plan.before) fixedPair = { before: null, same: false, diff: null, ...(afterFailed ? { failed: { after: afterFailed } } : {}) };
         else {
           let before = file("before");
-          ({ ctx, p, failed } = await open(browser, look, pg, 1280, "before"));
+          ({ ctx, p, failed: openFailed } = await open(browser, look, pg, 1280, "before"));
           try { await p.screenshot({ ...SHOT, path: path.join(OUT, before), timeout: 15000 }); } catch { before = null; }   // (it couldn't draw)
           await ctx.close();
-          const bad = failures({ before: { failed }, after: { failed: afterFailed } });
+          const bad = failures({ before: { failed: openFailed }, after: { failed: afterFailed } });
           const c = bad ? { same: false } : await compared(before, after, file("diff"));
-          pair = { before, same: c.same, diff: c.diff || null, px: c.px || 0, areas: c.areas || 0, ...(bad ? { failed: bad } : {}) };
+          fixedPair = { before, same: c.same, diff: c.diff || null, px: c.px || 0, areas: c.areas || 0, ...(bad ? { failed: bad } : {}) };
         }
         say({ page: lookName(look) + ": " + pg, busy: busy });
-        fixed[n] = { look, pg, after, pair };
+        fixed[n] = { look, pg, after, pair: fixedPair };
       });
     }
   }
