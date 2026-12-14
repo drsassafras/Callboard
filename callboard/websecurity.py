@@ -269,6 +269,8 @@ def draw(root: str) -> str:
                 checks.getting_ready(BAR, "drawing the pages in Chromium", min(done, of), of)
             now = ""
     rc = proc.wait()
+    if proc.stdout is not None:
+        proc.stdout.close()
     cut = not late.is_alive()
     late.cancel()
     if cut:

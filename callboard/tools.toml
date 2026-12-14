@@ -308,6 +308,9 @@ get = "npm"
 package = "typescript"
 upstream = "npm"
 
+[typescript.with]
+"@types/node" = "26.6.12"
+
 [htmlvalidate]
 name = "html-validate"
 config = "package.json"

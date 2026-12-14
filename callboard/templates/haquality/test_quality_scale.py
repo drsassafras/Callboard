@@ -1,7 +1,7 @@
 """Home Assistant quality tests (a shared test from callboard: haquality): what every Home Assistant integration should
 do, tried in a real Home Assistant — the tests of the Integration Quality Scale that are the same for every
 integration, so no project writes them again. Run by the project's own tests, in Home Assistant's test harness
-(pytest-homeassistant-custom-component, with asyncio_mode = "auto"), each check a test of its own (test_<check>).
+(pytest-homeassistant, or before 2026.11 pytest-homeassistant-custom-component; asyncio_mode = "auto"), each check a test of its own (test_<check>).
 
 Nothing is asked of the project: the config entry these tests set up is the one its own tests already make, found by
 looking — the first there is of
@@ -163,7 +163,7 @@ def _entry(request: Any, domain: str) -> tuple[Any, str]:
     fixture's, else the one its own tests make."""
     said = _settings()
     if said is not None:
-        return _ha("pytest_homeassistant_custom_component.common").MockConfigEntry(
+        return _kit().MockConfigEntry(
             domain=domain, title=said.get("title") or domain, data=said.get("data") or {}, options=said.get("options") or {}, unique_id=said.get("unique_id") or None), "tests/quality_scale.json"
     for name in ("mock_config_entry", "config_entry"):
         try:
@@ -195,6 +195,15 @@ def _wanted(check: str) -> None:
 def _ha(name: str) -> Any:
     """One of Home Assistant's modules (or its test harness's), loaded when a check needs it."""
     return importlib.import_module(name)
+
+
+def _kit() -> Any:
+    """The test harness's helpers: Home Assistant's own kit (pytest-homeassistant, 2026.11 and later), else the
+    community's that stood in for it before."""
+    try:
+        return _ha("pytest_homeassistant.common")
+    except ImportError:
+        return _ha("pytest_homeassistant_custom_component.common")
 
 
 @pytest.fixture(autouse=True)

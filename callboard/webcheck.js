@@ -258,14 +258,39 @@ async function eslint() {
 
 // ---------------------------------------------------------------- TypeScript
 // tsc on the project's jsconfig.json or tsconfig.json (checkJs: the scripts as they are, no build): what it finds in any
-// of the scripts it names counts, since they share their globals.
+// of the scripts it names counts, since they share their globals. With "inline", each page's own scripts are checked
+// with them, each on its own (a module of its own, so two pages' names never meet) and laid where it stands in the
+// page, so what tsc says is at the page's line and column. Node's own types ride beside TypeScript (@types/node, pinned
+// with it): a config that names them ("types": ["node"]) gets them.
 function typescript() {
   const tsc = path.join(path.dirname(from.resolve("typescript/package.json")), "bin", "tsc");
   const base = path.dirname(JOB.tsconfig);
-  const got = require("child_process").spawnSync(process.execPath, [tsc, "-p", JOB.tsconfig, "--noEmit", "--pretty", "false", ...((JOB.flags || {}).typescript || [])], { encoding: "utf8", cwd: base });
+  const pages = new Map(), made = [];   // (a page's script, as tsc reads it -> the page; the scripts laid out)
+  let config = JOB.tsconfig, scratch = "";
+  for (const page of JOB.inline ? filesOf(".html", ".htm").map((f) => path.resolve(f.path)) : []) {
+    pageScripts(fs.readFileSync(page, "utf8")).forEach((s, n) => {
+      if (!scratch) scratch = fs.mkdtempSync(path.join(require("os").tmpdir(), "webcheck-ts-"));
+      const file = path.join(scratch, `${pages.size}-${path.basename(page)}-${n}.mjs`);
+      fs.writeFileSync(file, s.code + "\nexport {};\n");   // (after its last line: what's said of it keeps its place)
+      made.push(file);
+      pages.set(file, page).set(fs.realpathSync(file), page);   // (by either name tsc says it: the temp folder may be a link)
+    });
+  }
+  if (scratch) {   // (the project's config, its scripts and settings as they are, with the pages' laid beside them)
+    config = path.join(scratch, "tsconfig.json");
+    fs.writeFileSync(config, JSON.stringify({ extends: path.resolve(JOB.tsconfig), files: made }));
+  }
+  let types = [];
+  try { types = ["--typeRoots", path.dirname(path.dirname(from.resolve("@types/node/package.json")))]; } catch { /* (not fetched with it) */ }
+  let got;
+  try {
+    got = require("child_process").spawnSync(process.execPath, [tsc, "-p", config, "--noEmit", "--pretty", "false", ...types, ...((JOB.flags || {}).typescript || [])], { encoding: "utf8", cwd: base });
+  } finally {
+    if (scratch) fs.rmSync(scratch, { recursive: true, force: true });
+  }
   if (got.error) throw got.error;
   const shown = (p) => {
-    const r = path.relative(JOB.root, path.resolve(base, p));
+    const at = path.resolve(base, p), r = path.relative(JOB.root, pages.get(at) || at);
     return r && !r.startsWith("..") ? r.split(path.sep).join("/") : p;
   };
   const found = [];
@@ -325,7 +350,7 @@ function compatPlugin() {
   class Compat extends Rule {
     setup() {
       // a feature: its MDN path (as "graceful" names it) and data
-      const at = (id) => [id, id.split(".").reduce((o, k) => (o ? o[k] : undefined), bcd)];
+      const at = (id) => /** @type {[string, any]} */ ([id, id.split(".").reduce((o, k) => (o ? o[k] : undefined), bcd)]);
       const check = (node, what, [id, data], location) => {
         if (!data || graceful[id]) return;
         const missing = lacking(data.__compat, oldest, bcd);

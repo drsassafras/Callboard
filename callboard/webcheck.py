@@ -477,7 +477,7 @@ def main() -> int:
                # (the tools that take theirs another way: TypeScript's as tsc's own flags, axe-core's — it has no file — as
                # its run's options, the page checks' when they're run here: the checks to leave out, how long each page is watched)
                "flags": {"typescript": toolsettings.flags("typescript", tool_layers)},
-               "inline": inline(rules),   # (ESLint on each page's own script too: standards.toml's inline)
+               "inline": inline(rules),   # (ESLint and TypeScript on each page's own script too: standards.toml's inline)
                "standards": standard_rules(rules, package),   # (the rules the standards that are on lay over each tool's own)
                "axe": toolsettings.overrides("axe", tool_layers),
                "skip": (toolsettings.in_effect(tool_layers).get("pages_skip") or {}).get("value")}
@@ -485,8 +485,8 @@ def main() -> int:
         if waits:
             job["a11y"] = dict(a11y, live_wait=waits)
 
-        def ends(key: str) -> tuple[str, ...]:   # (what a tool reads: ESLint each page too, where it reads their own scripts)
-            return TOOLS[key][2] + (TOOLS["htmlvalidate"][2] if key == "eslint" and job["inline"] else ())
+        def ends(key: str) -> tuple[str, ...]:   # (what a tool reads: ESLint and TypeScript each page too, where they read their own scripts)
+            return TOOLS[key][2] + (TOOLS["htmlvalidate"][2] if key in ("eslint", "typescript") and job["inline"] else ())
 
         def reads(key: str) -> list[str]:
             return [f for f in files if f.endswith(ends(key))]

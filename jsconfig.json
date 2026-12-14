@@ -1,0 +1,19 @@
+{
+  // TypeScript's check of callboard's own scripts (callboard tool webcheck, beside ESLint): checkJs, the scripts as they
+  // are (no build, no emit), with the types their JSDoc names in dev/web.d.ts — the dev UI's page script with them (a
+  // page's own script: [dhtml] inline_scripts). Node's own types for the scripts Node runs, the browser's for the pages'.
+  // Not strict: what it finds is a property that isn't there, a call with arguments nothing takes, a value of the wrong kind.
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "target": "es2022",
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "lib": ["es2023", "dom", "dom.iterable"],
+    "types": ["node"],
+    "strict": false,
+    "skipLibCheck": true
+  },
+  "include": ["callboard/**/*.js", "dev/web.d.ts"]
+}

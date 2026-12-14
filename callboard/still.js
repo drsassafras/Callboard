@@ -71,7 +71,7 @@ function fontsFirst(target) {
     const real = globalThis.fetch;
     let ready = null;
     const fonts = () => ready || (ready = new Promise((ok) => {
-      if (globalThis.document.readyState === "complete") ok(); else globalThis.addEventListener("load", ok, { once: true });
+      if (globalThis.document.readyState === "complete") ok(undefined); else globalThis.addEventListener("load", ok, { once: true });
     }).then(() => Promise.all([...globalThis.document.fonts].map((f) => f.load().catch(() => null)))));
     globalThis.fetch = function (input, init) {
       const u = new URL(typeof input === "string" ? input : input.url, globalThis.location.href);

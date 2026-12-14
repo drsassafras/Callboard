@@ -186,9 +186,9 @@ limits = { "lint.mccabe.max-complexity" = 40, "lint.pylint.max-statements" = 150
 # ---------------------------------------------------------------- DHTML's (callboard/webcheck.py): toggles of [dhtml]
 [inline_scripts]
 title = "Scripts inside pages"
-source = "ESLint, on each page's <script>"
-about = "The script inside each page's <script> tags is read by ESLint, as the .js files are, its findings said at the page's lines"
-why = "A page's own script is code like any other, and ESLint reads only .js files: without this, a page that carries its script inside it is never checked."
+source = "ESLint and TypeScript, on each page's <script>"
+about = "The script inside each page's <script> tags is read by ESLint, and by TypeScript where the project keeps a jsconfig.json, as the .js files are, its findings said at the page's lines"
+why = "A page's own script is code like any other, and ESLint and TypeScript read only .js files: without this, a page that carries its script inside it is never checked."
 on = false
 tool = "webcheck"
 needs = ["HTML"]

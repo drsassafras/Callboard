@@ -284,7 +284,7 @@ function ago(t) {
   if (!t) return "";
   const s = Math.floor(Date.now() / 1000 - t);
   if (s < 60) return "just now";
-  const units = [[31557600, "year"], [2629800, "month"], [604800, "week"], [86400, "day"], [3600, "hour"], [60, "minute"]];
+  const units = /** @type {[number, string][]} */ ([[31557600, "year"], [2629800, "month"], [604800, "week"], [86400, "day"], [3600, "hour"], [60, "minute"]]);
   for (const [n, u] of units) if (s >= n) { const k = Math.floor(s / n); return k + " " + u + (k === 1 ? "" : "s") + " ago"; }
   return "";
 }
@@ -440,7 +440,7 @@ function fitLogo() {
   const probe = document.createElement("i"); probe.className = "base"; name.append(probe);
   const base = probe.getBoundingClientRect().bottom; probe.remove();
   const px = Math.round((edge.getBoundingClientRect().bottom - (base - ink)) * 1.15 * 10) / 10;
-  if (px > 0) { tileEl.setAttribute("width", px); tileEl.setAttribute("height", px); }
+  if (px > 0) { tileEl.setAttribute("width", String(px)); tileEl.setAttribute("height", String(px)); }
 }
 // The project this page is for (devui.py's project), so each callboard open is told apart: its icon and name under the logo
 // (the logo itself as it always is), and its icon as a badge on the tab icon's corner, about half its size, drawn on each
@@ -515,15 +515,15 @@ function pickProject(p) {
   }, err => toast(err.message, true));
 }
 document.getElementById("proj").addEventListener("click", () => projList());
-document.getElementById("projlist").addEventListener("keydown", (ev) => {   // (a menu's arrows: the next project, or the one before)
+document.getElementById("projlist").addEventListener("keydown", /** @param {On<KeyboardEvent>} ev */ (ev) => {   // (a menu's arrows: the next project, or the one before)
   if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
-  const items = [...document.querySelectorAll("#projlist [role=menuitem]")], at = items.indexOf(document.activeElement);
+  const items = [...document.querySelectorAll("#projlist [role=menuitem]")], at = items.indexOf(/** @type {Field} */ (document.activeElement));
   if (!items.length) return;
   ev.preventDefault();
   items[(at + (ev.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus();
 });
-document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !document.getElementById("projlist").hidden) { projList(false); document.getElementById("proj").focus(); } });
-document.addEventListener("click", (ev) => { if (!document.getElementById("projlist").hidden && !(ev.target.closest && ev.target.closest("#proj, #projlist"))) projList(false); });
+document.addEventListener("keydown", /** @param {On<KeyboardEvent>} ev */ (ev) => { if (ev.key === "Escape" && !document.getElementById("projlist").hidden) { projList(false); document.getElementById("proj").focus(); } });
+document.addEventListener("click", /** @param {On<MouseEvent>} ev */ (ev) => { if (!document.getElementById("projlist").hidden && !(ev.target.closest && ev.target.closest("#proj, #projlist"))) projList(false); });
 // The hub's top row. A run by hand with a focus: the gate the page shows and the code checked, each a drop-down, and the
 // button beside them, named for what pressing it does with the two as they stand: Check again (the run as it was),
 // Confirm results (another gate picked: this run's results held to its rules are an estimate, and the checks are run as
@@ -1414,12 +1414,12 @@ function withInfo(row, key, name, ...parts) {
   return row;
 }
 const HOVERS = window.matchMedia && window.matchMedia("(hover: hover)").matches;
-document.addEventListener("mouseover", (ev) => { const b = HOVERS && !POPPIN && ev.target.closest && ev.target.closest(".info:not([data-set-info])"); if (b) showInfo(b, false); });
-document.addEventListener("mouseout", (ev) => { const b = HOVERS && !POPPIN && ev.target.closest && ev.target.closest(".info:not([data-set-info])"); if (b && !(ev.relatedTarget && b.contains(ev.relatedTarget))) hideInfo(); });
-document.addEventListener("focusin", (ev) => { const b = !POPPIN && ev.target.closest && ev.target.closest(".info:not([data-set-info])"); if (b) showInfo(b, false); });
-document.addEventListener("focusout", (ev) => { const b = !POPPIN && ev.target.closest && ev.target.closest(".info:not([data-set-info])"); if (b) hideInfo(); });
-document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && POPFOR) hideInfo(); });
-document.addEventListener("click", (ev) => { if (POPPIN && !(ev.target.closest && ev.target.closest(".infopop:not(#set-pop), .info:not([data-set-info])"))) hideInfo(); });
+document.addEventListener("mouseover", /** @param {On<MouseEvent>} ev */ (ev) => { const b = HOVERS && !POPPIN && ev.target.closest && ev.target.closest(".info:not([data-set-info])"); if (b) showInfo(b, false); });
+document.addEventListener("mouseout", /** @param {On<MouseEvent>} ev */ (ev) => { const b = HOVERS && !POPPIN && ev.target.closest && ev.target.closest(".info:not([data-set-info])"); if (b && !(ev.relatedTarget && b.contains(ev.relatedTarget))) hideInfo(); });
+document.addEventListener("focusin", /** @param {On<FocusEvent>} ev */ (ev) => { const b = !POPPIN && ev.target.closest && ev.target.closest(".info:not([data-set-info])"); if (b) showInfo(b, false); });
+document.addEventListener("focusout", /** @param {On<FocusEvent>} ev */ (ev) => { const b = !POPPIN && ev.target.closest && ev.target.closest(".info:not([data-set-info])"); if (b) hideInfo(); });
+document.addEventListener("keydown", /** @param {On<KeyboardEvent>} ev */ (ev) => { if (ev.key === "Escape" && POPFOR) hideInfo(); });
+document.addEventListener("click", /** @param {On<MouseEvent>} ev */ (ev) => { if (POPPIN && !(ev.target.closest && ev.target.closest(".infopop:not(#set-pop), .info:not([data-set-info])"))) hideInfo(); });
 window.addEventListener("resize", reattachInfo);
 const LEVEL_SAYS = {fail: ["Failure", "Shown in red, and the gate stops it."], warn: ["Warning", "Shown in yellow, and the gate lets it through."], info: ["Note", "Shown, and nothing is held up."], off: ["Off", "Not checked."]};
 const BROW_INFO = {
@@ -1975,8 +1975,8 @@ function toolLadder(ts, set) {   // a tool setting's ladder: its rungs, loosest 
     sl.append(knob);
     if (can) {
       const pick = (ev) => { const b = sl.getBoundingClientRect(), col = b.width / rungs.length; return Math.round((ev.clientX - b.left - col / 2) / col); };
-      sl.addEventListener("pointerdown", (ev) => { ev.preventDefault(); TDRAG = key; move(pick(ev)); });
-      sl.addEventListener("pointermove", (ev) => { if (TDRAG === key) move(pick(ev)); });
+      sl.addEventListener("pointerdown", /** @param {On<PointerEvent>} ev */ (ev) => { ev.preventDefault(); TDRAG = key; move(pick(ev)); });
+      sl.addEventListener("pointermove", /** @param {On<PointerEvent>} ev */ (ev) => { if (TDRAG === key) move(pick(ev)); });
     }
   }
   const lost = page && set && !ground[page] && where[page] < fl;   // (my standard's, under what the project holds: saved, and not what holds)
@@ -2409,7 +2409,7 @@ function tourPanel(e) {
 // Save: each change is saved as it's made (tourStore). A remote added is saved once it's named; one removed is asked
 // about first.
 const REMOTE_NAME = /^[a-z0-9][a-z0-9-]*$/;
-let TOURUI = {open: "", renaming: -1, removing: -1};   // (which card is open, by its place in the draft; which name is being typed; which is asked about before it's removed)
+let TOURUI = /** @type {{open: number | "", renaming: number, removing: number}} */ ({open: "", renaming: -1, removing: -1});   // (which card is open, by its place in the draft; which name is being typed; which is asked about before it's removed)
 // The Tour saved as it's changed. A change waits a moment for the next (tourSoon: a word being typed is one change), then
 // the whole [tour] goes to /api/tour as the draft has it (tourBody: both files' tables). What can't be saved — a name two
 // remotes share, a value the formula won't take — is said under the panel and the draft kept as typed, saved with the
@@ -2489,7 +2489,7 @@ function tourNext(name, n, ro) {
     h("div", {class: "nextacts"}, h("button", {class: "btn sm", onclick: () => { tourLook(name, true); render(); }}, "Check again"),
       n.focus && TOUR_FOCUS[n.focus] && !ro ? h("button", {class: "btn sm", onclick: field}, TOUR_FOCUS[n.focus]) : null));
 }
-function tourSoon() { clearTimeout(TOURSAVE.timer); TOURSAVE.timer = setTimeout(() => tourStore(), 800); }
+function tourSoon() { clearTimeout(TOURSAVE.timer); TOURSAVE.timer = window.setTimeout(() => tourStore(), 800); }
 function tourSaidLine() {
   return h("p", {class: TOURSAVE.said ? "seterr" : "hint", id: "tour-said", role: "status"}, TOURSAVE.said ? "Not saved: " + TOURSAVE.said : "Each change here is saved as you make it.");
 }
@@ -2497,7 +2497,7 @@ function tourSaidLine() {
 function tourUnsaved() {
   return TOURSAVE.said ? h("div", {class: "banner bn-warn", id: "tour-unsaved", role: "alert"}, h("span", {class: "light l-warn"}), "Not saved yet: " + TOURSAVE.said) : h("span", {id: "tour-unsaved", hidden: true});
 }
-function tourTyping() { const a = document.activeElement; return !!(a && a.closest && a.closest(".catdetail") && (a.tagName === "TEXTAREA" || (a.tagName === "INPUT" && !["checkbox", "radio"].includes(a.type)))); }
+function tourTyping() { const a = /** @type {Field | null} */ (document.activeElement); return !!(a && a.closest && a.closest(".catdetail") && (a.tagName === "TEXTAREA" || (a.tagName === "INPUT" && !["checkbox", "radio"].includes(a.type)))); }
 async function tourStore(now) {
   clearTimeout(TOURSAVE.timer);
   const e = tourEntry(), draft = DRAFT.tour;
@@ -2848,10 +2848,10 @@ function sameRows(a, b) {   // one rule's rows, said the same
 // A pill on a rule's row (Stricter, Looser, the file that holds it) opens the row's own bubble, the one its
 // info button opens, when the pointer or the keyboard comes to it: nothing to click
 function pill(cls, text, key) { return h("span", {class: cls + " ipill", tabindex: "0", "data-info": key}, text); }
-document.addEventListener("mouseover", (ev) => { const b = HOVERS && !POPPIN && ev.target.closest && ev.target.closest(".ipill"); if (b) showInfo(b, false); });
-document.addEventListener("mouseout", (ev) => { const b = HOVERS && !POPPIN && ev.target.closest && ev.target.closest(".ipill"); if (b && !(ev.relatedTarget && b.contains(ev.relatedTarget))) hideInfo(); });
-document.addEventListener("focusin", (ev) => { const b = !POPPIN && ev.target.closest && ev.target.closest(".ipill"); if (b) showInfo(b, false); });
-document.addEventListener("focusout", (ev) => { const b = !POPPIN && ev.target.closest && ev.target.closest(".ipill"); if (b) hideInfo(); });
+document.addEventListener("mouseover", /** @param {On<MouseEvent>} ev */ (ev) => { const b = HOVERS && !POPPIN && ev.target.closest && ev.target.closest(".ipill"); if (b) showInfo(b, false); });
+document.addEventListener("mouseout", /** @param {On<MouseEvent>} ev */ (ev) => { const b = HOVERS && !POPPIN && ev.target.closest && ev.target.closest(".ipill"); if (b && !(ev.relatedTarget && b.contains(ev.relatedTarget))) hideInfo(); });
+document.addEventListener("focusin", /** @param {On<FocusEvent>} ev */ (ev) => { const b = !POPPIN && ev.target.closest && ev.target.closest(".ipill"); if (b) showInfo(b, false); });
+document.addEventListener("focusout", /** @param {On<FocusEvent>} ev */ (ev) => { const b = !POPPIN && ev.target.closest && ev.target.closest(".ipill"); if (b) hideInfo(); });
 function ruleRows(table, sch) {
   const rows = [];
   for (const [name, s] of Object.entries(sch.settings)) {
@@ -2927,7 +2927,7 @@ function putRules(table, sch, rows) {
 // warning's would never be under (a failure below 95% over a warning below 90%).
 // where the pointer went down, and what's to be done once it's up (a row kept on the way out is drawn again after the click)
 const POINTER = {down: false, at: null, after: null};
-document.addEventListener("pointerdown", (ev) => { POINTER.down = true; POINTER.at = ev.target; }, true);
+document.addEventListener("pointerdown", /** @param {On<PointerEvent>} ev */ (ev) => { POINTER.down = true; POINTER.at = ev.target; }, true);
 document.addEventListener("pointerup", () => { POINTER.down = false; const f = POINTER.after; POINTER.after = null; if (f) setTimeout(f, 0); }, true);
 function unitOf(s) { return s.unit === "%" ? "%" : s.unit ? " " + s.unit : ""; }
 function barsClash(w, o, kind) {   // whether bar w (being saved) and o, the same rule's at the other level, say a failure the warning would never come before
@@ -3579,7 +3579,7 @@ async function saveConfig(id, overlay, dkey, quiet) {
 // what's typed meanwhile isn't lost; what the files now say is drawn once no field is being typed in. What the file
 // won't take is said under the panel, and the draft kept as typed, saved with the next change.
 const CFGSAVE = {timer: 0, run: null, busy: false, again: false, said: "", stale: false};
-function cfgSoon(run) { clearTimeout(CFGSAVE.timer); CFGSAVE.run = run; CFGSAVE.timer = setTimeout(cfgFlush, 800); }
+function cfgSoon(run) { clearTimeout(CFGSAVE.timer); CFGSAVE.run = run; CFGSAVE.timer = window.setTimeout(cfgFlush, 800); }
 async function cfgFlush() {
   clearTimeout(CFGSAVE.timer); CFGSAVE.timer = 0;
   if (CFGSAVE.busy) { if (CFGSAVE.run) CFGSAVE.again = true; return; }
@@ -3600,7 +3600,7 @@ document.addEventListener("focusout", () => setTimeout(() => {
   if (CFGSAVE.timer) cfgFlush();   // (leaving a field: what was typed is saved now)
   else if (CFGSAVE.stale && !CFGSAVE.busy && !tourTyping() && WHERE === "integrations") { CFGSAVE.stale = false; render(); }
 }, 0));
-document.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && CFGSAVE.timer && ev.target.matches && ev.target.matches(".catdetail input")) cfgFlush(); });
+document.addEventListener("keydown", /** @param {On<KeyboardEvent>} ev */ (ev) => { if (ev.key === "Enter" && CFGSAVE.timer && ev.target.matches && ev.target.matches(".catdetail input")) cfgFlush(); });
 // The Gates page, the whole picture (read only: each integration's gates are set in its panel on the Integrations page):
 // what each gate is, every integration on the board with what it's held to at each, the project's setup (the pre-push
 // hook here, GitHub, the branches, the tags), and a release's own: the change notes since the last one, the manual
@@ -3784,7 +3784,7 @@ function gatesTail(page, g) {
 
 // ---------------------------------------------------------------- moving about
 function go(where) { WHERE = where; location.hash = where; render(); document.getElementById("main").focus({preventScroll: true}); }
-addEventListener("keydown", (e) => {
+addEventListener("keydown", /** @param {On<KeyboardEvent>} e */ (e) => {
   if (e.altKey || e.ctrlKey || e.metaKey || /^(input|textarea|select)$/i.test(e.target.tagName)) return;
   if (VIEW && e.key === VIEW.hub_key) go("hub");
   else if (VIEW) { const b = VIEW.blocks.find(x => x.page === e.key); if (b) go(b.id); }

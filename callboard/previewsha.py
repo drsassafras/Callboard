@@ -442,7 +442,8 @@ def last_of(got: subprocess.CompletedProcess) -> str:
     lines = [x.strip() for x in ANSI.sub("", (got.stderr or "") + "\n" + (got.stdout or "")).splitlines() if x.strip()]
     # (a build that failed: what the step itself said — pip's error — not Docker's line about the step)
     own = [x[x.index("ERROR:"):] for x in lines if "ERROR:" in x and not re.search(r"ERROR: failed to (build|solve)", x)]
-    return (own[-1] if own else lines[-1] if lines else f"exit {got.returncode}")[:300]
+    from callboard import previews
+    return previews.in_a_line(own[-1] if own else lines[-1] if lines else f"exit {got.returncode}")
 
 
 def image_id(ref: str) -> str:

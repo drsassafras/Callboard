@@ -5355,6 +5355,27 @@ class WebSecurityTests(unittest.TestCase):
         self.assertEqual((kept["together"], kept["used"], kept["pages"][0]["security"]), ([{"code": "nothing_spare"}], ["img data:"], {"responses": 2}))
         self.assertEqual(kept["served"], "f1ngerpr1nt")   # (what the pages were served from, as the run started: Web Security's to compare)
 
+    def test_the_page_checks_keep_nothing_where_their_plan_or_their_place_cant_be_had(self):
+        """_keep keeps nothing where the plan can't be read, and says nothing where the record can't be written (the
+        tests' own answer is the same); _needing leaves what's said as it is where callboard.toml can't be read."""
+        import importlib.util
+        spec = some(importlib.util.spec_from_file_location("_unkept_pagechecks", os.path.join(DEVLIB, "templates", "pagechecks", "test_pagechecks.py")))
+        mod = importlib.util.module_from_spec(spec)
+        some(spec.loader).exec_module(mod)
+        folder = tempfile.mkdtemp(dir=TMP)
+        blocked = _write(folder, "kept", "a file where the record's folder would be")
+        done = {0: {"page": 0, "label": "home", "findings": [], "security": None}}
+        end = {"pages": 1, "findings": [], "security": "not a table"}
+        with mock.patch.dict(os.environ, {"PAGECHECKS_RECORD": os.path.join(blocked, "run.json")}):
+            with mock.patch.object(mod, "_plan", side_effect=ValueError("not JSON")):
+                mod._keep(done, end)
+            with mock.patch.object(mod, "_plan", lambda: {"pages": [{"server": "app", "path": "/", "label": "home"}]}):
+                mod._keep(done, end)
+        self.assertEqual(os.listdir(folder), ["kept"])
+        _write(folder, "callboard.toml", "[templates\n")
+        with mock.patch.object(mod, "ROOT", folder):
+            self.assertEqual(mod._needing({"opt_out": None}), {"opt_out": None})
+
     def test_the_page_checks_keep_their_run_as_soon_as_its_last_line_is_said(self):
         """The run is kept as soon as pagechecks.js says its last line, never left till the run has ended: a server's
         program can outlive the run ("go run" stopped leaves what it ran, the run's output still open), and the tests
@@ -7306,6 +7327,19 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual([f.level for f in got.findings or []], ["info"])
         self.assertEqual(got.facts, ["changed 0.0% (of 2 lines since main)"])
 
+    def test_the_changed_lines_are_held_to_their_bar(self):
+        """Diff mode with a bar (changed): the lines changed since the base that no test runs, a finding of each file at
+        the bar's level when the share of them run is under it, none once it's met; files with no changed line aren't
+        counted."""
+        from callboard import coverage
+        files = [self.file({1, 2, 3, 4}, {1, 2, 3}), coverage.File("dionysus/other.py", {1, 2}, set())]
+        with mock.patch.object(coverage.policy, "changed_lines", return_value={"dionysus/m.py": {3, 4}}):
+            got = coverage.changed_check(files, "main", 90.0, level="fail")
+            self.assertEqual([(f.path, f.line, f.level, f.message) for f in got.findings or []], [("dionysus/m.py", 4, "fail", "1 changed lines no test runs: 4")])
+            self.assertEqual(got.facts, ["changed 50.0% (of 90%, 2 lines since main)"])
+            got = coverage.changed_check(files, "main", 50.0, level="fail")
+            self.assertEqual((got.findings, got.facts), ([], ["changed 50.0% (of 50%, 2 lines since main)"]))
+
     def test_edits_are_held_to_what_the_unedited_code_reached(self):
         # with no bar of the project's own, the code before the edits is the bar: every line's share, and each file's
         # (a new file: the unedited code's lowest), a warning under either
@@ -7765,6 +7799,9 @@ class UnitTestsToolTests(unittest.TestCase):
         with open(os.path.join(folder, "took-0.json"), encoding="utf-8") as fh:
             self.assertEqual(json.load(fh), {"A": 2.5})
         self.assertIsNone(testfeed.Queue(os.path.join(folder, "gone"), ["A"]).take())   # (its folder gone: nothing more to take)
+        gone = testfeed.Queue(os.path.join(folder, "gone"), ["A"])
+        gone.spent("A", 0.5)   # (its time nowhere to write: kept in hand, never an error of the run's)
+        self.assertEqual(gone.took, {"A": 0.5})
         classes = "".join(f"class T{c}(unittest.TestCase):\n    def test_a(self):\n        self.assertEqual(m.used(), 1)\n\n    def test_b(self):\n        pass\n\n" for c in "ABC")
         folder = self.project("import unittest\n\nfrom pkg import m\n\n" + classes)
         os.makedirs(os.path.join(folder, "pkg"))
@@ -8697,6 +8734,28 @@ class WebCheckTests(unittest.TestCase):
                                  env={k: v for k, v in os.environ.items() if not k.startswith("CALLBOARD_")} | {"CALLBOARD_CONFIG": os.path.join(folder, "callboard.toml")})
             said = re.findall(r"web/a\.js:(\d+):\d+ - error: .*\(ESLint (complexity|max-statements)\)", got.stdout)
             self.assertEqual(said, [("2", "complexity"), ("45", "max-statements")] if on else [], got.stdout + got.stderr)
+
+    def test_typescript_reads_a_pages_own_script_where_inline_scripts_is_on(self):
+        """[dhtml] inline_scripts (standards.toml's): with a jsconfig.json, TypeScript reads each page's own <script> as
+        it reads the .js files, what it finds said at the page's own line and column; each page's script on its own, so
+        two pages' names never meet. Off, the page's script isn't read; the .js files are, either way."""
+        from callboard import checks
+        needs(command="node")()
+        toml = ('[config]\nversion = 2\n\n[integrations.dhtml]\ntitle = "DHTML"\nkind = "checks"\ncmd = "callboard tool webcheck"\n\n'
+                '[dhtml]\ninline_scripts = {on}\nhtmlvalidate = false\neslint = false\nstylelint = false\n\n[dhtml.dev]\nerrors = "fail"\nwarnings = "warn"\ninformation = "info"\n')
+        page = ('<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>T</title></head><body>\n'
+                '<script>\nconst count = 1;\ncount.toFixed(2).nope();\n</script></body></html>\n')
+        for on in (True, False):
+            folder = self.project(**{"callboard.toml": toml.replace("{on}", str(on).lower()), "web__a.js": "const x = 1;\nx.nope();\n",
+                                     "web__index.html": page, "web__other.html": page,
+                                     "jsconfig.json": '{"compilerOptions": {"allowJs": true, "checkJs": true, "noEmit": true, "types": []}, "include": ["web/*.js"]}\n'})
+            cache = os.path.join(checks.home.cache(folder), "tools")
+            needs(tool="typescript", cache=cache)()
+            got = subprocess.run([sys.executable, os.path.join(DEVLIB, "webcheck.py")], cwd=folder, capture_output=True, text=True, timeout=300,
+                                 env={k: v for k, v in os.environ.items() if not k.startswith("CALLBOARD_")} | {"CALLBOARD_CONFIG": os.path.join(folder, "callboard.toml")})
+            said = sorted(re.findall(r"(web/[a-z]+\.(?:js|html)):(\d+):(\d+) - error: .*\(TypeScript (TS\d+)\)", got.stdout))
+            want = [("web/a.js", "2", "3", "TS2339")] + ([("web/index.html", "5", "18", "TS2339"), ("web/other.html", "5", "18", "TS2339")] if on else [])
+            self.assertEqual(said, want, got.stdout + got.stderr)
 
     def test_browser_targets_each_layer_adds_and_none_drops(self):
         """The target browsers (callboard/browsers.py): each layer names its own Browserslist queries (the package.json's
@@ -10031,7 +10090,7 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("cfgSaidLine(", panel)
         for gone in ('"Save to my standard"', '"Save to Local"', '"Save as Local"', '"Save to callboard.toml"', '"Undo"', 'id: "cat-save"'):
             self.assertNotIn(gone, panel)
-        self.assertIn('CFGSAVE.timer = setTimeout(cfgFlush, 800);', html)
+        self.assertIn('CFGSAVE.timer = window.setTimeout(cfgFlush, 800);', html)
         whose = html[html.index("function whoseBar("):html.index("function shortSay(")]
         self.assertIn("onchange: () => saveOwners()", whose)
         self.assertNotIn('"Save")', whose)
@@ -10247,7 +10306,7 @@ class CatalogTests(unittest.TestCase):
         # (a pill on the row — Stricter or Looser, the winning file — opens that one bubble on hover or focus: none has words of its own)
         self.assertIn('function pill(cls, text, key) { return h("span", {class: cls + " ipill", tabindex: "0", "data-info": key}, text); }', html)
         for ev in ("mouseover", "mouseout", "focusin", "focusout"):
-            self.assertRegex(html, rf'document\.addEventListener\("{ev}", \(ev\) => \{{[^\n]*\.ipill')
+            self.assertRegex(html, rf'document\.addEventListener\("{ev}", /\*\* @param {{On<\w+>}} ev \*/ \(ev\) => \{{[^\n]*\.ipill')
         # what a finding counts as: its own label, then its words alone (none says its label again, or runs on)
         says = html[html.index("const LEVEL_SAYS = {"):]
         says = json.loads(re.sub(r"(\w+): \[", r'"\1": [', says[len("const LEVEL_SAYS = "):says.index("};") + 1]))
@@ -13852,9 +13911,12 @@ class PreviewsHomeAssistantTests(unittest.TestCase):
         self.assertEqual(ha.kit_of_image("2026.10.4", own), "")
         built: list[tuple[str, str]] = []
         fail = [False]
+        said: list[subprocess.CompletedProcess[str]] = []   # (what a build that failed says, where a test gives it)
 
         def build(name: str, text: str) -> subprocess.CompletedProcess:
             built.append((name, text))
+            if said:
+                return said[0]
             return subprocess.CompletedProcess([], 1 if fail[0] else 0, "", "#5 2.1 ERROR: No matching distribution found for x\nERROR: failed to build: failed to solve: process did not complete\n")
         with mock.patch.object(ha, "_build", build):
             self.assertEqual(ha.ready("ha:beta", "beta", "pytest-homeassistant==2026.12.1", ["freezegun>=1.5"]), (f"{pi.NAME}:previews-ha-beta", ""))
@@ -13863,6 +13925,12 @@ class PreviewsHomeAssistantTests(unittest.TestCase):
             self.assertRegex(built[1][1], r"^FROM ha:dev\n# \d{4}-\d\d-\d\d\nRUN pip install ")
             fail[0] = True
             self.assertEqual(ha.ready("ha:beta", "beta", "x", []), ("", "the test kit couldn't be added to ha:beta: ERROR: No matching distribution found for x"))
+            # (pip's long line, its addresses said by their site: the reason at its end kept, not cut off)
+            url = "https://github.com/home-assistant/core/archive/refs/heads/dev.tar.gz#subdirectory=packages/pytest-homeassistant"
+            said.append(subprocess.CompletedProcess([], 1, "", f"#5 9.8 ERROR: Could not install requirement pytest-homeassistant @ {url} from {url} because of HTTP error 503 Server Error: Service Unavailable for url: https://codeload.github.com/home-assistant/core/tar.gz/refs/heads/dev for URL {url}\n"))
+            self.assertEqual(ha.ready("ha:dev", "dev", f"pytest-homeassistant @ {url}", [])[1],
+                             "the test kit couldn't be added to ha:dev: ERROR: Could not install requirement pytest-homeassistant @ https://github.com/… "
+                             "from https://github.com/… because of HTTP error 503 Server Error: Service Unavailable for url: https://codeload.github.com/… for URL https://github.com/…")
         kept = os.path.join(folder, "cache", "previews")
         with mock.patch.object(ha, "ROOT", folder), mock.patch.object(pi, "KEPT", kept):
             path = ha.wrapper("tests-image", "demo:previews-ha-beta")
@@ -15939,6 +16007,27 @@ class TourTests(unittest.TestCase):
         self.assertEqual(read("callboard.toml"), {"formula": "home-assistant", "domain": "my_thing"})
         self.assertEqual(read("callboard.local.toml"), {"host": "one.example"})
 
+    def test_the_tours_panel_ticks_this_computers_own_and_refuses_what_says_nothing(self):
+        """The Tour's tick, where all of the Tour is this computer's own (callboard.local.toml, none of it in the
+        project's file): ticked off there, every remote kept, the project's file left without it. A save that sends no
+        settings, and a tick where no formula can be read, are refused with why."""
+        from callboard import catalog, devui, policy
+        project, folder, _env = self.two_boxes()
+        read = lambda name: tomllib.loads(_read(os.path.join(project, name), encoding="utf-8")).get("tour")
+        data = devui.Data(runs=tempfile.mkdtemp(dir=TMP), root=project)
+        with self.assertRaisesRegex(ValueError, "no Tour settings to save"):
+            data.tour({"shared": {"formula": "home-assistant"}})
+        whole = {"default": "main", "remotes": {"main": {"formula": "home-assistant", "domain": "my_thing", "host": "one.example", "config": f"{folder}/config"}}}
+        data.tour({"shared": {"remotes": {}}, "local": whole})
+        self.assertIsNone(read("callboard.toml"))
+        data.tour({"on": False})
+        self.assertIsNone(read("callboard.toml"))   # (ticked off in this computer's file, where all of it is)
+        self.assertEqual(sorted(some(read("callboard.local.toml"))["remotes"]), ["main"])
+        self.assertFalse(policy.tour_set_up(policy.Config(os.path.join(project, "callboard.toml"))))
+        broken = {"tour": {"formulas": [], "error": "the formula home-assistant can't be read", "shared": {}, "local": {}}}
+        with mock.patch.object(catalog, "tour_entry", return_value=broken), self.assertRaisesRegex(ValueError, "the formula home-assistant can't be read"):
+            data.tour({"on": True})
+
     def test_a_remote_is_knocked_at_and_asked_through_this_computers_ssh(self):
         """knock: whether something answers at host:port, else why not, in the words the lights use; ssh: words run on
         the remote with the computer's own ssh, never stopping to ask (BatchMode) and never sharing a connection, its
@@ -16173,7 +16262,7 @@ class TourTests(unittest.TestCase):
         saved = html[html.index("function tourBody("):html.index("function tourFlatWas(")]
         for said in ('const shared = {}, local = {}, to = one ? shared : local;', 'shared.remotes = {}; local.remotes = {};', 'if (draft.def && names.includes(draft.def)) to.default = draft.def;',
                      'if (!r.on) mine.enabled = false;', 'to.remotes[r.name] = mine;', 'await api("/api/tour", body);', "!REMOTE_NAME.test(n) || n === \"all\"",
-                     'if (naming && naming.was) return;', 'draft.remotes.filter(r => r !== naming)', 'TOURSAVE.timer = setTimeout(() => tourStore(), 800);'):
+                     'if (naming && naming.was) return;', 'draft.remotes.filter(r => r !== naming)', 'TOURSAVE.timer = window.setTimeout(() => tourStore(), 800);'):
             self.assertIn(said, saved)
         for rule in (".remotes{", ".remote{", ".rhead{", ".rbody{", ".remote.add{"):
             self.assertIn(rule, css)
@@ -20440,6 +20529,14 @@ class WardrobeEdgeTests(unittest.TestCase):
             with mock.patch.object(style, "PAGE_NAMES", names):
                 self.assertEqual(style.app_pages(), ["style"] if "/style/" in names else ["index.html"], names)
 
+    def test_a_command_it_doesnt_have_is_answered_with_how_its_used(self):
+        """Wardrobe asked for a command it doesn't have, where there are web files to check: its usage, and 2."""
+        folder, style = self.app()
+        with self.at(folder, style):
+            rc, out = _told(style.main, ["style", "what"])
+        self.assertEqual(rc, 2)
+        self.assertIn("callboard tool style", out)
+
     def test_what_a_decoration_script_draws_is_its_commands_to_say(self):
         folder, style = self.app('[style]\nweb = "app/web"\ndraws = ["app.js: callboard-no-such-tool {file}"]\n')
         with self.at(folder, style), self.assertRaisesRegex(RuntimeError, "callboard-no-such-tool isn't installed: it runs app.js"):
@@ -22287,6 +22384,64 @@ class DependenciesEdgeTests(unittest.TestCase):
             self.assertEqual(upkeep.kinds(upkeep.discover(folder, [])), "3 base images, 2 npm packages, 2 Python packages, 2 listed in callboard.toml")
         self.assertEqual(upkeep._folders(os.path.join(folder, "nowhere")), [""])
 
+    def test_files_that_cant_be_read_and_images_with_nowhere_to_ask_are_passed_over(self):
+        """What's found of the project passes over what can't be read (a package.json or requirements file that isn't
+        there; of the files [upkeep] requirements names, only those that are), and over a base image there's nowhere
+        to ask about (another registry's, or a tag that names no version): no Dep, no question upstream. An image
+        taken out of the Dockerfile since is said when its version is asked for."""
+        folder, upkeep = self.tool()
+        with self.at(folder, upkeep):
+            self.assertEqual(upkeep.npm_deps(folder, ["gone/package.json"]), [])
+            self.assertEqual(upkeep.python_deps(folder, ["gone.txt"]), [])
+            self.assertEqual(upkeep.requirement_files(folder, ["requirements.txt", "gone.txt"]), ["requirements.txt"])
+            dockerfile = _write(folder, "other/Dockerfile", "FROM ghcr.io/acme/base:1.2@sha256:cccc\nFROM node:latest\nFROM python:3.14-slim\n")
+            deps = upkeep.image_deps(folder, dockerfile)
+            self.assertEqual([(d.name, d.have()) for d in deps], [("Python", "3.14")])
+            self.assertEqual(upkeep.refresh_digests(folder, dockerfile), [])   # (another registry's digest: not asked of Docker Hub)
+            _write(folder, "other/Dockerfile", "FROM debian:13\n")
+            with self.assertRaisesRegex(ValueError, "no python image in other/Dockerfile"):
+                deps[0].have()
+
+    def test_a_dependency_with_no_answer_by_the_deadline_is_left_with_its_last_answer(self):
+        """Every dependency asked at once: one that hasn't answered by DEADLINE is left (not reached this time), its last
+        look's answer used and said to be stale; with no last answer for it, the look is offline. Within the day, the
+        day's answers are read with the bar full, nothing asked."""
+        import threading
+
+        from callboard.progress import Progress
+        folder, upkeep = self.tool()
+        with self.at(folder, upkeep):
+            upkeep._setup()
+            asked = upkeep._get
+            hold = threading.Event()
+            self.addCleanup(hold.set)
+
+            def slow(url, accept="*/*"):
+                if "pypi.org/pypi/flask" in url:
+                    hold.wait(30)   # (never answers in time: let go when the test ends)
+                return asked(url, accept)
+            with mock.patch.object(upkeep, "_get", slow), mock.patch.object(upkeep, "DEADLINE", 0.5):
+                with self.assertRaisesRegex(upkeep.Offline, "flask: no answer in 0.5 s"):
+                    upkeep.lookup(fresh=True)
+            found, stale = upkeep.lookup(fresh=True)   # (every one answers: kept as the day's)
+            self.assertEqual((found["flask"], stale), (["3.0.0", "3.1.0"], False))
+            with mock.patch.object(upkeep, "_get", slow), mock.patch.object(upkeep, "DEADLINE", 0.5):
+                found, stale = upkeep.lookup(fresh=True)
+            self.assertEqual((found["flask"], stale), (["3.0.0", "3.1.0"], True))   # (its last answer, said to be old)
+            bar = Progress(1, tty=True, stream=io.StringIO(), unit="looked up")
+            found, stale = upkeep.lookup(progress=bar)
+            self.assertEqual((stale, bar.finished), (False, "dependencies · the day's answers from upstream"))
+
+    def test_an_empty_download_hash_is_pinned_at_a_run_that_moves_pins(self):
+        """fill_hashes: a listed dependency's download hash ARG that's still empty is set to what its version's file
+        hashes to, and said; one that's set is left as it is."""
+        folder, upkeep = self.tool()
+        with self.at(folder, upkeep):
+            upkeep._setup()
+            self.assertEqual(upkeep.fill_hashes(), [f"FFMPEG_SHA256: pinned to ffmpeg 8.0's download ({'ab' * 6}…)"])
+            self.assertIn(f'ARG FFMPEG_SHA256={"ab" * 32}', _read(os.path.join(folder, "Dockerfile"), encoding="utf-8"))
+            self.assertEqual(upkeep.fill_hashes(), [])
+
     def test_what_a_branch_moves_is_the_gates_it_belongs_to(self):
         from callboard import policy
         folder, upkeep = self.tool()
@@ -24126,6 +24281,26 @@ class BrowsersEdgeTests(unittest.TestCase):
         self.assertEqual((first["query"], first["kept_by"], first["cost"][""]), ("not op_mini all", ["baseline"], 1.5))
         self.assertEqual(self.jobs[-1]["sets"]["0:0"], [["defaults", "not op_mini all"]])
 
+    def test_the_ui_asks_for_an_integrations_browsers_with_what_its_last_run_found_them_lacking(self):
+        """The UI's request for an integration's target browsers (devui's browsers): the picture of each layer, a choice
+        not saved yet laid in, and what its last run says the targets lack with what would clear it; with no run of it
+        to read yet, nothing lacking. An integration the project hasn't got is refused."""
+        from callboard import devui
+        _toml(self.root, dhtml="callboard tool webcheck")
+        _write(self.root, "package.json", json.dumps({"browserslist": ["defaults"]}))
+        _write(self.root, "node_modules/browserslist/package.json", "{}")
+        page = devui.Data(runs=tempfile.mkdtemp(dir=TMP), root=self.root)
+        with self.assertRaisesRegex(ValueError, "no integration 'nope'"):
+            page.browsers({"id": "nope"})
+        got = page.browsers({"id": "dhtml"})
+        self.assertEqual((got["ready"], got["misses"]), (True, []))
+        said = '  web/a.js:1:1 - warning: fetch is not supported in op_mini all (ESLint compat/compat)\n'
+        with mock.patch.object(devui.Data, "log", return_value={"text": said}):
+            got = page.browsers({"id": "dhtml", "layer": "mine", "queries": ["last 2 years"]})
+        self.assertEqual([x["layer"] for x in got["layers"]][-1], "mine")
+        self.assertEqual(got["misses"][0]["browsers"][0]["query"], "not op_mini all")
+        self.assertEqual(self.jobs[-1]["sets"]["0:0"][-1][-1], "not op_mini all")
+
     def test_where_browserslist_isnt_there_to_ask(self):
         from callboard import browsers, checks
         self.assertEqual(browsers.packages(self.root, "web"), os.path.join(self.root, "web"))
@@ -25260,6 +25435,55 @@ class TestFeedEdgeTests(unittest.TestCase):
         with open(log, encoding="utf-8") as fh:
             self.assertEqual(fh.read().split(), ["up-a", "a1", "up-b", "b1", "a2", "b2", "down-b", "down-a"])
         self.assertEqual((got, [e["total"] for e in events if "total" in e]), ([0], [4]))
+
+    def test_a_worker_says_a_module_that_fails_to_tear_down_and_leaves_one_that_never_set_up(self):
+        """A worker of several tears its modules down at its end: a tearDownModule or a module cleanup that fails is an
+        error of the run, said; a module whose setUpModule failed is never torn down."""
+        from callboard import testfeed
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        _write(folder, "test_qc.py", "import unittest\n\n\ndef setUpModule():\n    raise RuntimeError('no setup')\n\n\n"
+               "def tearDownModule():\n    raise AssertionError('torn down after all')\n\n\n"
+               "class C(unittest.TestCase):\n    def test_x(self):\n        pass\n")
+        _write(folder, "test_qe.py", "import unittest\n\n\ndef setUpModule():\n    pass\n\n\n"
+               "def tearDownModule():\n    raise RuntimeError('teardown failed')\n\n\n"
+               "class E(unittest.TestCase):\n    def test_x(self):\n        pass\n")
+        queue = os.path.join(folder, "queue")
+        os.makedirs(queue)
+        got: list[int] = []
+        cleanups = mock.Mock(side_effect=RuntimeError("cleanup failed"))   # (unittest's module cleanups, as the run finds them: one fails)
+        with mock.patch.dict(sys.modules), mock.patch.object(sys, "path", list(sys.path)), mock.patch.object(unittest.case, "doModuleCleanups", cleanups):
+            events = self.heard(lambda: got.append(testfeed.run_unittest(folder)), queue, "0", os.path.join(folder, "took.json"))
+        texts = " ".join(str(e.get("text", "")) for e in events if e.get("failed"))
+        self.assertEqual(got, [1])
+        self.assertIn("no setup", texts)
+        self.assertIn("teardown failed", texts)
+        self.assertIn("cleanup failed", texts)
+        self.assertNotIn("torn down after all", texts)
+
+    def test_a_queue_that_cant_be_taken_from_ends_and_a_worker_with_no_number_always_works(self):
+        """A worker not numbered by the runner never waits its turn; one whose queue's folder can't be written to takes
+        nothing more."""
+        from callboard import testfeed
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        self.assertTrue(testfeed.Queue(folder, ["A"], "alone").turn())
+        os.chmod(folder, 0o500)
+        try:
+            self.assertIsNone(testfeed.Queue(folder, ["A"], "0").take())
+        finally:
+            os.chmod(folder, 0o700)
+
+    def test_a_name_that_isnt_a_test_is_said_and_nothing_run(self):
+        """A run named for something that can't be loaded as a test (a function that wants arguments) says so and
+        runs nothing."""
+        import warnings
+
+        from callboard import testfeed
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        got: list[int] = []
+        with mock.patch.object(warnings, "showwarning", warnings.showwarning), mock.patch.object(sys, "path", list(sys.path)):
+            _, out = _told(lambda: self.heard(lambda: got.append(testfeed.run_unittest(folder, ["json.dumps"]))))
+        self.assertEqual(got, [2])
+        self.assertIn("no test named as asked (json.dumps)", out)
 
     def test_a_run_a_test_makes_inside_it_never_tears_its_module_down(self):
         """A test that runs one of its module's own classes in its own process (unittest.TextTestRunner().run(…), as
@@ -28711,7 +28935,10 @@ class _QualityHome:
         thing = types.SimpleNamespace
         if name == "custom_components.stove.diagnostics" and self.odd.get("no_diagnostics"):
             raise ImportError(f"No module named {name!r}")
-        return {"pytest_homeassistant_custom_component.common": thing(MockConfigEntry=self.made),
+        if name == "pytest_homeassistant.common" and self.odd.get("old_kit"):   # (a Home Assistant from before 2026.11)
+            raise ImportError(f"No module named {name!r}")
+        return {"pytest_homeassistant.common": thing(MockConfigEntry=self.made),
+                "pytest_homeassistant_custom_component.common": thing(MockConfigEntry=lambda **said: self.made(old=True, **said)),
                 "homeassistant.config_entries": thing(ConfigEntryState=thing(LOADED=self.LOADED, NOT_LOADED=self.NOT_LOADED)),
                 "homeassistant.helpers.entity_registry": thing(async_get=lambda hass: hass, async_entries_for_config_entry=lambda reg, entry_id: reg.registered),
                 "homeassistant.helpers.entity": thing(entity_sources=lambda hass: hass.sources),
@@ -28866,7 +29093,10 @@ class HaQualityKitTests(unittest.TestCase):
             self.assertIs(asyncio.run(mod._setup(home, home)), theirs)
         # (an entry written out comes first of all; the file to start from, left as it was, says nothing)
         mod, home, _ = self.shipped(tests={"test_stove.py": self.MAKES.replace("'Stove'", "'Theirs'")})
-        self.assertEqual(mod._entry(home, "stove")[1], "tests/quality_scale.json")
+        made, where = mod._entry(home, "stove")
+        self.assertEqual((where, getattr(made, "old", False)), ("tests/quality_scale.json", False))   # (Home Assistant's own kit's MockConfigEntry)
+        mod, home, _ = self.shipped(tests={"test_stove.py": self.MAKES}, old_kit=True)
+        self.assertEqual(getattr(mod._entry(home, "stove")[0], "old", False), True)   # (before it had one: the community's)
         mod, home, _ = self.shipped(entry={"title": "", "unique_id": "", "data": {}, "options": {}}, tests={"test_stove.py": self.MAKES})
         self.assertEqual(mod._entry(home, "stove")[1], "the project's own tests")
         # (none to be found: said, with what would be)
@@ -29440,8 +29670,956 @@ class GuidesTests(unittest.TestCase):
         rc, out = self.tool(folder, {"ftp:nowhere": "1"})
         self.assertNotEqual(rc, 0, out)
 
+    def test_no_project_no_table_and_a_broken_one_are_said_not_raised(self):
+        """Outside a project, or in one with no table, the check says so and passes (and the list says there's none); a
+        table named in [guides] is the one read; days that aren't a count and software with no name are said; a
+        callboard.toml that can't be read is said in a line."""
+        from callboard import checks, guides, policy
+        self.assertEqual(guides.find_table("/somewhere", "docs/table.toml"), os.path.join("/somewhere", "docs/table.toml"))
+        folder = self.project('dated_days = "soon"\n[software.x]\nreleases = "github:acme/x"\n')
+        _software, days, odd = guides.read_table(os.path.join(folder, "app", "howto.toml"))
+        self.assertEqual(days, guides.DATED_DAYS)
+        self.assertEqual(odd, ["dated_days = 'soon': a whole number of days", "[software.x] has no name"])
+        empty = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        with _run_in(empty, checks, **_QUIET):
+            self.assertEqual(guides._settings(), ("", None))
+            rc, out = _told(guides.main, [])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("no project to hold to other software's releases", out)
+        bare = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        _toml(bare, unit="echo 1 test passed", guides="callboard tool guides")
+        quiet = {**_QUIET, "CALLBOARD_INTEGRATION": "guides", "CALLBOARD_RULES": "dev"}
+        with _run_in(bare, checks, **quiet):
+            rc, out = _told(guides.main, [])
+            self.assertEqual(rc, 0, out)
+            self.assertIn("No table of other software here ([guides] table names it", out)
+            rc, out = _told(guides.main, ["list"])
+            self.assertEqual(rc, 0, out)
+            self.assertIn("table of other software here ([guides] table, or a howto.toml)", out)
+            self.assertEqual(_told(guides.main, ["what"])[0], 2)
+            with mock.patch.object(guides, "check", side_effect=policy.ConfigError("callboard.toml: can't be read")):
+                rc, out = _told(guides.main, [])
+        self.assertEqual(rc, policy.BROKEN)
+        self.assertIn("allboard.toml: can't be read", out)
+
     def test_found_where_the_project_has_a_table(self):
         from callboard import install
         folder = self.project()
         self.assertEqual(install.evidence(folder).get("guides"),
                          [{"what": "instructions in other software", "from": "app/howto.toml", "needs": "", "option": ""}])
+
+
+class WebSecurityEdgeTests(unittest.TestCase):
+    """Web Security (callboard/websecurity.py) at its edges: a copy of a shared test, a plan or a kept look that can't
+    be read is said in words, never a traceback; a run of the page checks that can't start, or doesn't end, is said;
+    the mapping says each way a check can lose its place; and the tool's own command line, outside a project or with a
+    callboard.toml that can't be read."""
+
+    def _project(self) -> str:
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        _toml(folder, unit="echo 1 test passed", websecurity="callboard tool websecurity")
+        os.makedirs(os.path.join(folder, "tests"))
+        return folder
+
+    def test_a_folder_matched_only_by_case_by_a_dead_link_is_not_taken_for_the_path(self):
+        """_spelled takes a folder named only by case for the path asked (a disk that ignores case) only where it is the
+        same file: a dead link of that name is no file at all, so the path is kept as it was given."""
+        from callboard import websecurity
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        os.symlink(os.path.join(folder, "nowhere"), os.path.join(folder, "proj"))
+        self.assertFalse(websecurity._same(os.path.join(folder, "proj"), os.path.join(folder, "PROJ")))
+        self.assertEqual(websecurity._spelled(os.path.join(folder, "PROJ")), os.path.join(folder, "PROJ"))
+
+    def test_a_plan_that_isnt_a_table_still_counts_toward_what_the_pages_are_served_from(self):
+        """served: a shared test's plan that isn't a table names no code to fingerprint, but the plan itself is still one
+        of the files the pages are served from: changing it makes the kept run out of date."""
+        from callboard import websecurity
+        folder = self._project()
+        _write(folder, "tests/secureheaders.json", "[1]")
+        first = websecurity.served(folder)
+        self.assertRegex(first, r"^[0-9a-f]{32}$")
+        _write(folder, "tests/secureheaders.json", "[2]")
+        self.assertNotEqual(websecurity.served(folder), first)
+        self.assertTrue(websecurity.stale(folder, {"served": first}))
+
+    def test_a_run_of_the_page_checks_that_cant_be_made_says_why(self):
+        """draw, where the page checks can't be run here: their template can't be read, the copy's Python can't be
+        started, or it doesn't end within its limit (stopped, and said, never waited on for ever)."""
+        from callboard import templates, websecurity
+        folder = self._project()
+        with mock.patch.object(templates, "spec", side_effect=templates.TemplateError("broken")):
+            self.assertEqual(websecurity.draw(folder), "the page checks' template can't be read")
+        _write(folder, "tests/callboard_pagechecks/test_pagechecks.py",
+               "import time\nprint('', flush=True)\nprint('test_page_home (x) ...', flush=True)\ntime.sleep(60)\n")
+        with mock.patch("subprocess.Popen", side_effect=OSError("no such interpreter")):
+            self.assertEqual(websecurity.draw(folder), "the page checks couldn't start: no such interpreter")
+        with mock.patch.object(websecurity, "DRAW_LIMIT", 1), mock.patch.dict(os.environ, {"CALLBOARD_CACHE": os.path.join(folder, ".cache")}):
+            started = time.time()
+            self.assertEqual(websecurity.draw(folder), "the page checks didn't finish within 0 minutes")
+        self.assertLess(time.time() - started, 30)
+
+    def test_the_mapping_says_each_way_a_check_can_lose_its_place(self):
+        """unmapped: a check that guards against no listed attack, names no CWE, names an ASVS requirement the list
+        hasn't got, or sits in no setting's group, is a line each; a page check said to be elsewhere is said again where
+        it's also on the page, or where it gives no reason."""
+        from callboard import websecurity
+        reg: dict[str, dict] = {"secureheaders": {"title": "Secure headers", "checks": dict.fromkeys(websecurity.IN_CODE, "")}, "safewrites": {"title": "Safe writes", "checks": {}},
+                                "routes": {"title": "Routes", "checks": {}}, "pagechecks": {"title": "Page checks", "checks": dict.fromkeys([*websecurity.SENT, *websecurity.ELSEWHERE["pagechecks"]], "")}}
+        self.assertEqual(websecurity.unmapped(reg), [])
+        with mock.patch.dict(websecurity.TAGS, {"no_sniffing": ((), ())}):
+            said = websecurity.unmapped(reg)
+            self.assertIn("no_sniffing: guards against no attack that's listed ([threat])", said)
+            self.assertIn("no_sniffing: names no CWE, or one [cwe] doesn't name", said)
+        with mock.patch.dict(websecurity.ASVS, {"no_sniffing": ("99.9.9",)}):
+            self.assertEqual(websecurity.unmapped(reg), ["no_sniffing: ASVS 99.9.9 isn't in websecurity-asvs.json"])
+        with mock.patch.object(websecurity, "PLACE", {k: v for k, v in websecurity.PLACE.items() if k != "no_sniffing"}):
+            self.assertEqual(websecurity.unmapped(reg), ["no_sniffing: in no setting's group"])
+        with mock.patch.dict(websecurity.PLACE, {"steady_clicks": ("headers", 1)}):
+            self.assertIn("steady_clicks: both on this page and said to be elsewhere ([elsewhere.pagechecks])", websecurity.unmapped(reg))
+        with mock.patch.dict(websecurity.ELSEWHERE, {"pagechecks": {**websecurity.ELSEWHERE["pagechecks"], "steady_clicks": "  "}}):
+            self.assertEqual(websecurity.unmapped(reg), ["steady_clicks: [elsewhere.pagechecks] says no reason"])
+
+    def test_a_copy_that_cant_be_read_is_said_never_a_traceback(self):
+        """A project's copy of a shared test that can't be loaded (a spec Python won't give, code that fails as it
+        loads, a check that fails as it reads) is said in words by code_checks; writers and policies list nothing."""
+        import importlib.util
+
+        from callboard import websecurity
+        folder = self._project()
+        _write(folder, "tests/callboard_secureheaders/test_secureheaders.py", "FOUND_BY = {'only_source': lambda root, plan: 1 / 0}\n")
+        self.assertEqual(websecurity.code_checks(folder), "tests/callboard_secureheaders/test_secureheaders.py couldn't be read: ZeroDivisionError: division by zero")
+        with mock.patch.object(importlib.util, "spec_from_file_location", return_value=None):
+            self.assertEqual(websecurity.code_checks(folder), "tests/callboard_secureheaders/test_secureheaders.py can't be read")
+            self.assertEqual(websecurity.policies(folder), [])
+        _write(folder, "tests/callboard_secureheaders/test_secureheaders.py", "raise RuntimeError('half written')\n")
+        self.assertEqual(websecurity.code_checks(folder), "tests/callboard_secureheaders/test_secureheaders.py couldn't be read: RuntimeError: half written")
+        _write(folder, "tests/callboard_safewrites/test_safewrites.py", "def exceptions(root, plan):\n    raise RuntimeError('half written')\n")
+        _write(folder, "tests/safewrites.json", json.dumps({"writers": {"store.py": "  keeps what's saved  "}}))
+        self.assertEqual(websecurity.writers(folder), {"writers": [{"file": "store.py", "changes": "keeps what's saved"}], "exceptions": []})
+
+    def test_the_dependencies_blocks_last_look_that_cant_be_read_is_said(self):
+        """components, with a Dependencies block: one that reads another project is said; a look kept that can't be
+        read is said with why; and one that hasn't asked about the CVEs yet says so. A callboard.toml that can't be read
+        has no block to read."""
+        from callboard import policy, upkeep, websecurity
+        folder = self._project()
+        with open(os.path.join(folder, "callboard.toml"), "a", encoding="utf-8") as fh:
+            fh.write('\n[integrations.upkeep]\ntitle = "Dependencies"\nkind = "upkeep"\ncmd = "callboard tool upkeep --callboard"\n')
+        self.assertEqual(websecurity.components(folder), f"the Dependencies block reads the project it's run in ({upkeep.ROOT}), not this one")
+        with mock.patch.object(upkeep, "ROOT", folder), mock.patch.object(upkeep, "_setup"):
+            with mock.patch.object(upkeep, "check", side_effect=ValueError("not JSON")):
+                self.assertEqual(websecurity.components(folder), "the Dependencies block's last look couldn't be read: not JSON")
+            notes = types.SimpleNamespace(act=[], notes=["libfoo: not looked up yet"])
+            with mock.patch.object(upkeep, "check", return_value=types.SimpleNamespace(cves=notes)):
+                self.assertEqual(websecurity.components(folder), "the Dependencies block hasn't looked up the CVEs yet: 'callboard tool upkeep' looks")
+        with mock.patch.object(policy.Config, "integrations", side_effect=policy.ConfigError("bad")):
+            self.assertIsNone(websecurity.components(folder))
+
+    def test_what_can_be_asked_counts_the_door_and_says_why_routes_are_left_out(self):
+        """asked: what the page checks tried at the door is added up over the pages; a project that leaves the routes
+        out gives its reason; a table that can't be read lists none, and a copy Python can't load leaves it found."""
+        import importlib.util
+        import shutil
+
+        from callboard import websecurity
+        folder = self._project()
+        rec = {"pages": [{"security": {"door": {"tried": 3, "refused": 1}}}, {"security": {"door": {"tried": 2}}}, "not a page"]}
+        self.assertEqual(websecurity.asked(folder, rec)["door"], {"tried": 5, "refused": 1})
+        shutil.copytree(os.path.join(ROOT, "tests", "callboard_routes"), os.path.join(folder, "tests", "callboard_routes"), ignore=shutil.ignore_patterns("__pycache__"))
+        _write(folder, "tests/routes.json", json.dumps({"table": "missing.json"}))
+        got = websecurity.asked(folder)
+        self.assertEqual((got["level"], got["tables"]), ("found", []))
+        with mock.patch.object(importlib.util, "spec_from_file_location", return_value=None):
+            self.assertEqual(websecurity.asked(folder)["level"], "found")
+        with open(os.path.join(folder, "callboard.toml"), "a", encoding="utf-8") as fh:
+            fh.write('\n[templates.routes]\nopt_out = "a static site: nothing to ask"\n')
+        got = websecurity.asked(folder)
+        self.assertEqual((got["level"], got["why"]), ("found", "a static site: nothing to ask"))
+
+    def test_a_check_read_from_the_code_is_held_by_what_that_reading_found(self):
+        """rows, given what the copies read of the code by shared test: a reading that couldn't be made leaves each of
+        its checks not run, with why; one that found something holds that check not held, the rest held."""
+        from callboard import templates, websecurity
+        folder = self._project()
+        _write(folder, "tests/routes.json", json.dumps({"table": "routes.json"}))
+        # (the secure headers as a standard ships them: these tests have none of their own)
+        reg = {websecurity.HEADERS: {"title": "Secure headers", "checks": {"only_source": "", "every_server": ""}}}
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(mock.patch.object(templates, "registry", return_value=reg))
+        said = {r["id"]: r for r in websecurity.rows(folder, None, {websecurity.HEADERS: "no copy", websecurity.WRITES: {}, websecurity.ROUTES: {}})}
+        self.assertEqual((said["only_source"]["state"], said["only_source"]["lines"]), ("not_run", [("only_source: no copy", "not_run", "warning")]))
+        said = {r["id"]: r for r in websecurity.rows(folder, None, {websecurity.HEADERS: {"only_source": ["app.py:3: names it itself"]}, websecurity.WRITES: {}, websecurity.ROUTES: {}})}
+        self.assertEqual((said["only_source"]["state"], said["only_source"]["lines"]), ("not_held", [("only_source: app.py:3: names it itself", "not_held", "error")]))
+        self.assertEqual(said["every_server"]["state"], "held")
+
+    def test_how_long_ago_the_pages_were_drawn_and_what_they_let_in(self):
+        """_ago says a run with no time kept, and one of a moment ago, in words; let_in counts what the run used as every
+        page's where no one page names it (a script they share); groups pass over what isn't a page."""
+        from callboard import websecurity
+        self.assertEqual(websecurity._ago(None), "at a time not kept")
+        self.assertEqual(websecurity._ago(time.time()), "just now")
+        folder = self._project()
+        _write(folder, "tests/secureheaders.json", json.dumps({"allow": {"script": {"'self'": "the app's own scripts"}}}))
+        rec = {"used": ["script 'self'"], "pages": [{"label": "home", "security": {"used": []}}, {"label": "settings"}, "not a page"]}
+        self.assertEqual(websecurity.let_in(folder, rec), [{"kind": "script", "what": "'self'", "why": "the app's own scripts", "used": "", "by": ["home", "settings"], "all": True}])
+        self.assertEqual([p["label"] for g in websecurity.groups(rec) for p in g["pages"]], ["home", "settings"])
+
+    def test_a_setting_is_said_only_in_the_projects_own_callboard_toml_and_reach_says_why_it_cant(self):
+        """set_checks writes to the callboard.toml of the project it's given, never one above it; reach says why the
+        browsers' support can't be read, with nothing covered."""
+        from callboard import browsers, websecurity
+        folder = self._project()
+        inner = os.path.join(folder, "sub")
+        os.makedirs(inner)
+        with self.assertRaisesRegex(ValueError, "no callboard.toml in this project to say it in"):
+            websecurity.set_checks(inner, "content_policy", [], "")
+        with mock.patch.object(browsers, "support", side_effect=OSError("no data kept")):
+            self.assertEqual(websecurity.reach(folder), {"ready": False, "why": "no data kept", "targets": [], "regions": [], "data": {}, "features": {}})
+
+    def test_its_command_line_outside_a_project_with_a_broken_file_and_every_check_unmapped(self):
+        """The tool: outside a project it says there are no pages and passes; asked something it doesn't do (main
+        as called) it says how it's used; rules that can't be read are said, broken; a project leaving out
+        the page checks and the secure headers has no pages to hold; and a check not mapped is said as not held."""
+        from callboard import policy, websecurity
+        empty = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        env = {**os.environ, **_QUIET, "CALLBOARD_CACHE": os.path.join(empty, ".cache")}
+        got = subprocess.run([sys.executable, os.path.join(DEVLIB, "websecurity.py")], cwd=empty, env=env, capture_output=True, text=True)
+        self.assertEqual((got.returncode, "no callboard.toml here or above" in got.stdout.lower()), (0, True), got.stdout + got.stderr)
+        self.assertEqual(_told(websecurity.main, ["check", "again"]), (2, "usage: callboard tool websecurity [check | current]\n"))
+        with mock.patch.object(websecurity, "check", side_effect=policy.ConfigError("[websecurity.dev] says what no rule is")):
+            rc, out = _told(websecurity.main, [])
+        self.assertEqual(rc, policy.BROKEN)
+        self.assertIn("[websecurity.dev] says what no rule is", out)
+        folder = self._project()
+        with open(os.path.join(folder, "callboard.toml"), "a", encoding="utf-8") as fh:
+            fh.write('\n[templates.pagechecks]\nopt_out = "no pages"\n[templates.secureheaders]\nopt_out = "no server"\n')
+        got = subprocess.run([sys.executable, os.path.join(DEVLIB, "websecurity.py")], cwd=folder, env={**env, "CALLBOARD_CACHE": os.path.join(folder, ".cache")}, capture_output=True, text=True)
+        self.assertIn("no pages to hold", got.stdout, got.stdout + got.stderr)
+        folder = self._project()
+        with _run_in(folder, **{**_QUIET, "CALLBOARD_CACHE": os.path.join(folder, ".cache"), "CALLBOARD_INTEGRATION": "websecurity"}), \
+                mock.patch.object(websecurity, "unmapped", return_value=["brand_new: a check Web Security doesn't map"]):
+            rc, out = _told(websecurity.check)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("brand_new: a check Web Security doesn't map", out)
+
+
+class DevUIEdgeTests(unittest.TestCase):
+    """The UI's server (callboard/devui.py) at its edges: a project's file made from my standard, with only what
+    applies here and the shared tests it asks for copied in; and what each page's request refuses, with why, where the
+    project can't have it (set up on this computer alone, read only, no gates sent, a catalogue or rules that can't
+    be read)."""
+
+    def setUp(self):
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        self.cache = tempfile.mkdtemp(dir=TMP)
+        stack.enter_context(mock.patch.dict(os.environ, {"XDG_CACHE_HOME": self.cache, "CALLBOARD_CONFIG": "", "CALLBOARD_LOCAL": "", "CALLBOARD_GATE": "", "CALLBOARD_CACHE": ""}))
+
+    def _bare(self) -> str:
+        """A Python project with no setup of callboard's: a git checkout, its pyproject.toml and a test."""
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        subprocess.run(["git", "init", "-q", "-b", "main", folder], check=True)
+        _write(folder, "pyproject.toml", "[project]\nname = 'p'\n")
+        _write(folder, "tests/test_a.py", "")
+        return folder
+
+    def test_a_project_file_filled_from_my_standard_takes_on_only_what_applies_here(self):
+        """make_project with fill: my standard's rules laid over the setup in view, add only; a tool's setting it asks
+        for where that tool has nothing to run on here (Go's vet, in a Python project) left out; and the shared tests
+        it asks for (Shared Code) copied in, each said."""
+        from callboard import devui, standard
+        root = self._bare()
+        where = os.path.join(tempfile.mkdtemp(dir=TMP), "standard.toml")
+        standard.save({"everywhere": {"types": {"govet": True}, "unit": {"dev": {"warnings": "fail"}},
+                                      "integrations": {"shared": {"title": "Shared Code", "kind": "shared", "cmd": "callboard tool shared"}}}}, where)
+        with mock.patch.dict(os.environ, {"CALLBOARD_STANDARD": where}):
+            made = devui.Data(runs=tempfile.mkdtemp(dir=TMP), root=root).make_project({"fill": True})
+        data = tomllib.loads(made["text"])
+        self.assertEqual(data["unit"]["dev"]["warnings"], "fail")
+        self.assertNotIn("govet", data.get("types") or {})
+        self.assertIn("shared", data["integrations"])
+        self.assertEqual(made["templates"], ["Page checks"])
+        self.assertTrue(os.path.isfile(os.path.join(root, "tests", "callboard_pagechecks", "test_pagechecks.py")))
+
+    def test_a_project_file_that_cant_be_written_is_said_with_its_name(self):
+        """make_project and a first change in defaults mode: what the file's own check refuses is said, named by the file."""
+        from callboard import devui, install, policy
+        root = self._bare()
+        page = devui.Data(runs=tempfile.mkdtemp(dir=TMP), root=root)
+        with mock.patch.object(install, "write_project", side_effect=policy.ConfigError("[unit.dev] failures: not a level")):
+            with self.assertRaisesRegex(ValueError, r"^callboard\.toml: \[unit\.dev\] failures: not a level$"):
+                page.make_project({})
+        with mock.patch.object(install, "write_alone", side_effect=policy.ConfigError("[unit.dev] failures: not a level")):
+            with self.assertRaisesRegex(ValueError, r"^callboard\.local\.toml: \[unit\.dev\] failures: not a level$"):
+                page.switch({"key": "catalog:types", "on": True})
+
+    def test_what_a_project_set_up_here_alone_or_read_only_refuses(self):
+        """The hook isn't installed for a project no gate reads (set up on this computer alone); a tool's setting isn't
+        written into a project that's read only here; the gates' save says when it's sent none."""
+        from callboard import devui
+        root = self._bare()
+        page = devui.Data(runs=tempfile.mkdtemp(dir=TMP), root=root)
+        with self.assertRaisesRegex(ValueError, "set up here only .* no gate reads it"):
+            page.hook({"on": True})
+        project = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        path = _toml(project, unit="echo 1 test passed")
+        _write(project, "callboard.toml", re.sub(r"(?m)^read_only = false$", "read_only = true", _read(path, encoding="utf-8")))
+        page = devui.Data(runs=tempfile.mkdtemp(dir=TMP), root=project)
+        with self.assertRaisesRegex(ValueError, "this project is read only here"):
+            page.tool_setting({"id": "unit", "name": "line_length", "value": 100})
+        with self.assertRaisesRegex(ValueError, "no gates"):
+            page.stages({"gate": "dev"})
+
+    def test_rules_and_a_catalogue_that_cant_be_read_are_said(self):
+        """The Gates page's rows of rules that can't be read are one failing row saying why; a catalogue that can't be
+        read is said as the catalogue's."""
+        from callboard import catalog, devui, policy
+        project = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        _toml(project, unit="echo 1 test passed")
+        cfg = policy.Config(os.path.join(project, "callboard.toml"), local=False)
+        with mock.patch.object(policy.Config, "rules", side_effect=policy.ConfigError("[unit.stable] says no rule")):
+            self.assertEqual(devui.rule_rows(cfg, "unit", "stable"), [{"level": "fail", "text": "[unit.stable] says no rule"}])
+        page = devui.Data(runs=tempfile.mkdtemp(dir=TMP), root=project)
+        with mock.patch.object(catalog, "entries", side_effect=OSError("catalog.toml is gone")), self.assertRaisesRegex(ValueError, "the catalogue: catalog.toml is gone"):
+            page.config({})
+
+
+class ToolSettingsFilesEdgeTests(unittest.TestCase):
+    """A linter's own settings read where the project keeps them (callboard/toolsettings.py), from files that can't be
+    read: an INI file with no section header, a TOML file that isn't TOML, a YAML list that isn't one, and a JSON file
+    that isn't an object. What can't be read is no setting (never a traceback); a file that can't be written to safely
+    is refused with why."""
+
+    def test_files_that_cant_be_read_give_no_settings(self):
+        from callboard import toolsettings
+        root = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        _write(root, "mypy.ini", "strict = true\n")   # (no [mypy] header: not mypy's place)
+        _write(root, "pyproject.toml", "[tool.mypy\nstrict = true\n")
+        self.assertEqual(toolsettings.home(root, "mypy"), ("mypy.ini", "ini", "mypy"))   # (the first it looks in, made when one's set)
+        self.assertEqual(toolsettings._home_config(root, "black", "pyproject.toml", "toml", "tool.black"), {})
+        _write(root, ".hadolint.yaml", "ignored: {DL3008: 1}\nfailure-threshold: warning\n")
+        self.assertEqual(toolsettings.files(root)["hadolint"], ({"failure-threshold": "warning"}, ".hadolint.yaml"))
+
+    def test_a_value_the_page_doesnt_offer_is_the_files_own_and_overrules_the_rest(self):
+        """A choice or number the project's own file sets to something the page doesn't offer (Ruff's line-length as a
+        word) is that file's (custom) and has no value; a layer over it that sets one is overruled. A run's layers,
+        where callboard.toml can't be read, are none."""
+        from callboard import checks, policy, toolsettings
+        root = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        _write(root, "ruff.toml", 'line-length = "wide"\n')
+        found = toolsettings.layers(None, "types", toolsettings.files(root))
+        self.assertEqual(toolsettings.in_effect(found)["ruff_line"], {"value": None, "from": "baseline", "custom": "wide", "said": {}, "overruled": []})
+        self.assertEqual(toolsettings.in_effect([*found, {"layer": "mine", "values": {"ruff_line": 100}}])["ruff_line"],
+                         {"value": None, "from": "baseline", "custom": "wide", "said": {"mine": 100}, "overruled": ["mine"]})
+        _toml(root, unit="echo 1 test passed")
+        rules = policy.rules("unit", cfg=policy.Config(os.path.join(root, "callboard.toml"), local=False))
+        with _run_in(root, checks, **_QUIET), mock.patch.object(toolsettings, "layers", side_effect=policy.ConfigError("unreadable")):
+            self.assertEqual(toolsettings.run_layers(rules, root), [])
+
+    def test_a_json_file_that_isnt_an_object_isnt_written_into(self):
+        from callboard import toolsettings
+        root = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        _write(root, "package.json", "[1, 2]\n")
+        with self.assertRaisesRegex(ValueError, "package.json isn't a JSON object"):
+            toolsettings.write(root, "", "stylelint_rules", "stylelint-config-standard")
+        self.assertEqual(_read(os.path.join(root, "package.json"), encoding="utf-8"), "[1, 2]\n")
+
+
+class DiscoverEdgeTests(unittest.TestCase):
+    """A look at a remote (callboard/discover.py) where what it's told can't be used: an app list that isn't one, a
+    portal whose port can't be read, a system that doesn't answer as its type says, a remote type that can't be read,
+    a command whose settings aren't given yet; and the app's folders read from each of its containers too."""
+
+    APPS = json.dumps([{"name": "plexcache", "state": "RUNNING"}])
+
+    def remote(self, system: tuple[int, str, str] = (0, "TrueNAS-SCALE-24.10.2\n", ""), apps: tuple[int, str, str] | None = None):
+        def run(user, host, port, words):
+            if words[:3] == ["midclt", "call", "system.version"]:
+                return system
+            if words[:3] == ["midclt", "call", "app.query"]:
+                return apps or (0, self.APPS, "")
+            if words[0] == "ls":
+                return 0, "", ""
+            return 0, "", ""
+        return run
+
+    def test_what_an_app_list_says_is_read_only_as_far_as_it_can_be(self):
+        from callboard import discover
+        self.assertIsNone(discover._apps("not json"))
+        self.assertIsNone(discover._apps('{"name": "plexcache"}'))
+        said = json.dumps([1, {"state": "RUNNING"}, {"name": "plexcache", "portals": {"Web UI": "http://0.0.0.0:99999/"}},
+                           {"name": "jellyfin", "active_workloads": {"container_details": [{"volume_mounts": [{"source": "/mnt/tank/media", "destination": "/media"}]}, "not a container"]}}])
+        self.assertEqual(discover._apps(said), [{"name": "plexcache", "state": "", "port": None, "mounts": []},
+                                                {"name": "jellyfin", "state": "", "port": None, "mounts": [("/mnt/tank/media", "/media")]}])
+        self.assertIsNone(discover._words(["{nope}"], {}, "[discover.app] run"))
+
+    def test_a_remote_that_doesnt_answer_as_its_type_says_is_said_and_its_type_must_be_readable(self):
+        from callboard import discover
+        up = lambda host, port: ""
+        table = {"host": "nas.ts.net", "user": "admin", "app": "plexcache", "dest": "/mnt/tank/apps/plexcache"}
+        got = discover.look({**table, "formula": "no-such-formula"}, ROOT, run=self.remote(), answers=up, now=lambda: 7)
+        self.assertEqual((got["at"], [(l["step"], l["status"], l["text"]) for l in got["lights"]]), (7, [("found", "fail", "This remote's type can't be read")]))
+        got = discover.look(table, ROOT, run=self.remote(system=(1, "", "midclt: not found")), answers=up)
+        system = next(l for l in got["lights"] if l["step"] == "system")
+        self.assertEqual((system["status"], system["text"], system["detail"], system["next"]["focus"]), ("warn", "TrueNAS didn't answer", "It may be another kind of system than this remote's type", "formula"))
+        got = discover.look(table, ROOT, run=self.remote(apps=(0, "Error: no such method", "")), answers=up)
+        app = next(l for l in got["lights"] if l["step"] == "app")
+        self.assertEqual((app["status"], app["text"], app["detail"]), ("warn", "The apps here can't be listed", "What the remote said isn't a list of apps"))
+
+    def test_a_project_folder_that_cant_be_listed_has_nothing_of_its_own_to_compare(self):
+        """Where the project's own folder can't be listed, what's in the destination is none of the project's: a push
+        of the whole project would remove it, and that's said."""
+        from callboard import discover
+        def run(user, host, port, words):
+            if words[0] == "ls":
+                return 0, "settings.json\n", ""
+            return self.remote()(user, host, port, words)
+        got = discover.look({"host": "nas.ts.net", "user": "admin", "app": "plexcache", "dest": "/mnt/tank/apps/plexcache"},
+                            os.path.join(TMP, "no-such-project"), run=run, answers=lambda h, p: "")
+        dest = next(l for l in got["lights"] if l["step"] == "dest")
+        self.assertEqual((dest["status"], dest["text"]), ("fail", "A push would delete what's in this folder"))
+
+
+class PolicyFileEdgeTests(unittest.TestCase):
+    """callboard.toml's own check (callboard/policy.py) at its edges: [gate] that isn't a table of gates is refused,
+    [gates] focus is a pin and not one of git's runs, and the other gates' rules that can't be read are none."""
+
+    def _project(self, extra: str = "") -> str:
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        path = _toml(folder, unit="echo 1 test passed")
+        if extra:
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(extra)
+        return path
+
+    def test_gate_has_to_be_a_table_of_gates_and_focus_isnt_a_run(self):
+        from callboard import policy
+        path = self._project()
+        with open(path, "rb") as fh:
+            data = tomllib.load(fh)
+        with self.assertRaisesRegex(policy.ConfigError, r"\[gate\]: a table for each gate \(\[gate\.dev\], \[gate\.stable\], \[gate\.release\]\)"):
+            policy.Config(path, {**data, "gate": 1}).check()
+        path = self._project('\n[gates]\nfocus = "auto"\n')
+        policy.Config(path, local=False).check()   # (a pin, said as one: not taken for one of git's runs)
+        self.assertEqual(policy.Config(path, local=False).pinned(), "")
+
+    def test_the_other_gates_rules_that_cant_be_read_are_none(self):
+        from callboard import policy
+        cfg = policy.Config(self._project(), local=False)
+        r = cfg.rules("unit", policy.Context(rules="dev"))
+        with mock.patch.object(policy, "views", side_effect=policy.ConfigError("[unit.stable]: unreadable")):
+            self.assertEqual(policy.other_gates(r), [])
+
+
+class BoardSectionEdgeTests(unittest.TestCase):
+    """A block on the board (callboard/board.py's Section) at its edges: the Dependencies' word held as callboard.toml
+    holds it by its exit code, and a block stopped before it started."""
+
+    def section(self, **spec: Any) -> Any:
+        from callboard import board
+        s = board.Section({"id": "upkeep", "title": "Dependencies", "cmd": "true", **spec}, tempfile.mkdtemp(dir=TMP))
+        self.addCleanup(lambda s=s: s.out.close())
+        return s
+
+    def test_the_dependencies_word_is_held_as_its_exit_code_says(self):
+        """Its first line is the word (behind: orange); an exit code callboard.toml says how to hold (1: a failure, 3: a
+        note) makes its block that, whatever the word."""
+        for rc, state in ((0, "warn"), (1, "fail"), (3, "info"), (4, "warn")):
+            s = self.section(upkeep=True)
+            s.state = "running"
+            s.line("behind")
+            s.finished(rc)
+            self.assertEqual((rc, s.state, s.note), (rc, state, "new versions upstream"))
+
+    def test_a_block_stopped_while_it_waits_is_stopped_with_why(self):
+        """A block still waiting (nothing started) that's stopped or skipped takes that state and why at once, with
+        nothing to halt; its time ended is now."""
+        s = self.section()
+        s.state = "waiting"
+        s.stop("Unit Tests failed: no point", "skipped")
+        self.assertEqual((s.state, s.note, s.proc), ("skipped", "Unit Tests failed: no point", None))
+        self.assertIsNotNone(s.ended)
+        s = self.section()
+        s.state, s.ended = "pass", 5.0
+        s.stop("Enter pressed")
+        self.assertEqual((s.state, s.ended), ("pass", 5.0))   # (one that's ended stays as it ended)
+
+
+class PinsLookupEdgeTests(unittest.TestCase):
+    """Where a check tool's newest release is asked (callboard/pins.py), nothing sent over the network: Maven Central's
+    metadata read for its <release>, GitHub's API asked with the token where there's one, and the Integrations page's
+    look kept for an hour."""
+
+    @staticmethod
+    def answer(body: bytes) -> Any:
+        got = mock.MagicMock()
+        got.__enter__.return_value = io.BytesIO(body)
+        return got
+
+    def test_maven_central_is_read_for_its_release(self):
+        from callboard import pins
+        with mock.patch("urllib.request.urlopen", return_value=self.answer(b"<metadata><versioning><latest>7.1-SNAPSHOT</latest><release>7.0.1</release></versioning></metadata>")) as asked:
+            self.assertEqual(pins.newest({"upstream": "maven:net.sourceforge.pmd/pmd-dist"}), "7.0.1")
+        self.assertEqual(asked.call_args.args[0].full_url, "https://repo.maven.apache.org/maven2/net/sourceforge/pmd/pmd-dist/maven-metadata.xml")
+        with mock.patch("urllib.request.urlopen", return_value=self.answer(b"<metadata/>")):
+            self.assertEqual(pins.newest({"upstream": "maven:net.sourceforge.pmd/pmd-dist"}), "")
+
+    def test_githubs_api_is_asked_with_the_token_and_nothing_else_is(self):
+        from callboard import pins, upkeep
+        sent = []
+
+        def open_(req, timeout=None):
+            sent.append(req)
+            return self.answer(b'{"tag_name": "v1.7.0", "version": "9.0.0"}')
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "t0ken", "GH_TOKEN": ""}), mock.patch.object(upkeep._OPENER, "open", open_):
+            self.assertEqual(pins.newest({"upstream": "github:rhysd/actionlint"}), "1.7.0")
+            self.assertEqual(pins.newest({"upstream": "npm", "package": "eslint"}), "9.0.0")
+        self.assertEqual([r.get_header("Authorization") for r in sent], ["Bearer t0ken", None])
+
+    def test_the_look_is_kept_for_an_hour(self):
+        from callboard import pins
+        root = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        with mock.patch.object(pins, "look", side_effect=[[{"id": "ruff"}], [{"id": "ruff", "newest": "0.9"}]]) as looked:
+            self.assertEqual(pins.cached(root), [{"id": "ruff"}])
+            self.assertEqual(pins.cached(root), [{"id": "ruff"}])   # (asked again within the hour: the look kept)
+            self.assertEqual(pins.cached(root, fresh=True), [{"id": "ruff", "newest": "0.9"}])
+        self.assertEqual(looked.call_count, 2)
+
+
+class CoverageReportReadEdgeTests(unittest.TestCase):
+    """Other languages' coverage read into lines (callboard/covreport.py) where a report says what can't be counted:
+    a count that isn't a number, a file outside the project, a file with no segments."""
+
+    def test_what_cant_be_counted_is_passed_over(self):
+        from callboard import covreport
+        self.assertEqual((covreport._int("12"), covreport._int("3.0"), covreport._int("many"), covreport._int(None)), (12, 3, None, None))
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        report = _write(folder, "cov.json", json.dumps({"data": [{"files": [
+            {"filename": "/elsewhere/x.swift", "segments": [[1, 1, 1, True, True]]},
+            {"filename": os.path.join(folder, "Sources/a.swift"), "segments": [[1, 2]]},
+            {"filename": os.path.join(folder, "Sources/b.swift"), "segments": [[1, 1, 1, True, True, False], [2, 1, 0, False, False, False]]}]}]}))
+        self.assertEqual(list(covreport.llvm_json(report, folder)), ["Sources/b.swift"])
+
+
+class SettingCheckEdgeTests(unittest.TestCase):
+    """A saved setting a tool doesn't take (callboard/settingcheck.py), said where no option of callboard's is: the
+    setting is the file it's in; with no callboard.toml there are no layers of callboard's own."""
+
+    def test_a_setting_of_the_tools_own_file_is_said_as_that_file(self):
+        from callboard import settingcheck
+        got = settingcheck.Problem("ruff", None, None, "project", "unknown key 'lint.flavour'", file="ruff.toml")
+        self.assertEqual(got.setting(), "ruff.toml")
+        self.assertIn("its settings in ruff.toml have something it doesn't take: unknown key 'lint.flavour'", got.notice("0.9.0"))
+        self.assertEqual(settingcheck._tables(None), [])
+
+
+class TypeCheckStandardsEdgeTests(unittest.TestCase):
+    """The Standards check of Code Validation (callboard/typecheck.py) read in the project it's run in: PEP 440 holds
+    each release tag callboard.toml's [tags] says to a version pip can read; a callboard.toml that can't be read for
+    them has none of its own to hold."""
+
+    def test_pep_440_reads_the_tags_callboard_toml_names(self):
+        from callboard import checks, policy, typecheck
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        path = _toml(folder, unit="echo 1 test passed")
+        text = _read(path, encoding="utf-8")
+        self.assertIn('alpha = "v{version}-alpha.{n}"', text)
+        _write(folder, "callboard.toml", text.replace('alpha = "v{version}-alpha.{n}"', 'alpha = "v{version}~a{n}"'))
+        with _run_in(folder, checks, typecheck, **_QUIET):
+            got = typecheck.standards_check(["pep440"])
+            self.assertEqual([f.message for f in got.findings or []], ["[tags] alpha = 'v{version}~a{n}' says a version as '1.2.3~a1', which isn't PEP 440's (pip can't read or sort it)"])
+            with mock.patch.object(policy, "Config", side_effect=policy.ConfigError("unreadable")):
+                got = typecheck.standards_check(["pep440"])
+            self.assertEqual(got.findings or [], [])
+
+
+class UnitTestsKeptEdgeTests(unittest.TestCase):
+    """What a run of the tests keeps for the next (callboard/unittests.py's keep_times and keep_counts) where it can't
+    be read or written: a queue with no times in it keeps nothing, a worker's file that can't be read is passed over,
+    and a place that can't be written to is no error of the run's."""
+
+    def test_the_times_and_counts_kept_where_files_cant_be_read_or_written(self):
+        from callboard import unittests
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        path = os.path.join(folder, "cache", "times.json")
+        with mock.patch.object(unittests, "times_path", return_value=path):
+            unittests.keep_times(os.path.join(folder, "no-queue"))
+            self.assertFalse(os.path.exists(path))   # (nothing timed: nothing kept)
+            queued = os.path.join(folder, "queue")
+            _write(queued, "took-1.json", "not json")
+            _write(queued, "took-2.json", json.dumps({"FastTests": 1.234, "Odd": "slow"}))
+            unittests.keep_times(queued)
+            self.assertEqual(json.loads(_read(path, encoding="utf-8")), {"FastTests": 1.23})
+        blocked = _write(folder, "blocked", "a file where the cache's folder would be")
+        with mock.patch.object(unittests, "times_path", return_value=os.path.join(blocked, "times.json")):
+            unittests.keep_times(queued)   # (nowhere to keep them: the run's answer is the same)
+        with mock.patch.object(unittests, "counts_path", return_value=os.path.join(blocked, "counts.json")):
+            unittests.keep_counts({"python": 12})
+        self.assertEqual(_read(blocked, encoding="utf-8"), "a file where the cache's folder would be")
+
+
+class ChangedForEdgeTests(unittest.TestCase):
+    """The lines a check tool's run is held to (callboard/checks.py's changed_for): a gate's diff mode holds the
+    lines changed since its base, asked of git once for each base, however many tools ask."""
+
+    def test_a_gates_diff_holds_the_lines_changed_since_its_base(self):
+        from callboard import checks, policy
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        cfg = policy.Config(_toml(folder, types="callboard tool typecheck"), local=False)
+        rules = cfg.rules("types", policy.Context(rules="stable", diff=True, base="origin/main"))
+        seen: dict = {}
+        with mock.patch.object(policy, "changed_lines", return_value={"app.py": {3, 4}}) as asked:
+            self.assertEqual(checks.changed_for(rules, seen), {"app.py": {3, 4}})
+            self.assertEqual(checks.changed_for(rules, seen), {"app.py": {3, 4}})
+        self.assertEqual((asked.call_count, asked.call_args.args[0], list(seen)), (1, "origin/main", ["origin/main"]))
+        self.assertIsNone(checks.changed_for(cfg.rules("types", policy.Context(rules="stable")), {}))   # (the whole code)
+
+
+class SmallEdgeTests(unittest.TestCase):
+    """Small edges of the gate's annotations on GitHub (callboard/gate.py) and my standard's reading of the project's
+    remotes (callboard/standard.py)."""
+
+    def test_a_gates_annotations_with_no_job_summary_to_write(self):
+        """Each block that warned or failed is an annotation; with no job summary to write to (GITHUB_STEP_SUMMARY
+        unset), that's all."""
+        from callboard import gate
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}):
+            gate.annotate(out, "/x", {"unit": "fail", "types": "warn", "build": "pass"}, {"unit": "Unit Tests"}, "stable")
+        self.assertEqual(out.getvalue().splitlines(), [
+            "::error title=callboard stable gate: Unit Tests::Unit Tests failed at the stable gate (its output is in this job's log)",
+            "::warning title=callboard stable gate: types::types warned at the stable gate (its output is in this job's log)"])
+
+    def test_remotes_that_git_cant_list_are_none(self):
+        from callboard import standard
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        with mock.patch.object(standard.subprocess, "run", side_effect=OSError("no git")):
+            self.assertEqual(standard.remotes(folder), [])
+
+
+class BudgetEdgeTests(unittest.TestCase):
+    """The computer's workers shared among runs (callboard/budget.py) where its folder can't be had: a run that can't
+    keep its file has what it asked for, alone, and says nothing; a run's file that's gone or can't be read is none;
+    a file that can't be written is no error of the run's."""
+
+    def test_a_run_that_cant_keep_its_file_has_what_it_asked_for(self):
+        from callboard import budget
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        blocked = _write(folder, "runs", "a file where the runs' folder would be")
+        run = budget.Among(6, blocked, 24)
+        self.assertEqual((run.fd, run.share(), run.allowed(), run.others()), (-1, 6, 6, []))
+        run.tell(3, 5)   # (nowhere to say it: nothing said)
+        run.close()
+        self.assertEqual(_read(blocked, encoding="utf-8"), "a file where the runs' folder would be")
+
+    def test_a_runs_file_gone_or_unreadable_is_none_and_one_unwritable_is_no_error(self):
+        from callboard import budget
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        self.assertFalse(budget._alive(os.path.join(folder, "gone.tests.2.1.4")))
+        self.assertEqual(budget._numbers(os.path.join(folder, "gone")), [])
+        self.assertEqual(budget._numbers(_write(folder, "words", "three four")), [])
+        budget._put(os.path.join(folder, "no-such-folder", "share"), 3)
+        self.assertFalse(os.path.exists(os.path.join(folder, "no-such-folder")))
+        run = budget.Among(2, os.path.join(folder, "runs"), 8)
+        self.addCleanup(run.close)
+        os.close(run.fd)   # (its file let go under it: what it says is lost, never an error)
+        run.tell(1)
+        run.fd = -1
+
+
+class DetectEdgeTests(unittest.TestCase):
+    """What's found in a project for its settings (callboard/detect.py) at the edges of what it reads: a Dockerfile
+    whose last line runs on, one with no stage, a program installed into a bin folder; a class of the tests' file
+    that isn't a test class; pyproject.toml's dev group; a Dockerfile with no snapshot to build; [ignored] not a table."""
+
+    def test_a_dockerfile_read_to_its_edges(self):
+        from callboard import detect
+        self.assertEqual(detect._instructions("# a note\nRUN make \\\n  all\nCMD run \\"), ["RUN make    all", "CMD run"])
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        self.assertEqual(detect.image_tools(_write(folder, "Empty.Dockerfile", "ARG ONLY=1\n")), (set(), set()))
+        built, every = detect.image_tools(_write(folder, "Dockerfile", "FROM debian:13\nRUN make && install -m 755 mytool /usr/local/bin/\n"))
+        self.assertEqual((built, every), ({"mytool"}, {"mytool"}))
+        _write(folder, "previews/Dockerfile", "FROM debian:13\nARG FFMPEG_SOURCE=https://x\n")
+        self.assertEqual(detect.found_snapshots(folder, {"image": "previews/Dockerfile"}).says, "no empty ARG <TOOL>_SOURCE in previews/Dockerfile")
+
+    def test_the_tests_and_their_requirements_as_found(self):
+        from callboard import detect
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        _write(folder, "tests/test_app.py", "import unittest\n\n\nclass Helper:\n    pass\n\n\nclass AppTests(unittest.TestCase):\n    pass\n")
+        self.assertEqual([c.name for c in detect.test_classes(folder)], ["AppTests"])
+        _write(folder, "pyproject.toml", '[dependency-groups]\ndev = ["pytest>=8", 3]\n')
+        self.assertEqual([(f.value, f.why) for f in detect.found_prereleases(folder, {}).found], [("pytest", "in pyproject.toml's dev group")])
+        self.assertIn("a table for each integration", detect.check_ignored(["openssl"]))
+
+
+class MqttEdgeTests(unittest.TestCase):
+    """The MQTT standard's tool (callboard/mqtt.py) at its edges: outside a project it has none to hold or list; a
+    source too big or gone is no text; and a look at OASIS whose pages list no version or no statement says so."""
+
+    def test_outside_a_project_and_at_oasis_pages_that_say_nothing(self):
+        from callboard import checks, mqtt
+        empty = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        with _run_in(empty, checks, **{**_QUIET, "CALLBOARD_INTEGRATION": "mqtt", "CALLBOARD_CACHE": empty + "-cache"}):
+            rc, out = _told(mqtt.check)
+            self.assertEqual(rc, 0, out)
+            self.assertIn("no project to hold to the MQTT standard", out)
+            rc, out = _told(mqtt.listing)
+            self.assertEqual(rc, 1, out)
+            self.assertIn("no project to list the MQTT rules of", out)
+        self.assertEqual(mqtt.project(empty, None).root, empty)
+        big = _write(empty, "big.py", "x = 1\n" * 10)
+        self.assertEqual((mqtt._text(big, most=5), mqtt._text(os.path.join(empty, "gone.py"))), ("", ""))
+        now = mqtt.look(lambda url: "<p>nothing listed here</p>")
+        self.assertEqual(now["missing"]["the versions"], "no version found where its library lists them")
+        self.assertTrue(all(why == "no numbered statement found on its page" for k, why in now["missing"].items() if k != "the versions"), now["missing"])
+
+
+class SecureHeadersEdgeTests(unittest.TestCase):
+    """The bounded server's connections where their sockets fail, the app's own certificate where it can't be made or
+    no longer holds, and a policy that says no form-action."""
+
+    class Sock:   # (a connection's socket, failing as told)
+        def __init__(self, recv=b"", fail=()):
+            self.recv_got, self.fail, self.timeouts, self.closed = recv, set(fail), [], False
+
+        def settimeout(self, t):
+            if "settimeout" in self.fail or ("settimeout_after" in self.fail and self.timeouts):
+                raise OSError("gone")
+            self.timeouts.append(t)
+
+        def recv_into(self, into):
+            raise ConnectionResetError("reset")
+
+        def recv(self, n, *flags):
+            return self.recv_got
+
+        def shutdown(self, how):
+            if "shutdown" in self.fail:
+                raise OSError("not connected")
+
+        def close(self):
+            if "close" in self.fail:
+                raise OSError("already")
+            self.closed = True
+
+        def makefile(self, mode, buffering=None, **more):
+            return ("its own", mode)
+
+    def test_a_connection_that_drops_or_wont_be_timed_reads_as_ended(self):
+        """A read of a connection that was reset is its end (no bytes, no error), even where its socket won't take its
+        write timeout back; a text file of it is the socket's own."""
+        from callboard import secureheaders
+        sock = self.Sock(fail={"settimeout_after"})
+        held = secureheaders._Held(sock, 5, 1024, 30)
+        self.assertEqual(secureheaders._Reads(held).readinto(bytearray(16)), 0)
+        self.assertEqual(held.makefile("r"), ("its own", "r"))
+
+    def test_a_socket_that_fails_as_its_closed_or_redirected_is_left_be(self):
+        """A plain request on an HTTPS port whose socket fails is given nothing, and a closing one that can't be shut
+        down or closed is passed over: no error reaches the server."""
+        from callboard import secureheaders
+        secureheaders._sent_on(self.Sock(fail={"settimeout"}), 1)
+        sock = self.Sock(fail={"shutdown", "close"})
+        secureheaders._linger(sock, 0.01)
+        self.assertFalse(sock.closed)
+
+    def test_the_server_counts_a_connection_it_failed_to_take_and_one_it_finished(self):
+        """A server with no threads of its own counts a connection off when it's done, and off too when taking it
+        failed (the error still raised); a TLS server given a connection that closes before saying anything hands it on
+        to nothing."""
+        import ssl
+
+        from callboard import secureheaders
+
+        class Base:
+            def process_request(self, request, client_address):
+                if request == "bad":
+                    raise RuntimeError("couldn't")
+
+            def shutdown_request(self, request):
+                self.shut = request
+
+            def finish_request(self, request, client_address):
+                self.handed = request
+        made = secureheaders.bounded(Base, most=1, tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER))()
+        self.assertIsNone(made.process_request("ok", None))
+        self.assertEqual(made._cb_open, 0)
+        with self.assertRaises(RuntimeError):
+            made.process_request("bad", None)
+        self.assertEqual(made._cb_open, 0)
+        self.assertIsNone(made.finish_request(self.Sock(recv=b""), None))
+        self.assertFalse(hasattr(made, "handed"))
+
+    def test_openssl_that_isnt_there_or_wont_run_is_said(self):
+        """openssl missing, not runnable or out of time is an HttpsError saying which; an address outside the local
+        network is never one an authority may sign for."""
+        from callboard import secureheaders
+        self.assertFalse(secureheaders._signable([], ["8.8.8.8"], ["lan"]))
+        with self.assertRaisesRegex(secureheaders.HttpsError, "isn't installed here"):
+            secureheaders._openssl(os.path.join(TMP, "no-openssl-here"), "version")
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(secureheaders.HttpsError, "version didn't run"):
+                secureheaders._openssl(tmp, "version")   # (a folder: not runnable)
+        with mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired("openssl", 60)):
+            with self.assertRaisesRegex(secureheaders.HttpsError, "version didn't run"):
+                secureheaders._openssl("openssl", "version")
+
+    def test_a_certificate_with_no_folder_or_no_openssl_for_its_authority_is_refused(self):
+        """A folder that can't be made is said; an authority kept there with no openssl to check it is the missing
+        openssl, not an authority made again."""
+        from callboard import secureheaders
+        with tempfile.TemporaryDirectory() as tmp:
+            blocked = _write(tmp, "file", "")
+            with self.assertRaisesRegex(secureheaders.HttpsError, "can't be made"):
+                secureheaders.certificate(os.path.join(blocked, "https"), ["localhost"])
+            kept = os.path.join(tmp, "kept")
+            _write(kept, "authority.crt", "x")
+            _write(kept, "authority.key", "x")
+            _write(kept, "https.json", json.dumps({"permitted": ["localhost"]}))
+            with self.assertRaisesRegex(secureheaders.HttpsError, "isn't installed"):
+                secureheaders.certificate(kept, ["localhost"], openssl=os.path.join(tmp, "no-openssl"))
+
+    @needs(command="openssl")
+    def test_a_certificate_that_no_longer_holds_is_made_again_and_one_that_cant_be_written_is_said(self):
+        """The server's certificate, gone bad in its folder, is made again under the same authority; where its files
+        can't be put in place, that's said."""
+        from callboard import secureheaders
+        with tempfile.TemporaryDirectory() as tmp:
+            first = secureheaders.certificate(tmp, ["127.0.0.1"], app="Tested")
+            self.assertEqual(first["made"], ["authority", "certificate"])
+            _write(tmp, "server.crt", "not a certificate")
+            self.assertEqual(secureheaders.certificate(tmp, ["127.0.0.1"], app="Tested")["made"], ["certificate"])
+            with mock.patch("os.replace", side_effect=OSError("read-only")):
+                with self.assertRaisesRegex(secureheaders.HttpsError, "couldn't be written"):
+                    secureheaders.certificate(os.path.join(tmp, "other"), ["127.0.0.1"], app="Tested")
+
+    def test_a_policy_that_says_no_form_action_is_held_to_the_standard(self):
+        """A Content-Security-Policy strict in all else but saying nothing of form-action is told it should."""
+        from callboard import secureheaders
+        found = secureheaders.problems({"Content-Security-Policy": "default-src 'none'; base-uri 'none'; frame-ancestors 'none'"})
+        said = "Content-Security-Policy: form-action not said (the standard: 'none' or 'self'"
+        self.assertTrue(any(k == "csp_strict" and v.startswith(said) for k, v in found), found)
+
+
+class RoutesEdgeTests(unittest.TestCase):
+    """The route table (callboard/routes.py) at its edges: a table that isn't one, kinds it can't hold, a request that
+    asks too much, a limit with too many clients to count, and a refusal's log or socket that fails."""
+
+    def test_a_table_and_kinds_that_break_their_rules_are_refused(self):
+        from callboard import routes
+        with self.assertRaisesRegex(routes.TableError, "the table isn't"):
+            routes.Table([])
+        with self.assertRaisesRegex(routes.TableError, "its query is"):
+            routes.Table({"GET /": {"query": "text 5"}})
+        with self.assertRaisesRegex(routes.TableError, "an empty word"):
+            routes.kind("one of a | | b")
+        with self.assertRaisesRegex(routes.TableError, "no such kind: nothing"):
+            routes._fits(("nothing",), "x", False)
+        many = routes._fits(routes.kind("list of text 5"), ["a"] * (routes.MAX_LIST + 1), True)
+        self.assertEqual(many, (False, None, f"has more than {routes.MAX_LIST}"))
+
+    def test_a_query_of_too_many_parts_is_refused(self):
+        from callboard import routes
+        table = routes.Table({"GET /": {"query": {"q": "text 5"}}})
+        with self.assertRaises(routes.Refused) as got:
+            table.ask("GET", "/?" + "&".join(["q=a"] * (routes.MAX_LIST + 1)))
+        self.assertEqual((got.exception.status, got.exception.why), (400, "the query can't be read"))
+
+    def test_the_longest_quiet_clients_are_let_go_past_the_most_counted(self):
+        from callboard import routes
+        now = [0.0]
+        limit = routes.Limit(burst=2, per_second=1, clock=lambda: now[0])
+        with mock.patch.object(routes, "CLIENTS", 2):
+            for client in ("a", "b", "c"):
+                now[0] += 1
+                self.assertEqual(limit.wait(client, "GET /"), 0.0)
+        self.assertEqual(set(limit.held), {("b", "GET /"), ("c", "GET /")})
+
+    def test_a_refusal_whose_log_cant_be_written_or_whose_body_is_read_on_its_socket(self):
+        """A refusal is still said where its log file can't be written; the unread body of one is read off with the
+        socket given a short timeout."""
+        from callboard import routes
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"ROUTES_LOG": tmp}):   # (a folder: not a file to add to)
+            with self.assertLogs(routes.log, "WARNING") as logged:
+                routes.said("POST", "/x?y=1", 400, "no such route", True)
+        self.assertIn("POST /x: no such route (400)", logged.output[0])
+
+        class Sock:
+            timeouts: ClassVar[list] = []
+
+            def settimeout(self, t):
+                self.timeouts.append(t)
+        stream = io.BytesIO(b"abcdef")
+        routes._let_go(stream, 6, Sock())
+        self.assertEqual((stream.tell(), Sock.timeouts), (6, [5]))
+
+
+class BuildCheckEdgeTests(unittest.TestCase):
+    """Build Validation (callboard/buildcheck.py) where a file it reads is gone or isn't what it says: passed over, or
+    ShellCheck run fresh, never an error."""
+
+    def test_files_that_cant_be_read_are_passed_over(self):
+        from callboard import buildcheck, checks
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        _write(folder, "run.sh", "#!/bin/sh\necho hi\n")
+        with mock.patch.object(buildcheck, "ROOT", folder), mock.patch.object(checks, "project_files", lambda pattern: ["gone.sh", "run.sh"]):
+            self.assertEqual(buildcheck.shell_scripts(), ["run.sh"])
+        with mock.patch.object(buildcheck, "ROOT", folder), mock.patch.object(buildcheck, "SCRIPTS", ["gone.sh"]):
+            self.assertEqual(buildcheck.shellcheck_reads(["shellcheck"], []), "")   # (a script not there to read: run, not trusted to a word)
+            self.assertEqual(buildcheck.install_scripts_findings(["gone/package.json"]), [])
+
+    def test_a_package_json_that_isnt_one_and_a_comment_are_no_install(self):
+        from callboard import buildcheck
+        self.assertEqual(buildcheck._package_json("package.json", ["{not json"]), [])
+        self.assertEqual(buildcheck._package_json("package.json", ["[1, 2]"]), [])
+        said = 'subprocess.run(["npm", "install", "left-pad"])'
+        self.assertEqual(len(buildcheck._code("setup.py", [said])), 1)
+        self.assertEqual(buildcheck._code("setup.py", ["# " + said, "// " + said]), [])   # (said in a comment: nothing run)
+
+
+class DevPageEdgeTests(unittest.TestCase):
+    """A dev tool's page (callboard/devpage.py) brought back after its server moved: a tab opened only where none came
+    back; the file that asked for the page again already gone is no error."""
+
+    def test_a_tab_is_opened_again_only_where_none_came_back(self):
+        from callboard import devpage
+        opened: list[str] = []
+        waited = mock.Mock()
+        waited.wait.return_value = False   # (no tab ended the wait)
+        with mock.patch.object(devpage, "reopen", opened.append):
+            devpage._reopen_unless_back(waited, threading.Lock(), {}, "http://127.0.0.1:1/")
+            devpage._reopen_unless_back(waited, threading.Lock(), {"tab": [0.0, None]}, "http://127.0.0.1:2/")
+        self.assertEqual(opened, ["http://127.0.0.1:1/"])
+
+    def test_asked_again_with_its_file_gone_still_says_so(self):
+        from callboard import devpage
+        _, out = _told(lambda: devpage._asked_again(os.path.join(TMP, "never-made-again"), "Wardrobe"))
+        self.assertIn("The Wardrobe page asked for again: opened in a tab.", out)
+
+
+class ThemeKitApprovedTests(unittest.TestCase):
+    """The theme kit (callboard/themekit.py) taken from Dionysus's uncommitted looks only once its style guide has
+    approved every one: each way the guide can't be asked, or says no, is a KitError saying which."""
+
+    def said(self, *, raises=None, rc=0, out="", err="") -> str:
+        from callboard import themekit
+        done = subprocess.CompletedProcess([], rc, out, err)
+        with mock.patch("subprocess.run", side_effect=raises, return_value=done):
+            try:
+                themekit.approved(TMP)
+            except themekit.KitError as e:
+                return str(e)
+        return ""
+
+    def test_each_answer_of_the_style_guide(self):
+        self.assertEqual(self.said(out="noise\n[]\n"), "")
+        self.assertIn("couldn't be asked about its uncommitted looks: no room", self.said(raises=OSError("no room")))
+        self.assertIn("no style guide here", self.said(out="null\n"))
+        self.assertTrue(self.said(rc=1, err="Traceback\nImportError: no style\n").endswith(": ImportError: no style"))
+        self.assertTrue(self.said(out="not json\n").endswith(": not json"))
+        many = self.said(out=json.dumps(["a", "b", "c", "d"]) + "\n")
+        self.assertIn("4 looks in Dionysus not in its style guide yet", many)
+        self.assertIn("approve them there first", many)
+        self.assertTrue(many.endswith("(a; b; c; and 1 more)"), many)
+        self.assertIn("approve it there first", self.said(out='["a"]\n'))

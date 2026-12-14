@@ -49,6 +49,7 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -170,7 +171,17 @@ def last_line(got: subprocess.CompletedProcess) -> str:
     """What a command that failed said last (pip's error, in a line)."""
     lines = [x.strip() for x in (got.stderr or "").splitlines() + (got.stdout or "").splitlines() if x.strip()]
     errors = [x for x in lines if x.startswith("ERROR:")]
-    return (errors[-1] if errors else lines[-1] if lines else f"exit {got.returncode}")[:300]
+    return in_a_line(errors[-1] if errors else lines[-1] if lines else f"exit {got.returncode}")
+
+
+LONG_URL = re.compile(r"\b([a-z][a-z0-9+.-]*://[^/\s]+)/\S{24,}")
+
+
+def in_a_line(text: str, most: int = 300) -> str:
+    """An installer's error, short enough for a line, its reason kept: each long address said by its site alone (pip
+    names the one it fetched up to three times — "Could not install requirement x @ <url> from <url> because of HTTP
+    error … for URL <url>" — and the reason, at the end, was what a cut lost), then cut where it's still too long."""
+    return LONG_URL.sub(r"\1/…", text)[:most]
 
 
 def environment(exe: str, version: str, pre: list[str], fresh: bool, progress: Progress) -> tuple[str, list[str], str]:

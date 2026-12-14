@@ -248,7 +248,7 @@ async function seek(p, at) {
     for (const a of all) {
       a.pause();
       const t = a.effect ? a.effect.getComputedTiming() : null, delay = a.effect ? a.effect.getTiming().delay || 0 : 0;
-      const d = t ? (isFinite(t.activeDuration) && t.activeDuration > 0 ? t.activeDuration : Number(t.duration) || 0) : 0;
+      const run = t ? Number(t.activeDuration) : 0, d = t ? (isFinite(run) && run > 0 ? run : Number(t.duration) || 0) : 0;
       a.currentTime = delay + d * seekAt;
     }
     return all.length;
@@ -308,7 +308,7 @@ function ANCHOR([mode, key]) {
   doc.querySelectorAll("[data-style-anchor]").forEach((x) => x.removeAttribute("data-style-anchor"));
   if (mode === "keys") {
     const keys = [];
-    for (let el = doc.querySelector("[data-style-sample]"); el && el !== doc.body; el = el.parentElement) {
+    for (let el = /** @type {HTMLElement | null} */ (doc.querySelector("[data-style-sample]")); el && el !== doc.body; el = el.parentElement) {
       if (el.id && !keys.some((k) => k.id === el.id)) keys.push({ id: el.id });
       const text = line(el);
       if (!text || text.length > 120 || keys.some((k) => k.text === text)) continue;
@@ -351,8 +351,8 @@ async function frame(p, fit, from, to) {
     doc.querySelectorAll("[" + toAt + "]").forEach((x) => x.removeAttribute(toAt));
     const el = doc.querySelector("[" + fromAt + "]");
     if (!el) return false;
-    let f = el;
-    for (let a = el; a && a !== doc.body && a !== doc.documentElement; a = a.parentElement) {
+    let f = /** @type {HTMLElement} */ (el);
+    for (let a = /** @type {HTMLElement | null} */ (el); a && a !== doc.body && a !== doc.documentElement; a = a.parentElement) {
       const r = a.getBoundingClientRect();
       if (r.height > fitTo) break;
       if (!r.width || !r.height) continue;   // (display: contents, drawn by its children)
@@ -530,7 +530,7 @@ async function drained() {
   // Each look's pictures as soon as all of them are taken: {"partial": {"shots", "done"}} says the looks done so far
   // (review shows them while the rest are photographed), the last {"shots"} all of them — the same, in the same order,
   // however the pages were shared out (assemble: from the tasks' results, in the order they were asked for).
-  let comparing = Promise.resolve();   // (one comparison at a time on the one judging page, as one after another)
+  let comparing = /** @type {Promise<unknown>} */ (Promise.resolve());   // (one comparison at a time on the one judging page, as one after another)
   const compared = (before, after, diffFile) => {
     const c = comparing.then(() => compare(before, after, diffFile));
     comparing = c.catch(() => {});
