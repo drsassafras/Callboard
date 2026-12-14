@@ -1,6 +1,6 @@
 +++
 type = "feature"
-summary = "Web Security shows each check's browser support, and, for a picked attack, how strongly it's stopped and how much of OWASP ASVS 5.0 is verified"
+summary = "Web Security shows each check's browser support and how well a picked attack is stopped"
 +++
 
 Each web security check now says whether the browser does it or the server does. A check the browser does has a tag, "Within targets" or (in amber) "Outside targets", that also shows the share of visitors worldwide it leaves uncovered because their browser can't do it. Its info names the versions it needs and which target browsers lack it. The data comes from MDN's browser data and caniuse's usage, the same data Browser targets reads.

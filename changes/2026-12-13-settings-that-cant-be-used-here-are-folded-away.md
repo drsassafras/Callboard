@@ -1,6 +1,6 @@
 +++
 type = "feature"
-summary = "Settings that can't be used in the project are folded away on the Integrations page, by one shared test"
+summary = "Settings the project can't use are folded away on the Integrations page"
 +++
 
 Every setting now says what of the project it works on, and the Integrations page sorts each integration's Settings by that, in one place. A setting the project can't use is folded into one row, "N don't apply here", that names them and opens to set one anyway. One the project's file already sets stays in view, with why it doesn't apply on its row.

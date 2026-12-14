@@ -215,3 +215,23 @@ needs = ["JavaScript", "HTML"]
 eslint = { array-callback-return = "error", no-promise-executor-return = "error", consistent-return = "error", no-unmodified-loop-condition = "error", no-sequences = "error", no-unused-expressions = "error", no-useless-return = "error", no-self-compare = "error", no-template-curly-in-string = "error", no-constructor-return = "error", no-unreachable-loop = "error", no-eval = "error", no-implied-eval = "error", no-new-func = "error", no-throw-literal = "error", radix = "error", "regexp/no-dupe-characters-character-class" = "error", "regexp/no-empty-alternative" = "error", "regexp/no-super-linear-backtracking" = "error", "regexp/no-obscure-range" = "error", "regexp/no-dupe-disjunctions" = "error", "regexp/no-empty-character-class" = "error", "regexp/no-invalid-regexp" = "error", "regexp/no-useless-backreference" = "error", "regexp/no-misleading-capturing-group" = "error", "regexp/no-potentially-useless-backreference" = "error" }
 eslint_plugins = { regexp = "eslint-plugin-regexp" }
 
+[js_complexity]
+title = "Complexity cap for scripts"
+source = "ESLint's own rules"
+about = "A function with more than 40 paths through it, or more than 150 statements (a script's one wrapping function aside: it holds the whole script)"
+why = "The same cap Code Validation's complexity standard holds Python to: a function past these is too much to hold in mind at once, and each part is easier to read, test and change as a function of its own."
+on = false
+tool = "webcheck"
+needs = ["JavaScript", "HTML"]
+eslint = { complexity = ["error", 40], max-statements = ["error", 150, { ignoreTopLevelFunctions = true }] }
+
+[html_through_policy]
+title = "HTML only through the page's policy"
+source = "eslint-plugin-no-unsanitized"
+about = "A string set as HTML (innerHTML, outerHTML, insertAdjacentHTML, document.write…) only as it comes from the page's Trusted Types policy: trusted() or PCI18N.html()"
+why = "The page's Content-Security-Policy refuses HTML that skips the policy, but only in a browser that has Trusted Types, and only once the page runs: this says where it's written, before a page meets it."
+on = false
+tool = "webcheck"
+needs = ["JavaScript", "HTML"]
+eslint = { "no-unsanitized/method" = ["error", { escape = { methods = ["trusted", "PCI18N.html"] } }], "no-unsanitized/property" = ["error", { escape = { methods = ["trusted", "PCI18N.html"] } }] }
+eslint_plugins = { no-unsanitized = "eslint-plugin-no-unsanitized" }

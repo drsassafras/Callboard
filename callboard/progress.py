@@ -38,8 +38,8 @@ EIGHTHS = " ▏▎▍▌▋▊▉"      # (the cell being filled: 1/8 to 7/8 of 
 GLYPHS = locale.getpreferredencoding(False).lower().replace("-", "") == "utf8"   # (else # and -: a locale without them)
 FEED = "\x1e"   # (ASCII's record separator: what starts a line meant for the board, not for reading)
 # a step at work with nothing counted yet (a check whose tool sends no count, a run of tests not yet counted): a bar all
-# the same, so it's never a blank row. Filled by the time its last run took, where there's one (``expected``); else, or
-# once that time is past, a run of SWEEP cells across the track and back, SPEED cells a second
+# the same, so it's never a blank row — a run of SWEEP cells across the track and back, SPEED cells a second. Never
+# filled by a guess (how long a run took before): a bar that fills says how much of the work is done, and only a count does
 SWEEP, SPEED = 6, 4
 
 
@@ -356,12 +356,6 @@ def then(n: int, stream=None):
         stream.flush()
 
 
-def clock(secs: float) -> str:
-    """A time as the board's timers say it: "1:05"."""
-    secs = max(0, int(secs))
-    return f"{secs // 60}:{secs % 60:02d}"
-
-
 def swept(at: float) -> int:
     """Where the sweep's first cell is at ``at`` (seconds): across the track and back, SPEED cells a second."""
     span = BAR - SWEEP
@@ -412,7 +406,6 @@ class Progress:
         self.has: int | None = None
         self.peak: int | None = None   # (the board's side: the most of its workers at work at once, of all its records said — the row's count once it's done)
         self.finished = ""   # (on the board, its label once done: what it counted and what did it — "dependencies · checked against upstream")
-        self.expected: float | None = None   # (how long the step took the last time, in seconds: what a step that counts nothing is filled by)
         # (how much of the work is done, 0 to 1, where that's more than the count says: tools at once over the same files,
         # a file counted once every one of them has read it, the bar filled as each reads its share — checks.run)
         self.share: float | None = None
@@ -433,7 +426,7 @@ class Progress:
         """The bar's line, narrower than ``width`` (the board draws it in its section, on its block's ``track`` with its
         ``fill`` and ``alert`` colours; ``_line`` on the terminal). With ``edge``, as wide as ``width`` exactly: the label after
         the bar, the counts last, against the right edge. ``busy``: its step is at work — with nothing counted yet, the bar
-        fills by the time its last run took (``expected``, from ``since``), else sweeps (``waiting``)."""
+        sweeps (``waiting``)."""
         pct = min(1.0, self.done / self.total if self.total else 0 if self.tests else 1)   # (tests not counted yet: empty)
         if self.share is not None and self.total:   # (the work done, where it's further on than the count: ``share``)
             pct = max(pct, min(1.0, self.share))
@@ -468,31 +461,14 @@ class Progress:
         return f"{pad}{bar} {count}  {DIM}{name}{OFF}"
 
     def waiting(self, width: int, track: str, colour: str, indent: int, edge: bool) -> str:
-        """The bar of a step at work that has counted nothing yet: no counts beside it (there are none), filled by the
-        time its last run took ("about 0:40 left · the last run took 1:10") while that lasts, else a sweep across it — a
-        first run ("working: no earlier run to time it by"), or one past its last run's time ("longer than the last
-        run's 1:10"). Its own label, where its tool gave one, in place of those words."""
-        took = time.time() - self.since if self.since is not None else 0.0
-        left = self.expected - took if self.expected else 0.0
-        if left > 0 and self.expected:
-            pct = took / self.expected
-            words = f"about {clock(left + 1)} left · the last run took {clock(self.expected)}"
-        else:
-            pct = -1.0
-            # (a last run of under a second is no time to go by: "longer than the last run's 0:00" says nothing)
-            last = self.expected or 0.0
-            words = f"longer than the last run's {clock(last)}" if last >= 1 else \
-                "working: the last run took under a second" if self.expected else "working: no earlier run to time it by"
-        if pct >= 0:
-            eighths = int(BAR * 8 * pct)
-            cells = "█" * (eighths // 8) + (EIGHTHS[eighths % 8] if eighths % 8 else "") if GLYPHS else "#" * (eighths // 8)
-            run = cells + " " * (BAR - len(cells))
-        else:
-            at = swept(time.time())
-            run = " " * at + ("█" if GLYPHS else "#") * SWEEP + " " * (BAR - at - SWEEP)
+        """The bar of a step at work that has counted nothing yet: no counts beside it (there are none), and a sweep across
+        it, never a fill — nothing says how much of the work is done. Its own label, where its tool gave one ("reading
+        the settings"), else "working: nothing counted yet"."""
+        at = swept(time.time())
+        run = " " * at + ("█" if GLYPHS else "#") * SWEEP + " " * (BAR - at - SWEEP)
         bar = f"▕{track}{colour}{run}{OFF}▏" if GLYPHS else f"[{colour}{run.replace(' ', '-')}{OFF}]"
         pad = " " * indent
-        name = self.label or words
+        name = self.label or "working: nothing counted yet"
         room = width - len(f"{pad}[{'#' * BAR}]") - 2 - (0 if edge else 1)
         name = name if len(name) <= room else (name[: max(0, room - 1)] + "…" if room > 1 else "")
         return f"{pad}{bar}  {DIM}{name}{OFF}" + (" " * (room - len(name)) if edge else "")

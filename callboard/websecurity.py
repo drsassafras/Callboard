@@ -59,6 +59,7 @@ import json
 import os
 import sys
 import tomllib
+from collections.abc import Callable
 
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # (the callboard install: its ``callboard`` package is this folder)
 if HOME not in sys.path:
@@ -344,16 +345,13 @@ def unmapped(reg: dict | None = None) -> list[str]:
     return out
 
 
-def code_checks(root: str, name: str = HEADERS) -> dict[str, list[str]] | str:
-    """What one shared test's own checks find in the code as it stands (``name``: the secure headers', the safe
-    writes'), by check ({check: [a line for each thing wrong]}), read with the project's own copy of them
-    (tests/callboard_<name>/test_<name>.py's FOUND_BY, the same code its tests run); or, in words, why they couldn't
-    be read."""
+def _copy(root: str, name: str):
+    """The project's own copy of one shared test's checks (tests/callboard_<name>/test_<name>.py), loaded: its module,
+    or in words why it can't be."""
     folder = os.path.join(root, "tests", f"callboard_{name}")
     path = os.path.join(folder, f"test_{name}.py")
     if not os.path.isfile(path):
         return f"the project has no copy of {NAMED.get(name, name)} (tests/callboard_{name}): 'callboard tool shared sync' writes it"
-    plan = _json(os.path.join(root, "tests", f"{name}.json"))
     was = list(sys.path)
     try:
         sys.path.insert(0, folder)
@@ -363,9 +361,42 @@ def code_checks(root: str, name: str = HEADERS) -> dict[str, list[str]] | str:
             return f"{os.path.relpath(path, root)} can't be read"
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        return {check: [str(x) for x in found(root, plan)] for check, found in mod.FOUND_BY.items()}
+        return mod
     except Exception as e:   # noqa: BLE001 — a copy edited till it can't be read: said, never a traceback of the tool's
         return f"{os.path.relpath(path, root)} couldn't be read: {type(e).__name__}: {e}"
+    finally:
+        sys.path[:] = was
+
+
+def _found_by(copy) -> list[str]:
+    """The checks a loaded copy (``_copy``) reads the code for, by name: what Web Security's bar counts; none where it
+    couldn't be loaded, or says none."""
+    got = getattr(copy, "FOUND_BY", None) if not isinstance(copy, str) else None
+    return [str(k) for k in got] if isinstance(got, dict) else []
+
+
+def code_checks(root: str, name: str = HEADERS, copy=None, step: Callable[[str], None] | None = None) -> dict[str, list[str]] | str:
+    """What one shared test's own checks find in the code as it stands (``name``: the secure headers', the safe
+    writes'), by check ({check: [a line for each thing wrong]}), read with the project's own copy of them
+    (tests/callboard_<name>/test_<name>.py's FOUND_BY, the same code its tests run: ``copy``, where it's loaded
+    already); or, in words, why they couldn't be read. ``step``: told each check's name as it starts (the bar's count)."""
+    copy = _copy(root, name) if copy is None else copy
+    if isinstance(copy, str):
+        return copy
+    folder = os.path.join(root, "tests", f"callboard_{name}")
+    plan = _json(os.path.join(root, "tests", f"{name}.json"))
+    was = list(sys.path)
+    try:
+        sys.path.insert(0, folder)
+        sys.path.insert(0, root)
+        out: dict[str, list[str]] = {}
+        for check, found in copy.FOUND_BY.items():
+            if step is not None:
+                step(str(check))
+            out[check] = [str(x) for x in found(root, plan)]
+        return out
+    except Exception as e:   # noqa: BLE001 — a copy edited till it can't be read: said, never a traceback of the tool's
+        return f"{os.path.relpath(os.path.join(folder, f'test_{name}.py'), root)} couldn't be read: {type(e).__name__}: {e}"
     finally:
         sys.path[:] = was
 
@@ -793,6 +824,7 @@ def check() -> int:
     if not found:
         return checks.run([], bar=BAR, facts=["no callboard.toml here or above: no pages to hold"])
     root = os.path.dirname(os.path.realpath(found))
+    checks.getting_ready(BAR, "reading the settings")   # (nothing to count yet: the board's sweep, saying so)
     rules = checks.levels(ID)
     if not rules:   # (no file says how hard it's held: nothing is, never a rule of callboard's own)
         return checks.run([], bar=BAR, facts=["no file says how hard Web Security is held: give it a gate on the Project tab"])
@@ -807,10 +839,26 @@ def check() -> int:
     old = rec if stale(root, rec) else None   # (drawn from other code than there is now: nothing of it is said as if it stood)
     if old is not None:
         rec = None
-    listed = rows(root, rec, {name: code_checks(root, name) if not said.get(name, {}).get("opt_out") else None for name in CODE}, components(root))
+    # (its bar while it reads the code, before its checks run: each check the copies read the code for, then the
+    # Dependencies block's last look and the page's own reading — a count of steps known before the first, never a time)
+    copies = {name: _copy(root, name) for name in CODE if not said.get(name, {}).get("opt_out")}
+    steps = sum(len(_found_by(c)) for c in copies.values()) + 2
+    done = 0
+
+    def step(what: str) -> None:
+        nonlocal done
+        checks.getting_ready(BAR, what, min(done, steps), steps)
+        done += 1
+
+    code = {name: code_checks(root, name, copies[name], lambda c: step(f"reading the code: {c}")) if name in copies else None for name in CODE}
+    step("reading the Dependencies block's last look")
+    deps = components(root)
+    listed = rows(root, rec, code, deps)
+    step("reading the project's writes and policies")
     if not serves:
         return checks.run([], bar=BAR, rules=rules, facts=["this project leaves the page checks and the secure headers out (callboard.toml says why): no pages to hold"],
                           more=page(root, listed, None))
+    more = page(root, listed, rec)
 
     def unit(name: str, lines: list[tuple[str, str, str]]) -> Check:
         got = [Finding("Web Security", "", 0, 0, severity, line, level=level[kind], rule=kind) for line, kind, severity in lines]
@@ -834,7 +882,7 @@ def check() -> int:
     facts = ["not held: " + ", ".join(few) + (f" and {len(off) - len(few)} more" if len(off) > len(few) else "") if off
              else counted(len(reqs), "web security check", "web security checks") + " held"]
     if rec:
-        shown = page(root, listed, rec)
+        shown = more
         facts.append(f"{shown['conforming']} of {counted(shown['pages'], 'page', 'pages')} conform, as the page checks drew them {_ago(rec.get('at'))}")
     if old is not None:
         facts.append(f"the pages were drawn {_ago(old.get('at'))}, from code that has changed since: out of date")
@@ -844,7 +892,7 @@ def check() -> int:
     if idle:
         facts.append(f"{idle} with nothing to check, the check they need being left out")
     return checks.run([unit(n, lines) for n, lines in reqs], bar=BAR, rules=rules, met=MET, facts=facts,
-                      notes=dict.fromkeys(policy.LEVELS, "web security check not held"), more=page(root, listed, rec))
+                      notes=dict.fromkeys(policy.LEVELS, "web security check not held"), more=more)
 
 
 def current(root: str) -> bool:

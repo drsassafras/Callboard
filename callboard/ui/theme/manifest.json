@@ -3,9 +3,9 @@
  "format": 1,
  "from": {
   "repo": "Dionysus-Media-Server-Manager",
-  "commit": "9142dca50d318946c040db12117e32954f801aec",
+  "commit": "71a533177279564c6887670b6701bce0c5d2af68",
   "worktree": true,
-  "sources": "b75f24e9b389c169e6d85fef0f1e048fdf2df63e7943aca2935bb8ab2d248b5f"
+  "sources": "bec3ff44c88483e942fa02dfe9eb971612fb85cfd71ea8b9e7bff1c27122bb15"
  },
  "default": {
   "theme": "classic",
@@ -15,7 +15,7 @@
  "files": {
   "fonts.css": "99d3f77c91ee78040440bc21f6fcecff8b9800088b37d4c9b53b932b2c750e43",
   "static/app.css": "e704808a563fab2392133ddaf6a3546369d94fc37ac6953fb35c5b0ae12e7bab",
-  "static/decor.js": "582a05b4cf341429cb11155579d24b22eac6182e60cb4e3aa68113c77b19a126",
+  "static/decor.js": "4bfaa47d51c184806448db154d1804e32c5cf1fa49443da5512e776111f02fbd",
   "static/fonts/OFL-Cinzel.txt": "f2b3029aba64c378bf0963b62945eee15e564fe4330b934c8f2eb058282b5e83",
   "static/fonts/OFL-SourceSans3.txt": "09746787287a289323b0ec3cff4d1a4a801331b82b7207c1e186f5d26619a392",
   "static/fonts/cinzel-latin-ext.woff2": "8fc2606f8ae6c569f444e138dba052d9a6e3f0657f9031796503bbb94eced600",

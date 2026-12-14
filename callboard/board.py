@@ -243,7 +243,6 @@ ANSI = re.compile(r"\033\[[0-9;?]*[A-Za-z]|\033\][^\a]*\a")
 WIDTH = 100     # (the board's widest; a narrower terminal gets a narrower board)
 FRAME = 0.25    # seconds between redraws
 SOONER_TIMEOUT = 20   # seconds a section's "sooner" command may take to say whether what it reads is kept already
-LOOK_BACK = 30  # (the earlier records read for how long each block took: Board.last_times)
 
 
 def plain(text: str) -> str:
@@ -361,7 +360,6 @@ class Section:
         self.issuesaid: set[tuple] = set()  # (each issue said above the board already: found again (its check run again), not said again)
         self.fresh: list[dict] = []         # (those of them not yet said above the board: said at the next frame, as they're found)
         self.said: str | None = None   # (what the tool said came of it, for the line under its bar: dev/progress.said)
-        self.expected: float | None = None   # (how long it took the last time it ran to an end: Board.last_times — its bar, while it counts nothing, fills by it)
 
     @property
     def done(self) -> bool:
@@ -734,7 +732,7 @@ class Section:
         busy = self.state == "running" and not between
         if busy and not shown:   # (at work, and its tool has counted nothing: a bar all the same — progress.Progress.waiting)
             stand = Progress(0, tty=True, feed=False)
-            stand.since, stand.expected = self.started, self.expected
+            stand.since = self.started
             shown = [stand]
         n = shown[-1].workers if shown else 0
         if n and took:   # (its workers before its time, a dot between the two: the row's facts, left to right)
@@ -887,9 +885,6 @@ class Board:
         self.ended: float | None = None
         self.sections = [Section(s, logs) for s in plan["sections"]]
         self.by_id = {s.id: s for s in self.sections}
-        for sid, secs in self.last_times().items():   # (what a block that counts nothing fills its bar by)
-            if sid in self.by_id:
-                self.by_id[sid].expected = secs
         said = plan.get("gates") if isinstance(plan.get("gates"), dict) else None   # (the project's gates and their words: Dev, Stable, Release — or all three)
         self.words = {str(k): str(v) for k, v in said.items()} if said else dict(GATE_WORD)
         self.order = tuple(self.words) if said else GATE_ORDER
@@ -906,32 +901,6 @@ class Board:
         self.pressed = False     # (a section's key has been pressed)
         for s in self.sections:
             s.live = self.stdin_tty
-
-    def last_times(self) -> dict[str, float]:
-        """How long each section took the last time it ran to an end (passed, warned or told) in the records beside this
-        run's (their state.json, newest first; a run stopped with Enter left out): what a block whose tool counts nothing
-        fills its bar by, so it's seen to be going."""
-        runs = os.path.dirname(self.record)
-        try:
-            names = sorted((n for n in os.listdir(runs) if n[:1].isdigit() and os.path.join(runs, n) != self.record), reverse=True)[:LOOK_BACK]
-        except OSError:
-            return {}
-        out: dict[str, float] = {}
-        for n in names:
-            try:
-                with open(os.path.join(runs, n, "state.json"), encoding="utf-8") as fh:
-                    got = json.load(fh)
-            except (OSError, ValueError):
-                continue
-            if not isinstance(got, dict) or got.get("aborted"):
-                continue
-            for sec in got.get("sections") or []:
-                if not isinstance(sec, dict) or sec.get("id") in out or sec.get("state") not in ("pass", "warn", "info"):
-                    continue
-                a, b = sec.get("started"), sec.get("ended")
-                if isinstance(a, (int, float)) and isinstance(b, (int, float)) and b > a:
-                    out[str(sec["id"])] = float(b - a)
-        return out
 
     def ready(self, s: Section) -> bool | None:
         """Whether a waiting section may start: True, None (not yet), False (never: a section it waits on didn't pass)."""

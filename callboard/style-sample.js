@@ -625,7 +625,21 @@ async function drained() {
       } catch (e) {
         for (const it of list) got.push({ it, pg, g: {}, label: "", part: "", error: "the page didn't open: " + why(e) });
       }
-      for (const it of got.length ? [] : list) {
+      async function showsIt(it, p, g, named, opts, frameAt) {   // a stylesheet's look: photographed again without it; the same picture means this spot doesn't show it
+        if (!(await rule(p, it.look, true))) return false;   // (its rule not found on the page to take off: nothing proves the picture shows it)
+        if (frameAt !== null) await seek(p, frameAt);
+        const bare = "look" + it.id + "-" + named + "-bare.png";
+        let took = true;   // (the same crop as the After's, so the two line up pixel for pixel)
+        try { await p.screenshot({ ...SHOT, ...(opts || {}), path: path.join(OUT, bare), clip: g.clips.after, fullPage: true, timeout: 15000 }); }
+        catch { took = false; }
+        await rule(p, it.look, false);
+        if (frameAt !== null) await seek(p, frameAt);
+        const shows = !took || !(await compared(g.after, bare, bare.replace(".png", "-diff.png"))).same;
+        for (const f of [bare, bare.replace(".png", "-diff.png")]) fs.rmSync(path.join(OUT, f), { force: true });
+        return shows;
+      }
+      // (each of its looks: photographed on both sides, then said)
+      async function shootItem(it) {
         try {
           const ss = Object.fromEntries(SIDES.map((sd) => [sd, null]));
           let caught = true, opened = null;
@@ -648,22 +662,7 @@ async function drained() {
             const opts = frameAt === null ? null : { animations: "allow" };   // (a filmstrip's frame: everything paused just there, by seek)
             const g = await shoot(ss, (side) => "look" + it.id + "-" + tag + part + "-" + side + ".png", opts);
             const label = (states ? " · " + states : "") + (frameAt === null ? "" : " · " + Math.round(frameAt * 100) + "% through");
-            // (a stylesheet's look: photographed again without it, After; the same picture means this spot doesn't show it)
-            let shows = true;
-            if (it.look.startsWith("css ") && g.after && ss.after && ss.after.box) {
-              const p = ss.after.p;
-              if (await rule(p, it.look, true)) {
-                if (frameAt !== null) await seek(p, frameAt);
-                const bare = "look" + it.id + "-" + tag + part + "-bare.png";
-                let took = true;   // (the same crop as the After's, so the two line up pixel for pixel)
-                try { await p.screenshot({ ...SHOT, ...(opts || {}), path: path.join(OUT, bare), clip: g.clips.after, fullPage: true, timeout: 15000 }); }
-                catch { took = false; }
-                await rule(p, it.look, false);
-                if (frameAt !== null) await seek(p, frameAt);
-                shows = !took || !(await compared(g.after, bare, bare.replace(".png", "-diff.png"))).same;
-                for (const f of [bare, bare.replace(".png", "-diff.png")]) fs.rmSync(path.join(OUT, f), { force: true });
-              } else shows = false;   // (its rule not found on the page to take off: nothing proves the picture shows it)
-            }
+            const shows = !(it.look.startsWith("css ") && g.after && ss.after && ss.after.box) || await showsIt(it, ss.after.p, g, tag + part, opts, frameAt);
             got.push({ it, pg, g, label, part, caught: caught && shows && (frameAt === null || moving > 0) });
           }
           for (const side of SIDES) await force(ss[side].p, it.find, false);
@@ -673,6 +672,7 @@ async function drained() {
           got.push({ it, pg, g: {}, label: "", part: "", error: why(e) });
         }
       }
+      for (const it of got.length ? [] : list) await shootItem(it);
       for (const side of SIDES) if (open_[side]) await open_[side].ctx.close().catch(() => {});
       say({ page: lookName(look) + ": " + pg, busy: busy });
       for (const x of got) {

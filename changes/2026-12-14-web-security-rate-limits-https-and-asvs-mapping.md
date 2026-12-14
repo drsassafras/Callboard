@@ -1,6 +1,6 @@
 +++
 type = "feature"
-summary = "Web Security checks rate limits, HTTPS and known CVEs, holds every check to its ASVS mapping, and watches for new ASVS releases"
+summary = "Web Security checks rate limits, HTTPS and known CVEs, and holds checks to their ASVS map"
 +++
 
 Three more OWASP ASVS 5.0 requirements are verified:

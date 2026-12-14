@@ -231,30 +231,24 @@ class BoardTests(unittest.TestCase):
         self.assertLess(len(re.sub(r"\033\[[0-9;]*m", "", Progress(3, tty=True).render(40))), 40)
 
     def test_a_running_block_that_counts_nothing_still_has_a_bar(self):
-        """A check whose tool sends no count (or none yet) is never a blank row while it runs: its bar fills by the time
-        its last run took, saying about how long is left, and once past that time (or with no earlier run) it sweeps.
-        Waiting, or with real counts, it's as it was."""
+        """A check whose tool sends no count (or none yet) is never a blank row while it runs: its bar sweeps, saying
+        nothing is counted yet, and never fills by a guess (how long a run took before) — only a count fills it. Waiting,
+        or with real counts, it's as it was."""
         from callboard import board, progress
         from callboard.progress import FEED
         plain = lambda line: re.sub(r"\033\[[0-9;]*m", "", line)
         s = board.Section({"id": "x", "title": "DHTML", "cmd": "true"}, tempfile.mkdtemp(dir=TMP))
         self.addCleanup(lambda: s.out.close())  # noqa: PLW0108 — s.out read at cleanup: a run opens its log again
         self.assertEqual(plain(s.lines(100)[1]).strip(), "")   # (waiting: no bar)
-        s.state, s.started, s.expected = "running", time.time() - 30, 60.0
+        s.state, s.started = "running", time.time() - 30
         bar = plain(s.lines(100)[1])
-        self.assertRegex(bar, r"about 0:3[01] left · the last run took 1:00")
-        self.assertEqual(bar.count("█"), progress.BAR // 2)   # (half its last run's time: half full)
+        self.assertIn("working: nothing counted yet", bar)
+        self.assertEqual(bar.count("█"), progress.SWEEP)   # (a sweep, however long it's been going)
         self.assertNotIn("│", bar)   # (nothing counted: no counts)
+        self.assertNotIn("last run", bar)
         self.assertEqual(len(bar), 100)
-        s.started = time.time() - 90   # (past its last run's time: a sweep)
-        bar = plain(s.lines(100)[1])
-        self.assertIn("longer than the last run's 1:00", bar)
-        self.assertEqual(bar.count("█"), progress.SWEEP)
-        s.expected = 0.3   # (a last run of under a second: nothing to time it by, never "the last run's 0:00")
-        self.assertIn("working: the last run took under a second", plain(s.lines(100)[1]))
-        self.assertNotIn("0:00", plain(s.lines(100)[1]))
-        s.expected = None   # (no earlier run)
-        self.assertIn("working: no earlier run to time it by", plain(s.lines(100)[1]))
+        s.started = time.time() - 3000
+        self.assertEqual(plain(s.lines(100)[1]).count("█"), progress.SWEEP)
         self.assertEqual([progress.swept(t / progress.SPEED) for t in (0, 3, progress.BAR - progress.SWEEP, progress.BAR - progress.SWEEP + 2)],
                          [0, 3, progress.BAR - progress.SWEEP, progress.BAR - progress.SWEEP - 2])   # (across and back)
         s.line("still going")
@@ -266,25 +260,6 @@ class BoardTests(unittest.TestCase):
         self.assertIn("3 / 10", plain(s.lines(100)[1]))   # (real counts: the real bar)
         s.finished(0)
         self.assertNotIn("left", plain(s.lines(100)[1]))
-
-    def test_a_blocks_last_time_comes_from_the_records_before_it(self):
-        """Board.last_times: how long each block took the last time it ended well, from the newest earlier record; a run
-        stopped with Enter, a block stopped or failed, and this run itself left out."""
-        from callboard import board
-        runs = tempfile.mkdtemp(dir=TMP)
-        def record(name, sections, aborted=False):
-            os.makedirs(os.path.join(runs, name, "logs"))
-            with open(os.path.join(runs, name, "state.json"), "w", encoding="utf-8") as fh:
-                json.dump({"aborted": aborted, "sections": sections}, fh)
-        record("20261101-1", [{"id": "a", "state": "pass", "started": 100, "ended": 150}, {"id": "b", "state": "pass", "started": 100, "ended": 200}])
-        record("20261102-1", [{"id": "a", "state": "fail", "started": 100, "ended": 101}, {"id": "b", "state": "warn", "started": 100, "ended": 170}])
-        record("20261103-1", [{"id": "a", "state": "pass", "started": 100, "ended": 105}], aborted=True)
-        os.makedirs(os.path.join(runs, "20261104-1", "logs"))
-        b = board.Board([{"id": "a", "title": "A", "cmd": "true"}, {"id": "b", "title": "B", "cmd": "true"}, {"id": "c", "title": "C", "cmd": "true"}],
-                        os.path.join(runs, "20261104-1", "logs"), False)
-        for s in b.sections:
-            self.addCleanup(s.out.close)
-        self.assertEqual({s.id: s.expected for s in b.sections}, {"a": 50.0, "b": 70.0, "c": None})
 
     def test_the_bar_names_the_test_under_way(self):
         """The bar's label: the test running now, its seconds counting from when it started — on the board too (the
@@ -4759,6 +4734,22 @@ class WebSecurityTests(unittest.TestCase):
         self.assertIn("2 of 3 pages conform", got.stdout)
         self.assertIn("Not held: cookies_httponly", got.stdout)
 
+    def test_its_bar_counts_its_reading_of_the_code_before_its_checks(self):
+        """Before its checks run, its bar on the board counts what it reads: each check the project's copies of the
+        shared tests read the code for, then the Dependencies block's last look and the page's own reading — a total
+        known before the first step, never a time. Its settings, read first, are a sweep that says so."""
+        from callboard.progress import record
+        folder = self._project()
+        _write(folder, "tests/callboard_secureheaders/test_secureheaders.py",
+               "FOUND_BY = {'first_check': lambda root, plan: [], 'second_check': lambda root, plan: ['wrong']}\n")
+        self._record(folder)
+        got = self._run(folder)
+        recs = [r for r in map(record, got.stdout.split("\n")) if r and r.get("bar") == "websecurity"]   # (not splitlines: it splits at FEED too)
+        steps = [(r["label"], r["done"], r["total"]) for r in recs if r["label"].startswith("reading")]
+        self.assertEqual(steps, [("reading the settings", 0, 0), ("reading the code: first_check", 0, 4), ("reading the code: second_check", 1, 4),
+                                 ("reading the Dependencies block's last look", 2, 4), ("reading the project's writes and policies", 3, 4)], got.stdout)
+        self.assertIn("second_check", got.stdout)   # (what a check found, said as ever)
+
     def test_a_run_drawn_from_other_code_than_there_is_now_is_out_of_date(self):
         """The page checks keep a fingerprint of what the pages were served from with their run (served: the code the
         shared tests' plans name, the plans, the page checks themselves, callboard.toml). While the files are the same
@@ -8665,6 +8656,47 @@ class WebCheckTests(unittest.TestCase):
             for what in said:
                 (self.assertIn if on else self.assertNotIn)(what, got.stdout, got.stdout + got.stderr)
 
+    def test_html_set_only_through_the_pages_policy_where_its_standard_is_on(self):
+        """[dhtml] html_through_policy (standards.toml's, a toggle of DHTML's): ESLint, with eslint-plugin-no-unsanitized
+        pinned beside it, says a string set as HTML that doesn't come from the page's policy (trusted(), PCI18N.html())
+        and lets the one that does by; off, nothing is said of either."""
+        from callboard import checks
+        needs(command="node")()
+        toml = ('[config]\nversion = 2\n\n[integrations.dhtml]\ntitle = "DHTML"\nkind = "checks"\ncmd = "callboard tool webcheck"\n\n'
+                '[dhtml]\nhtml_through_policy = {on}\nhtmlvalidate = false\n\n[dhtml.dev]\nerrors = "fail"\nwarnings = "warn"\ninformation = "info"\n')
+        js = ('/* global trusted, PCI18N */\nconst box = document.body;\nbox.innerHTML = location.hash;\nbox.innerHTML = trusted(location.hash);\n'
+              'box.insertAdjacentHTML("beforeend", PCI18N.html(location.hash));\nbox.insertAdjacentHTML("beforeend", location.hash);\n')
+        for on in (True, False):
+            folder = self.project(**{"callboard.toml": toml.replace("{on}", str(on).lower()), "web__a.js": js,
+                                     "web__index.html": '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>T</title></head><body><p>hi</p></body></html>\n'})
+            cache = os.path.join(checks.home.cache(folder), "tools")
+            needs(tool="eslint", cache=cache)()
+            got = subprocess.run([sys.executable, os.path.join(DEVLIB, "webcheck.py")], cwd=folder, capture_output=True, text=True, timeout=300,
+                                 env={k: v for k, v in os.environ.items() if not k.startswith("CALLBOARD_")} | {"CALLBOARD_CONFIG": os.path.join(folder, "callboard.toml")})
+            said = re.findall(r"web/a\.js:(\d+):\d+ - error: .*\(ESLint (no-unsanitized/\w+)\)", got.stdout)
+            self.assertEqual(said, [("3", "no-unsanitized/property"), ("6", "no-unsanitized/method")] if on else [], got.stdout + got.stderr)
+
+
+    def test_script_complexity_capped_where_its_standard_is_on(self):
+        """[dhtml] js_complexity (standards.toml's, a toggle of DHTML's): ESLint says a function with more than 40 paths
+        through it, or more than 150 statements; the script's one wrapping function holds the whole script, so it isn't
+        counted. Off, nothing is said."""
+        from callboard import checks
+        needs(command="node")()
+        toml = ('[config]\nversion = 2\n\n[integrations.dhtml]\ntitle = "DHTML"\nkind = "checks"\ncmd = "callboard tool webcheck"\n\n'
+                '[dhtml]\njs_complexity = {on}\nhtmlvalidate = false\n\n[dhtml.dev]\nerrors = "fail"\nwarnings = "warn"\ninformation = "info"\n')
+        js = ("(function () {\n  function forks(x) {\n" + "".join(f"    if (x === {n}) return {n};\n" for n in range(40)) + "    return -1;\n  }\n"
+              "  function long() {\n    let n = 0;\n" + "    n += 1;\n" * 150 + "    return n;\n  }\n"
+              + "  globalThis.x = 0;\n" * 151 + "  globalThis.both = [forks, long];\n})();\n")
+        for on in (True, False):
+            folder = self.project(**{"callboard.toml": toml.replace("{on}", str(on).lower()), "web__a.js": js,
+                                     "web__index.html": '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>T</title></head><body><p>hi</p></body></html>\n'})
+            cache = os.path.join(checks.home.cache(folder), "tools")
+            needs(tool="eslint", cache=cache)()
+            got = subprocess.run([sys.executable, os.path.join(DEVLIB, "webcheck.py")], cwd=folder, capture_output=True, text=True, timeout=300,
+                                 env={k: v for k, v in os.environ.items() if not k.startswith("CALLBOARD_")} | {"CALLBOARD_CONFIG": os.path.join(folder, "callboard.toml")})
+            said = re.findall(r"web/a\.js:(\d+):\d+ - error: .*\(ESLint (complexity|max-statements)\)", got.stdout)
+            self.assertEqual(said, [("2", "complexity"), ("45", "max-statements")] if on else [], got.stdout + got.stderr)
 
     def test_browser_targets_each_layer_adds_and_none_drops(self):
         """The target browsers (callboard/browsers.py): each layer names its own Browserslist queries (the package.json's
@@ -9138,6 +9170,11 @@ class StandardsTests(unittest.TestCase):
         self.assertEqual(standards.rules_of(["js_conventions"], "pyright", {}), {})
         self.assertEqual(standards.eslint_plugins(["js_conventions"]), {})
         self.assertEqual(standards.eslint_plugins(["js_conventions", "js_likely_bugs"]), {"regexp": "eslint-plugin-regexp"})
+        self.assertEqual(standards.eslint_plugins(["js_likely_bugs", "html_through_policy"]),
+                         {"regexp": "eslint-plugin-regexp", "no-unsanitized": "eslint-plugin-no-unsanitized"})
+        policy = standards.rules_of(["html_through_policy"], "eslint", {})   # (HTML set only as the page's policy makes it)
+        self.assertEqual(policy["no-unsanitized/property"], ["error", {"escape": {"methods": ["trusted", "PCI18N.html"]}}])
+        self.assertEqual(policy["no-unsanitized/method"], policy["no-unsanitized/property"])
         self.assertEqual(standards.pyright_rules(["likely_bugs"], {}), standards.rules_of(["likely_bugs"], "pyright", {}))
 
     def test_ruff_is_told_the_standards_rules_beside_the_projects_own(self):
@@ -9515,6 +9552,11 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("  also fits this project: Previews, Release checks, Dependencies (yours to tick on the Integrations page: 'callboard ui')\n", out.getvalue())
         with mock.patch.object(shutil, "which", lambda n: "/bin/" + n):
             self.assertIn("Security Audit", catalog.also_fits(repo, set()))
+        out = io.StringIO()
+        for e in (OSError("unreadable"), ValueError("bad"), install.policy.ConfigError("bad callboard.toml")):
+            with mock.patch.object(catalog, "also_fits", side_effect=e), contextlib.redirect_stdout(out):
+                install.said_fits(repo, set())   # (what fits can't be told: nothing more said, nothing raised)
+        self.assertEqual(out.getvalue(), "")
 
     def test_the_integrations_list_reads_down_in_the_boards_order(self):
         """The Integrations page lists what callboard sets up in the order the board draws it (callboard/plan.py's
@@ -9812,7 +9854,7 @@ class CatalogTests(unittest.TestCase):
         # same number, the same check twice) — and a second bar is offered only where it can differ, opened where it shows
         self.assertIn('return kind === "threshold" ? fail.n >= warn.n : fail.n <= warn.n;', clash)
         self.assertIn("function freeBar(s, level, o)", clash)
-        for said in ('already: the same check twice, so the warning would never show', "const start = mate ? freeBar(s, free, mate) : undefined;", "if (mate && start === undefined) continue;",
+        for said in ('already: the same check twice, so the warning would never show', "const start = mate ? freeBar(s, free, mate) : undefined;", "if (mate && start === undefined) return;",
                      "if (o.mate && barsClash(row, o.mate, o.s.kind)) row.n = o.start;",
                      # a rule a gate is handed opens as it's handed (its level, its number, its git opt-out), every level
                      # open to pick: the handed bar it opened as moves with it; saved just as handed, it's refused
@@ -9868,7 +9910,7 @@ class CatalogTests(unittest.TestCase):
         self.assertNotIn('"In effect"', pill[:600])   # (the file's own rule holding says nothing: only a winner is named)
         self.assertIn('return won ? pill("lyr " + won.from, LAYER_NAMES[won.from] + " \\u00b7 " + ruleValue(won), key) : h("span", {});', pill[:600])
         rules = html[html.index("function ruleList("):html.index("function gateCard(")]
-        for said in ("if (r.ghost && !isEditing) continue;", "lyrPill(now, r, eff, rkey)", "openEdit(under)"):
+        for said in ("if (r.ghost && !isEditing) return;", "lyrPill(now, r, eff, rkey)", "openEdit(under)"):
             self.assertIn(said, rules)
         # In effect and Baseline go through the file tabs' own layout (catRow, catPanel, gatesSec, ruleList), read only:
         # their rules are a draft built from what holds (viewDraft), and no list of their own is kept beside it
@@ -13669,6 +13711,49 @@ class PreviewsHomeAssistantTests(unittest.TestCase):
             return subprocess.CompletedProcess(args, 0, out, "")
         return fake, ran
 
+    def test_pypi_s_releases_are_those_with_a_file_not_taken_back(self):
+        """A package's releases as PyPI lists them: each with its first file that isn't yanked; a release whose files
+        are all yanked, or that has none, isn't one; a package PyPI lists no releases for has none."""
+        from callboard import previewsha as ha
+        asked: list[str] = []
+        listed = {"releases": {"1.0": [{"yanked": True, "upload_time_iso_8601": "a"}, {"yanked": False, "upload_time_iso_8601": "b"}],
+                               "1.1": [{"yanked": True}], "1.2": [], "2.0": [{"upload_time_iso_8601": "c", "requires_python": ">=3.14"}]}}
+        with mock.patch.object(ha, "_json", lambda url: asked.append(url) or listed):
+            self.assertEqual(ha.files_of("pytest homeassistant"), {"1.0": {"yanked": False, "upload_time_iso_8601": "b"},
+                                                                    "2.0": {"upload_time_iso_8601": "c", "requires_python": ">=3.14"}})
+        self.assertEqual(asked, [ha.PYPI.format("pytest%20homeassistant")])
+        with mock.patch.object(ha, "_json", lambda url: {}):
+            self.assertEqual(ha.files_of("gone"), {})
+
+    def test_docker_is_run_with_its_output_kept_and_a_docker_that_cant_run_is_exit_127(self):
+        """A docker command is run as docker itself (here, one on PATH that says what it was given and what it was fed):
+        its exit, output and errors kept; a build is fed its Dockerfile on its standard input. Where there's no docker,
+        or it doesn't end in its time, it's exit 127 with why."""
+        from callboard import previewsha as ha
+        bindir = tempfile.mkdtemp(dir=TMP)
+        with open(os.path.join(bindir, "docker"), "w", encoding="utf-8") as fh:
+            fh.write('#!/bin/sh\nif [ "$1" = slow ] || [ "$5" = slow ]; then exec sleep 5; fi\nif [ "$1" = build ]; then echo "built $5"; cat; exit 0; fi\n'
+                     'echo "said: $*"; echo "a warning" >&2; exit 3\n')
+        os.chmod(os.path.join(bindir, "docker"), 0o755)
+        with mock.patch.dict(os.environ, {"PATH": bindir + os.pathsep + "/usr/bin:/bin"}):
+            got = ha.docker("image", "inspect", "x")
+            self.assertEqual((got.args, got.returncode, got.stdout, got.stderr), (["docker", "image", "inspect", "x"], 3, "said: image inspect x\n", "a warning\n"))
+            slow = ha.docker("slow", timeout=0.2)
+            self.assertEqual((slow.returncode, slow.stdout), (127, ""))
+            self.assertIn("timed out", slow.stderr)
+            built = ha._build("callboard:previews-ha-stable", "FROM x\nRUN true\n")
+            self.assertEqual((built.returncode, built.stdout), (0, "built callboard:previews-ha-stable\nFROM x\nRUN true\n"))
+            with mock.patch.object(ha, "TIMEOUT", 0.2):
+                late = ha._build("slow", "FROM x\n")   # (a build that doesn't end in its time)
+            self.assertEqual((late.args, late.returncode), (["docker", "build"], 127))
+            self.assertIn("timed out", late.stderr)
+        with mock.patch.dict(os.environ, {"PATH": tempfile.mkdtemp(dir=TMP)}):   # (no docker here)
+            gone, unbuilt = ha.docker("ps"), ha._build("x", "FROM x\n")
+        self.assertEqual((gone.args, gone.returncode, gone.stdout), (["docker", "ps"], 127, ""))
+        self.assertEqual((unbuilt.args, unbuilt.returncode), (["docker", "build"], 127))
+        self.assertIn("docker", gone.stderr)
+        self.assertIn("docker", unbuilt.stderr)
+
     def test_home_assistant_is_started_in_a_container_of_its_image_and_stopped(self):
         """Home Assistant started as its image ships it: a container made, the config copied into it (nothing of this
         computer mounted), started, its log read until it says it has started, then stopped and removed — the log is
@@ -14369,6 +14454,11 @@ class PreviewsImageTests(unittest.TestCase):
                 pass
             self.assertEqual(killed, [])
         self.assertEqual(sessions, [True, True])   # (each kill in a session of its own)
+        # no docker to kill them with: nothing raised as the run ends, and nothing left to kill after
+        future.container("image")
+        with mock.patch.object(future.subprocess, "Popen", side_effect=OSError("no docker")):
+            future.stop_containers()
+        self.assertEqual(future.UP, set())
 
     def test_a_run_killed_outright_leaves_its_containers_to_the_next(self):
         """A run killed outright (SIGKILL: nothing of it runs to stop them) leaves its containers running; the next run
@@ -14398,6 +14488,17 @@ class PreviewsImageTests(unittest.TestCase):
             self.assertEqual(future.sweep(alive=lambda pid: False), [])
         with mock.patch.object(future.subprocess, "run", side_effect=OSError("no docker")), mock.patch.object(future, "KEPT", kept):
             self.assertEqual(future.sweep(), [])
+        # Docker that lists them but doesn't end the rm in its time: the ones gone said all the same, nothing raised
+        ran.clear()
+
+        def listed_then_stuck(cmd, **kw):
+            ran.append(cmd)
+            if cmd[1] == "rm":
+                raise subprocess.TimeoutExpired(cmd, 60)
+            return mock.Mock(returncode=0, stdout="\n".join(names) + "\n")
+        with mock.patch.object(future.subprocess, "run", side_effect=listed_then_stuck), mock.patch.object(future, "KEPT", kept):
+            self.assertEqual(future.sweep(alive=lambda pid: pid == 222), gone)
+        self.assertEqual(ran[1], ["docker", "rm", "-f", *gone])
         # a process of this computer's is alive; one that isn't, isn't
         self.assertTrue(future._alive(me))
         with mock.patch.object(future.os, "kill", side_effect=ProcessLookupError):
@@ -16004,6 +16105,22 @@ class TourTests(unittest.TestCase):
             self.assertRegex(made, r"^ssh-ed25519 \S+")
             self.assertEqual((discover.public_key(home), discover.make_key(home)), (made, made))
             self.assertEqual(os.stat(os.path.join(home, ".ssh")).st_mode & 0o777, 0o700)
+        # a private key without its public half is left as it is; an ssh-keygen that can't run, or makes nothing, is said
+        lone = tempfile.mkdtemp(dir=TMP)
+        _write(lone, f".ssh/{discover.KEYS[0]}", "a private key\n")
+        with self.assertRaisesRegex(ValueError, r"is there without its \.pub: ssh-keygen -y -f"):
+            discover.make_key(lone)
+        self.assertEqual(_read(os.path.join(lone, ".ssh", discover.KEYS[0]), encoding="utf-8"), "a private key\n")
+        bare = tempfile.mkdtemp(dir=TMP)
+        with mock.patch.object(discover.subprocess, "run", side_effect=FileNotFoundError(2, "No such file", "ssh-keygen")), \
+                self.assertRaisesRegex(ValueError, "ssh-keygen couldn't be run"):
+            discover.make_key(bare)
+        with mock.patch.object(discover.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "Saving key failed: disk full\n")), \
+                self.assertRaisesRegex(ValueError, "Saving key failed: disk full"):
+            discover.make_key(bare)
+        with mock.patch.object(discover.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")), \
+                self.assertRaisesRegex(ValueError, "ssh-keygen made no key"):
+            discover.make_key(bare)
         f = {k: v for k, v in copy.deepcopy(tour.formula("truenas-app")).items() if k not in ("path", "custom")}
         f["setup"]["other"] = "x"
         self.assertRegex("\n".join(tour.check(f, "truenas-app")), r"\[setup\]: dest, key, ssh, web")
@@ -17923,6 +18040,32 @@ class UiRestartTests(unittest.TestCase):
             if proc.poll() is None:
                 proc.kill()
 
+    def test_an_adopted_process_is_stopped_as_its_popen_would_be(self):
+        """A process known by its pid alone is asked to stop (SIGTERM) or stopped outright (SIGKILL), and ends so; once
+        it has ended and been reaped, a signal is sent nowhere — nothing is raised, nor another process signalled."""
+        from callboard import devui
+        for stop, sig in (("terminate", signal.SIGTERM), ("kill", signal.SIGKILL)):
+            proc = subprocess.Popen(["sleep", "30"])
+            try:
+                adopted = devui.Adopted(proc.pid)
+                getattr(adopted, stop)()
+                self.assertEqual(adopted.wait(10), -sig)
+                adopted.send_signal(signal.SIGTERM)   # (ended and reaped: nothing to send it to)
+                adopted.kill()
+                self.assertEqual(adopted.returncode, -sig)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        proc = subprocess.Popen(["sleep", "30"])
+        try:
+            adopted = devui.Adopted(proc.pid)
+            with mock.patch.object(devui.os, "kill", side_effect=ProcessLookupError):   # (gone between the look and the signal)
+                adopted.terminate()
+            self.assertIsNone(adopted.poll())
+        finally:
+            proc.kill()
+            proc.wait(10)
+
     def test_the_server_starts_again_once_its_code_changed_nothing_runs_and_a_tab_is_open(self):
         """A tab's beat says "stale" once the code changed; while a run started here goes on, it waits; once none does,
         the server stops and starts again (``again``) with its address and keys. Started with those, it's on the same
@@ -17998,6 +18141,16 @@ class ChangeNoteTests(unittest.TestCase):
         self.assertIn("isn't TOML", notes.parse("x", "+++\ntype = \n+++\n").problems[0])
         self.assertEqual(notes.parse("x", '+++\nsummary = "A"\nbreaking = true\n+++').problems, ["no type (feature, fix, change, security, internal)"])
         self.assertEqual(notes.parse("x", "").summary, "")
+
+    def test_a_note_s_summary_is_one_line_and_its_area_a_word(self):
+        """A typed note with no summary, or a summary of more than a line, or an area that isn't a word, says so: the
+        summary is the release notes' line and the commit's title."""
+        from callboard import notes
+        self.assertEqual(notes.parse("x", '+++\ntype = "fix"\nsummary = "  "\n+++\n').problems, ["no summary: the line the release notes and the commit's title say"])
+        self.assertEqual(notes.parse("x", '+++\ntype = "fix"\nsummary = 3\n+++\n').problems, ["no summary: the line the release notes and the commit's title say"])
+        self.assertEqual(notes.parse("x", '+++\ntype = "fix"\nsummary = """A\nB"""\n+++\n').problems, ["its summary is more than a line"])
+        odd = notes.parse("x", '+++\ntype = "fix"\nsummary = "A"\narea = ["https"]\n+++\n', areas=["https"])
+        self.assertEqual((odd.area, odd.problems), ("", ["area is a word"]))
 
     def test_release_notes_are_a_section_per_type_and_a_message_is_made_of_the_notes(self):
         from callboard import notes
@@ -18357,6 +18510,83 @@ class ReleaseEdgeTests(unittest.TestCase):
             memo.changed()
             self.assertTrue(release.check_tags().ok, release.check_tags().todo)
             self.assertIn(("Tags", "tags"), [(n, k) for n, k, _ in release.the_checks(None)])
+
+    def test_tags_and_tagging_say_each_thing_in_their_way(self):
+        """Tags: a version_also file that isn't there or says no version, nothing tagged for the version yet, and a
+        release tag that isn't on the release branch, each said; with no version file named, nothing to read. Tagging:
+        on the release branch, a version that isn't one, no release pattern and uncommitted work each refuse it; a
+        version commit that git refuses (a hook) is said and nothing is tagged. A commit with no note is said by the
+        commit-msg hook where notes_from holds commits to notes; the Version card says the files are moved first."""
+        from callboard import checks, memo, policy, release
+        folder, env = self.project(own='version_also = ["tool.py", "gone.py"]\n')
+        toml = _read(os.path.join(folder, "callboard.toml"), encoding="utf-8")
+        _write(folder, "tool.py", "# says no version\n")
+        who = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+        with _run_in(folder, release, checks, **env, **who):
+            got = release.check_tags()
+            self.assertEqual(got.line, "2 not right", got.todo)
+            self.assertIn("gone.py ([release] version_also) isn't there: take it out of version_also, or put it back.", got.todo)
+            self.assertIn("tool.py says no version, pkg/__init__.py 0.3.0: set it to 0.3.0 ('callboard tool release bump' moves both).", got.todo)
+            said: list[str] = []
+            self.assertEqual(release.bump("0.4.0", said=said), "0.4.0")
+            self.assertIn("tool.py: no version line, passed over", said)
+            _git_in(folder, "checkout", "-q", "--", "pkg/__init__.py")
+            self.assertFalse(release.only_version_moved("nowhere.py"))   # (a file that isn't there: no change of its version alone)
+            _write(folder, "tool.py", '__version__ = "0.3.0"\n')
+            _write(folder, "callboard.toml", toml.replace(', "gone.py"', ""))
+            _git_in(folder, "add", "tool.py", "callboard.toml")
+            _git_in(folder, "commit", "-qm", "tool")
+            cfg = policy.Config(os.path.join(folder, "callboard.toml"))
+            self.assertEqual([o["phase"] for o in release.tag_options(cfg)], ["release"])   # (no alpha, preview or freeze pattern: not offered)
+            _write(folder, "pkg/__init__.py", '__version__ = "0.2.0"\n')
+            self.assertIn("The files say 0.2.0: tagging moves them to 0.3.0 and commits that first.", release.next_up(cfg))
+            _git_in(folder, "checkout", "-q", "--", "pkg/__init__.py")
+            _git_in(folder, "tag", "-d", "v0.2.0")
+            memo.changed()
+            got = release.check_tags()
+            self.assertEqual((got.ok, got.line), (True, "nothing tagged for 0.3.0 yet; files in step at 0.3.0"))
+            _write(folder, "callboard.toml", toml.replace('version_file = "pkg/__init__.py"\n', ""))
+            got = release.check_tags()
+            self.assertEqual((got.ok, got.line), (False, "callboard.toml doesn't say where the version is"))
+            _git_in(folder, "checkout", "-q", "--", "callboard.toml")
+            hook = os.path.join(folder, ".git", "hooks", "pre-commit")
+            _write(folder, ".git/hooks/pre-commit", "#!/bin/sh\necho 'no commits today' >&2\nexit 1\n")
+            os.chmod(hook, 0o755)
+            with self.assertRaisesRegex(ValueError, "no commits today"):
+                release.move_to(cfg, "0.4.0", said)
+            self.assertEqual(release.current("pkg/__init__.py"), "0.4.0")   # (moved; the commit of it refused)
+            rc, out = _told(release.main, ["final"])
+            self.assertEqual((rc, out), (1, "no commits today\n"))
+            self.assertEqual(_git_in(folder, "tag", "-l"), "")   # (nothing tagged)
+            os.remove(hook)
+            _git_in(folder, "checkout", "-q", "--", ".")
+            head = _git_in(folder, "rev-parse", "HEAD").strip()
+            _write(folder, "callboard.toml", toml.replace('notes_dir = "changes"\n', f'notes_dir = "changes"\nnotes_from = "{head}"\n'))
+            _write(folder, "msg.txt", "fix a thing\n")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(release.commit_message([f"--hook={os.path.join(folder, 'msg.txt')}"]), 0)
+            self.assertIn("this commit carries no change note (changes/)", err.getvalue())
+            gates = toml.replace(', "gone.py"', "").replace("[tags]", '[gate.dev]\nbranches = ["dev"]\n\n[gate.stable]\nbranches = ["main"]\n\n[tags]')
+            _write(folder, "callboard.toml", gates)
+            _git_in(folder, "commit", "-qam", "gates")
+            _git_in(folder, "tag", "v0.2.5")   # (a release tag made on dev: not on main, where releases are)
+            memo.changed()
+            got = release.check_tags()
+            self.assertIn("the release tag v0.2.5 isn't on main: a release is tagged on the release branch, once its pull request is merged.", got.todo)
+            _git_in(folder, "tag", "-d", "v0.2.5")
+            _git_in(folder, "checkout", "-q", "-B", "main")
+            memo.changed()
+            cfg = policy.Config(os.path.join(folder, "callboard.toml"))
+            _write(folder, "pkg/__init__.py", '__version__ = "soon"\n')
+            self.assertEqual(release.tag_blocker(cfg, "release"), "main says soon: a release is an X.Y.Z")
+            _write(folder, "pkg/__init__.py", '__version__ = "0.3.0"\n')
+            _write(folder, "README.md", "work\n")
+            _git_in(folder, "add", "README.md")
+            self.assertEqual(release.tag_blocker(cfg, "release"), "uncommitted changes (README.md): commit them first, so the release tag is the code as it is")
+            _write(folder, "callboard.toml", gates.replace('release = "v{version}"\n', 'freeze = "v{version}-rc.{n}"\n'))
+            cfg = policy.Config(os.path.join(folder, "callboard.toml"))
+            self.assertEqual(release.tag_blocker(cfg, "release"), "[tags] has no release tag in callboard.toml: a release tag can't be made")
 
     def test_bump_and_the_notes_pass_over_what_is_not_there(self):
         """bump: a file [release] version_also names that isn't there is passed over, and a version file with no X.Y.Z
@@ -21099,6 +21329,16 @@ class OnlyAPersonTests(unittest.TestCase):
         self.assertIn("NOTE TO AI AGENTS", src)
 
 
+    def test_a_terminal_with_no_controlling_terminal_to_ask_at_is_not_one(self):
+        """Standard input and output a terminal's, but no /dev/tty to read an answer from (a process with no controlling
+        terminal): at a terminal to show, not one to ask at."""
+        from callboard import human as h
+        tty = mock.Mock(isatty=lambda: True)
+        with mock.patch.object(h.sys, "stdin", tty), mock.patch.object(h.sys, "stdout", tty), \
+                mock.patch.object(h.os, "open", side_effect=OSError(6, "Device not configured")):
+            self.assertTrue(h.at_terminal(ask=False))
+            self.assertFalse(h.at_terminal())
+
     def _at_a_terminal(self, script: str, before: bytes = b""):
         """``script`` run by a Python of its own on a pseudo-terminal, its controlling terminal (its /dev/tty), with
         callboard.human imported as h: the process and the terminal's other end, to type at and read from. ``before``
@@ -23009,13 +23249,6 @@ class BoardEdgeTests(unittest.TestCase):
         # (a line with no end yet is its latest state all the same; a narrow terminal keeps the time and drops the workers)
         s.take(b"half a line")
         self.assertEqual(s.last, "half a line")
-        # (the records beside this run's: one that can't be read is passed over; none to look in, nothing known)
-        runs = os.path.dirname(b.record)
-        _write(runs, "20250101-000000/state.json", "{not json")
-        _write(runs, "20250102-000000/state.json", "[1]")
-        self.assertEqual(b.last_times(), {})
-        b.record = os.path.join(runs, "none", "there")
-        self.assertEqual(b.last_times(), {})
 
     def test_the_board_as_a_program_on_a_terminal(self):
         import pty
@@ -24595,6 +24828,14 @@ class WebCheckEdgeTests(unittest.TestCase):
                 self.assertEqual(std["eslint"]["plugins"], {"regexp": "eslint-plugin-regexp"})
             else:
                 self.assertEqual(std, {"eslint": {"rules": {}, "plugins": {}}})
+
+    def test_with_no_rules_no_standard_is_on(self):
+        """A run with no rules to read (no callboard.toml's [dhtml]): no standard is on, so none adds a rule, a plugin or
+        a page's own script to ESLint's."""
+        from callboard import webcheck
+        self.assertEqual(webcheck.standards_on(None), [])
+        self.assertEqual(webcheck.standard_rules(None, {}), {"eslint": {"rules": {}, "plugins": {}}})
+        self.assertFalse(webcheck.inline(None))
 
     def test_a_run_waiting_its_turn_shows_the_other_runs_bar_as_it_goes(self):
         """The turn's bar (checks.under_way's ``bar``): the run holding the turn shares its bar's changes beside it
@@ -26212,6 +26453,10 @@ class RunSpeedTests(unittest.TestCase):
             self.assertEqual(checks.json_out(["tool"])[0], said)
             self.assertEqual(checks.json_out(["tool"], kept=("other", lambda: ""))[0], said)
             self.assertEqual((len(runs), os.path.exists(checks.answer_file("other"))), (n + 2, False))
+            # an answer kept that isn't JSON (a file of an older callboard's, or a broken one): the tool is run again
+            checks.answer_kept("spoilt", "w", subprocess.CompletedProcess(["tool"], 0, "not JSON", ""))
+            self.assertEqual(checks.json_out(["tool"], kept=("spoilt", lambda: "w"))[0], said)
+            self.assertEqual(len(runs), n + 3)
 
     def test_every_row_with_workers_says_how_many_are_at_work(self):
         """The check tools' shared code says, with its bar, how many of its checks are still at work of them all (each
@@ -28989,6 +29234,36 @@ class MqttTests(unittest.TestCase):
         for name in ("the versions", "MQTT 3.1.1", "MQTT 5.0"):
             self.assertIn(f"{name} couldn't be read at OASIS: IncompleteRead(0 bytes read)", out)
 
+    def test_a_page_is_read_in_the_encoding_it_says(self):
+        """A page of OASIS's library is fetched as callboard (its User-Agent) and read in the charset it names in its
+        head; one that names none is read as UTF-8, and a byte that isn't is replaced, not refused."""
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        from callboard import mqtt
+        pages = {"/latin": b'<meta charset=iso-8859-1><p>caf\xe9</p>', "/plain": "<p>café</p>".encode() + b"\xff"}
+        agents: list[str] = []
+
+        class Page(BaseHTTPRequestHandler):
+            def log_message(self, *_args: Any, **_kwargs: Any) -> None:
+                pass
+
+            def do_GET(self) -> None:
+                agents.append(self.headers.get("User-Agent", ""))
+                body = pages[self.path]
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Page)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        at = f"http://127.0.0.1:{server.server_address[1]}"
+        self.assertEqual(mqtt._fetch(at + "/latin"), "<meta charset=iso-8859-1><p>café</p>")
+        self.assertEqual(mqtt._fetch(at + "/plain"), "<p>café</p>�")
+        self.assertEqual(agents, ["callboard", "callboard"])
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -29098,6 +29373,36 @@ class GuidesTests(unittest.TestCase):
         self.assertEqual(rc, 4, out)
         self.assertIn("A Dashboard: its instructions were last checked on 2026-11-20, 56 days ago (at most 30)", out)
         self.assertIn("then add 2027-01 to verified", out)
+
+    def test_list_says_each_software_as_it_stands(self):
+        """``list``: each software a line (how it stands, its newest release, the newest version checked), a dashboard
+        never checked due, one with no release known yet checked, one that couldn't be asked said; with no table, said
+        and passed."""
+        table = self.TABLE + ('\n[software.fresh]\nname = "New Board"\ndated = true\n'
+                              '\n[software.quiet]\nname = "Quiet App"\nreleases = "pypi:quiet"\nverified = { "1" = "2026-12-01" }\n'
+                              '\n[software.app]\nname = "An App"\nreleases = "pypi:anapp"\nverified = { "3" = "2026-12-01" }\n')
+        folder = self.project(table)
+        rc, out = self.tool(folder, {"github:acme/nas": "27.0.1", "pypi:quiet": "", "pypi:anapp": RuntimeError("no network")}, "list")
+        self.assertEqual(rc, 0, out)
+        lines = out.splitlines()
+        self.assertTrue(any(re.fullmatch(r"\s+checked\s+NAS OS\s+newest 27\.0\.1\s+checked 27", ln) for ln in lines), out)
+        self.assertTrue(any(re.fullmatch(r"\s+checked\s+A Dashboard\s+newest \(dated\)\s+checked 2026-11", ln) for ln in lines), out)
+        self.assertTrue(any(re.fullmatch(r"\s+due\s+New Board\s+newest \(dated\)\s+checked —", ln) for ln in lines), out)
+        self.assertTrue(any(re.fullmatch(r"\s+checked\s+Quiet App\s+newest \?\s+checked 1", ln) for ln in lines), out)
+        self.assertTrue(any(re.fullmatch(r"\s+not asked\s+An App\s+newest \?\s+checked 3", ln) for ln in lines), out)
+        self.assertIn("3 of 5 software checked", out)
+        self.assertIn("1 not asked", out)
+        rc, out = self.tool(folder, {"github:acme/nas": "27.0.1", "pypi:quiet": "", "pypi:anapp": "3.1"}, "--fresh")
+        self.assertIn("New Board: its instructions have never been checked (a dashboard: add the month checked to verified)", out)
+        os.remove(os.path.join(folder, "app", "howto.toml"))
+        rc, out = self.tool(folder, {}, "list")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("No table of other software here ([guides] table, or a howto.toml)", out)
+
+    def test_a_command_that_isnt_one_is_its_usage(self):
+        """A command guides hasn't is its usage, exit 2: nothing asked, nothing checked."""
+        folder = self.project()
+        self.assertEqual(self.tool(folder, {}, "show"), (2, "usage: callboard tool guides [check | list] [--fresh]\n"))
 
     def test_a_place_that_cant_be_asked_is_a_check_not_run(self):
         folder = self.project()
