@@ -18321,7 +18321,8 @@ class ReleaseEdgeTests(unittest.TestCase):
             self.assertEqual(release.bump(), "0.2.1")   # (a hotfix: the next patch of what's released)
 
     def test_tags_are_on_code_saying_their_version(self):
-        """Tags: the newest release tag and each of the code's version on code whose version file says it, the
+        """Tags: the newest release tag and each of the code's version on code whose version file says it (where it's
+        there: a tag from before a rename has none to read), the
         version_also files in step, and no tag that looks like a version but isn't one of [tags]'. Each wrong one said
         with what to do; older tags aren't looked at."""
         from callboard import checks, memo, release
@@ -18346,6 +18347,10 @@ class ReleaseEdgeTests(unittest.TestCase):
             _git_in(folder, "tag", "v0.1.0", "main")   # (an older release tag: not looked at)
             memo.changed()
             self.assertTrue(release.check_tags().ok)
+            bare = _git_in(folder, "commit-tree", "4b825dc642cb6eb9a060e54bf8d69288fbee4904", "-m", "before the version file").strip()
+            _git_in(folder, "tag", "v0.2.5", bare)   # (the newest release tag, on code from before the version file was where it is: a rename)
+            memo.changed()
+            self.assertTrue(release.check_tags().ok, release.check_tags().todo)
             self.assertIn(("Tags", "tags"), [(n, k) for n, k, _ in release.the_checks(None)])
 
     def test_bump_and_the_notes_pass_over_what_is_not_there(self):

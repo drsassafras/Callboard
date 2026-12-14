@@ -645,7 +645,10 @@ def check_tags() -> Result:
         if v != have and t != newest:
             continue
         looked.append(t)
-        theirs = version_of(_git("show", f"{t}:{rel}") or "")
+        there = _git("show", f"{t}:{rel}")
+        if there is None:   # (the version file wasn't there yet: it's been moved since, as a rename moves it — nothing to read)
+            continue
+        theirs = version_of(there)
         if theirs != v:
             wrong.append(f"tag {t} is on code whose {rel} says {theirs or 'no version'}, not {v}: "
                          f"'git tag -d {t}', then tag the commit that says {v} (and 'git push origin :refs/tags/{t}' if it was pushed).")
