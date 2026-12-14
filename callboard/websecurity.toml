@@ -66,8 +66,8 @@ checks = ["software_unnamed", "errors_stay_plain", "source_not_served", "no_list
 
 [[setting.group]]
 title = "No server held up"
-line = "A sender that sends nothing is dropped, only so many connections are held at once, and no pattern can be made to run for ever."
-checks = ["servers_bounded", "slow_senders_dropped", "connections_capped", "regex_linear"]
+line = "A sender that sends nothing is dropped, only so many connections are held at once, no pattern can be made to run for ever, and nobody can ask over and over."
+checks = ["servers_bounded", "slow_senders_dropped", "connections_capped", "regex_linear", "calls_limited"]
 
 [[setting]]
 id = "content_policy"
@@ -158,8 +158,8 @@ checks = ["cookies_httponly", "cookies_samesite", "cookies_secure"]
 
 [[setting.group]]
 title = "The connection is sealed"
-line = "Over HTTPS, the server takes only today's encryption and hands over a sound certificate."
-checks = ["tls_modern"]
+line = "Every server is reached over HTTPS, never falls back to plain HTTP, takes only today's encryption and hands over a sound certificate."
+checks = ["tls_only", "tls_modern"]
 
 [[setting.group]]
 title = "Outside requests refused"
@@ -249,6 +249,11 @@ gate = ""
 title = "Containers closed down"
 line = "Each container runs as an ordinary user, cannot change its own files, and is built on images named exactly."
 checks = ["containers_hardened"]
+
+[[setting.group]]
+title = "Components kept current"
+line = "No known vulnerability in what the app runs or is built with is left past the time set to fix it."
+checks = ["components_current"]
 
 [[setting.group]]
 title = "Workflows closed down"
@@ -888,6 +893,15 @@ unless = "No good reason where there is a sign-out."
 asvs = ["14.3.1"]
 browser = ["http.headers.Clear-Site-Data"]
 
+[check.tls_only]
+guards = ["leaks", "signin"]
+cwe = [319]
+plain = "Every server is reached over HTTPS alone"
+looks_for = "a plain HTTP answer from a server drawn over HTTPS, or a server over plain HTTP that doesn't say why"
+why = "Anything sent over plain HTTP can be read and changed by anyone on the network between the browser and the server, the password and the session included. A server that takes HTTPS but still answers plain HTTP lets a single plain link, typed address or bookmark undo that. The page checks ask each HTTPS server in plain HTTP at its own address and accept only no answer or a redirect to HTTPS."
+unless = "A server that is only ever reached from the same computer, or a home network behind its own router, may run over plain HTTP. Say why in its plan in tests/pagechecks.json (\"plain_http\": \"<why>\"), and it isn't said."
+asvs = ["12.2.1"]
+
 [check.tls_modern]
 guards = ["leaks", "signin"]
 cwe = [326, 327]
@@ -970,6 +984,15 @@ why = "A plain server waits for as long as a sender likes. Someone can open a co
 unless = "Never left out. A server that needs other numbers passes its own to the shared code."
 asvs = ["15.2.2"]
 
+[check.calls_limited]
+guards = ["overload"]
+cwe = [799, 770]
+plain = "Asking over and over is slowed"
+looks_for = "a 429 when one client asks one route over and over at once"
+why = "A script can ask a server thousands of times a minute: guessing, copying out everything it can read, filling the disk, or simply keeping everyone else waiting. A person never does. Holding each client to so many asks of a route at once, and so many more each second, stops the script and never touches the person. The shared routes door does it for every route of the table, and the page checks ask one address over and over to see it answer 429."
+unless = "Something in front of the server already holds how often each client asks, such as a reverse proxy. Then the page checks reach the server without it, so say which in the reason."
+asvs = ["2.4.1"]
+
 [check.slow_senders_dropped]
 guards = ["overload"]
 cwe = [400]
@@ -996,6 +1019,15 @@ looks_for = "a Dockerfile or compose file that leaves a container open"
 why = "A container limits what a fault in the app can reach, but only as far as it is told to. This check reads each Dockerfile and compose file. An image must be built on base images named by digest, because a tag can be pushed again with different contents, and must not run as root. Each service must name an ordinary user, be read-only, drop every kernel capability and be barred from gaining new ones. It must not be privileged, hold the Docker socket, or share the host's network or processes, since each of those hands it the host."
 unless = "A service that really needs one of these, such as the host's network. Declare that one with the reason, under \"containers\" in tests/secureheaders.json."
 asvs = ["13.2.2"]
+
+[check.components_current]
+guards = ["build"]
+cwe = [1395, 1104]
+plain = "No known vulnerability is left past its time"
+looks_for = "the CVEs the Dependencies block found, against the windows callboard.toml's [upkeep] gives to fix them"
+why = "Most break-ins use a flaw that was already known and already fixed upstream, in a library or base image nobody moved. The Dependencies block looks up every CVE in what the app runs and is built with, once a day, and judges each one against the time set to fix it: a fix to take, a choice to make, or upstream to wait on. This check holds the app to that: none is left past its time. It reads the block's last look rather than looking again."
+unless = "There is no way to leave it out: a CVE that doesn't apply is decided in callboard.toml's [upkeep] decisions, with why, and goes quiet there. A project with no Dependencies block has nothing for it to read."
+asvs = ["15.2.1"]
 
 [check.workflows_hardened]
 guards = ["build"]
@@ -1426,6 +1458,7 @@ layers = [
   {title = "Servers have limits", checks = ["servers_bounded"]},
   {title = "Slow and extra connections are dropped", checks = ["slow_senders_dropped", "connections_capped"]},
   {title = "Inputs are held to their size", checks = ["limits_held"]},
+  {title = "Asking over and over is slowed", checks = ["calls_limited"]},
 ]
 
 [threat.features]
@@ -1449,6 +1482,7 @@ shuts = false
 asvs = ["13.2.2", "13.3.1", "13.3.2", "15.2.1", "15.2.3", "15.2.4"]
 layers = [
   {title = "Containers closed down", checks = ["containers_hardened"]},
+  {title = "Components kept current", checks = ["components_current"]},
   {title = "Workflows closed down", checks = ["workflows_hardened"]},
   {title = "Secrets kept to their owner", checks = ["secrets_owner_only"]},
 ]
@@ -1504,6 +1538,7 @@ no_default_words = "Whether the page's words are its own, for the person using i
 287 = "Improper Authentication"
 306 = "Missing Authentication for Critical Function"
 307 = "Improper Restriction of Excessive Authentication Attempts"
+319 = "Cleartext Transmission of Sensitive Information"
 326 = "Inadequate Encryption Strength"
 327 = "Use of a Broken or Risky Cryptographic Algorithm"
 330 = "Use of Insufficiently Random Values"
@@ -1538,6 +1573,7 @@ no_default_words = "Whether the page's words are its own, for the person using i
 770 = "Allocation of Resources Without Limits or Throttling"
 778 = "Insufficient Logging"
 798 = "Use of Hard-coded Credentials"
+799 = "Improper Control of Interaction Frequency"
 829 = "Inclusion of Functionality from Untrusted Control Sphere"
 918 = "Server-Side Request Forgery (SSRF)"
 922 = "Insecure Storage of Sensitive Information"
@@ -1550,3 +1586,4 @@ no_default_words = "Whether the page's words are its own, for the person using i
 1333 = "Inefficient Regular Expression Complexity"
 1336 = "Improper Neutralization of Special Elements Used in a Template Engine"
 1392 = "Use of Default Credentials"
+1395 = "Dependency on Vulnerable Third-Party Component"

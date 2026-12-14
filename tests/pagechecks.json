@@ -12,7 +12,8 @@
     "callboard/devpage.py"
    ],
    "table": "callboard/routes_devui.json",
-   "sign_in": "No sign-in: the page is opened by a one-time link from the terminal and answers this computer only."
+   "sign_in": "No sign-in: the page is opened by a one-time link from the terminal and answers this computer only.",
+   "plain_http": "It answers this computer only (127.0.0.1), opened by a one-time link from the terminal: nothing it sends crosses a network."
   }
  },
  "pages": [

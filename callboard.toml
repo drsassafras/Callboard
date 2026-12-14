@@ -184,7 +184,7 @@ information = "info"
 also = [
   "HA Quality Scale: callboard/haquality.toml /scale = \"([^\"]+)\"/ from pypi:homeassistant; major=0; check=callboard tool haquality scale {version}",
   # (OWASP ASVS: the standard Web Security maps its checks to; a new release is a prompt, never moved by itself)
-  "OWASP ASVS: callboard/websecurity-asvs.json /\"version\": \"([^\"]+)\"/ from github:OWASP/ASVS; major=0; manual; todo=read the new release into callboard/websecurity-asvs.json (its words and levels) and map its new and changed requirements in callboard/websecurity.toml",
+  "OWASP ASVS: callboard/websecurity-asvs.json /\"version\": \"([^\"]+)\"/ from page:https://api.github.com/repos/OWASP/ASVS/tags?per_page=100 /\"name\":\\s*\"v(\\d+(?:\\.\\d+)+)_release\"/; major=0; manual; todo=read the new release into callboard/websecurity-asvs.json (its words and levels) and map its new and changed requirements in callboard/websecurity.toml",
 ]
 stale_days = 90
 dormant_days = 365

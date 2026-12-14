@@ -4466,7 +4466,7 @@ class TemplateTests(unittest.TestCase):
             fh.write('[config]\nversion = 2\n\n[templates.pagechecks.checks]\nsteady_clicks = "nothing on the page opens or closes"\nnot_a_check = "x"\n')
         st = templates.state(root, "pagechecks")
         self.assertEqual(st["state"], "current")
-        self.assertEqual(len(st["unexplained"]), 95)   # (93 left out by its probes, info_popovers by its skip — steady_clicks has its reason — and a check it hasn't got)
+        self.assertEqual(len(st["unexplained"]), 97)   # (95 left out by its probes, info_popovers by its skip — steady_clicks has its reason — and a check it hasn't got)
         self.assertIn("tests/pagechecks.json leaves info_popovers out (skip) with no reason: say why in callboard.toml [templates.pagechecks.checks]", st["unexplained"])
         self.assertNotIn("steady_clicks", " ".join(st["unexplained"][:-1]))
         self.assertIn("[templates.pagechecks.checks] not_a_check: Page checks has no such check", st["unexplained"][-1])
@@ -4739,7 +4739,7 @@ class WebSecurityTests(unittest.TestCase):
         folder = self._project()
         got = self._run(folder)
         self.assertEqual(got.returncode, 4, got.stdout + got.stderr)
-        lines = _assert_standard_block(self, got.stdout, got.returncode, total=75, title="Web Security")
+        lines = _assert_standard_block(self, got.stdout, got.returncode, total=77, title="Web Security")
         self.assertIn("web security checks held", lines[1])
         self.assertIn("no run of the page checks to go by", got.stdout)
         self.assertIn("Not held: the page checks' last run", lines[2])   # (which isn't held, by name: the bar has the count)
@@ -4747,8 +4747,8 @@ class WebSecurityTests(unittest.TestCase):
         self._record(folder)
         got = self._run(folder)
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
-        lines = _assert_standard_block(self, got.stdout, got.returncode, total=74, title="Web Security")
-        self.assertIn("74 web security checks held", lines[2])
+        lines = _assert_standard_block(self, got.stdout, got.returncode, total=76, title="Web Security")
+        self.assertIn("76 web security checks held", lines[2])
         self.assertIn("3 of 3 pages conform", lines[2])
         self._record(folder, [self._finding("cookies_httponly", 'the cookie "seen" (no HttpOnly) is set without what keeps it from scripts', "login")])
         got = self._run(folder)
@@ -4896,7 +4896,7 @@ class WebSecurityTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"CALLBOARD_MYSTANDARDS": os.path.join(os.path.dirname(ROOT), "MyStandards")}):
             reg = templates.registry()
         if "secureheaders" in reg:   # (my standard beside this checkout: every check of both shared tests has its place and its words)
-            mine = set(reg["secureheaders"]["checks"]) | set(reg["safewrites"]["checks"]) | set(reg["routes"]["checks"]) | {c for c in reg["pagechecks"]["checks"] if c in websecurity.SENT}
+            mine = set(reg["secureheaders"]["checks"]) | set(reg["safewrites"]["checks"]) | set(reg["routes"]["checks"]) | {c for c in reg["pagechecks"]["checks"] if c in websecurity.SENT} | set(websecurity.OWN)
             self.assertEqual(set(websecurity.PLACE), mine)
         self.assertEqual(set(websecurity.SAID), set(websecurity.PLACE))
         for check, said in websecurity.SAID.items():
@@ -5094,13 +5094,13 @@ class WebSecurityTests(unittest.TestCase):
         from callboard import templates, websecurity
         self.assertEqual(websecurity.unmapped(templates.registry()), [])
         # (the shared tests as they ship them: every check read from the code, every page check, mapped or said elsewhere)
-        reg = {"secureheaders": {"title": "Secure headers", "checks": dict.fromkeys(websecurity.IN_CODE, "")}, "safewrites": {"title": "Safe writes", "checks": {}},
+        reg: dict[str, dict] = {"secureheaders": {"title": "Secure headers", "checks": dict.fromkeys(websecurity.IN_CODE, "")}, "safewrites": {"title": "Safe writes", "checks": {}},
                "routes": {"title": "Routes", "checks": {}}, "pagechecks": {"title": "Page checks", "checks": dict.fromkeys([*websecurity.SENT, *websecurity.ELSEWHERE["pagechecks"]], "")}}
         self.assertEqual(websecurity.unmapped(reg), [])
         self.assertEqual(websecurity.ASVS["writes_behind_writers"], ("3.5.3",))
         self.assertIn("frame-ancestors", websecurity.ASVS_NONE["frame_refused"])
         self.assertIn("steady_clicks", websecurity.ELSEWHERE["pagechecks"])
-        grown = copy.deepcopy(reg)
+        grown: dict[str, dict] = copy.deepcopy(reg)
         grown["pagechecks"]["checks"]["brand_new"] = "a check written today"
         grown["secureheaders"]["checks"]["also_new"] = "another"
         said = websecurity.unmapped(grown)
@@ -5114,9 +5114,37 @@ class WebSecurityTests(unittest.TestCase):
         with mock.patch.dict(websecurity.ASVS_NONE, {"no_sniffing": "none fits"}):
             self.assertEqual(websecurity.unmapped(reg), ["no_sniffing: names ASVS requirements and says it verifies none (asvs_none): one or the other"])
 
+    def test_known_vulnerabilities_past_their_time_are_read_from_the_dependencies_block(self):
+        """components_current (15.2.1) is read from the Dependencies block's last look (websecurity.components): each
+        CVE past the time callboard.toml's [upkeep] gives to fix it is a line not held; none, it's held; a look that
+        can't be read is said (not_run); and a project with no Dependencies block has nothing to read (needs)."""
+        from callboard import upkeep, websecurity
+        folder = self._project()
+        self.assertIsNone(websecurity.components(folder))   # (no Dependencies block in its callboard.toml)
+
+        def row(deps):
+            return next(r for r in websecurity.rows(folder, None, None, deps) if r["id"] == "components_current")
+        with mock.patch.dict(os.environ, {"CALLBOARD_MYSTANDARDS": ""}):
+            self.assertEqual((row(None)["state"], row(None)["lines"]), ("needs", []))
+            self.assertEqual(row([])["state"], "held")
+            got = row(["libfoo 1.2 (CVE-2026-1): move it to 1.3, which fixes it"])
+            self.assertEqual((got["state"], got["lines"], got["template"], got["asvs"]), ("not_held", [("components_current: libfoo 1.2 (CVE-2026-1): move it to 1.3, which fixes it", "not_held", "error")], "upkeep", ["15.2.1"]))
+            self.assertEqual(row("the Dependencies block hasn't looked yet")["state"], "not_run")
+        with open(os.path.join(folder, "callboard.toml"), "a", encoding="utf-8") as fh:
+            fh.write('\n[integrations.upkeep]\ntitle = "Dependencies"\nkind = "upkeep"\ncmd = "callboard tool upkeep --callboard"\n')
+        judged = types.SimpleNamespace(act=[("libfoo 1.2 (CVE-2026-1)", "move it to 1.3")], notes=[])
+        with mock.patch.object(upkeep, "ROOT", folder), mock.patch.object(upkeep, "_setup"), \
+                mock.patch.object(upkeep, "check", return_value=types.SimpleNamespace(cves=judged)) as looked:
+            self.assertEqual(websecurity.components(folder), ["libfoo 1.2 (CVE-2026-1): move it to 1.3"])
+        self.assertEqual(looked.call_args.kwargs, {"apply": False, "saved": True, "cves": True})   # (the last look's answers: nothing asked of upstream, nothing moved)
+        with mock.patch.object(upkeep, "ROOT", folder), mock.patch.object(upkeep, "_setup"), mock.patch.object(upkeep, "check", side_effect=upkeep.Offline("none")):
+            said = websecurity.components(folder)
+            assert isinstance(said, str), said
+            self.assertIn("hasn't looked yet", said)
+
     def test_a_new_owasp_asvs_release_is_watched_for(self):
         """The dependencies (callboard/upkeep.py) watch OWASP ASVS like any dependency: callboard.toml's [upkeep] also
-        reads the version Web Security maps to from websecurity-asvs.json, and asks GitHub for OWASP's newest release; a
+        reads the version Web Security maps to from websecurity-asvs.json, and reads OWASP's newest release from its tags on GitHub; a
         new one is a prompt (manual), never moved by itself, since its new requirements need mapping first."""
         from callboard import upkeep, websecurity
         with open(os.path.join(CALLBOARD, "callboard.toml"), "rb") as fh:
@@ -5125,7 +5153,7 @@ class WebSecurityTests(unittest.TestCase):
         dep = upkeep.listed(line, CALLBOARD, "Dockerfile")
         self.assertEqual(dep.have(), websecurity.ASVS_DATA["version"])
         self.assertIsNone(dep.bump)
-        self.assertEqual((dep.major, dep.repo), (0, "OWASP/ASVS"))
+        self.assertEqual(dep.major, 0)
 
     def test_browser_support_is_said_by_the_targets_and_the_people_it_reaches(self):
         """callboard/browsers.py's support: the web checks' targets, and for each feature, through callboard/browsers.js,
@@ -5188,19 +5216,19 @@ class WebSecurityTests(unittest.TestCase):
             listed = websecurity.rows(folder, rec)
             sets = {st["id"]: st for st in websecurity.settings(folder, listed)}
         idle = sorted(r["id"] for r in listed if r["state"] == "needs")
-        self.assertEqual(idle, sorted(c for c, of in needs.items() if of in (["csp_one"], ["routes.routes_declared"])))   # (nothing_spare: two of the three it needs are still on; the checks of a table of routes: this project's standard has none)
-        self.assertEqual(len(idle), 25)
+        self.assertEqual(idle, sorted([*(c for c, of in needs.items() if of in (["csp_one"], ["routes.routes_declared"])), *websecurity.OWN]))   # (nothing_spare: two of the three it needs are still on; the checks of a table of routes: this project's standard has none; components_current: no Dependencies block here)
+        self.assertEqual(len(idle), 26)
         self.assertEqual((sets["content_policy"]["on"], sets["content_policy"]["state"], sets["let_in"]["on"]), (0, "off", 3))
         got = self._run(folder)
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)   # (what was found of base-uri: nothing to hold it to)
-        self.assertIn("25 with nothing to check, the check they need being left out", got.stdout)
+        self.assertIn("26 with nothing to check, the check they need being left out", got.stdout)
         spec = importlib.util.spec_from_file_location("_needing_pagechecks", os.path.join(ROOT, "tests", "callboard_pagechecks", "test_pagechecks.py"))
         assert spec is not None and spec.loader is not None
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         with mock.patch.object(mod, "ROOT", folder):   # (the copy's own reading of the project's file)
             out = mod._opt_outs()[1]
-        self.assertEqual(sorted(out), sorted([*idle, "csp_one", "sources_declared"]))
+        self.assertEqual(sorted(out), sorted([*(c for c in idle if c not in websecurity.OWN), "csp_one", "sources_declared"]))   # (the page checks' own: not the Dependencies block's)
         self.assertEqual(out["csp_base_uri"], "needs csp_one, left out here")
 
     def test_its_page_says_how_each_page_stands(self):
@@ -5217,7 +5245,7 @@ class WebSecurityTests(unittest.TestCase):
         self.assertEqual(page["groups"][1]["pages"][0]["findings"], ["/api/x: JSON as text/html"])
         lets = {f"{a['kind']} {a['what']}": a for a in page["let_in"]}
         self.assertEqual((lets["script 'self'"]["all"], lets["font 'self'"]["by"], lets["img data:"]["used"]), (True, [], "a page the checks never draw"))
-        self.assertEqual({r["id"] for r in page["security"]}, set(websecurity.SENT))
+        self.assertEqual({r["id"] for r in page["security"]}, set(websecurity.SENT) | set(websecurity.OWN))
         html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
         self.assertIn("websecurity(d) {", html)
         self.assertEqual([st["id"] for st in page["settings"]], ["headers", "content_policy", "let_in", "outside_text", "requests", "signing_in", "asked", "run"])
@@ -8620,7 +8648,7 @@ class WebCheckTests(unittest.TestCase):
         needs(command="node")()
         toml = ('[config]\nversion = 2\n\n[integrations.dhtml]\ntitle = "DHTML"\nkind = "checks"\ncmd = "callboard tool webcheck"\n\n'
                 '[dhtml]\njs_likely_bugs = {on}\nhtmlvalidate = false\n\n[dhtml.dev]\nerrors = "fail"\nwarnings = "warn"\ninformation = "info"\n')
-        js = 'export const wait = () => new Promise((ok) => setTimeout(ok, 5));\nexport const tidy = (s) => s.replace(/[^!-\uffff]+/g, "");\n'
+        js = 'globalThis.wait = () => new Promise((ok) => setTimeout(ok, 5));\nglobalThis.tidy = (s) => s.replace(/[^!-\uffff]+/g, "");\n'   # (a script, as webcheck reads a .js file)
         for on in (True, False):
             folder = self.project(**{"callboard.toml": toml.replace("{on}", str(on).lower()), "web__a.js": js,
                                      "web__index.html": '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>T</title></head><body><p>hi</p></body></html>\n'})
@@ -10920,6 +10948,46 @@ ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
             ("session_unguessable", "the cookie sid holds 57 bits at most (11 characters of 38 kinds)", "careless"),
             ("session_unguessable", "GET /api/mine was answered 200 to a session with a character of it changed", "careless"),
             ("no_default_accounts", "signing in as admin/admin was let in", "careless")]), said)
+
+    def test_the_page_checks_find_plain_http_and_a_server_that_never_slows_anyone(self):
+        """tls_only and calls_limited, on two servers made here over plain HTTP: the careless one doesn't say why it's
+        plain HTTP and answers its page however often it's asked; the careful one says why ("plain_http") and answers
+        429 once one client has asked too often. Each of the careless one's is found, and nothing of the careful one's."""
+        needs(command="node")()
+        needs(tool="pages")()
+        from callboard import checks
+        folder, why = checks.packages("pages")
+        if folder is None:
+            self.fail(f"the page checks didn't run: {why}")
+        server = r"""
+import sys, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+CARE = sys.argv[2] == "careful"
+ASKED, LOCK = [0], threading.Lock()
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        with LOCK:
+            ASKED[0] += 1
+            n = ASKED[0]
+        code, body = (429, b"{}") if CARE and n > 200 else (200, b"<!doctype html><html lang=en><title>t</title><body><p>a page</p></body></html>")
+        self.send_response(code); self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            _write(tmp, "server.py", server)
+            cmd = [sys.executable, os.path.join(tmp, "server.py"), "{port}"]
+            servers = {"careless": {"cmd": [*cmd, "careless"], "ready": "/"}, "careful": {"cmd": [*cmd, "careful"], "ready": "/", "plain_http": "it answers this computer only"}}
+            _write(tmp, "plan.json", json.dumps({"servers": servers, "pages": [{"server": n, "path": "/", "label": n} for n in servers], "probes": ["tls_only", "calls_limited"], "live_wait": 500}))
+            env = dict(os.environ, NODE_PATH=os.pathsep.join(p for p in (os.path.join(folder, "node_modules"), os.environ.get("NODE_PATH", "")) if p))
+            js = os.path.join(DEVLIB, "templates", "pagechecks", "pagechecks.js")
+            got = subprocess.run(["node", js, os.path.join(tmp, "plan.json"), "--json"], capture_output=True, text=True, timeout=300, env=env, cwd=tmp)
+        said = json.loads(got.stdout)
+        self.assertNotIn("error", said, got.stdout + got.stderr)
+        found = sorted((f["code"], f["message"].split(", where ")[0], f["message"].rsplit(", on ", 1)[1]) for f in said["findings"])
+        self.assertEqual(found, [
+            ("calls_limited", "the server careless, asked GET / 1500 times over, answered every one", "careless"),
+            ("tls_only", "the server careless, which answers over plain HTTP alone and doesn't say why", "careless")], said)
 
     def test_the_page_checks_find_a_field_sent_twice_let_through(self):
         """A field sent twice (repeats_refused), on two servers made here with a table of routes: the careless one takes

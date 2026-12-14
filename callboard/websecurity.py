@@ -23,6 +23,9 @@ every project and left out only in callboard.toml, with the reason ([templates.<
   that a request that only reads changes nothing — the app runs the write guard's copy and tells it each request, the
   files that write are declared with what they change, nothing else writes, and every write a read is let make says
   why. Read here too, from the code as it stands;
+* the Dependencies block's (OWN: components_current, read from its last look — components): no CVE in what the
+  project runs or builds with is left past the time callboard.toml's [upkeep] gives to fix it. A project with no
+  Dependencies block has nothing to read: it waits on one;
 * the page checks' that are about security (pagechecks: SENT): what a browser was sent and what the pages did under
   it, on every page, the last time the project's tests drew them in Chromium. Read from that run's record
   (``record_file``: the page checks' tests keep it), never drawn again here. Run with the tests it starts once
@@ -115,7 +118,11 @@ CODE = (HEADERS, WRITES, ROUTES)
 NAMED = {HEADERS: "the secure headers", WRITES: "the safe writes", ROUTES: "the routes"}
 IN_CODE = ("runtime_copy", "only_source", "every_server", "allowances_explained", "policies_listed", "policies_strict", "no_secrets_committed", "shells_declared", "no_code_from_data", "better_not_used", "servers_bounded", "containers_hardened", "workflows_hardened", "json_by_encoder", "queries_parameterized", "templates_fixed", "xml_safe", "regex_linear", "debug_off", "messages_checked", "writers_declared", "writes_behind_writers", "exceptions_explained",
            "routes_declared", "inputs_through_door", "changes_said")
-SENT = tuple(c for c in PLACE if c not in IN_CODE)   # (the page checks' that are about security)
+# (Web Security's own checks, read from another block's result rather than a shared test's: the Dependencies block's
+# last look, its CVEs past the time callboard.toml's [upkeep] gives to fix them — components)
+OWN = ("components_current",)
+UPKEEP = "upkeep"   # (the catalogue's kind for the Dependencies block: callboard/upkeep.py)
+SENT = tuple(c for c in PLACE if c not in IN_CODE and c not in OWN)   # (the page checks' that are about security)
 RULE_OF = {"nothing_spare": "spare"}   # (a check's findings held by a rule of their own; the rest: not_held)
 SHOWN = 4   # (checks not held named on the result line before the rest are counted)
 TOGETHER = "the pages together"   # (pagechecks.js's own word for what's found of every page at once)
@@ -333,7 +340,7 @@ def unmapped(reg: dict | None = None) -> list[str]:
             if name in CODE and check not in IN_CODE:
                 out.append(f"{check}: read from the code ({t.get('title') or name}), but not in websecurity.py's IN_CODE")
     if all(reg.get(n) and not reg[n].get("error") for n in (*CODE, PAGES)):
-        out += [f"{check}: mapped, but no shared test has it" for check in SAID if check not in shipped]
+        out += [f"{check}: mapped, but no shared test has it" for check in SAID if check not in shipped and check not in OWN]
     return out
 
 
@@ -445,6 +452,32 @@ def policies(root: str) -> list[dict]:
         sys.path[:] = was
 
 
+def components(root: str) -> list[str] | str | None:
+    """What the Dependencies block (callboard/upkeep.py) last found to act on, for components_current: a line for each
+    CVE in what the project runs or builds with that's past the time callboard.toml's [upkeep] gives to fix it
+    (callboard/cves.py's judge, from the last look's answers: nothing is asked of upstream here). Words: why it couldn't
+    be read (no look yet: 'callboard tool upkeep' looks). None: the project has no Dependencies block to read."""
+    found = policy.find_file(root)
+    try:
+        if not found or not any(i["kind"] == UPKEEP for i in policy.Config(found).integrations(all_=True)):
+            return None
+    except policy.ConfigError:
+        return None
+    from callboard import upkeep
+    if os.path.realpath(upkeep.ROOT) != os.path.realpath(root):
+        return f"the Dependencies block reads the project it's run in ({upkeep.ROOT}), not this one"
+    try:
+        upkeep._setup()
+        judged = upkeep.check(apply=False, saved=True, cves=True).cves
+    except upkeep.Offline:
+        return "the Dependencies block hasn't looked yet: 'callboard tool upkeep' looks"
+    except (OSError, ValueError, KeyError) as e:   # (a look kept that can't be read: said, never a traceback of the tool's)
+        return f"the Dependencies block's last look couldn't be read: {e}"
+    if judged is None or any("not looked up yet" in n for n in judged.notes):
+        return "the Dependencies block hasn't looked up the CVEs yet: 'callboard tool upkeep' looks"
+    return [f"{what}: {todo}" for what, todo in judged.act]
+
+
 def asked(root: str, rec: dict | None = None) -> dict:
     """What can be asked of the project's servers, and how far that's held: {"level", "why", "tables": [{"file",
     "routes": [{"route", "query", "body", "changes", "serves"}]}], "found": [{"server", "path", "status"}], "door":
@@ -504,13 +537,15 @@ def page_findings(rec: dict) -> dict[str, list[dict]]:
     return {k: list(v.values()) for k, v in out.items()}
 
 
-def rows(root: str, rec: dict | None = None, code: dict[str, dict[str, list[str]] | str | None] | dict[str, list[str]] | str | None = None) -> list[dict]:
+def rows(root: str, rec: dict | None = None, code: dict[str, dict[str, list[str]] | str | None] | dict[str, list[str]] | str | None = None,
+         deps: list[str] | str | None = None) -> list[dict]:
     """Each web security check as the project stands: {"id", "template", "of" (its shared test's title), "about",
     "reason" (why it's left out: None where it isn't, "" where no reason is recorded), "state" (held, not_held, left_out,
     no_reason, not_run, or needs: every check it needs is left out, so it has nothing to check), "setting" and "group"
     (where SETTINGS places it), "needs" (the checks it needs: any one will do), "plain", "looks_for", "why", "unless"
     (what the page says of it: SAID), "guards" and "cwe" (the attacks it stops and its CWE numbers: TAGS), "pages" and "held" (the pages the record has, and how many it's held on: the page checks' only),
-    "lines": [(what's wrong, its rule, its severity)]}."""
+    "lines": [(what's wrong, its rule, its severity)]}. ``deps``: what the Dependencies block last found (components:
+    its lines, or why it couldn't be read; None, with nothing to check: components_current waits on it)."""
     from callboard import templates
     reg = templates.registry()
     said = templates.opt_outs(root)
@@ -555,6 +590,17 @@ def rows(root: str, rec: dict | None = None, code: dict[str, dict[str, list[str]
                 row.update(pages=total, held=total - len(off), state="not_held" if mine_found else "held",
                            lines=[(f"{check}: {f['text']}" + (f" (on {_few(f['pages'])})" if f["pages"] else ""), RULE_OF.get(check, "not_held"), f["severity"]) for f in mine_found])
             out.append(row)
+    for check in OWN:   # (read from the Dependencies block's last look: components)
+        setting, group = PLACE.get(check) or ("", 0)
+        plain, looks_for, why, unless = SAID[check]
+        row = {"id": check, "template": UPKEEP, "of": "Dependencies", "about": plain, "reason": None, "state": "needs", "lines": [], "pages": 0, "held": 0,
+               "setting": setting, "group": group, "needs": [], "plain": plain, "looks_for": looks_for, "why": why, "unless": unless,
+               "guards": list(TAGS[check][0]), "cwe": list(TAGS[check][1]), "browser": None, "asvs": list(ASVS.get(check, ()))}
+        if isinstance(deps, str):
+            row.update(state="not_run", lines=[(f"{check}: {deps}", "not_run", "warning")])
+        elif deps is not None:
+            row.update(state="not_held" if deps else "held", lines=[(f"{check}: {line}", "not_held", "error") for line in deps])
+        out.append(row)
     # (a check with nothing to check: every check it needs is left out, so it goes with them — as the shared tests'
     # own copies leave it out, their _needing — and what was found of it, which there's then nothing to hold, isn't said)
     # (and one that needs a check of a shared test the project's standard hasn't got at all: nothing declared to hold)
@@ -761,7 +807,7 @@ def check() -> int:
     old = rec if stale(root, rec) else None   # (drawn from other code than there is now: nothing of it is said as if it stood)
     if old is not None:
         rec = None
-    listed = rows(root, rec, {name: code_checks(root, name) if not said.get(name, {}).get("opt_out") else None for name in CODE})
+    listed = rows(root, rec, {name: code_checks(root, name) if not said.get(name, {}).get("opt_out") else None for name in CODE}, components(root))
     if not serves:
         return checks.run([], bar=BAR, rules=rules, facts=["this project leaves the page checks and the secure headers out (callboard.toml says why): no pages to hold"],
                           more=page(root, listed, None))
