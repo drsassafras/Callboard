@@ -81,6 +81,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from typing import Any
@@ -182,6 +183,11 @@ class Setting:
     reads: str = ""           # a rule another kind of integration's check answers (release's translations: i18n's): it
                               # applies only where the project has one of that kind on — a gate's new rules start without
                               # it elsewhere (applies), and the page folds it away there ("don't apply here")
+    needs: tuple[str, ...] = ()   # what of the project it works on, any one of these (NEEDS: a part callboard finds here,
+                              # "Go", "CSS"…, or a kind of file, "py.typed"): with none of them here it can't be used,
+                              # and the page folds it away ("don't apply here", unavailable's why) unless a file sets it
+    through: tuple[str, ...] = ()   # the integration's toggles it runs through, any one of them (a standard of pyright's
+                              # rules: "pyright"): with all of them off it can't be used, folded away the same
 
 
 @dataclass(frozen=True)
@@ -228,6 +234,53 @@ def toggle_default(s: Setting, root: str = "") -> bool:
         from callboard import install
         _LANGS[root] = install.test_languages(root)
     return bool(_LANGS[root].get(s.lang))
+
+
+# ---------------------------------------------------------------- whether a setting can be used here
+# What a setting may need of the project (Setting.needs), beyond the parts callboard init finds in it (callboard/
+# install.py's evidence: "Python", "Go", "Kotlin", "CSS", "JavaScript", "HTML", "shell", "workflows", "Docker"…, as
+# catalog.toml's langs say them): each kind of file by the words the page says it with, and how it's found.
+def _has_file(*names: str) -> Callable[[str, list[str]], bool]:
+    return lambda root, files: any(os.path.basename(f) in names for f in files)
+
+
+NEEDS_FILES: dict[str, Callable[[str, list[str]], bool]] = {
+    "pyproject.toml": lambda root, files: "pyproject.toml" in files,
+    "a requirements file": lambda root, files: any(f.lower().endswith(".txt") and "requirements" in f.lower() for f in files),
+    "a typed package (py.typed)": _has_file("py.typed"),
+    "package.json": _has_file("package.json"),
+    "a jsconfig.json or tsconfig.json": lambda root, files: any(f.count("/") <= 1 and os.path.basename(f) in ("jsconfig.json", "tsconfig.json") for f in files),
+}
+_FOUND_HERE: dict[str, set[str]] = memo.cleared({})   # (emptied at each of the page's reads: callboard/memo.py)
+
+
+def found_here(root: str = "") -> set[str]:
+    """What of NEEDS the project at ``root`` has: the parts callboard init finds in it, and the kinds of file it keeps."""
+    root = root or ROOT
+    if root not in _FOUND_HERE:
+        from callboard import install
+        files = install.tracked(root)
+        _FOUND_HERE[root] = {x["what"] for got in install.evidence(root).values() for x in got} | {k for k, has in NEEDS_FILES.items() if has(root, files)}
+    return _FOUND_HERE[root]
+
+
+def unavailable(s: Setting, root: str = "", on: Callable[[str], bool] | None = None) -> str:
+    """Why a setting can't be used in the project at ``root`` ("": it can): what it works on (``needs``) isn't there, or
+    every toggle it runs through (``through``) is off — ``on`` says which are, where it's known (the integration's
+    rules). The one test every page and tool asks: the Integrations page folds such a setting away ("doesn't apply
+    here"), and callboard/catalog.py says the same of a tool's toggle."""
+    if s.needs and not set(s.needs) & found_here(root):
+        return f"for {' or '.join(s.needs)}: this project has none, so it would find nothing to check"
+    if s.through and on is not None and not any(on(t) for t in s.through):
+        return f"runs through {' or '.join(s.through)}, which {'is' if len(s.through) == 1 else 'are'} off here"
+    return ""
+
+
+def setting_view(s: Setting, root: str = "") -> dict:
+    """A setting as a page is sent it: its fields, with what holds where no file sets a toggle (``default``: its own
+    ``on``, or by the project's languages and its own settings: toggle_default) and why it can't be used here
+    (``away``: unavailable's, "" it can; the toggles it runs through are the page's to judge, as they're ticked)."""
+    return {**s.__dict__, "default": toggle_default(s, root) if s.kind == "toggle" else None, "away": unavailable(s, root)}
 
 
 @functools.lru_cache(maxsize=4096)   # (asked of the same few commands tens of thousands of times a run: worked out once each)
@@ -2355,7 +2408,7 @@ def main(argv: list[str] | None = None) -> int:
         if cmd == "json":   # (the UI: the file, the integrations and the context, as one object)
             print(json.dumps({"path": cfg.path, "read_only": cfg.read_only, "data": cfg.own, "local": cfg.local, "local_path": cfg.local_path, "context": ctx.__dict__,
                               "integrations": cfg.integrations(all_=True), "gates": list(GATES),
-                              "schemas": {k: {"title": schema(k).title, "doc": schema(k).doc, "settings": {n: s.__dict__ for n, s in schema(k).settings.items()}}
+                              "schemas": {k: {"title": schema(k).title, "doc": schema(k).doc, "settings": {n: setting_view(s) for n, s in schema(k).settings.items()}}
                                           for k in {i["kind"] for i in cfg.integrations(all_=True)}}}, default=str))
             return 0
     except ConfigError as e:

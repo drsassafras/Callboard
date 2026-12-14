@@ -27,6 +27,8 @@ What it reads:
                        "as"}]} (files it made in $CALLBOARD_WEB_OUT: a page as the app draws it, a script the server
                        makes) and {"a11y": {"servers", "pages", "wait_for", "settle"}} (the pages the accessibility check
                        draws: callboard/webcheck.js's axe); without one, axe-core draws each .html file as it is.
+    [dhtml] <standard> the rule sets of callboard/standards.toml that are DHTML's (``tool = "webcheck"``), each a toggle:
+                       inline_scripts, ESLint on the script inside each page's <script> tags too.
 
 CALLBOARD_WEB_TARGETS names another key of the package.json to take the targets from (a run a year ahead:
 "futureBrowserslist"); CALLBOARD_CHROMIUM a Chromium of this computer's for the accessibility check, in place of
@@ -50,7 +52,7 @@ if HOME not in sys.path:
 from callboard import home  # noqa: E402 — where the install is, and the project being checked
 
 ROOT = home.on_path()   # (the project: the folder with the callboard.toml, the code a check reads)
-from callboard import checks, toolsettings  # noqa: E402 — the check tools' shared code, and the tools' own settings layer by layer
+from callboard import checks, standards, toolsettings  # noqa: E402 — the check tools' shared code, the rule sets a project ticks on (standards.toml), and the tools' own settings layer by layer
 from callboard.checks import Check, Finding, Outcome  # noqa: E402
 from callboard.policy import ConfigError  # noqa: E402
 
@@ -67,6 +69,20 @@ PAGES = (".css", ".html", ".htm")
 PLAN_TIMEOUT = 600    # the project's plan: its pages drawn
 TOOL_TIMEOUT = 1800   # one tool's run (the accessibility check draws every page)
 SETTINGS = ("stylelint", "eslint", "htmlvalidate")   # (each tool's own settings, by its key in the package.json)
+
+
+def standards_on(rules) -> list[str]:
+    """DHTML's standards that are on (callboard/standards.toml's, each a toggle of the checks' schema, read through the
+    shared code: checks.ticked)."""
+    if rules is None:
+        return []
+    return [k for k in standards.catalog("webcheck") if checks.ticked(rules, k)]
+
+
+def inline(rules) -> bool:
+    """Whether ESLint reads the script inside each page's <script> tags too (a standard that's on says ``inline``)."""
+    cat = standards.catalog("webcheck")
+    return any(cat[k].get("inline") for k in standards_on(rules))
 
 
 def package_folder(rules) -> str:
@@ -451,17 +467,21 @@ def main() -> int:
                # (the tools that take theirs another way: TypeScript's as tsc's own flags, axe-core's — it has no file — as
                # its run's options, the page checks' when they're run here: the checks to leave out, how long each page is watched)
                "flags": {"typescript": toolsettings.flags("typescript", tool_layers)},
+               "inline": inline(rules),   # (ESLint on each page's own script too: standards.toml's inline)
                "axe": toolsettings.overrides("axe", tool_layers),
                "skip": (toolsettings.in_effect(tool_layers).get("pages_skip") or {}).get("value")}
         waits = (toolsettings.in_effect(tool_layers).get("pages_wait") or {}).get("value")
         if waits:
             job["a11y"] = dict(a11y, live_wait=waits)
 
+        def ends(key: str) -> tuple[str, ...]:   # (what a tool reads: ESLint each page too, where it reads their own scripts)
+            return TOOLS[key][2] + (TOOLS["htmlvalidate"][2] if key == "eslint" and job["inline"] else ())
+
         def reads(key: str) -> list[str]:
-            return [f for f in files if f.endswith(TOOLS[key][2])]
+            return [f for f in files if f.endswith(ends(key))]
 
         def any_of(key: str) -> bool:
-            return any(f["path"].endswith(TOOLS[key][2]) for f in every)
+            return any(f["path"].endswith(ends(key)) for f in every)
 
         # (the tools the project has on, each only where it has something to read: a project with no page has no
         # html-validate to run, one with no jsconfig no TypeScript; the accessibility check where it's ticked)

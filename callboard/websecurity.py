@@ -105,7 +105,7 @@ MET = "web security checks held"
 HEADERS, WRITES, ROUTES, PAGES = "secureheaders", "safewrites", "routes", "pagechecks"
 CODE = (HEADERS, WRITES, ROUTES)
 NAMED = {HEADERS: "the secure headers", WRITES: "the safe writes", ROUTES: "the routes"}
-IN_CODE = ("runtime_copy", "only_source", "every_server", "allowances_explained", "policies_listed", "policies_strict", "no_secrets_committed", "shells_declared", "no_code_from_data", "better_not_used", "servers_bounded", "containers_hardened", "workflows_hardened", "writers_declared", "writes_behind_writers", "exceptions_explained",
+IN_CODE = ("runtime_copy", "only_source", "every_server", "allowances_explained", "policies_listed", "policies_strict", "no_secrets_committed", "shells_declared", "no_code_from_data", "better_not_used", "servers_bounded", "containers_hardened", "workflows_hardened", "json_by_encoder", "queries_parameterized", "templates_fixed", "xml_safe", "regex_linear", "debug_off", "messages_checked", "writers_declared", "writes_behind_writers", "exceptions_explained",
            "routes_declared", "inputs_through_door", "changes_said")
 SENT = tuple(c for c in PLACE if c not in IN_CODE)   # (the page checks' that are about security)
 RULE_OF = {"nothing_spare": "spare"}   # (a check's findings held by a rule of their own; the rest: not_held)

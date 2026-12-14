@@ -1,8 +1,9 @@
 """The standards (callboard/standards.toml): the PEPs Code Validation can hold a project's Python to, which of them the
-project's own tools already hold it to, and the checks for the ones Ruff has no rule for.
+project's own tools already hold it to, and the checks for the ones Ruff has no rule for; and the rule sets DHTML can hold
+the web's code to.
 
-    catalog()                 the standards, by key, in the page's order
-    settings()                each one's toggle, for the checks' SCHEMA (callboard/checks.py): [types] <key> = true/false
+    catalog(tool)             the standards, by key, in the page's order (``tool``: the ones that check tool holds)
+    settings()                each one's toggle, for the checks' SCHEMA (callboard/checks.py): [types] or [dhtml] <key> = true/false
     found(root)               {key: where}: the standards and the linters the project's own settings say it keeps
     uses(root, key)           where one of them is said ("" none): a toggle's default where the file doesn't set it
     ruff_args(on, root)       Ruff's arguments for the standards that are on (--extend-select, --preview…)
@@ -58,21 +59,29 @@ LINTERS: dict[str, Linter] = {
 FLAKE8_PLUGINS = ("flake8-docstrings", "pep8-naming", "flake8-bugbear")
 
 
-def catalog() -> dict[str, dict]:
-    """The standards, by key, in the page's order."""
+def catalog(tool: str = "") -> dict[str, dict]:
+    """The standards, by key, in the page's order: ``tool``'s alone where it's named (typecheck: Code Validation's, the
+    ones that don't say; webcheck: DHTML's)."""
     with open(CATALOG, "rb") as fh:
-        return tomllib.load(fh)
+        cat = tomllib.load(fh)
+    return {k: s for k, s in cat.items() if s.get("tool", "typecheck") == tool} if tool else cat
 
 
 def settings() -> dict:
-    """Each standard's toggle, for callboard/checks.py's SCHEMA (Code Validation's options: callboard tool typecheck's)."""
+    """Each standard's toggle, for callboard/checks.py's SCHEMA (Code Validation's options, callboard tool typecheck's;
+    or DHTML's, callboard tool webcheck's: as its ``tool`` says)."""
     from callboard import policy
     out = {}
     for key, s in catalog().items():
         peps = ", ".join(str(n) for n in s.get("pep") or [])
         where = f"PEP {peps}" if peps else s.get("source", "")   # (one that's no PEP's: the rule sets it's drawn from)
-        out[key] = policy.Setting("toggle", f"{s['about']} ({where}{': recommended' if s.get('on') else ''})", tool="typecheck",
-                                  on=bool(s.get("on")), label=s["title"])
+        # (what it needs here: Code Validation's, Python where it doesn't say, else the file it reads — DHTML's, what it
+        # says; and pyright on, where pyright's rules are all it has: Ruff's run with Ruff's own lint off too, the
+        # Standards check's always)
+        tool = s.get("tool", "typecheck")
+        through = ("pyright",) if s.get("pyright") and not s.get("ruff") and not s.get("check") else ()
+        out[key] = policy.Setting("toggle", f"{s['about']} ({where}{': recommended' if s.get('on') else ''})", tool=tool,
+                                  on=bool(s.get("on")), label=s["title"], needs=tuple(s.get("needs") or (("Python",) if tool == "typecheck" else ())), through=through)
     return out
 
 

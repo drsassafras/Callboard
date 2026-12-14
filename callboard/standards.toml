@@ -1,8 +1,9 @@
 # The standards: the PEPs Code Validation (callboard/typecheck.py) can hold a project's Python to (and, after them, the
-# wider rule sets that are no PEP's: the likely bugs, the dead code, the strict inference, the complexity cap), each one
-# a toggle of its own in [types] (callboard.toml), read through the check tools' shared code (callboard/checks.py's
-# SCHEMA, from here).
-# The Integrations page lists them under Code Validation with each one's ``why``; a project turns one off, a person's
+# wider rule sets that are no PEP's: the likely bugs, the dead code, the strict inference, the complexity cap), and the
+# rule sets DHTML (callboard/webcheck.py) can hold the web's scripts, CSS and pages to; each one a toggle of its own in
+# its integration's table, [types] or [dhtml] (callboard.toml), read through the check tools' shared code
+# (callboard/checks.py's SCHEMA, from here).
+# The Integrations page lists them under their integration with each one's ``why``; a project turns one off, a person's
 # callboard.local.toml turns more on (never off: it only tightens). callboard/standards.py reads this file.
 #
 #   title     the toggle's few words, as the page says it
@@ -10,6 +11,8 @@
 #   about     what it checks, in a line
 #   why       why a project would hold its code to it
 #   on        recommended: on where the file doesn't say, in a project with Python (off: one to tighten with)
+#   tool      the check tool that holds it: typecheck (Code Validation's, [types]; where it isn't said) or webcheck
+#             (DHTML's, [dhtml])
 #   ruff      the Ruff rules that check it, added to the project's own (ruff check --extend-select): its ruff.toml's
 #             ignores and per-file-ignores still hold, as its # noqa comments do
 #   ignore    Ruff rules of those it leaves out (they say something the standard doesn't ask for)
@@ -18,9 +21,13 @@
 #   preview   Ruff's rules for it are still its preview ones: run with --preview, each of them named outright
 #   check     the Standards check that holds it (callboard/standards.py), where Ruff has no rule for it
 #   source    in place of pep, for one that's no PEP's: the linters' rule sets it's drawn from, as the page says them
+#   needs     what of the project it reads, any one of these (callboard/policy.py's NEEDS: a part found here, a kind of
+#             file); not said: Python for Code Validation's, nothing for DHTML's. With none of them here the page folds it away ("doesn't apply here"); one of
+#             pyright's rules alone (no ruff, no check) is folded away the same where pyright is off
 #   pyright   pyright's rules it turns on ({rule = level}, or {setting = true} for one of its strict inference
 #             settings), laid over the project's pyrightconfig.json for the run; a rule the project's own settings
 #             already set is left as they set it
+#   inline    (DHTML's) the script inside each page's <script> tags is read by ESLint too, as the .js files are
 #
 # Order is the page's.
 
@@ -91,6 +98,7 @@ pep = [621, 517, 518, 508, 440]
 about = "pyproject.toml's [project] and [build-system] as the PEPs define them: its fields, versions and requirements"
 why = "pip, the build tools and PyPI read the project as it means: a mistake there is said before a build fails on it."
 on = true
+needs = ["pyproject.toml"]
 ruff = ["RUF200"]
 
 [pep621_complete]
@@ -99,6 +107,7 @@ pep = [621]
 about = "pyproject.toml's [project] names the project, its version, the Python it needs, its readme and its license"
 why = "For a project published as a package: its page on PyPI, and pip's choice of Python, need these."
 on = false
+needs = ["pyproject.toml"]
 check = "pep621_complete"
 
 [pep440]
@@ -115,6 +124,7 @@ pep = [508]
 about = "Each line of the requirements files names a package and its versions as pip reads them"
 why = "A requirement pip can't read fails the install that needs it; said here, it fails no one's install."
 on = true
+needs = ["a requirements file"]
 check = "pep508"
 
 [pep723]
@@ -131,6 +141,7 @@ pep = [561]
 about = "A package with a py.typed file has types for all of its public API (pyright --verifytypes)"
 why = "For a library that ships its types: what it tells its users' type checkers is whole."
 on = false
+needs = ["a typed package (py.typed)"]
 check = "pep561"
 
 [likely_bugs]
@@ -167,3 +178,14 @@ why = "A function past these is too much to hold in mind at once: each part is e
 on = false
 ruff = ["C901", "PLR0915"]
 limits = { "lint.mccabe.max-complexity" = 40, "lint.pylint.max-statements" = 150 }
+
+# ---------------------------------------------------------------- DHTML's (callboard/webcheck.py): toggles of [dhtml]
+[inline_scripts]
+title = "Scripts inside pages"
+source = "ESLint, on each page's <script>"
+about = "The script inside each page's <script> tags is read by ESLint, as the .js files are, its findings said at the page's lines"
+why = "A page's own script is code like any other, and ESLint reads only .js files: without this, a page that carries its script inside it is never checked."
+on = false
+tool = "webcheck"
+needs = ["HTML"]
+inline = true

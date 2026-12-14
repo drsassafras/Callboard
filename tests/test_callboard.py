@@ -1285,7 +1285,7 @@ class UITests(unittest.TestCase):
         with open(os.path.join(empty, "favicon.svg"), "w", encoding="utf-8") as fh:
             fh.write("<svg></script>")
         page = devui.page(empty)
-        self.assertIn('const PROJECT = {"name": "Pentoniq", "icon": "data:image/svg+xml;base64,', page)
+        self.assertIn('const PROJECT = Object.assign({name: "", icon: ""}, {"name": "Pentoniq", "icon": "data:image/svg+xml;base64,', page)
         self.assertNotIn("/*PROJECT*/", page)
         with open(os.path.join(empty, "favicon.svg"), "w", encoding="utf-8") as fh:
             fh.write("x")
@@ -3870,31 +3870,6 @@ sys.exit(checks.run([Check(which, lambda: Outcome(which, "1.0", found))]))
         self.assertEqual(t.lamps, {"dev": "fail", "stable": "fail", "release": "-"})
 
     @needs(command="node")
-    def test_the_pages_gate_dots_say_a_running_checks_failure(self):
-        """devui.html's lights, the dots on a check's card: while it runs, a gate it has failed at already (the board's
-        lamps: its focus, from its first failure) is red, not running, and one it has warned or noted at says so; a pass so
-        far says running until it ends."""
-        html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
-        script = html[html.index("const LIGHT_GATES = "):html.index("// A check's card on a run with a focus")]
-        js = r"""
-global.location = {search: "", pathname: "/", hash: ""};
-const h = (tag, attrs, ...kids) => ({tag, attrs: attrs || {}, kids: kids.flat().filter(k => k !== null && k !== undefined)});
-let VIEW = {focus: "dev"};
-""" + script + r"""
-const dots = lights({state: "running", lights: {dev: "fail", release: "-"}}).kids.map(d => d.attrs.class);
-const before = lights({state: "running", lights: {release: "-"}}).kids.map(d => d.attrs.class);
-const settled = lights({state: "running", lights: {dev: "pass", stable: "warn", release: "info"}}).kids.map(d => d.attrs.class);
-console.log(JSON.stringify({dots, before, settled}));
-"""
-        got = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=60)
-        self.assertEqual(got.returncode, 0, got.stderr)
-        r = json.loads(got.stdout)
-        self.assertEqual(r["dots"], ["glight g-fail at", "glight g-run", "glight g-off"])
-        self.assertEqual(r["before"], ["glight g-run at", "glight g-run", "glight g-off"])
-        # (a warning or a note found is said at once too: it can only get worse; a pass so far is still running)
-        self.assertEqual(r["settled"], ["glight g-run at", "glight g-warn", "glight g-info"])
-
-    @needs(command="node")
     def test_the_pages_gate_row_says_a_warning_found_while_it_runs(self):
         """devui.html's gate row, the dots beside a check's bar, holds a running check's lights as its card's lights do:
         a warning or a note found already is said at once, not shown as still running."""
@@ -3908,11 +3883,14 @@ let VIEW = {focus: "dev"};
 const BARS = {}, share = () => 0, barCounts = () => "";
 """ + script + r"""
 const row = gateRow({state: "running", status: "running", lights: {stable: "warn", release: "info"}});
-console.log(JSON.stringify(row.kids[0].kids.map(d => d.attrs.class)));
+const before = gateRow({state: "running", status: "running", lights: {release: "-"}});
+console.log(JSON.stringify([row, before].map(r => r.kids[0].kids.map(d => d.attrs.class))));
 """
         got = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=60)
         self.assertEqual(got.returncode, 0, got.stderr)
-        self.assertEqual(json.loads(got.stdout)[1:], ["gdot g-warn", "gdot g-info"])
+        row, before = json.loads(got.stdout)
+        self.assertEqual(row[1:], ["gdot g-warn", "gdot g-info"])
+        self.assertEqual(before[1:], ["gdot g-run", "gdot g-off"])   # (a pass so far is still running; a gate the check isn't at, a dash)
 
     def test_a_checks_letters_are_lit_only_while_its_work_runs(self):
         """callboard/board.py: a gate letter says what is happening now — blue while its check is at work, dim while it
@@ -4604,7 +4582,7 @@ class TemplateTests(unittest.TestCase):
         self.assertEqual(run(), {"00_plan": "FAIL", "page_1_x": "FAIL", "page_2_y": "FAIL", "pages_together": "FAIL",   # (the rest left out by its probes, with no reason)
                                  "left_out_steady_clicks": "skipped 'opted out in callboard.toml: nothing opens or closes'",
                                  # (and the checks of a table of routes: a project with no copy of the routes has none to hold)
-                                 **{f"left_out_{c}": "skipped 'opted out in callboard.toml: needs routes_declared, left out here'" for c in ("undeclared_refused", "limits_held", "malformed_no_fault", "outside_files_kept", "no_fetch_on_read", "no_command_on_read", "no_open_redirect", "asks_as_declared")}})
+                                 **{f"left_out_{c}": "skipped 'opted out in callboard.toml: needs routes_declared, left out here'" for c in ("undeclared_refused", "limits_held", "malformed_no_fault", "outside_files_kept", "no_fetch_on_read", "no_command_on_read", "no_open_redirect", "asks_as_declared", "repeats_refused")}})
         with open(os.path.join(root, "callboard.toml"), "w", encoding="utf-8") as fh:
             fh.write('[config]\nversion = 2\n\n[templates.pagechecks]\nopt_out = "a command-line tool"\n')
         said = run()
@@ -6884,10 +6862,11 @@ class CheckToolTests(unittest.TestCase):
         from callboard import standards
         held = standards.catalog()
         for opt, s in checks.SCHEMA.settings.items():
-            if s.tool and opt in held:   # (a standard: not a tool but a toggle of the PEPs the code's held to, read the shared way, and checked by a tool)
-                self.assertEqual(s.kind, "toggle", opt)
-                self.assertIn("for k in standards.catalog() if checks.ticked(rules, k)", _read(os.path.join(DEVLIB, f"{s.tool}.py"), encoding="utf-8"), opt)
-                self.assertTrue(bool(held[opt].get("ruff") or held[opt].get("pyright")) != bool(held[opt].get("check")), f"{opt}: held by Ruff's or pyright's rules or by a check, one of them")
+            if s.tool and opt in held:   # (a standard: not a tool but a toggle of the rule sets the code's held to, read the shared way, and checked by its tool)
+                self.assertEqual((s.kind, s.tool), ("toggle", held[opt].get("tool", "typecheck")), opt)
+                self.assertIn(f'for k in standards.catalog("{s.tool}") if checks.ticked(rules, k)', _read(os.path.join(DEVLIB, f"{s.tool}.py"), encoding="utf-8"), opt)
+                if s.tool == "typecheck":
+                    self.assertTrue(bool(held[opt].get("ruff") or held[opt].get("pyright")) != bool(held[opt].get("check")), f"{opt}: held by Ruff's or pyright's rules or by a check, one of them")
                 continue
             if s.of:   # (an outside tool's own setting: read layer by layer, and laid over the tool's config for its run — callboard/toolsettings.py)
                 from callboard import toolsettings
@@ -8567,6 +8546,31 @@ class WebCheckTests(unittest.TestCase):
         self.assertRegex(got.stdout, r"web/index\.html:3:\d+ - error: .*\(html-validate element-permitted-content\)")
         self.assertIn("1 Stylelint finding · 1 ESLint finding · 1 html-validate finding", got.stdout)
 
+    def test_a_pages_own_script_is_linted_where_its_standard_is_on(self):
+        """[dhtml] inline_scripts (standards.toml's, a toggle of DHTML's): the script inside a page's <script> tags is read
+        by ESLint as the .js files are, each finding at the page's own line and column; a script it loads by src, JSON
+        and a template are left alone, and a module is read as one. Off, the page's script isn't ESLint's."""
+        from callboard import checks
+        needs(command="node")()
+        page = ('<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>T</title>\n<script src="a.js"></script>\n'
+                '<script type="application/json">{"zz": 1}</script>\n<script>\n  const n = 1;\n  if (n === 2) { console.log(zz); }</script>\n'
+                '<script type="module">import x from "./b.js"; x(qq);</script>\n</head><body><p>hi</p></body></html>\n')
+        toml = ('[config]\nversion = 2\n\n[integrations.dhtml]\ntitle = "DHTML"\nkind = "checks"\ncmd = "callboard tool webcheck"\n\n'
+                '[dhtml]\ninline_scripts = {on}\nhtmlvalidate = false\n\n[dhtml.dev]\nerrors = "fail"\nwarnings = "warn"\ninformation = "info"\n')
+        for on in (True, False):
+            folder = self.project(**{"callboard.toml": toml.replace("{on}", str(on).lower()), "web__index.html": page, "web__a.js": "export const a = 1;\n"})
+            cache = os.path.join(checks.home.cache(folder), "tools")
+            needs(tool="eslint", cache=cache)()
+            got = subprocess.run([sys.executable, os.path.join(DEVLIB, "webcheck.py")], cwd=folder, capture_output=True, text=True, timeout=300,
+                                 env={k: v for k, v in os.environ.items() if not k.startswith("CALLBOARD_")} | {"CALLBOARD_CONFIG": os.path.join(folder, "callboard.toml")})
+            if not on:
+                self.assertNotIn("web/index.html", got.stdout)
+                continue
+            self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+            self.assertRegex(got.stdout, r"web/index\.html:7:30 - error: 'zz' is not defined\. \(ESLint no-undef\)")
+            self.assertRegex(got.stdout, r"web/index\.html:8:49 - error: 'qq' is not defined\. \(ESLint no-undef\)")
+            self.assertNotIn("web/index.html:4", got.stdout)   # (JSON: not a script)
+
 
     def test_browser_targets_each_layer_adds_and_none_drops(self):
         """The target browsers (callboard/browsers.py): each layer names its own Browserslist queries (the package.json's
@@ -8990,12 +8994,22 @@ class StandardsTests(unittest.TestCase):
 
     def test_every_standard_is_one_toggle_held_by_ruff_or_a_check(self):
         """Each standard has its title, PEPs, what it checks and why; it's held by Ruff's rules (real ones) or by a check
-        the Standards check has, and it's a toggle of Code Validation's on where it's recommended. Each linter callboard
-        runs as a project keeps it is a toggle on where it's found, pinned in tools.toml."""
+        the Standards check has, and it's a toggle of Code Validation's on where it's recommended. DHTML's are toggles of
+        its own, each held by what callboard/webcheck.js does with it. Each linter callboard runs as a project keeps it is
+        a toggle on where it's found, pinned in tools.toml."""
         from callboard import checks, standards
         cat = standards.catalog()
         self.assertIn("pep257", cat)
-        for key, st in cat.items():
+        web = standards.catalog("webcheck")
+        self.assertEqual(set(web) | set(standards.catalog("typecheck")), set(cat))
+        self.assertIn("inline_scripts", web)
+        for key, st in web.items():
+            self.assertTrue(st["title"] and st.get("source") and not st.get("pep") and st["about"] and st["why"], key)
+            self.assertTrue(st.get("inline"), f"{key}: held by something webcheck.js does")
+            self.assertFalse(st.get("ruff") or st.get("pyright") or st.get("check"), key)   # (none of Code Validation's)
+            s = checks.SCHEMA.settings[key]
+            self.assertEqual((s.kind, s.tool, s.on), ("toggle", "webcheck", bool(st.get("on"))), key)
+        for key, st in standards.catalog("typecheck").items():
             self.assertTrue(st["title"] and bool(st.get("pep")) != bool(st.get("source")) and st["about"] and st["why"], key)
             self.assertTrue(all(isinstance(r, str) and ((r.startswith("report") and lvl in ("warning", "error")) or (r.startswith("strict") and lvl is True))
                                 for r, lvl in (st.get("pyright") or {}).items()), key)   # (a rule at its level, or a strict inference setting turned on)
@@ -9801,6 +9815,50 @@ class CatalogTests(unittest.TestCase):
             self.assertIn(said, html)
         self.assertIn(".picker .mi.pickhead{", css)
 
+    def test_a_setting_that_cant_be_used_here_is_folded_away(self):
+        # every setting says what of the project it works on (policy.Setting's needs) and the toggles it runs through
+        # (through); policy.unavailable is the one test of both, asked by the page for every list of settings and by
+        # catalog.py for a tool's toggle — so a Python project is never offered gosec, RuboCop or a typed package's check
+        from callboard import catalog, checks, memo, policy, schemas, standards
+        py = self.project(self.BASE, **{"tests__test_a.py": "", "a.py": "x = 1\n", "pyproject.toml": "[project]\nname = 'a'\n"})
+        with memo.once():
+            why = {n: policy.unavailable(s, py) for n, s in checks.SCHEMA.settings.items()}
+            self.assertEqual({n for n in ("gosec", "govet", "rubocop", "luacheck", "clangtidy", "ktlint", "pmd", "clippy", "dotnetformat", "phplint", "perlwarn", "swiftformat") if why[n]},
+                             {"gosec", "govet", "rubocop", "luacheck", "clangtidy", "ktlint", "pmd", "clippy", "dotnetformat", "phplint", "perlwarn", "swiftformat"})
+            self.assertIn("for Go: this project has none", why["gosec"])
+            # the Python linters and the standards can be, but a typed package's check (no py.typed) and the requirements' (none here)
+            self.assertEqual([n for n in ("pyright", "ruff", "mypy", "flake8", "pylint", "black", "isort", "pydocstyle", "bandit", *standards.catalog("typecheck")) if why[n]], ["pep508", "pep561"])
+            # pyright's rules alone run through pyright: with it off they can't be used, Ruff's (and the Standards check's) can
+            off = {"pyright": False}
+            self.assertEqual([k for k in standards.catalog("typecheck") if policy.unavailable(checks.SCHEMA.settings[k], py, lambda t: off.get(t, True))], ["pep508", "pep561", "dead_code", "strict_inference"])
+            self.assertEqual(checks.SCHEMA.settings["dead_code"].through, ("pyright",))
+            self.assertEqual(checks.SCHEMA.settings["likely_bugs"].through, ())
+            # each upkeep setting for a kind of file the project hasn't got
+            self.assertEqual([n for n, s in schemas.UPKEEP.settings.items() if policy.unavailable(s, py)], ["images", "packages", "dockerfile"])
+            # the page is sent why, and what a toggle is where nothing sets it here (its languages, its own settings)
+            view = policy.setting_view(checks.SCHEMA.settings["gosec"], py)
+            self.assertEqual((view["default"], bool(view["away"]), view["needs"]), (False, True, ("Go",)))
+            # and catalog.py's tools say the same, from the same test
+            types = next(e for e in catalog.entries(policy.Config(os.path.join(py, "callboard.toml"), local=False), py) if e["key"] == "types")
+            by = {t["id"]: t for t in types["tools"]}
+            self.assertEqual((by["gosec"]["applies"], by["gosec"]["why_not"], by["pyright"]["applies"]), (False, why["gosec"], True))
+        go = self.project(self.BASE, **{"go.mod": "module a\n", "a.go": "package a\n"})
+        with memo.once():
+            self.assertEqual(policy.unavailable(checks.SCHEMA.settings["gosec"], go), "")
+            self.assertTrue(policy.unavailable(checks.SCHEMA.settings["pyright"], go))
+        # every toggle of a tool that reads one kind of code says which: none is left for every project to be offered
+        for n, s in checks.SCHEMA.settings.items():
+            if s.kind == "toggle" and s.tool in ("typecheck", "webcheck") and n != "changed_only":
+                self.assertTrue(s.needs, n)
+        # the page sorts every list of settings by that one test, folds away the ones that can't be used (one a file
+        # sets stays, its why said), and shows a toggle's state as the project has it where nothing sets it
+        html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
+        self.assertIn("function settingAway(s, table, sch) {", html)
+        self.assertIn("(table[name] === undefined && settingAway(s, table, sch) ? away : here).push([name, s]);", html)
+        self.assertIn('const now = v === undefined || v === null ? toggleDefault(s) : !!v;', html)
+        self.assertIn('" apply here"', html)
+        self.assertIn('"settings": {n: policy.setting_view(st, self.root) for n, st in policy.schema(k).settings.items()}}', _read(os.path.join(DEVLIB, "devui.py"), encoding="utf-8"))
+
     def test_settings_are_saved_as_they_are_changed(self):
         """Every settings panel saves a change as it's made, with no Save button: the settings drawer once a row is whole
         and right (save: a choice at once, typing after a pause or on leaving it, never a value that's wrong or missing),
@@ -9843,7 +9901,7 @@ class CatalogTests(unittest.TestCase):
             self.assertIn(said, probes)
         # every builder of an option's row goes through it: none draws a row with a field and no info button
         for row in ('const row = (what, sub, body, pill) => withInfo(h("div", {class: "brow"}', 'const srow = (what, det, field) => withInfo(h("div", {class: "row"}',
-                    'rows.push(withInfo(h("div", {class: "row"}', 'out.push(withInfo(h("div", {class: "rule"}'):
+                    '(folded.has(name) ? awayRows : rows).push(withInfo(h("div", {class: "row"}', 'out.push(withInfo(h("div", {class: "rule"}'):
             self.assertIn(row, html)
         self.assertEqual(html.count('h("div", {class: "brow"}'), html.count('withInfo(h("div", {class: "brow"}'))
         # (a row that only shows something, with no field in it, has nothing to explain: every other is made by withInfo,
@@ -10001,12 +10059,11 @@ class CatalogTests(unittest.TestCase):
         html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
         css = _read(os.path.join(DEVLIB, "devui.css"), encoding="utf-8")
         labels = ["Content", "Why it matters", "Reasons to leave it out", "Looks for", "Failure", "Warning", "Note", "Off", "Stricter", "Looser", "Held by", "Strictness", "Guards against", "CWE", "ASVS", "Browser support", "Saved as"]
-        self.assertIn("const INFO_LABELS = " + json.dumps(labels) + ";", html)
         self.assertIn('h("p", {class: "ipara"}, h("b", {class: "ilabel"}, label + ":"), " ", ...words.filter(has))', html)
         self.assertIn("INFO.set(key, infoParas(parts));", html)
         # each option's words said as a sentence: a capital first, a full stop last (where the words have neither)
         self.assertIn('return s ? s[0].toUpperCase() + s.slice(1) + (/[.!?]$/.test(s) ? "" : ".") : s;', html)
-        for at in [m.start() for m in re.finditer(r'\["Content", (?!")', html)]:   # (each bubble's Content part; not INFO_LABELS)
+        for at in [m.start() for m in re.finditer(r'\["Content", (?!")', html)]:   # (each bubble's Content part)
             said = html[at:html.index("]", at + 12) + 1]
             self.assertRegex(said, r'^\["Content", (sentence\(|SPEC_INFO\[)', said)   # (made a sentence, or one already: SPEC_INFO's)
         for k, v in re.findall(r'^\s+"([^"]+)": "((?:[^"\\]|\\.)*)",$', html[html.index("const SPEC_INFO = {"):html.index("\n};", html.index("const SPEC_INFO = {"))], re.M):
@@ -17064,7 +17121,7 @@ class LanguageLintTests(unittest.TestCase):
             self.assertEqual((s.kind, s.tool, s.lang), ("toggle", "typecheck", "swiftcode" if lang == "swift" else lang), tool)   # (Swift's: wherever there's Swift)
             self.assertTrue(tool in checks.TOOLCHAIN or tool in checks.tools(), f"{tool}: a toolchain's own, or pinned")
             self.assertIn(tool, catalog.catalog()["types"]["tools"], tool)
-            self.assertIn(tool, [t for ts in catalog.APPLIES["types"].values() for t in ts], tool)
+            self.assertTrue(s.needs, tool)   # (what it reads: with none of it here, folded away — policy.unavailable)
             self.assertIn(tool, [x[3] for x in install.LINTED[lang]], tool)
 
     def test_swift_format_is_on_for_an_xcode_project_too(self):
@@ -18328,7 +18385,7 @@ class ShippedPageChecksTests(unittest.TestCase):
         return popen
 
     # (the checks of a table of routes: a project with no copy of the routes has no table to hold, so they go with it)
-    NEEDS = dict.fromkeys(("undeclared_refused", "limits_held", "malformed_no_fault", "outside_files_kept", "no_fetch_on_read", "no_command_on_read", "no_open_redirect", "asks_as_declared"), "needs routes_declared, left out here")
+    NEEDS = dict.fromkeys(("undeclared_refused", "limits_held", "malformed_no_fault", "outside_files_kept", "no_fetch_on_read", "no_command_on_read", "no_open_redirect", "asks_as_declared", "repeats_refused"), "needs routes_declared, left out here")
 
     def test_what_a_project_leaves_out_needs_its_reason(self):
         mod, _ = self.shipped('[templates.pagechecks]\nopt_out = "no pages: a command line tool"\n')
@@ -20912,7 +20969,7 @@ class UIEdgeTests(unittest.TestCase):
         self.assertEqual((sorted(got), got["version"], got["product"], got["identity"]["id"], got["identity"]["short"], got["fingerprint"]),
                          (["fingerprint", "identity", "name", "product", "url", "version"], "0.3.1", "", "u1", "Home", devui.fingerprint("u1")))
         self.assertEqual(devui.read_who({})["fingerprint"], "")   # (nothing read: nothing drawn)
-        self.assertIn('const LOGOS = {"home-assistant": {"svg": "<svg ', devui.page())
+        self.assertIn('const LOGOS = Object.assign({}, {"home-assistant": {"svg": "<svg ', devui.page())
         # (the knock, while the app starts up: its hello alone, where callboard status last found it; nowhere to ask before that)
         self.assertEqual(data.knock({}), {"url": "", "error": "no address to ask"})
         with answers((0, '{"host": "nas.local", "web_port": 8080}', "")), mock.patch.object(devui, "hello", lambda host, port: {"url": f"http://{host}:{port}"}):
@@ -24118,6 +24175,16 @@ class WebCheckEdgeTests(unittest.TestCase):
                 mock.patch.object(standard, "load", load), mock.patch.object(measures, "tried", lambda tool, id_, root, values: None):
             self.kept = browsers.measure_file(folder, "dhtml")   # (where this run keeps what it measures of the browsers)
             return _told(webcheck.main)
+
+    def test_a_pages_own_script_is_eslints_where_the_standard_says(self):
+        """[dhtml] inline_scripts on: the job tells ESLint to read each page's own script, and ESLint runs where there's
+        a page and no .js file at all; off (as where it isn't said), ESLint has nothing to read there."""
+        for on in (True, False):
+            folder = self.project(f"[dhtml]\nfolders = [\"web\"]\ninline_scripts = {str(on).lower()}\n\n")
+            self.web(folder)
+            self.assertEqual("eslint" in self.jobs, on, self.jobs)
+            if on:
+                self.assertTrue(self.jobs["eslint"]["inline"])
 
     def test_a_run_waiting_its_turn_shows_the_other_runs_bar_as_it_goes(self):
         """The turn's bar (checks.under_way's ``bar``): the run holding the turn shares its bar's changes beside it

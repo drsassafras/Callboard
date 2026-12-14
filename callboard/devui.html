@@ -26,6 +26,7 @@
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script>
+/* global stIdenticon, SettingsLib -- the identicon's and the settings drawer's, whose scripts devui.py puts in below at their marks */
 /*THEME_JS*/
 const TOKEN = "__TOKEN__";
 // A script hands the page HTML only through this one Trusted Types policy: the page's Content-Security-Policy names it and
@@ -72,14 +73,14 @@ function strictHTML(s) {
 }
 const POLICY = window.trustedTypes && window.trustedTypes.createPolicy ? window.trustedTypes.createPolicy("callboard", {createHTML: strictHTML}) : null;
 const trusted = (s) => POLICY ? POLICY.createHTML(s) : s;
-const PROJECT = /*PROJECT*/null || {name: "", icon: ""};   // (the project this page is for: devui.py's project)
-const LOGOS = /*LOGOS*/null || {};   // (each Tour formula's logo, by its id: {svg, brand}, callboard/tour.py's logos)
+const PROJECT = Object.assign({name: "", icon: ""}, /*PROJECT*/null);   // (the project this page is for: devui.py's project)
+const LOGOS = Object.assign({}, /*LOGOS*/null);   // (each Tour formula's logo, by its id: {svg, brand}, callboard/tour.py's logos)
 const STATES = {pass: "b-pass", warn: "b-warn", fail: "b-fail", running: "b-running", waiting: "b-waiting", stopped: "b-stopped",
                 skipped: "b-info", notrun: "b-info", info: "b-info"};
 const BARS = {pass: "pass", warn: "warn", fail: "fail", stopped: "warn", running: "run", waiting: "wait"};   // (a card's bar: the colour of a gate's dot)
 const DOTS = {pass: "ok", warn: "warn", fail: "fail", stopped: "warn", running: "run", waiting: "wait"};
 let EDITED = () => {};   // (the Config tab's: Save and Undo kept in step with the draft)
-let VIEW = null, WHERE = "hub", LOGS = {}, DETAILS = {}, TIMER = null, SHOWN = null;   // (SHOWN: the record LOGS and DETAILS are from)
+let VIEW = null, WHERE = "hub", LOGS = {}, DETAILS = {}, SHOWN = null;   // (SHOWN: the record LOGS and DETAILS are from)
 // callboard.toml as the server reads it (/api/config: the Integrations page; null while asked), what
 // the Config tabs changed and haven't saved (by integration), and the Gates page's facts (/api/gates)
 let CONFIG = null, DRAFT = {}, GATES = null;
@@ -221,7 +222,6 @@ const LIGHT_GATES = {dev: "Dev", stable: "Stable", release: "Release"}, ALL_LIGH
 // (a run says the gates its project uses: {dev: "Dev"} alone where it has no [gate] tables)
 function lightGates(said) { for (const k of Object.keys(LIGHT_GATES)) delete LIGHT_GATES[k]; Object.assign(LIGHT_GATES, said || ALL_LIGHTS); }
 const LIGHT_SAYS = {pass: "passes", warn: "warns", fail: "would stop it", info: "a note only", notrun: "not run", "-": "not at this gate"};
-const LIGHT_SHORT = {pass: "Pass", warn: "Warn", fail: "Fail", info: "Note", notrun: "Skip", "-": "–"};   // (the gate the page shows, said in full on its card: "Dev Pass")
 let SEEN = new URLSearchParams(location.search).get("as") || "";
 let ONLY = "";   // (the tally's button pressed: the hub's blocks in that state alone — fail, warn or pass)
 function seen() { return VIEW && VIEW.focus && LIGHT_GATES[SEEN] && SEEN !== VIEW.focus ? SEEN : ""; }
@@ -240,18 +240,6 @@ function seenAs(b) {   // a check that's done, looked at as another gate: [state
   return ["info", l === "info" ? "note" : l === "-" ? "not at " + LIGHT_GATES[g] : "not known at " + LIGHT_GATES[g]];
 }
 function shownAs(b) { const s = seenAs(b); return s ? s[0] : b.shown || b.state; }
-function lights(b) {   // a card's lights, pinned to its top right: a dot for every gate, the one the page is looked at as marked; clicked, the page as that gate
-  if (!VIEW.focus || !b.lights) return null;
-  const at = seen() || VIEW.focus, why = b.lights_why || {};
-  return h("div", {class: "glights", role: "group", "aria-label": "The gates"}, ...Object.keys(LIGHT_GATES).map(g => {
-    const busy = ["running", "waiting"].includes(b.state) && !["-", "fail", "warn", "info"].includes(l0(b, g));   // (its check still at work, or to come: this gate's verdict is on its way — unless what it has found there already settles it: a failure, a warning or a note can only get worse)
-    const l = busy ? "run" : lightOf(b, g), says = LIGHT_GATES[g] + " gate: " + (busy ? (b.state === "running" ? "running" : "waiting") : LIGHT_SAYS[l] || ("not known" + (why[g] ? " (" + why[g] + ")" : l === "" ? " (this check doesn't say how other gates hold it)" : "")));
-    return h("button", {class: "glight g-" + (busy ? (b.state === "running" ? "run" : "wait") : LIGHT_SAYS[l] ? (l === "-" ? "off" : l) : "unk") + (g === at ? " at" : ""), "aria-pressed": String(g === at),
-      title: says + (g === at ? ". The gate this page is showing" : ". Click to see the board as this gate holds it"), "aria-label": says,
-      onclick: () => see(g)}, ...(g === at ? [h("i", {}), h("span", {class: "gl"}, LIGHT_GATES[g] + " " + (busy ? (b.state === "running" ? "Run" : "Wait") : LIGHT_SHORT[l] || "?"))]
-                                         : [h("span", {class: "gl"}, LIGHT_GATES[g][0]), h("i", {})]));
-  }));
-}
 // A check's card on a run with a focus: one row of every gate, in their order. The gate the page shows is the progress
 // bar itself, grown in its place, with its name and how the check stands there written in it ("Push · 1 warning"); the
 // others are a dot each, to its left and right, clicked to see the page as that gate. Under it, the bar's line as ever.
@@ -295,7 +283,6 @@ function ago(t) {
   for (const [n, u] of units) if (s >= n) { const k = Math.floor(s / n); return k + " " + u + (k === 1 ? "" : "s") + " ago"; }
   return "";
 }
-function when(t) { return t ? new Date(t * 1000).toLocaleString() : ""; }
 // How full a bar is, as the board draws it: done of total, or the work done where that's further on (tools at once over
 // the same files, each file counted once all of them have read it: the board's "share")
 function share(bar) {
@@ -798,7 +785,7 @@ function block(id) {
   return page;
 }
 function generic(detail) {   // a block's detail with no page of its own yet: its facts, one a row
-  const rows = Object.entries(detail).filter(([k, v]) => typeof v !== "object" || v === null);
+  const rows = Object.entries(detail).filter(([, v]) => typeof v !== "object" || v === null);
   return [h("div", {class: "card"}, h("h2", {}, "Detail"), ...rows.map(([k, v]) => h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, k), h("div", {class: "det"}, String(v))))))];
 }
 const PAGES = {};   // a page of its own per block id (a renderer of its detail), over the kind's
@@ -996,7 +983,7 @@ const KINDS = {
     const deps = d.deps || [], news = d.news || [], j = d.cves;
     const STATE = {current: ["b-pass", "current"], held: ["b-info", "held by choice"], "for dev": ["b-info", "a major, for dev"], move: ["b-running", "moving"], moved: ["b-pass", "moved here"],
       failed: ["b-fail", "couldn't be moved"], report: ["b-warn", "to be moved"], behind: ["b-warn", "behind"]};
-    const out = [h("div", {class: "banner bn-" + tone}, h("span", {class: "light l-" + tone}), (d.head || "").replace(/  -  /g, " · ") + (d.where ? " · on " + d.where : "") + (d.step === "look" ? " · looked, not moved yet (the checks first)" : "") + (d.stale ? " · upstream not reached now: the last look's answers" : ""))];
+    const out = [h("div", {class: "banner bn-" + tone}, h("span", {class: "light l-" + tone}), (d.head || "").replace(/ {2}- {2}/g, " · ") + (d.where ? " · on " + d.where : "") + (d.step === "look" ? " · looked, not moved yet (the checks first)" : "") + (d.stale ? " · upstream not reached now: the last look's answers" : ""))];
     if (!d.error) out.push(h("div", {class: "tiles rtiles"}, tile(deps.length, "dependencies"), tile(deps.filter(x => x.state === "current").length, "current", "r-ok"),
       tile((d.moved || []).length, "moved here", (d.moved || []).length ? "r-ok" : ""), tile(news.filter(x => !x.auto).length, "for you", news.some(x => !x.auto) ? "r-warn" : ""),
       tile(news.filter(x => x.auto).length, "to be moved here"), tile((d.held || []).length, "held by choice"), tile(j ? j.shown : "—", j ? (j.shown === 1 ? "CVE to act on" : "CVEs to act on") : "CVEs not looked at", j && j.shown ? "r-warn" : j ? "r-ok" : "")));
@@ -1278,9 +1265,9 @@ function askConfig(force) {
 // under it where it differs. A project set up here only has no project file: the baseline, and mine.
 let LAYER = "project";
 const STARTED = new Set();   // (the layers asked for here, with no file yet)
-try { LAYER = localStorage.getItem("callboard.layer") || "project"; } catch (e) { /* (no storage: the project's) */ }
+try { LAYER = localStorage.getItem("callboard.layer") || "project"; } catch { /* (no storage: the project's) */ }
 function toLocal() {   // (an integration that's this computer's own: the button that opens the Local tab, where it's changed)
-  return h("button", {class: "linkbtn small", onclick: (ev) => { ev.stopPropagation(); STARTED.add("mine"); LAYER = "mine"; try { localStorage.setItem("callboard.layer", "mine"); } catch (e) { /* (not kept) */ } DRAFT = {}; GATES = null; render(); }}, " Change it in Local ›");
+  return h("button", {class: "linkbtn small", onclick: (ev) => { ev.stopPropagation(); STARTED.add("mine"); LAYER = "mine"; try { localStorage.setItem("callboard.layer", "mine"); } catch { /* (not kept) */ } DRAFT = {}; GATES = null; render(); }}, " Change it in Local ›");
 }
 function layer(localOnly) {   // (no file of callboard's here: the baseline, until Local or Project is started)
   const was = LAYER === "project" && localOnly ? "mine" : LAYER;
@@ -1306,7 +1293,7 @@ function layerPick(localOnly, localName, defaults) {
   const shown = all.filter(([k]) => has[k] || STARTED.has(k) || k === now), later = all.filter(x => !shown.includes(x) && x[0] !== "effect");
   const blurb = {project: "The project's own rules, committed and shared: what the gates and GitHub hold, the same for everyone who works on it.", mine: "Rules for this computer alone, never committed: stricter bars while you work, a tool only you run. Saved as " + (localName || "callboard.local.toml") + " once you change something.",
     standard: "Your minimum for every project, kept in your home folder: what you hold your own projects to, and what pushes others' up on the lines you change."};
-  const pick = (k) => { if (k === now) return; LAYER = k; try { localStorage.setItem("callboard.layer", k); } catch (e) { /* (not kept) */ } DRAFT = {}; GATES = null; render(); };
+  const pick = (k) => { if (k === now) return; LAYER = k; try { localStorage.setItem("callboard.layer", k); } catch { /* (not kept) */ } DRAFT = {}; GATES = null; render(); };
   if (!C.has_project && !later.some(x => x[0] === "project")) later.unshift(["project", "Project", "callboard.toml"]);   // (made by makeProject: callboard init's file)
   return [later.length && !C.read_only ? h("div", {class: "starts"}, ...later.map(([k, name, file]) => h("div", {class: "start"},
       h("span", {class: "starthead"}, h("button", {class: "btn sm", onclick: () => { if (k === "project") return makeProject(); STARTED.add(k); pick(k); }}, {project: "Start Project Config", mine: "Start Local Config", standard: "Start My Standards Config"}[k] || "Start " + name + " Config"),
@@ -1385,7 +1372,6 @@ function reattachInfo() {   // (the page is drawn again under an open bubble: it
 // the option is), then where they apply what a rule's finding counts as (Failure, Warning, Note or Off), which way is
 // stricter (Strictness) and where it's kept (Saved as). Every bubble is made here, from [label, ...words] parts: none
 // runs its parts together in one paragraph, and each sentence starts with a capital.
-const INFO_LABELS = ["Content", "Why it matters", "Reasons to leave it out", "Looks for", "Failure", "Warning", "Note", "Off", "Stricter", "Looser", "Held by", "Strictness", "Guards against", "CWE", "ASVS", "Browser support", "Saved as"];
 function sentence(t) { if (t && t.nodeType) return t; const s = String(t || "").trim(); return s ? s[0].toUpperCase() + s.slice(1) + (/[.!?]$/.test(s) ? "" : ".") : s; }   // (a sentence: its capital, its full stop)
 function infoParas(parts) {
   const has = (x) => x !== "" && x !== null && x !== undefined && x !== false;
@@ -1748,7 +1734,7 @@ function catTags(e) {
 }
 function catRow(e) {
   const view = viewing();
-  const std = layer(CONFIG.local_only) === "standard", sid = e.catalog || e.id, has = std && (stdBrings(e.id) || stdBrings(sid)), brought = has && e.in_file, now = layer(CONFIG.local_only);
+  const std = layer(CONFIG.local_only) === "standard", sid = e.catalog || e.id, has = std && (stdBrings(e.id) || stdBrings(sid));
   // (a pill only where it tells something: on In effect the file it's from, on Baseline how the project holds it)
   const bf = boardFrom(e) === "defaults" ? "baseline" : boardFrom(e);   // (no file here: on the board for what was found in the project — its baseline)
   const mark = view === "effect" ? h("span", {class: "lyr " + bf, says: bf === "baseline" && boardFrom(e) === "defaults" ? "On the board for what was found in this project" : "On the board from " + LAYER_NAMES[bf]}, LAYER_NAMES[bf])
@@ -2318,7 +2304,6 @@ function tourPanel(e) {
   if (DRAFT.tour ? DRAFT.tour.remotes : (T.remotes || []).length) return tourRemotes(e);   // (a Tour that names its remotes: a card each)
   const was = () => { const all = Object.assign({}, T.shared, T.local); return {formula: all.formula || "", values: Object.fromEntries(Object.entries(all).filter(([k]) => k !== "formula" && k !== "enabled"))}; };
   const draft = DRAFT.tour || (DRAFT.tour = was());
-  const F = T.formulas.find(f => f.id === (draft.formula || T.default)) || {id: draft.formula, title: draft.formula, settings: []};
   EDITED = () => { if (!ro) tourSoon(); };   // (a change is saved as it's made: tourStore)
   const panel = h("div", {class: "catdetail one"}), S = tourDrawer(T, draft, ro, one);
   panel.append(h("div", {class: "catsec"}, h("h3", {}, "Where it goes", one ? null : h("span", {class: "lyr mine rlocal"}, "Local")),
@@ -2610,11 +2595,12 @@ function catPanel(e) {
   const sch = CONFIG.schemas[e.kind] || {settings: {}, title: e.kind};
   const own = new Set([...e.tools.map(t => t.option).filter(Boolean), "browsers"]);   // (the tools' toggles and the target browsers: the Tools section's)
   const settings = Object.fromEntries(Object.entries(sch.settings).filter(([n, st]) => !own.has(n) && !isRule(st) && !st.of && (!st.tool || runsTool(i.cmd, st.tool))));
+  const sHere = settingsHere(draft, Object.assign({}, sch, {settings, all: sch.settings})).here;   // (the summary: those that can be used here, and any a file sets)
   if (Object.keys(settings).length && !floored) panel.append(fold(id, "settings", "Settings", "how this check behaves, the same at every gate",
-    Object.entries(settings).map(([n, st]) => (st.label || n.replace(/_/g, " ")) + " " + (named(st) ? (draft[n] === undefined ? settingWords(st) + (st.unset ? " · not set" : "")
+    sHere.map(([n, st]) => (st.label || n.replace(/_/g, " ")) + " " + (named(st) ? (draft[n] === undefined ? settingWords(st) + (st.unset ? " · not set" : "")
       : (st.choices || []).some(c => c[0] === String(draft[n]).toLowerCase()) ? String(draft[n]).toLowerCase() + ": " + settingWords(st, draft[n]) : settingWords(st, draft[n]))
       : draft[n] === undefined ? "not set" : typeof draft[n] === "boolean" ? (draft[n] ? "on" : "off") : draft[n] + (st.unit ? " " + st.unit : ""))).join(" · "),
-    h("div", {class: "catsec"}, local ? h("p", {class: "hint"}, "This computer's own (callboard.local.toml). ", toLocal()) : fields(draft, Object.assign({}, sch, {settings}), i))));
+    h("div", {class: "catsec"}, local ? h("p", {class: "hint"}, "This computer's own (callboard.local.toml). ", toLocal()) : fields(draft, Object.assign({}, sch, {settings, all: sch.settings}), i))));
   // Web Security's own: its settings as the file has them now (each check on or off, and why), and what the project lets in
   if (e.websecurity && !local && !floored) { const ws = e.websecurity, tables = webSecurityTables(ws, false), all = (ws.security || []).length, out = (ws.security || []).filter(r => r.reason !== null || r.state === "needs").length;
     if (tables.checks) panel.append(fold(id, "checks", "Checks", "what the pages are held to: each check on, or left out with why",
@@ -3199,29 +3185,56 @@ function shortDoc(doc) {
   for (let open = first.lastIndexOf("("); open >= 0 && first.indexOf(")", open) < 0; open = first.lastIndexOf("(")) first = first.slice(0, open).trimEnd();
   return first;
 }
+// Whether a setting can be used in this project, and why not ("": it can) — the one test every list of settings is
+// sorted by (callboard/policy.py's unavailable): what it works on isn't here (the server's ``away``), or every toggle it
+// runs through is off as the draft has them now. A toggle's state where nothing sets it: the project's (``default``:
+// its languages and its own settings), else the schema's own.
+function toggleDefault(s) { return s.default === undefined || s.default === null ? !!s.on : !!s.default; }
+function settingAway(s, table, sch) {
+  if (s.away) return s.away;
+  // (all: the kind's every setting, where the list is a part of them)
+  const on = (t) => { const o = (sch.all || sch.settings || {})[t]; return table[t] === undefined || table[t] === null ? !!o && toggleDefault(o) : !!table[t]; };
+  const through = s.through || [];
+  return through.length && !through.some(on) ? "runs through " + through.join(" or ") + ", which " + (through.length === 1 ? "is" : "are") + " off here" : "";
+}
+// A list of settings sorted by it: those that can be used here, and those that can't (folded away) — one a file sets
+// stays with the first, its why said on its row, so what's set is never out of sight.
+function settingsHere(table, sch) {
+  const here = [], away = [];
+  for (const [name, s] of Object.entries(sch.settings)) (table[name] === undefined && settingAway(s, table, sch) ? away : here).push([name, s]);
+  return {here, away};
+}
 function fields(table, sch, i) {
-  const rows = [];
+  const rows = [], awayRows = [];
   const put = (k, v) => { if (v === "" || v === null || v === undefined) delete table[k]; else table[k] = v; EDITED(); };
+  const {away} = settingsHere(table, sch), folded = new Set(away.map(([n]) => n));
   for (const [name, s] of Object.entries(sch.settings)) {
     if (isRule(s) || s.of || (s.tool && !runsTool(i && i.cmd, s.tool))) continue;   // (a tool's own setting is under that tool)   // (a rule is a gate's; a tool's own option only where that tool runs)
-    const v = table[name];
+    const v = table[name], why = settingAway(s, table, sch);
     let field;
     if (s.kind === "window") field = h("span", {class: "pair"}, h("input", {type: "number", step: "any", value: v === undefined || v === null ? "" : v, placeholder: "off", "aria-label": name,
         oninput: (e) => put(name, e.target.value === "" ? "" : Number(e.target.value))}), s.unit ? h("span", {class: "muted small"}, s.unit) : null);
     else if (s.kind === "toggle") {   // (a blank is the schema's own: off, or on for a tool a check runs unless told not to)
-      const now = v === undefined || v === null ? !!s.on : !!v;
-      field = h("label", {class: "chk"}, h("input", {type: "checkbox", checked: now ? true : null, onchange: (e) => put(name, e.target.checked === !!s.on ? "" : e.target.checked)}), now ? "on" : "off");
+      const now = v === undefined || v === null ? toggleDefault(s) : !!v;
+      field = h("label", {class: "chk"}, h("input", {type: "checkbox", checked: now ? true : null, onchange: (e) => put(name, e.target.checked === toggleDefault(s) ? "" : e.target.checked)}), now ? "on" : "off");
     }
     else if (s.detect && foundOf(i ? i.id : "", name) && (s.kind === "list" || s.kind === "text") && !named(s)) field = pickField(name, s, v, put, foundOf(i ? i.id : "", name), i);   // (its values found in the project: picked)
     else if (s.kind === "list") field = h("input", {type: "text", value: Array.isArray(v) ? v.join(", ") : "", placeholder: "one, another", "aria-label": name, onchange: (e) => put(name, e.target.value.trim() ? e.target.value.split(",").map(x => x.trim()).filter(Boolean) : "")});
     else if (named(s)) field = choiceField(name, s, v, put, (i ? i.id : "") + ":" + name);
     else field = h("input", {type: "text", value: v === undefined ? "" : String(v), "aria-label": name, onchange: (e) => put(name, e.target.value.trim())});
     const said = s.label || name.replace(/_/g, " ");
-    rows.push(withInfo(h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, said), h("div", {class: "det"}, shortDoc(s.doc))), field,
+    (folded.has(name) ? awayRows : rows).push(withInfo(h("div", {class: "row"}, h("div", {class: "grow"}, h("div", {class: "what"}, said), h("div", {class: "det"}, (why ? "Doesn't apply here: " + why + ". " : "") + shortDoc(s.doc))), field,
         named(s) ? inEffect(s, v, i ? i.id : "", name) : null), "f:" + (i ? i.id : "") + ":" + name, said,
       ["Content", sentence(s.doc || said)], ["Saved as", h("span", {class: "mono"}, (i ? "[" + i.id + "] " : "") + name)]));
   }
-  return h("div", {class: "fields"}, ...rows);
+  // (the ones that can't be used here: one row that names them, opened to set one on purpose — as a gate's rules that
+  // don't apply here are folded in its picker)
+  if (!awayRows.length) return h("div", {class: "fields"}, ...rows);
+  const key = "away:" + (i ? i.id : ""), open = (DRAFT._pick || "") === key, n = awayRows.length;
+  const names = away.filter(([, s]) => !(isRule(s) || s.of || (s.tool && !runsTool(i && i.cmd, s.tool)))).map(([nm, s]) => s.label || nm.replace(/_/g, " "));
+  return h("div", {class: "fields"}, ...rows, h("div", {class: "picker"}, h("button", {class: "mi dim", "aria-expanded": String(open), onclick: () => { DRAFT._pick = open ? "" : key; render(); }},
+      h("span", {}, (open ? "− " : "+ ") + n + (n === 1 ? " doesn't" : " don't") + " apply here"),
+      h("span", {class: "gsub"}, names.join(" · ") + (open ? ". Set one anyway if it's wanted." : ". Show them to set one anyway.")))), ...(open ? awayRows : []));
 }
 // A text setting with named values (policy.py's Setting: choices, typed): a switch — Not set, each named value, a whole
 // number of its own — the number's box to its left, so the switch stays put as it comes and goes; and under the row,
@@ -3568,7 +3581,7 @@ function stagedGates(page, g, ro, gh, local, act, tag) {
       "To make a failure really block a merge, also mark the check as required in the repository's branch rules." + (g.workflow ? "" : " Set up writes " + g.workflow_path + ", to commit."),
       ro ? null : h("span", {class: "acts"}, gh && !g.workflow ? h("button", {class: "btn sm", onclick: () => act("/api/github", {on: true})}, "Write gates.yml") : null,
         h("button", {class: "btn sm", onclick: () => act("/api/github", {on: !gh})}, gh ? "Switch off" : "Set up"))),
-    srow("#", "Tags", Object.entries(tags).map(([k, v]) => tag("t-kind", v)),
+    srow("#", "Tags", Object.entries(tags).map(([, v]) => tag("t-kind", v)),
       "How a version tag is told apart: a release, a release candidate (rc), a beta, an alpha. Which gate each belongs to is set above.",
       "callboard.toml's [tags]: " + Object.entries(tags).map(([k, v]) => k + " " + v).join(", ") + ".")));
   return page;
@@ -3611,8 +3624,8 @@ function notesCard(g) {
   const copy = (text) => { if (navigator.clipboard) navigator.clipboard.writeText(text).then(() => toast("Commit message copied")).catch(err => toast(err.message, true)); else toast("This browser can't copy: select the message and copy it yourself", true); };
   // (the note being written, kept for this tab, so a reload or the page's own update doesn't lose what's typed)
   let f = {type: "fix", summary: "", area: ""};
-  try { f = Object.assign(f, JSON.parse(sessionStorage.getItem("callboard.note") || "{}")); } catch (e) { /* (not kept) */ }
-  const keep = () => { try { sessionStorage.setItem("callboard.note", JSON.stringify(f)); } catch (e) { /* (not kept) */ } };
+  try { f = Object.assign(f, JSON.parse(sessionStorage.getItem("callboard.note") || "{}")); } catch { /* (not kept) */ }
+  const keep = () => { try { sessionStorage.setItem("callboard.note", JSON.stringify(f)); } catch { /* (not kept) */ } };
   const add = h("div", {class: "acts"},
     h("select", {"aria-label": "type", onchange: (e) => { f.type = e.target.value; keep(); }}, ...["feature", "fix", "change", "security", "internal"].map(t => h("option", {value: t, selected: t === f.type ? true : null}, t))),
     h("input", {type: "text", value: f.summary, placeholder: "What changed, in a line, for the person who installs it", "aria-label": "summary", maxlength: "90", oninput: (e) => { f.summary = e.target.value; keep(); }}),
@@ -3688,7 +3701,7 @@ if (WHERE.startsWith("config:")) { OPEN = WHERE.slice(7); WHERE = "integrations"
 // a reload brings the page back as it was: the entry opened, the tool whose settings are open, the gates opened and the
 // place scrolled to, kept for this tab (sessionStorage) as the page goes, and put back once the page is long enough
 let KEPT = {};
-try { KEPT = JSON.parse(sessionStorage.getItem("callboard.kept") || "{}") || {}; } catch (e) { /* (no storage, or not ours) */ }
+try { KEPT = JSON.parse(sessionStorage.getItem("callboard.kept") || "{}") || {}; } catch { /* (no storage, or not ours) */ }
 if (!OPEN && typeof KEPT.open === "string") OPEN = KEPT.open;
 if (typeof KEPT.tset === "string") TSET = KEPT.tset;
 if (KEPT.gopen && typeof KEPT.gopen === "object") DRAFT._gopen = KEPT.gopen;
@@ -3699,12 +3712,12 @@ if ("scrollRestoration" in history) history.scrollRestoration = "manual";
 // the server has answered twice (the run, then the detail: slow on a busy computer). Kept apart from the rest, so a board
 // too big to keep never loses what's opened and where.
 let DRAWN = null;
-try { DRAWN = JSON.parse(sessionStorage.getItem("callboard.drawn") || "null"); } catch (e) { /* (no storage, or not ours) */ }
+try { DRAWN = JSON.parse(sessionStorage.getItem("callboard.drawn") || "null"); } catch { /* (no storage, or not ours) */ }
 addEventListener("pagehide", () => {
   keepOpen(document.getElementById("main"), h("div", {}));   // (the boxes as they are this moment, not at the last poll)
-  try { sessionStorage.setItem("callboard.kept", JSON.stringify({open: OPEN, tset: TSET, gopen: DRAFT._gopen || {}, boxes: BOXES, scroll: Object.assign({}, KEPT.scroll, {[WHERE]: scrollY})})); } catch (e) { /* (not kept) */ }
-  try { sessionStorage.removeItem("callboard.drawn"); if (VIEW) sessionStorage.setItem("callboard.drawn", JSON.stringify({view: VIEW, where: WHERE, detail: DETAILS[WHERE] || null})); } catch (e) { /* (not kept: the first poll draws it) */ }
-  try { sessionStorage.removeItem("callboard.gates"); if (WHERE === "gates" && GATES && !GATES.error) sessionStorage.setItem("callboard.gates", JSON.stringify({layer: LAYER, gates: GATES, versioning: VERSIONING && !VERSIONING.error ? VERSIONING : null})); } catch (e) { /* (not kept: asked afresh) */ }
+  try { sessionStorage.setItem("callboard.kept", JSON.stringify({open: OPEN, tset: TSET, gopen: DRAFT._gopen || {}, boxes: BOXES, scroll: Object.assign({}, KEPT.scroll, {[WHERE]: scrollY})})); } catch { /* (not kept) */ }
+  try { sessionStorage.removeItem("callboard.drawn"); if (VIEW) sessionStorage.setItem("callboard.drawn", JSON.stringify({view: VIEW, where: WHERE, detail: DETAILS[WHERE] || null})); } catch { /* (not kept: the first poll draws it) */ }
+  try { sessionStorage.removeItem("callboard.gates"); if (WHERE === "gates" && GATES && !GATES.error) sessionStorage.setItem("callboard.gates", JSON.stringify({layer: LAYER, gates: GATES, versioning: VERSIONING && !VERSIONING.error ? VERSIONING : null})); } catch { /* (not kept: asked afresh) */ }
 });
 // (the Gates page as the tab last had it, drawn at once on a reload — its change note's box with what was typed in it —
 // and asked again behind it; kept apart from the board's, and only for the layer it was read for)
@@ -3713,7 +3726,7 @@ try {
   if (WHERE === "gates" && kept && kept.layer === LAYER && kept.gates && typeof kept.gates === "object" && Array.isArray(kept.gates.manual)) {
     GATES = kept.gates; VERSIONING = kept.versioning || null; askGates(true, true);
   }
-} catch (e) { /* (no storage, or not ours: asked afresh) */ }
+} catch { /* (no storage, or not ours: asked afresh) */ }
 // (put back the moment the page is tall enough for it, and again whenever it's drawn anew and the place slipped — the
 // board drawn from what the tab kept, then the server's answer drawn over it, shorter a moment as a part of it is asked
 // for again — however long the server takes on a busy computer, never a few seconds' tries that give up first. Until
@@ -3737,11 +3750,11 @@ showProject();
 if (DRAWN && DRAWN.view && typeof DRAWN.view === "object" && Array.isArray(DRAWN.view.blocks)) {   // (the board as the page last had it, drawn till the first poll answers)
   VIEW = Object.assign({}, DRAWN.view, {wanted: ""}); SHOWN = VIEW.run;
   if (DRAWN.where === WHERE && DRAWN.detail && DRAWN.detail.detail) DETAILS[WHERE] = DRAWN.detail;
-  try { render(); } catch (e) { VIEW = null; DETAILS = {}; }   // (one kept by another callboard that can't be drawn: the poll's own)
+  try { render(); } catch { VIEW = null; DETAILS = {}; }   // (one kept by another callboard that can't be drawn: the poll's own)
 }
 if (window.ResizeObserver) new ResizeObserver(fitLogo).observe(document.getElementById("logoname"));   // (a theme's font)
 poll();
-TIMER = setInterval(poll, 1000);
+setInterval(poll, 1000);
 /*BEAT*/
 </script>
 </body>

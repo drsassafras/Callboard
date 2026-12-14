@@ -960,7 +960,7 @@ class Data:
                 "languages": [{"code": c, "name": n} for c, n in languages()],   # (what a target may name)
                 "found": detect.finds(cfg, self.root),   # (what each setting tagged detect could be, found in the project: callboard/detect.py)
                 "schemas": {k: {"title": policy.schema(k).title, "doc": policy.schema(k).doc,
-                                "settings": {n: dict(st.__dict__) for n, st in policy.schema(k).settings.items()}}
+                                "settings": {n: policy.setting_view(st, self.root) for n, st in policy.schema(k).settings.items()}}
                             for k in {i["kind"] for i in cfg.integrations(all_=True)} | {e["kind"] for e in listed if e["kind"]}}}
 
     def _standard(self, cfg: policy.Config | None = None) -> dict:

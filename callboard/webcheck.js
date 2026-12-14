@@ -9,14 +9,16 @@
 // in a finding; "made": true for one the project's plan made, which has no line of the project's to name), "targets"
 // (the browsers, a Browserslist query), "graceful" (what a target lacks but the pages can do without: {feature: why}; a CSS feature by its caniuse name, a
 // page's by its MDN path (html.…), a script's as js.<what the script asks for>),
-// "settings" (the tool's own, from the project's package.json), and for TypeScript "tsconfig", for axe-core "a11y".
+// "settings" (the tool's own, from the project's package.json), "inline" (ESLint reads each page's own script too), and
+// for TypeScript "tsconfig", for axe-core "a11y".
 // What it prints: one JSON object, {"version", "findings": [{"path", "line", "col", "severity", "message", "code"}]}
 // or {"error": why it couldn't run}. Nothing here decides what a finding is held as: callboard.toml's rules do.
 //
 // Stylelint reads the CSS twice: as written (the project's "stylelint" settings, else its recommended checks) and as the
 // oldest targets get it (stylelint-no-unsupported-browser-features, caniuse's data, on what postcss-preset-env makes
 // for them: a newer feature it rewrites for them is one the CSS can use). ESLint reads the scripts (its recommended
-// checks; no feature a target lacks: eslint-plugin-compat). html-validate reads the pages (its standard checks; no
+// checks; no feature a target lacks: eslint-plugin-compat), and with "inline" the script in each page's <script> tags,
+// said at the page's own lines. html-validate reads the pages (its standard checks; no
 // element, attribute or input type a target lacks: MDN's data). TypeScript checks the scripts the project's jsconfig or
 // tsconfig names. axe-core (its standard rules, none turned off) reads each page drawn in Chromium by Playwright, and
 // the page checks (pages) use each page as a person would, there too.
@@ -203,18 +205,47 @@ function common(files) {
   return dir;
 }
 
+// A page's own scripts: each <script> with no src whose type is a script's (none, a JavaScript MIME type, or module),
+// as {code, module}, the code laid where it stands in the page — the lines before it blank, its first line's start
+// spaced — so what ESLint says of it is at the page's own line and column.
+const SCRIPT_TAG = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
+const SCRIPT_TYPES = new Set(["", "module", "text/javascript", "application/javascript", "text/ecmascript", "application/ecmascript"]);
+function pageScripts(html) {
+  const out = [];
+  for (const m of html.matchAll(SCRIPT_TAG)) {
+    const attrs = m[1];
+    if (/\bsrc\s*=/i.test(attrs)) continue;
+    const type = ((/\btype\s*=\s*["']?([^"'\s>]*)/i.exec(attrs) || [])[1] || "").toLowerCase();
+    if (!SCRIPT_TYPES.has(type)) continue;   // (JSON, a template, an import map: not a script)
+    const start = m.index + m[0].indexOf(">") + 1;   // (where its code starts: just after the opening tag)
+    const before = html.slice(0, start), line = before.split("\n").length - 1, col = start - (before.lastIndexOf("\n") + 1);
+    out.push({ code: "\n".repeat(line) + " ".repeat(col) + m[2], module: type === "module" });
+  }
+  return out;
+}
+
 async function eslint() {
   const { ESLint } = need("eslint");
   const files = filesOf(".js", ".mjs", ".cjs");
-  const given = byPath(files);
+  const pages = JOB.inline ? filesOf(".html", ".htm") : [];
+  const given = byPath([...files, ...pages]);
   const found = [];
-  if (files.length) {
+  if (files.length || pages.length) {
     const paths = [...given.keys()];
+    const scripts = paths.filter((p) => !/\.html?$/i.test(p));
     const cwd = common(paths);
-    const node = forNodeAll(paths).map((p) => asPattern(cwd, p));
+    const node = forNodeAll(scripts).map((p) => asPattern(cwd, p));
     const linter = new ESLint({ cwd, overrideConfigFile: true, overrideConfig: eslintConfig(node), errorOnUnmatchedPattern: true });
+    let modules = null;   // (a page's <script type="module">: read as a module, whatever the scripts' own settings say)
     for (const one of paths) {   // (a file at a time, the one linter: each said as it's done)
-      for (const r of await linter.lintFiles([one])) {
+      const page = /\.html?$/i.test(one);
+      const results = [];
+      if (!page) results.push(...await linter.lintFiles([one]));
+      for (const s of page ? pageScripts(fs.readFileSync(one, "utf8")) : []) {   // (each said as the page's: a name ESLint lints it under, the page's own beside ".js")
+        if (s.module && !modules) modules = new ESLint({ cwd, overrideConfigFile: true, overrideConfig: [...eslintConfig(), { languageOptions: { sourceType: "module" } }] });
+        results.push(...(await (s.module ? modules : linter).lintText(s.code, { filePath: one + ".js" })).map((r) => ({ ...r, filePath: one })));
+      }
+      for (const r of results) {
         for (const m of r.messages) found.push(finding(given.get(r.filePath), m.line, m.column, SEVERITY[m.severity] || "error", m.message, m.ruleId || ""));
       }
       seen(given.get(one));

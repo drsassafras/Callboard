@@ -61,13 +61,13 @@ checks = ["headers_retired"]
 
 [[setting.group]]
 title = "Nothing given away"
-line = "No answer says what software serves it, and an error shows no trace of the code."
-checks = ["software_unnamed", "errors_stay_plain"]
+line = "No answer says what software serves it, an error shows no trace of the code, and no server hands out its own files, a folder's list, or a debug or docs page."
+checks = ["software_unnamed", "errors_stay_plain", "source_not_served", "no_listings", "no_dev_endpoints", "debug_off"]
 
 [[setting.group]]
 title = "No server held up"
-line = "A sender that sends nothing is dropped, and only so many connections are held at once."
-checks = ["servers_bounded", "slow_senders_dropped", "connections_capped"]
+line = "A sender that sends nothing is dropped, only so many connections are held at once, and no pattern can be made to run for ever."
+checks = ["servers_bounded", "slow_senders_dropped", "connections_capped", "regex_linear"]
 
 [[setting]]
 id = "content_policy"
@@ -130,8 +130,8 @@ gate = ""
 
 [[setting.group]]
 title = "Text stays text"
-line = "Tags hidden in outside text are tried on every page, and none may come to life."
-checks = ["text_stays_text"]
+line = "Tags hidden in outside text are tried on every page, and none may come to life; no link runs script, and JSON is built by its encoder."
+checks = ["text_stays_text", "no_script_urls", "json_by_encoder"]
 
 [[setting.group]]
 title = "What may build HTML"
@@ -140,8 +140,8 @@ checks = ["policies_listed", "policies_strict", "policies_refuse"]
 
 [[setting.group]]
 title = "Nothing old or risky in the pages"
-line = "The pages use no browser feature that's deprecated, removed or easy to misuse."
-checks = ["better_not_used", "deprecated_unused"]
+line = "The pages use no browser feature that's deprecated, removed or easy to misuse, no element can stand in for the page's own, and no message from another window is taken unchecked."
+checks = ["better_not_used", "deprecated_unused", "no_clobbering", "messages_checked"]
 
 [[setting]]
 id = "requests"
@@ -163,8 +163,8 @@ checks = ["tls_modern"]
 
 [[setting.group]]
 title = "Outside requests refused"
-line = "Another site, another program on this computer, or a false name can't make changes through your browser."
-checks = ["foreign_refused", "foreign_routes_refused", "neighbour_refused", "wrong_host_refused", "cors_closed"]
+line = "Another site, another program on this computer, or a false name can't make changes through your browser, or load your data as a script."
+checks = ["foreign_refused", "foreign_routes_refused", "neighbour_refused", "wrong_host_refused", "cors_closed", "no_jsonp", "scripts_same_signed_out"]
 
 [[setting.group]]
 title = "Reading changes nothing"
@@ -186,18 +186,18 @@ checks = ["signin_said", "signin_needed"]
 
 [[setting.group]]
 title = "Sessions begin and end properly"
-line = "Every sign-in gets a new session, it ends in time, and signing out really ends it."
-checks = ["session_renewed", "session_ends", "signed_out_ends", "signout_clears"]
+line = "Every sign-in gets a new session that can't be guessed, it ends in time, and signing out really ends it."
+checks = ["session_renewed", "session_unguessable", "session_ends", "signed_out_ends", "signout_clears"]
 
 [[setting.group]]
 title = "Guessing is held back"
-line = "Wrong passwords over and over are slowed or refused."
-checks = ["wrong_passwords_held"]
+line = "Wrong passwords over and over are slowed or refused, and no account a product ships with lets anyone in."
+checks = ["wrong_passwords_held", "no_default_accounts"]
 
 [[setting.group]]
 title = "Secrets stay secret"
-line = "A password or session never shows up in an answer, in what the server prints, or in its logs, and no secret is kept with the code."
-checks = ["secrets_unsaid", "no_secrets_committed"]
+line = "A password or session never shows up in an answer, in what the server prints, in its logs or in the browser's storage, and no secret is kept with the code."
+checks = ["secrets_unsaid", "no_secrets_committed", "storage_holds_no_secrets"]
 
 [[setting]]
 id = "asked"
@@ -214,13 +214,13 @@ checks = ["routes_declared", "changes_said"]
 
 [[setting.group]]
 title = "One door refuses the rest"
-line = "Every request passes one check before the app's code runs, and what is not declared is turned away."
-checks = ["inputs_through_door", "undeclared_refused", "limits_held", "malformed_no_fault"]
+line = "Every request passes one check before the app's code runs, and what is not declared, or is said twice, is turned away."
+checks = ["inputs_through_door", "undeclared_refused", "limits_held", "repeats_refused", "malformed_no_fault"]
 
 [[setting.group]]
 title = "Reads stay inside"
-line = "No reading route hands out a file from outside the server's own, calls or sends you to an address it is given, or runs what it is sent."
-checks = ["outside_files_kept", "no_fetch_on_read", "no_open_redirect", "no_command_on_read", "shells_declared", "no_code_from_data"]
+line = "No reading route hands out a file from outside the server's own, calls or sends you to an address it is given, or runs what it is sent, and no query, template or XML is built from what's sent."
+checks = ["outside_files_kept", "no_fetch_on_read", "no_open_redirect", "no_command_on_read", "shells_declared", "no_code_from_data", "queries_parameterized", "templates_fixed", "xml_safe"]
 
 [[setting.group]]
 title = "The pages keep to it"
@@ -706,7 +706,7 @@ plain = "A request that changes something, sent as another site would send it, i
 looks_for = "a cross-site request"
 why = "This is the server's own defence against forged requests, known as CSRF. The checks replay each changing request the way another site would have to send it and confirm the server says no. It still protects you if a cookie setting is wrong or a browser is old."
 unless = "An endpoint that other services are meant to call, such as a webhook from a download client. It should check a key or token of its own, and say so as its reason."
-asvs = ["3.5.1"]
+asvs = ["3.5.1", "3.5.2"]
 
 [check.foreign_routes_refused]
 guards = ["csrf"]
@@ -715,7 +715,7 @@ plain = "Every address the server has refuses a change sent from another site"
 looks_for = "a cross-site POST to each address"
 why = "The check above only replays the requests the page checks happen to make while clicking around. An address nobody clicked, such as an old endpoint or one only another tool calls, would never be tried. This one reads the addresses out of the server's own code and sends each a change the way another site would, so a forgotten endpoint that accepts it is found before an attacker finds it."
 unless = "An address other services are meant to post to, such as a webhook. It should check a key or token of its own, and the reason should say so. List it in the page checks' settings (routes_skip) rather than turning the whole check off."
-asvs = ["3.5.1"]
+asvs = ["3.5.1", "3.5.2"]
 
 [check.neighbour_refused]
 guards = ["csrf"]
@@ -835,7 +835,7 @@ plain = "Every sign-in gets a session of its own"
 looks_for = "a session chosen before signing in, or shared by two sign-ins"
 why = "If the server keeps a session cookie the browser already held, someone can plant a cookie in your browser first and then use the same session once you have signed in. The page checks sign in holding a made-up cookie and fail if it is kept, and sign in twice and fail if both get the same session."
 unless = "No good reason where there is a sign-in."
-asvs = ["7.2.4"]
+asvs = ["7.2.2", "7.2.4"]
 
 [check.session_ends]
 guards = ["signin"]
@@ -1009,7 +1009,7 @@ plain = "What is not declared is really refused"
 looks_for = "requests the table does not allow"
 why = "Reading the code shows the door is there. This check shows it works. The page checks ask the running server for an address that is not a route, ask each reading route with an input it does not declare, and send each changing route a body with an input it does not declare. Every one of them must be turned away. None of these requests is ever valid, so nothing is changed by trying."
 unless = "A project whose door only reports for now. Leave it out with that reason until the door refuses."
-asvs = ["2.2.1", "4.1.4"]
+asvs = ["2.2.1", "4.1.4", "15.3.3"]
 
 [check.limits_held]
 guards = ["input", "overload"]
@@ -1082,6 +1082,168 @@ looks_for = "shell=True, os.system, sh -c and the like"
 why = "Running a program with a list of arguments is safe, because each argument stays one argument. Handing a shell a whole line is different: the shell reads the line and runs whatever it says. A few tools need that, to run a command a project wrote in its own settings. Each file that does it must say what the line is made of, so a reviewer can see that no request's words can get in."
 unless = "Never left out. A file that really needs a shell is declared with the reason, under \"shells\" in tests/secureheaders.json."
 asvs = ["1.2.5"]
+
+[check.no_script_urls]
+guards = ["xss"]
+cwe = [79, 83]
+plain = "No link or form runs script"
+looks_for = "a javascript:, vbscript: or data: address in a link, form, frame or button"
+why = "A javascript: address in a link runs as code when it's clicked, and a data: one can open a page of its own. Either is how a value someone else wrote becomes a script in your page. The page checks look at every link, form, frame, embed and button on each page, as it's drawn and again after it has updated itself."
+unless = "No good reason. A button that does something is a button with a click handler."
+asvs = ["1.2.2"]
+
+[check.no_clobbering]
+guards = ["xss"]
+cwe = [79]
+plain = "No element stands in for the page's own"
+looks_for = "a form or picture named like a property of document, or a field named like one of its form's"
+why = "A form named \"cookie\" replaces document.cookie for every script on the page, and a field named \"submit\" replaces its form's submit. Markup that someone else wrote can then steer the page's own scripts (DOM clobbering). The page checks look at every name and id on each page."
+unless = "No good reason. Pick another name."
+asvs = ["3.2.3"]
+
+[check.storage_holds_no_secrets]
+guards = ["leaks", "signin"]
+cwe = [922]
+plain = "Nothing secret is kept in the browser's storage"
+looks_for = "a password, a cookie's value, a signed token or a secret-named value in localStorage, sessionStorage or IndexedDB"
+why = "Any script on the page can read the browser's storage, so one injected script takes whatever is there, and it stays after signing out. The page checks read everything each page keeps after it has drawn and updated itself, and look for the sign-in's password, any cookie's value, a signed token (JWT) and long values under names like token or secret."
+unless = "No good reason. Keep a session in an HttpOnly cookie."
+asvs = ["14.3.3"]
+
+[check.source_not_served]
+guards = ["leaks"]
+cwe = [527, 538]
+plain = "No server hands out what it's made from"
+looks_for = "/.git/HEAD, /.env and the like, and the project's own code and settings files, asked by their paths"
+why = "A server that serves a whole folder can hand out its own code, its settings and its version history, and with them passwords and the way in. The page checks ask each server for version control files, .env and .htpasswd, and each of the project's code and settings files by its path and by its name, and fail if the file itself comes back."
+unless = "No good reason."
+asvs = ["13.4.1", "13.4.7"]
+
+[check.no_listings]
+guards = ["leaks"]
+cwe = [548]
+plain = "No folder lists its files"
+looks_for = "an Index of or Directory listing page"
+why = "A folder that lists its files shows everything in it, including what no page links to: backups, old versions, files left behind. The page checks ask for each folder a page loaded a file from, and fail if the answer is a list of files."
+unless = "A folder of downloads that's meant to be browsed. Say which, and keep nothing else in it."
+asvs = ["13.4.3"]
+
+[check.no_dev_endpoints]
+guards = ["leaks", "build"]
+cwe = [489, 200]
+plain = "No debug, docs or monitoring page is left open"
+looks_for = "/docs, /swagger, /openapi.json, /metrics, /debug/pprof/, /actuator, /server-status and the like"
+why = "Frameworks add pages for developers: API docs, metrics, a profiler, a status page. Each tells a stranger how the app works, and some let them run things. The page checks ask each server for the usual addresses, and fail where one answers with anything but what an address that isn't there gets. One in the server's routes, or one the plan says is meant (\"exposed\" in tests/pagechecks.json, with why), is let be."
+unless = "One that's meant, such as metrics a monitor on the same network reads. Say so under \"exposed\" in tests/pagechecks.json instead of leaving the check out."
+asvs = ["13.4.5"]
+
+[check.no_jsonp]
+guards = ["isolation", "leaks"]
+cwe = [200]
+plain = "JSON is never sent as script"
+looks_for = "a JSON answer that turns into script when asked with ?callback="
+why = "JSONP wraps an answer in a function call so any site can load it with a script tag, and the browser sends your cookies with it, so another site reads your data. The page checks ask each JSON request a page made again with ?callback=, and fail if the answer comes back as script."
+unless = "No good reason. Cross-origin reads, where needed, go through CORS that names the sites."
+asvs = ["3.5.6"]
+
+[check.scripts_same_signed_out]
+guards = ["leaks"]
+cwe = [200]
+plain = "Scripts hold nothing from behind the sign-in"
+looks_for = "a script that differs with the session and without"
+why = "Another site can load your script with a script tag, and the browser sends your cookies with it. A script that puts your data in it hands that data to the other site (cross-site script inclusion). The page checks sign in, fetch each script the page loads with the session and without, and fail if they differ."
+unless = "No good reason. Data goes in a JSON answer, which other sites can't read."
+asvs = ["3.5.7"]
+
+[check.session_unguessable]
+guards = ["signin"]
+cwe = [331, 330]
+plain = "A session can't be guessed or made up"
+looks_for = "a session cookie under 128 bits, or one that still works with a character changed"
+why = "A session that's short, or that the server takes without checking, can be guessed or forged. The page checks sign in twice, work out the bits each new cookie holds from its length and the characters it uses, and change one character of the session to see it refused."
+unless = "No good reason."
+asvs = ["7.2.1", "7.2.3"]
+
+[check.no_default_accounts]
+guards = ["signin"]
+cwe = [1392]
+plain = "No ready-made account lets anyone in"
+looks_for = "admin/admin, admin/password, root/root and the like"
+why = "Attackers try the accounts products ship with before anything else. The page checks sign in with the usual ones and fail if any is let in. The plan's own test account is passed over."
+unless = "No good reason."
+asvs = ["6.3.2"]
+
+[check.repeats_refused]
+guards = ["input"]
+cwe = [235]
+plain = "A field sent twice is refused"
+looks_for = "a field twice in the address, or in the address and the body"
+why = "When a field arrives twice, one part of the app may read the first and another the last, so a check passes on one value and the action uses the other (HTTP parameter pollution). The page checks send each route a field twice, and the door must turn it away."
+unless = "A project whose door only reports for now. Leave it out with that reason until the door refuses."
+asvs = ["15.3.7"]
+
+[check.json_by_encoder]
+guards = ["xss"]
+cwe = [116]
+plain = "JSON is built by its encoder"
+looks_for = "JSON made by joining or formatting strings"
+why = "JSON built by gluing strings together breaks as soon as a value holds a quote, and what follows the quote is whatever the sender wrote. json.dumps, json.Marshal and JSON.stringify quote every value. The check reads the app's code for JSON made by hand."
+unless = "Never left out. A file that really must is declared with the reason, under \"hand_built\" in tests/secureheaders.json."
+asvs = ["1.2.3"]
+
+[check.queries_parameterized]
+guards = ["injection"]
+cwe = [89]
+plain = "Database queries take values beside them"
+looks_for = "SQL made by joining or formatting strings"
+why = "A query built by gluing in a value runs that value as SQL, so a sender can read or change any table (SQL injection). Placeholders hand the values to the database separately. The check reads the app's code for queries built by hand."
+unless = "Never left out. A file that really must build one is declared with the reason, under \"queries\" in tests/secureheaders.json."
+asvs = ["1.2.4"]
+
+[check.templates_fixed]
+guards = ["injection"]
+cwe = [1336]
+plain = "Templates are the app's own text"
+looks_for = "a template made from text joined on the spot"
+why = "A template engine runs what's in the template. Text joined into one before it's made becomes code, and can reach the server (template injection). The check reads the app's code for templates made from joined text."
+unless = "Never left out. A file that really must is declared with the reason, under \"templates\" in tests/secureheaders.json."
+asvs = ["1.3.7"]
+
+[check.xml_safe]
+guards = ["injection"]
+cwe = [611]
+plain = "XML can't reach outside itself"
+looks_for = "a parser told to resolve external entities, use the network or take any size"
+why = "An XML document can name a file or an address for the parser to fetch. A parser that does it lets a document read the server's files or call other machines (XXE). The default parsers don't; the check reads the app's code for one told to."
+unless = "Never left out. A file that really must is declared with the reason, under \"xml\" in tests/secureheaders.json."
+asvs = ["1.5.1"]
+
+[check.regex_linear]
+guards = ["overload"]
+cwe = [1333]
+plain = "No pattern can be made to run for ever"
+looks_for = "a repeat inside a repeat, such as (a+)+"
+why = "Python's and JavaScript's regular expressions try every way to match. A repeat inside a repeat can split some text in so many ways that one short line keeps the server busy for minutes (ReDoS). The check reads the app's patterns for groups whose passes can split text more than one way. Go's are linear and aren't read."
+unless = "Never left out. A file whose patterns only see short text of the app's own is declared with the reason, under \"regexes\" in tests/secureheaders.json."
+asvs = ["1.3.12"]
+
+[check.debug_off]
+guards = ["leaks", "build"]
+cwe = [489]
+plain = "No debug mode is left on"
+looks_for = "debug=True, DEBUG = True, Werkzeug's debugger, Go's net/http/pprof"
+why = "A debug mode shows the code and its values on every error, and some give a console that runs what's typed. The check reads the app's code for one turned on."
+unless = "Never left out. A file that turns one on only where nobody else can reach it is declared with the reason, under \"debug\" in tests/secureheaders.json."
+asvs = ["13.4.2"]
+
+[check.messages_checked]
+guards = ["isolation"]
+cwe = [346]
+plain = "Messages from other windows are checked"
+looks_for = "a message listener that never reads the sender's origin"
+why = "Any site that holds a window of yours, or that yours opened, can post it a message. A listener that doesn't check who sent it acts on a stranger's message. The check reads the app's scripts for message listeners that never look at the origin."
+unless = "Never left out. A file whose messages can do no harm from any site is declared with the reason, under \"messages\" in tests/secureheaders.json."
+asvs = ["3.5.5"]
 
 [check.asks_as_declared]
 guards = ["input"]
@@ -1288,17 +1450,22 @@ layers = [
 74 = "Improper Neutralization of Special Elements in Output Used by a Downstream Component ('Injection')"
 78 = "Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"
 79 = "Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"
+83 = "Improper Neutralization of Script in Attributes in a Web Page"
+89 = "Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')"
 95 = "Improper Neutralization of Directives in Dynamically Evaluated Code ('Eval Injection')"
 116 = "Improper Encoding or Escaping of Output"
 200 = "Exposure of Sensitive Information to an Unauthorized Actor"
 203 = "Observable Discrepancy"
 209 = "Generation of Error Message Containing Sensitive Information"
+235 = "Improper Handling of Extra Parameters"
 250 = "Execution with Unnecessary Privileges"
 287 = "Improper Authentication"
 306 = "Missing Authentication for Critical Function"
 307 = "Improper Restriction of Excessive Authentication Attempts"
 326 = "Inadequate Encryption Strength"
 327 = "Use of a Broken or Risky Cryptographic Algorithm"
+330 = "Use of Insufficiently Random Values"
+331 = "Insufficient Entropy"
 346 = "Origin Validation Error"
 352 = "Cross-Site Request Forgery (CSRF)"
 384 = "Session Fixation"
@@ -1306,14 +1473,19 @@ layers = [
 430 = "Deployment of Wrong Handler"
 436 = "Interpretation Conflict"
 477 = "Use of Obsolete Function"
+489 = "Active Debug Code"
 494 = "Download of Code Without Integrity Check"
 497 = "Exposure of Sensitive System Information to an Unauthorized Control Sphere"
 502 = "Deserialization of Untrusted Data"
 524 = "Use of Cache Containing Sensitive Information"
 525 = "Use of Web Browser Cache Containing Sensitive Information"
+527 = "Exposure of Version-Control Repository to an Unauthorized Control Sphere"
 532 = "Insertion of Sensitive Information into Log File"
+538 = "Insertion of Sensitive Information into Externally-Accessible File or Directory"
+548 = "Exposure of Information Through Directory Listing"
 598 = "Use of GET Request Method With Sensitive Query Strings"
 601 = "URL Redirection to Untrusted Site ('Open Redirect')"
+611 = "Improper Restriction of XML External Entity Reference"
 613 = "Insufficient Session Expiration"
 614 = "Sensitive Cookie in HTTPS Session Without 'Secure' Attribute"
 650 = "Trusting HTTP Permission Methods on the Server Side"
@@ -1333,3 +1505,6 @@ layers = [
 1022 = "Use of Web Link to Untrusted Target with window.opener Access"
 1104 = "Use of Unmaintained Third Party Components"
 1275 = "Sensitive Cookie with Improper SameSite Attribute"
+1333 = "Inefficient Regular Expression Complexity"
+1336 = "Improper Neutralization of Special Elements Used in a Template Engine"
+1392 = "Use of Default Credentials"

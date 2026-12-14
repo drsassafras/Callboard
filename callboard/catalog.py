@@ -60,13 +60,10 @@ READS = {"types": {"Python": ("pyright", "ruff", "mypy")},
          "dhtml": {"JavaScript": ("typescript",), "HTML": ("axe", "pages")},
          "build": {"shell": ("shellcheck",), "workflows": ("actionlint",), "Docker": ("hadolint",)}}
 
-# What each tool can be applied to, by the part found here it checks (its language, its kind of file): a tool whose part
-# the project hasn't got is unavailable — it'd find nothing to check. (Still the person's to add: the page says why not.)
-APPLIES = {"types": {"Python": ("pyright", "ruff", "mypy", "flake8", "pylint", "black", "isort", "pydocstyle", "bandit"), "Go": ("govet", "gosec"),
-                     "Java": ("pmd",), "Kotlin": ("ktlint",), "C#": ("dotnetformat",), "Ruby": ("rubocop",), "PHP": ("phplint",), "Rust": ("clippy",),
-                     "Swift": ("swiftformat",), "C/C++": ("clangtidy",), "Perl": ("perlwarn",), "Lua": ("luacheck",)},   # (install.LINTED's, by what each reads)
-           "dhtml": {"CSS": ("stylelint",), "JavaScript": ("eslint", "typescript"), "HTML": ("htmlvalidate", "axe", "pages")},
-           "build": {"shell": ("shellcheck",), "workflows": ("actionlint",), "Docker": ("hadolint",)}}
+# What each tool with no toggle of its own can be applied to, by the part found here it checks (its kind of file): a tool
+# whose part the project hasn't got is unavailable — it'd find nothing to check. (Still the person's to add: the page
+# says why not.) A tool with a toggle says it there (policy.Setting's needs, held by policy.unavailable): never here too.
+APPLIES = {"build": {"shell": ("shellcheck",), "workflows": ("actionlint",), "Docker": ("hadolint",)}}
 
 
 def tool_pins(root: str) -> dict[str, dict]:
@@ -354,13 +351,15 @@ def _entry(e: dict, cid: str, i: dict | None, here: dict[str, list[dict]], pins:
     for t in tools:
         t["used"] = t["id"] in used
         t["on"] = bool(i and i["enabled"]) and (on.get(t["option"], True) if t["option"] else True)   # (ticked: it runs, so it's fetched)
-        # available (something here for it to check) or not, and why not: the parts it checks, none of them here
+        # available (something here for it to check) or not, and why not: its toggle's (policy.unavailable, the one test
+        # every setting is held to), else the parts it checks (APPLIES), none of them here
+        s = sch.settings.get(t["id"]) if sch else None
         wants = [what for what, ids in (APPLIES.get(cid) or {}).items() if t["id"] in ids]
         if cid == "unit":
-            wants = [t["name"]] if t["id"] not in parts else []
             t["applies"], t["why_not"] = t["id"] in parts, "" if t["id"] in parts else f"no {t['name']} tests here: it would have nothing to run"
-        elif t["id"] == "typescript" and "typescript" not in used:
-            t["applies"], t["why_not"] = False, "needs a jsconfig.json or tsconfig.json: this project has neither, so it would find nothing to check"
+        elif s is not None and s.needs:
+            t["why_not"] = policy.unavailable(s, root)
+            t["applies"] = not t["why_not"]
         else:
             t["applies"] = not wants or any(w in parts for w in wants)
             t["why_not"] = "" if t["applies"] else f"for {' and '.join(wants)}: this project has none, so it would find nothing to check"

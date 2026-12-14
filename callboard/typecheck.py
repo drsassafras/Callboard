@@ -248,7 +248,7 @@ def standards_on(rules) -> list[str]:
     project with Python (they're its standards: a project of Go alone holds none)."""
     if not checks.project_files("*.py"):
         return []
-    return [k for k in standards.catalog() if checks.ticked(rules, k)]
+    return [k for k in standards.catalog("typecheck") if checks.ticked(rules, k)]
 
 
 def standards_check(on: list[str]) -> Outcome:

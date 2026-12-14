@@ -72,7 +72,7 @@ I18N = Schema("i18n", "Translations", {
     "text_calls": Setting("list", "the calls a script passes a text through (T, H)"),
     "marker_calls": Setting("list", "the calls that mark a text for translating where it's written (N)"),
     "plural_calls": Setting("list", "the calls a script passes a plural's two forms through (P, PH)"),
-    "python_calls": Setting("list", "the calls Python passes a text through (M)"),
+    "python_calls": Setting("list", "the calls Python passes a text through (M)", needs=("Python",)),
     "leftover_scripts": Setting("list", "the scripts looked through for English that isn't passed through a call (where it isn't said: every script that has texts)", detect="leftover_scripts"),
     "base": Setting("text", "the language the code is written in (en)"),
     "variants": Setting("list", "catalogs that only hold the texts whose spelling differs from the base language's (its regions: en-US, en-GB)", detect="variants"),
@@ -124,10 +124,10 @@ UPKEEP = Schema("upkeep", "Dependencies", {
     "hold": Setting("list", "dependencies meant to stay where they are, a line each: \"<name>: <version> [why]\" — 4.x stays on major 4, "
                     "4.17.x takes patches only, 4.17.21 stays until upstream passes it", detect="hold"),
     "decisions": Setting("list", "CVEs decided, a line each: \"<its ID>: <replace, patch, fork or not reachable>, <the date>, <why>\""),
-    "images": Setting("list", "the image each branch publishes, a line each: \"<branch>: <image>\" (looked at when the project's own can't be built here)"),
-    "packages": Setting("list", "the package.json files kept (found by themselves when not named)", detect="package_files"),
-    "requirements": Setting("list", "the files Python's pins are read from (requirements*.txt and pyproject.toml when not named)", detect="requirements"),
-    "dockerfile": Setting("text", "the Dockerfile whose base images are kept (Dockerfile when not named)", detect="dockerfile"),
+    "images": Setting("list", "the image each branch publishes, a line each: \"<branch>: <image>\" (looked at when the project's own can't be built here)", needs=("Docker",)),
+    "packages": Setting("list", "the package.json files kept (found by themselves when not named)", detect="package_files", needs=("package.json",)),
+    "requirements": Setting("list", "the files Python's pins are read from (requirements*.txt and pyproject.toml when not named)", detect="requirements", needs=("a requirements file", "pyproject.toml")),
+    "dockerfile": Setting("text", "the Dockerfile whose base images are kept (Dockerfile when not named)", detect="dockerfile", needs=("Docker",)),
 }, "The dependencies: what's current, what's behind, and the CVEs.")
 
 STYLE = Schema("style", "Wardrobe", {

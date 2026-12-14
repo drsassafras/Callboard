@@ -294,6 +294,7 @@ def _python(files: list[str], has: set[str]) -> bool:
                                                          or any(f.startswith(("tests/", "test/")) and f.endswith(".py") for f in files))
 
 
+@memo.kept   # (asked by the Integrations page's list and by each setting's availability: worked out once a read)
 def evidence(root: str, files: list[str] | None = None) -> dict[str, list[dict]]:
     """What callboard init finds here, by the catalogue entry it adds for it: each [{"what", "from", "needs", "option"}] —
     ``what`` one of the entry's languages (catalog.toml's langs: "Go"), ``from`` the files that say so ("go.mod · 68
