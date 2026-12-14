@@ -1,6 +1,7 @@
 # The standards: the PEPs Code Validation (callboard/typecheck.py) can hold a project's Python to (and, after them, the
-# wider rule sets that are no PEP's: the likely bugs, the dead code), each one a toggle of
-# its own in [types] (callboard.toml), read through the check tools' shared code (callboard/checks.py's SCHEMA, from here).
+# wider rule sets that are no PEP's: the likely bugs, the dead code, the strict inference, the complexity cap), each one
+# a toggle of its own in [types] (callboard.toml), read through the check tools' shared code (callboard/checks.py's
+# SCHEMA, from here).
 # The Integrations page lists them under Code Validation with each one's ``why``; a project turns one off, a person's
 # callboard.local.toml turns more on (never off: it only tightens). callboard/standards.py reads this file.
 #
@@ -12,11 +13,14 @@
 #   ruff      the Ruff rules that check it, added to the project's own (ruff check --extend-select): its ruff.toml's
 #             ignores and per-file-ignores still hold, as its # noqa comments do
 #   ignore    Ruff rules of those it leaves out (they say something the standard doesn't ask for)
+#   limits    Ruff's settings its rules are run at ({"lint.<linter>.<setting>" = value}), each one the project's own
+#             Ruff settings don't set already (those hold as the project set them)
 #   preview   Ruff's rules for it are still its preview ones: run with --preview, each of them named outright
 #   check     the Standards check that holds it (callboard/standards.py), where Ruff has no rule for it
 #   source    in place of pep, for one that's no PEP's: the linters' rule sets it's drawn from, as the page says them
-#   pyright   pyright's rules it turns on ({rule = level}), laid over the project's pyrightconfig.json for the run;
-#             a rule the project's own settings already set is left as they set it
+#   pyright   pyright's rules it turns on ({rule = level}, or {setting = true} for one of its strict inference
+#             settings), laid over the project's pyrightconfig.json for the run; a rule the project's own settings
+#             already set is left as they set it
 #
 # Order is the page's.
 
@@ -146,3 +150,20 @@ about = "A variable, import or private function nothing reads, an isinstance or 
 why = "Code that does nothing still has to be read and kept: what the types prove can't happen is said where it's written, and goes."
 on = false
 pyright = { reportUnusedVariable = "warning", reportUnusedImport = "warning", reportUnusedFunction = "warning", reportUnnecessaryIsInstance = "warning", reportUnnecessaryComparison = "warning", reportDeprecated = "warning" }
+
+[strict_inference]
+title = "Strict type inference"
+source = "pyright's strict checks"
+about = "A list, dict or set whose items are of different types, or a parameter given None but not typed to take it"
+why = "What a literal holds is said where it's made, and a default of None is in the parameter's type: a wrong item or a missed None is caught where it's written, not inferred away."
+on = false
+pyright = { strictListInference = true, strictDictionaryInference = true, strictSetInference = true, strictParameterNoneValue = true }
+
+[complexity]
+title = "Complexity cap"
+source = "Ruff's mccabe and pylint rules"
+about = "A function with more than 40 paths through it, or more than 150 statements"
+why = "A function past these is too much to hold in mind at once: each part is easier to read, test and change as a function of its own."
+on = false
+ruff = ["C901", "PLR0915"]
+limits = { "lint.mccabe.max-complexity" = 40, "lint.pylint.max-statements" = 150 }

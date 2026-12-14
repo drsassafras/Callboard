@@ -2125,6 +2125,20 @@ def _check(self: Config) -> list[str]:
                 s = sch.settings.get(k) if sch else None
                 if s is not None and (why := bars_clash(s, v)):
                     raise ConfigError(f"{where} {k}: {why}")
+    _check_gates(self)
+    for id_, spec in (self.own.get("integrations") or {}).items():
+        extra = sorted(set(spec) - set(SPEC_KEYS)) if isinstance(spec, dict) else []
+        if extra:
+            raise ConfigError(f"[integrations.{id_}] {extra[0]}: not a word of an integration's place on the board ({', '.join(SPEC_KEYS)})")
+    _check_runs(self)
+    ids = _check_order(self)
+    _check_tables(self, ids)
+    return []
+
+
+def _check_gates(self: Config) -> None:
+    """[gate]: each gate's branches, tags and git events, no kind of tag in two gates, and no integration's rules for a
+    gate the project doesn't use."""
     gates = self.own.get("gate", {})
     if not isinstance(gates, dict):
         raise ConfigError(f"[gate]: a table for each gate ({', '.join(f'[gate.{g}]' for g in STAGES)})")
@@ -2148,10 +2162,10 @@ def _check(self: Config) -> list[str]:
         for k, v in table.items():
             if k in STAGES and isinstance(v, dict) and k not in used:
                 raise ConfigError(f"[{id_}.{k}]: the project doesn't use the {k} gate (no branch or tag belongs to it: [gate.{k}])")
-    for id_, spec in (self.own.get("integrations") or {}).items():
-        extra = sorted(set(spec) - set(SPEC_KEYS)) if isinstance(spec, dict) else []
-        if extra:
-            raise ConfigError(f"[integrations.{id_}] {extra[0]}: not a word of an integration's place on the board ({', '.join(SPEC_KEYS)})")
+
+
+def _check_runs(self: Config) -> None:
+    """[gates] (git's runs: each one's diff and base) and [github]."""
     self.pinned()   # ([gates] focus: a gate's name, or auto)
     for run, spec in self.table("gates").items():
         if run == "focus":
@@ -2165,6 +2179,10 @@ def _check(self: Config) -> list[str]:
     for k, v in self.table("github").items():
         if k != "enabled" or not isinstance(v, bool):
             raise ConfigError("[github]: enabled = true or false (whether GitHub runs the gates)")
+
+
+def _check_order(self: Config) -> set[str]:
+    """Each integration's after, stop_with and follows: integrations there are. The integrations' ids."""
     ids = {i["id"] for i in self.integrations(all_=True)}
     for i in self.integrations(all_=True):
         for a in i["after"] + i["stop_with"]:
@@ -2173,6 +2191,11 @@ def _check(self: Config) -> list[str]:
         for a in i["follows"]:
             if a not in ids or a == i["id"]:
                 raise ConfigError(f"[integrations.{i['id']}] follows = {a!r}: no such integration")
+    return ids
+
+
+def _check_tables(self: Config, ids: set[str]) -> None:
+    """The tables beside the integrations ([tour], ignored, catalog, templates), and none the file doesn't have."""
     if self.table("tour"):
         tour_check(self.table("tour"))
     if "ignored" in self.data:   # (what each integration's settings were offered and turned down: callboard/detect.py)
@@ -2193,7 +2216,6 @@ def _check(self: Config) -> list[str]:
     for k in self.data:
         if k not in known:
             raise ConfigError(f"[{k}]: not a table of {FILE} (an integration's rules go under its id in [integrations])")
-    return []
 
 
 

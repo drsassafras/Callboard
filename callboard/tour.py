@@ -176,6 +176,32 @@ def check(data: dict, id_: str = "") -> list[str]:
             bad.append(f"[{k}]: not a table of a formula")
     got = data.get("formula")
     f: dict = got if isinstance(got, dict) else {}
+    bad += _formula_problems(f, id_)
+    bad += _shows_problems(data)
+    got = data.get("settings")
+    settings: dict = got if isinstance(got, dict) else {}
+    bad += _settings_problems(settings)
+    sample = {k: ("x" if not isinstance(s, dict) or s.get("type") not in LISTS else ["x"]) for k, s in settings.items()}
+    bad += _copy_problems(data, settings, sample)
+    bad += _steps_problems(data, sample)
+    detect = data.get("detect", {})
+    if not isinstance(detect, dict) or set(detect) - {"files"} or not all(isinstance(x, str) for x in detect.get("files", [])):
+        bad.append("[detect] files: a list of globs")
+    tested = data.get("tested", {})
+    if not isinstance(tested, dict) or set(tested) - {"on", "with"}:
+        bad.append("[tested]: on (the systems it was run against) and with (what they need)")
+    elif f.get("status") == "tested" and not tested.get("on"):
+        bad.append("[formula] status = \"tested\": [tested] on says which systems it was run against")
+    setup = data.get("setup", {})
+    if not isinstance(setup, dict) or set(setup) - SETUP or not all(isinstance(v, str) and v and SAID.fullmatch(v) for v in setup.values()):
+        bad.append(f"[setup]: {', '.join(sorted(SETUP))}, each one line of text, without double quotes, # or \\")
+    bad += _discover_problems(data, settings, sample)
+    return bad
+
+
+def _formula_problems(f: dict, id_: str) -> list[str]:
+    """What's wrong with a formula's [formula] table: its keys, id, words, status and logo."""
+    bad: list[str] = []
     for k in f:
         if k not in FORMULA_KEYS:
             bad.append(f"[formula] {k}: not a key of a formula ({', '.join(sorted(FORMULA_KEYS))})")
@@ -193,6 +219,12 @@ def check(data: dict, id_: str = "") -> list[str]:
         bad.append(f"[formula] logo = {f['logo']!r}: an SVG of callboard/formulas/logos/ (its file's name)")
     if "logo" in f and not f.get("brand"):
         bad.append("[formula] logo: its brand too (the name the logo stands for)")
+    return bad
+
+
+def _shows_problems(data: dict) -> list[str]:
+    """What's wrong with a formula's [shows] (where the name it shows is read, here and on the remote)."""
+    bad: list[str] = []
     shows = data.get("shows")
     said = {k: v for k, v in shows.items() if k != "remote"} if isinstance(shows, dict) else None
     if shows is not None and (said is None or set(said) != {"from", "key"}
@@ -201,8 +233,12 @@ def check(data: dict, id_: str = "") -> list[str]:
     reads = shows.get("remote", {}) if isinstance(shows, dict) else {}
     if not isinstance(reads, dict) or set(reads) - set(READS) or not all(isinstance(v, str) and READ.fullmatch(v) for v in reads.values()):
         bad.append(f"[shows.remote]: {', '.join(READS)}, each \"<a JSON file on the remote>: <its key>\" ({{setting}} filled in)")
-    got = data.get("settings")
-    settings: dict = got if isinstance(got, dict) else {}
+    return bad
+
+
+def _settings_problems(settings: dict) -> list[str]:
+    """What's wrong with a formula's [settings]: each one's name, type, keys and words, and the SSH connection's."""
+    bad: list[str] = []
     for k, s in settings.items():
         if not re.fullmatch(r"[a-z_]+", k) or k == "formula":
             bad.append(f"[settings] {k}: a setting's name is lower-case letters and _ (and not \"formula\")")
@@ -231,7 +267,12 @@ def check(data: dict, id_: str = "") -> list[str]:
     for k, t in (("host", "host"), ("user", "user"), ("port", "port"), ("web_port", "port")):
         if isinstance(settings.get(k), dict) and settings[k].get("type") != t:
             bad.append(f"[settings] {k}: its type is {t}")
-    sample = {k: ("x" if not isinstance(s, dict) or s.get("type") not in LISTS else ["x"]) for k, s in settings.items()}
+    return bad
+
+
+def _copy_problems(data: dict, settings: dict, sample: dict) -> list[str]:
+    """What's wrong with a formula's [copy]: its keys, and the settings its dest, paths and exclude are filled from."""
+    bad: list[str] = []
     copy = data.get("copy")
     if not isinstance(copy, dict):
         bad.append("[copy]: missing (dest, paths)")
@@ -258,6 +299,12 @@ def check(data: dict, id_: str = "") -> list[str]:
                         bad.append(str(e))
                 elif isinstance(text, str) and text[1:-1] not in settings:
                     bad.append(f"[copy] {k}: {text} isn't one of the formula's settings")
+    return bad
+
+
+def _steps_problems(data: dict, sample: dict) -> list[str]:
+    """What's wrong with a formula's [steps]: each step's keys, commands and words."""
+    bad: list[str] = []
     steps = data.get("steps", {})
     if not isinstance(steps, dict) or not isinstance(steps.get("activate"), dict):
         bad.append("[steps.activate]: missing (the restart: what makes the remote run what was copied)")
@@ -276,29 +323,19 @@ def check(data: dict, id_: str = "") -> list[str]:
             if not isinstance(words, list) or (k == "run" and not words) or not all(isinstance(w, str) and w for w in words):
                 bad.append(f"[steps.{name}] {k}: a list of words (the command and its arguments), never a shell line")
                 continue
-            for w in words:
-                try:
-                    if not WORD.fullmatch(_fill(w, sample, f"[steps.{name}] {k}")):
-                        bad.append(f"[steps.{name}] {k}: {w!r} has a letter a command's word can't (letters, digits, _ @ % + = : , . / -)")
-                except FormulaError as e:
-                    bad.append(str(e))
+            bad += _words_problems(f"[steps.{name}] {k}", words, sample)
         if "says" in step and (not isinstance(step["says"], str) or not SAID.fullmatch(step["says"])):
             bad.append(f"[steps.{name}] says: one line of text, without double quotes, # or \\")
         if not isinstance(step.get("login_shell", False), bool):
             bad.append(f"[steps.{name}] login_shell: true or false")
         if "wait" in step and (isinstance(step["wait"], bool) or not isinstance(step["wait"], int) or not 0 < step["wait"] <= 900):
             bad.append(f"[steps.{name}] wait: seconds, 1 to 900")
-    detect = data.get("detect", {})
-    if not isinstance(detect, dict) or set(detect) - {"files"} or not all(isinstance(x, str) for x in detect.get("files", [])):
-        bad.append("[detect] files: a list of globs")
-    tested = data.get("tested", {})
-    if not isinstance(tested, dict) or set(tested) - {"on", "with"}:
-        bad.append("[tested]: on (the systems it was run against) and with (what they need)")
-    elif f.get("status") == "tested" and not tested.get("on"):
-        bad.append("[formula] status = \"tested\": [tested] on says which systems it was run against")
-    setup = data.get("setup", {})
-    if not isinstance(setup, dict) or set(setup) - SETUP or not all(isinstance(v, str) and v and SAID.fullmatch(v) for v in setup.values()):
-        bad.append(f"[setup]: {', '.join(sorted(SETUP))}, each one line of text, without double quotes, # or \\")
+    return bad
+
+
+def _discover_problems(data: dict, settings: dict, sample: dict) -> list[str]:
+    """What's wrong with a formula's [discover]: the system, the app and the sign-in."""
+    bad: list[str] = []
     discover = data.get("discover", {})
     for name, d in (discover.items() if isinstance(discover, dict) else [("", None)]):
         if name not in DISCOVER or not isinstance(d, dict) or set(d) - DISCOVER.get(name, set()):
@@ -313,16 +350,23 @@ def check(data: dict, id_: str = "") -> list[str]:
             if not isinstance(words, list) or (k == "run" and not words) or not all(isinstance(w, str) and w for w in words):
                 bad.append(f"[discover.{name}] {k}: a list of words (the command and its arguments), never a shell line")
                 continue
-            for w in words:
-                try:
-                    if not WORD.fullmatch(_fill(w, sample, f"[discover.{name}] {k}")):
-                        bad.append(f"[discover.{name}] {k}: {w!r} has a letter a command's word can't (letters, digits, _ @ % + = : , . / -)")
-                except FormulaError as e:
-                    bad.append(str(e))
+            bad += _words_problems(f"[discover.{name}] {k}", words, sample)
         if name == "system" and (not isinstance(d.get("says"), str) or not d["says"] or not SAID.fullmatch(d["says"])):
             bad.append("[discover.system] says: the system's name, one line of text")
         if name == "app" and d.get("setting") not in settings:
             bad.append("[discover.app] setting: the setting that names the app")
+    return bad
+
+
+def _words_problems(where: str, words: list[str], sample: dict) -> list[str]:
+    """What's wrong with a command's words (``where`` names it): each a word a command can take, its {setting}s filled."""
+    bad: list[str] = []
+    for w in words:
+        try:
+            if not WORD.fullmatch(_fill(w, sample, where)):
+                bad.append(f"{where}: {w!r} has a letter a command's word can't (letters, digits, _ @ % + = : , . / -)")
+        except FormulaError as e:
+            bad.append(str(e))
     return bad
 
 
@@ -663,7 +707,7 @@ def facts(shared: dict, local: dict, root: str) -> dict:
                        "tested_on": list(f.get("tested", {}).get("on", [])), "fits": fits(f, root),
                        "settings": [{"name": k, "type": s["type"], "list": s["type"] in LISTS, "computer": k in COMPUTERS,
                                      "default": s.get("default"), "from": s.get("from", ""), "id": setting_id(id_, k)} for k, s in f["settings"].items()]})
-    out = {"formulas": listed, "default": DEFAULT, "shared": shared, "local": local,
+    out: dict[str, Any] = {"formulas": listed, "default": DEFAULT, "shared": shared, "local": local,
            "set_up": set_up(table), "off": table.get("enabled") is False, "push": None, "error": "", "remotes": [], "default_remote": ""}
 
     def push(t: dict) -> dict:
@@ -676,7 +720,7 @@ def facts(shared: dict, local: dict, root: str) -> dict:
             validate(table)
             out["default_remote"] = default_remote(table)
             for name, one in remotes(table).items():
-                r = {"name": name, "default": name == out["default_remote"], "on": _on(one), "off": one.get("enabled") is False, "push": None, "error": ""}
+                r: dict[str, Any] = {"name": name, "default": name == out["default_remote"], "on": _on(one), "off": one.get("enabled") is False, "push": None, "error": ""}
                 try:
                     r["push"] = push({**_resolve({k: v for k, v in one.items() if k != "enabled"}, root, f"[tour.remotes.{name}]"), "remote": name})
                 except FormulaError as e:

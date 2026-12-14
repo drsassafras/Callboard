@@ -118,6 +118,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from typing import Any
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.dirname(HERE)   # (the callboard install: its ``callboard`` package is this folder)
@@ -534,7 +535,6 @@ def _themes_read(src: str):
     """themes.py's data — its names set to plain values (BUILT_IN, AUTHORED, FOLLOWS, _FONT_STACK and what they're made of: literals, the
     names before them, dict(name, **{…})) — worked out from the source alone; what isn't plain data is left out."""
     import types
-    from typing import Any
     env: dict = {}
 
     def value(node: ast.AST) -> Any:
@@ -898,7 +898,7 @@ def finder(look: str, value) -> dict:
             if feature in MEDIA:
                 media[MEDIA[feature][0]] = MEDIA[feature][1]
         parts = [_STATE.sub("", p).strip() or "body" for p in sel.split(",")]
-        out = {"how": "selector", "selectors": parts, "width": width}
+        out: dict[str, object] = {"how": "selector", "selectors": parts, "width": width}
         opens = [k for k, pat in OPENS.items() if any(pat.search(p) for p in parts)]
         if opens:
             out["open"] = opens[0]
@@ -1486,7 +1486,7 @@ def _no_playwright() -> str:
     return "" if got.returncode == 0 else (got.stderr.strip().splitlines() or ["it isn't found"])[0]
 
 
-MOVED = [0.0, ""]   # (when the sample last moved, and what it was doing: review's /live says how long it's been quiet)
+MOVED: list[Any] = [0.0, ""]   # (when the sample last moved, and what it was doing: review's /live says how long it's been quiet)
 
 
 def _moved(doing: str) -> None:
@@ -2320,6 +2320,65 @@ def approve_looks(items: list, ids, now: dict, guide_path: str = GUIDE, keep=Non
 IDLE = 3600   # seconds the review page waits unused before it closes (opened from callboard's board, there's no Ctrl-C)
 
 
+def _watch_review(ended, stop, cur: dict, wait: float) -> None:
+    """What the review page waits on, said on the terminal when it doesn't come within ``wait``: the sample quiet, or
+    the page not reading what's new; once each time, and again only after it's moved."""
+    told = {"quiet": 0.0, "unread": 0.0}
+    while not ended.wait(min(5.0, wait / 3)) and not stop.is_set():
+        now = time.time()
+        if cur["making"] and now - MOVED[0] >= wait and told["quiet"] != MOVED[0]:
+            told["quiet"] = MOVED[0]
+            print(f"The sample has said nothing for {round(now - MOVED[0])} s (it was {MOVED[1] or 'starting'}): still waiting on it. "
+                  "If the page gives up, it says what its browser saw here.", flush=True)
+        moved = cur.get("moved", 0.0)
+        if cur["v"] > cur.get("served", 0) and now - moved >= wait and told["unread"] != moved:
+            told["unread"] = moved
+            print(f"The page hasn't read the sample's newest changes in {round(now - moved)} s (it has {cur.get('served')} of "
+                  f"{cur['v']}): if it gives up, it says what its browser saw here.", flush=True)
+
+
+def _stop_sampling(workers: list) -> None:
+    """The review page closed before the sample was made: it stops, and leaves the last one as it was."""
+    if any(w.is_alive() for w in workers):
+        print("Stopping the sample (the page was closed before it was made)…", flush=True)
+        for w in workers:
+            if w.is_alive():
+                w.join(60)
+
+
+def _made_in(folder: str) -> tuple[dict, str]:
+    """A sample as it was made in ``folder``: what it shows, and its page ({} and "" where there's none to read)."""
+    try:
+        with open(os.path.join(folder, "sample.json"), encoding="utf-8") as f:
+            made = json.load(f)
+        with open(os.path.join(folder, "index.html"), encoding="utf-8") as f:
+            page = f.read()
+    except (OSError, ValueError):
+        return {}, ""
+    return made, page
+
+
+def _starting(said: str, redraw: bool) -> tuple[list, dict, str]:
+    """The page while the sample's made from the start: the looks that wait named on it at once (and what it says if
+    the sample can't be made: each still named, not a page of zeros). ``redraw``: with its Re-draw button."""
+    try:
+        diff = pending()
+        waiting = [{"state": st, "look": k} for st in ("new", "changed", "gone") for k in sorted(diff[st])]
+    except Exception:   # noqa: BLE001 — (only what the page says while it waits: the sample finds them all the same)
+        waiting = []
+    return waiting, {"items": []}, page_html([], {}, "", None, True, None, total=len(waiting), waiting=waiting, making=said,
+                                             redraw=redraw)[0]
+
+
+def _making_said(st: dict, n: int, total: int) -> str:
+    """What the page says while the sample's made: how many of its looks are ready, or, once it's stuck, why."""
+    if not st.get("stuck"):
+        return (f"Making the sample: {n} of {total} look{'s' if total != 1 else ''} ready. The rest show here as soon as their "
+                "pictures are taken.")
+    return (f"The sample couldn't be made: {st.get('why') or "what 'callboard tool style review' said has why"}. {n} of {total} "
+            f"are here to approve; for the rest, close this page and run '{REVIEW}' again.")
+
+
 def review(out: str = SAMPLE, terminal: str = "screen", open_browser: bool = True, guide_path: str = GUIDE,
            ready=None, log: str | None = None, idle: float = IDLE, gone: tuple[float, float] = (3.0, 10.0), step: bool = False,
            make=None, wait: float = devpage.WAIT, redraw=None) -> int:
@@ -2343,35 +2402,16 @@ def review(out: str = SAMPLE, terminal: str = "screen", open_browser: bool = Tru
     if refused is not None:
         return refused
 
-    def made_in(folder):
-        try:
-            with open(os.path.join(folder, "sample.json"), encoding="utf-8") as f:
-                made = json.load(f)
-            with open(os.path.join(folder, "index.html"), encoding="utf-8") as f:
-                page = f.read()
-        except (OSError, ValueError):
-            return {}, ""
-        return made, page
-    def starting(said: str) -> tuple[list, dict, str]:
-        """The page while the sample's made from the start: the looks that wait named on it at once (and what it says if
-        the sample can't be made: each still named, not a page of zeros)."""
-        try:
-            diff = pending()
-            waiting = [{"state": st, "look": k} for st in ("new", "changed", "gone") for k in sorted(diff[st])]
-        except Exception:   # noqa: BLE001 — (only what the page says while it waits: the sample finds them all the same)
-            waiting = []
-        return waiting, {"items": []}, page_html([], {}, "", None, True, None, total=len(waiting), waiting=waiting, making=said,
-                                                 redraw=redraw is not None)[0]
     cur_waiting: list = []
     if make is None:
-        made, page = made_in(out)
+        made, page = _made_in(out)
         if not page or "items" not in made:
             print(f"There's no sample to review, and no look waits for approval (when one does, '{REVIEW}' makes it).", file=sys.stderr)
             return 1
         if redraw is not None:   # (the sample's own page, with the Re-draw button: drawn here as page_html draws it)
             page = _with_redraw(page)
     else:   # (the page at once, the sample on its way: the looks that wait named on it from the start)
-        cur_waiting, made, page = starting("Making the sample: the demos are starting. Each change shows here as soon as its pictures are taken.")
+        cur_waiting, made, page = _starting("Making the sample: the demos are starting. Each change shows here as soon as its pictures are taken.", redraw is not None)
     # its pictures, as they were when it opened: a sample made again meanwhile (callboard's board, say) replaces the
     # folder's, and the page open here would lose its own (and, while it's made here, each as it's taken)
     pictures = tempfile.mkdtemp(prefix="style-review-")
@@ -2391,7 +2431,7 @@ def review(out: str = SAMPLE, terminal: str = "screen", open_browser: bool = Tru
     lock = threading.Lock()
     ended = threading.Event()
     approved = [0]               # (how many approved here: what a step on callboard's board says once it's closed)
-    cur = {"page": page, "made": made, "v": 0, "making": make is not None}   # (what the page is now: drawn again as the sample's made)
+    cur: dict[str, Any] = {"page": page, "made": made, "v": 0, "making": make is not None}   # (what the page is now: drawn again as the sample's made)
     stop = threading.Event()     # (the page closed while the sample's made: it stops)
 
     def html(token: str) -> str:
@@ -2429,10 +2469,7 @@ def review(out: str = SAMPLE, terminal: str = "screen", open_browser: bool = Tru
         shots = {k: v for k, v in st["shots"].items() if int(k) in st["done"]}
         take(st["folder"], {p[k] for ps in shots.values() for p in ps for k in ("before", "after", "diff") if p.get(k)})
         n, total = len(items), len(st["items"])
-        said_now = (f"Making the sample: {n} of {total} look{'s' if total != 1 else ''} ready. The rest show here as soon as their "
-                    "pictures are taken." if not st.get("stuck") else
-                    f"The sample couldn't be made: {st.get('why') or "what 'callboard tool style review' said has why"}. {n} of {total} "
-                    f"are here to approve; for the rest, close this page and run '{REVIEW}' again.")
+        said_now = _making_said(st, n, total)
         waiting = [it for it in st["items"] if it["id"] not in st["done"]]
         page = page_html(items, shots, st["fingerprint"], st["off"], st["compared"], st["source"], making=said_now, total=total,
                          stuck=bool(st.get("stuck")), waiting=waiting, redraw=redraw is not None)[0]
@@ -2455,7 +2492,7 @@ def review(out: str = SAMPLE, terminal: str = "screen", open_browser: bool = Tru
             rc = 1
         if stop.is_set():
             return
-        made, page = made_in(out) if rc == 0 else ({}, "")
+        made, page = _made_in(out) if rc == 0 else ({}, "")
         if page and redraw is not None:
             page = _with_redraw(page)
         if rc == 0 and not any(compare(load_guide(guide_path)["looks"], looks()).values()):
@@ -2483,7 +2520,7 @@ def review(out: str = SAMPLE, terminal: str = "screen", open_browser: bool = Tru
         with lock:
             if cur["making"] or any(w.is_alive() for w in workers):
                 return {"making": True, "already": True}
-            waiting, made_, page_ = starting("Making the sample again: the demos are starting. Each change shows here as soon as its pictures are taken.")
+            waiting, made_, page_ = _starting("Making the sample again: the demos are starting. Each change shows here as soon as its pictures are taken.", redraw is not None)
             cur.update(page=page_, made=made_, waiting=waiting, v=cur["v"] + 1, making=True, moved=time.time())
             cur.pop("last", None)
             worker_ = threading.Thread(target=making, args=(redraw, True), name="style-sample", daemon=True)
@@ -2493,21 +2530,7 @@ def review(out: str = SAMPLE, terminal: str = "screen", open_browser: bool = Tru
                 watcher.start()
         return {"making": True, "already": False}
 
-    def watch():   # (what the page waits on, said here when it doesn't come within wait: the sample quiet, or the page not
-        # reading what's new; once each time, and again only after it's moved)
-        told = {"quiet": 0.0, "unread": 0.0}
-        while not ended.wait(min(5.0, wait / 3)) and not stop.is_set():
-            now = time.time()
-            if cur["making"] and now - MOVED[0] >= wait and told["quiet"] != MOVED[0]:
-                told["quiet"] = MOVED[0]
-                print(f"The sample has said nothing for {round(now - MOVED[0])} s (it was {MOVED[1] or 'starting'}): still waiting on it. "
-                      "If the page gives up, it says what its browser saw here.", flush=True)
-            moved = cur.get("moved", 0.0)
-            if cur["v"] > cur.get("served", 0) and now - moved >= wait and told["unread"] != moved:
-                told["unread"] = moved
-                print(f"The page hasn't read the sample's newest changes in {round(now - moved)} s (it has {cur.get('served')} of "
-                      f"{cur['v']}): if it gives up, it says what its browser saw here.", flush=True)
-    watcher = threading.Thread(target=watch, name="style-review-watch", daemon=True)
+    watcher = threading.Thread(target=_watch_review, args=(ended, stop, cur, wait), name="style-review-watch", daemon=True)
 
     def up(server, url, token):
         if make is not None:   # (the page's address said first, then the sample made, watched)
@@ -2533,11 +2556,7 @@ def review(out: str = SAMPLE, terminal: str = "screen", open_browser: bool = Tru
                       img="'self'", gone=gone, idle=(idle, "callboard tool style review"), open_browser=open_browser, ready=up, ended=ended)
     finally:
         stop.set()
-        if any(w.is_alive() for w in workers):   # (the page closed before the sample was made: it stops, and leaves the last one as it was)
-            print("Stopping the sample (the page was closed before it was made)…", flush=True)
-            for w in workers:
-                if w.is_alive():
-                    w.join(60)
+        _stop_sampling(workers)
         shutil.rmtree(pictures, ignore_errors=True)
     left = sum(len(v) for v in compare(load_guide(guide_path)["looks"], looks()).values())
     print(f"Every look is in the style guide. Commit {GUIDE_REL}, and the files as they are now." if not left else

@@ -1,0 +1,433 @@
+{
+ "standard": "OWASP ASVS",
+ "version": "5.0.0",
+ "source": "https://raw.githubusercontent.com/OWASP/ASVS/v5.0.0/5.0/docs_en/OWASP_Application_Security_Verification_Standard_5.0.0_en.json",
+ "read": "2026-12-13",
+ "requirements": {
+  "1.2.1": {
+   "level": 1,
+   "section": "V1.2 Injection Prevention",
+   "text": "Verify that output encoding for an HTTP response, HTML document, or XML document is relevant for the context required, such as encoding the relevant characters for HTML elements, HTML attributes, HTML comments, CSS, or HTTP header fields, to avoid changing the message or document structure."
+  },
+  "1.2.2": {
+   "level": 1,
+   "section": "V1.2 Injection Prevention",
+   "text": "Verify that when dynamically building URLs, untrusted data is encoded according to its context (e.g., URL encoding or base64url encoding for query or path parameters). Ensure that only safe URL protocols are permitted (e.g., disallow javascript: or data:)."
+  },
+  "1.2.3": {
+   "level": 1,
+   "section": "V1.2 Injection Prevention",
+   "text": "Verify that output encoding or escaping is used when dynamically building JavaScript content (including JSON), to avoid changing the message or document structure (to avoid JavaScript and JSON injection)."
+  },
+  "1.2.4": {
+   "level": 1,
+   "section": "V1.2 Injection Prevention",
+   "text": "Verify that data selection or database queries (e.g., SQL, HQL, NoSQL, Cypher) use parameterized queries, ORMs, entity frameworks, or are otherwise protected from SQL Injection and other database injection attacks. This is also relevant when writing stored procedures."
+  },
+  "1.2.5": {
+   "level": 1,
+   "section": "V1.2 Injection Prevention",
+   "text": "Verify that the application protects against OS command injection and that operating system calls use parameterized OS queries or use contextual command line output encoding."
+  },
+  "1.3.1": {
+   "level": 1,
+   "section": "V1.3 Sanitization",
+   "text": "Verify that all untrusted HTML input from WYSIWYG editors or similar is sanitized using a well-known and secure HTML sanitization library or framework feature."
+  },
+  "1.3.2": {
+   "level": 1,
+   "section": "V1.3 Sanitization",
+   "text": "Verify that the application avoids the use of eval() or other dynamic code execution features such as Spring Expression Language (SpEL). Where there is no alternative, any user input being included must be sanitized before being executed."
+  },
+  "1.3.4": {
+   "level": 2,
+   "section": "V1.3 Sanitization",
+   "text": "Verify that user-supplied Scalable Vector Graphics (SVG) scriptable content is validated or sanitized to contain only tags and attributes (such as draw graphics) that are safe for the application, e.g., do not contain scripts and foreignObject."
+  },
+  "1.3.5": {
+   "level": 2,
+   "section": "V1.3 Sanitization",
+   "text": "Verify that the application sanitizes or disables user-supplied scriptable or expression template language content, such as Markdown, CSS or XSL stylesheets, BBCode, or similar."
+  },
+  "1.3.6": {
+   "level": 2,
+   "section": "V1.3 Sanitization",
+   "text": "Verify that the application protects against Server-side Request Forgery (SSRF) attacks, by validating untrusted data against an allowlist of protocols, domains, paths and ports and sanitizing potentially dangerous characters before using the data to call another service."
+  },
+  "1.3.7": {
+   "level": 2,
+   "section": "V1.3 Sanitization",
+   "text": "Verify that the application protects against template injection attacks by not allowing templates to be built based on untrusted input. Where there is no alternative, any untrusted input being included dynamically during template creation must be sanitized or strictly validated."
+  },
+  "1.3.12": {
+   "level": 3,
+   "section": "V1.3 Sanitization",
+   "text": "Verify that regular expressions are free from elements causing exponential backtracking, and ensure untrusted input is sanitized to mitigate ReDoS or Runaway Regex attacks."
+  },
+  "1.5.1": {
+   "level": 1,
+   "section": "V1.5 Safe Deserialization",
+   "text": "Verify that the application configures XML parsers to use a restrictive configuration and that unsafe features such as resolving external entities are disabled to prevent XML eXternal Entity (XXE) attacks."
+  },
+  "1.5.2": {
+   "level": 2,
+   "section": "V1.5 Safe Deserialization",
+   "text": "Verify that deserialization of untrusted data enforces safe input handling, such as using an allowlist of object types or restricting client-defined object types, to prevent deserialization attacks. Deserialization mechanisms that are explicitly defined as insecure must not be used with untrusted input."
+  },
+  "2.2.1": {
+   "level": 1,
+   "section": "V2.2 Input Validation",
+   "text": "Verify that input is validated to enforce business or functional expectations for that input. This should either use positive validation against an allow list of values, patterns, and ranges, or be based on comparing the input to an expected structure and logical limits according to predefined rules. For L1, this can focus on input which is used to make specific business or security decisions. For L2 and up, this should apply to all input."
+  },
+  "2.2.2": {
+   "level": 1,
+   "section": "V2.2 Input Validation",
+   "text": "Verify that the application is designed to enforce input validation at a trusted service layer. While client-side validation improves usability and should be encouraged, it must not be relied upon as a security control."
+  },
+  "2.2.3": {
+   "level": 2,
+   "section": "V2.2 Input Validation",
+   "text": "Verify that the application ensures that combinations of related data items are reasonable according to the pre-defined rules."
+  },
+  "2.4.1": {
+   "level": 2,
+   "section": "V2.4 Anti-automation",
+   "text": "Verify that anti-automation controls are in place to protect against excessive calls to application functions that could lead to data exfiltration, garbage-data creation, quota exhaustion, rate-limit breaches, denial-of-service, or overuse of costly resources."
+  },
+  "3.2.1": {
+   "level": 1,
+   "section": "V3.2 Unintended Content Interpretation",
+   "text": "Verify that security controls are in place to prevent browsers from rendering content or functionality in HTTP responses in an incorrect context (e.g., when an API, a user-uploaded file or other resource is requested directly). Possible controls could include: not serving the content unless HTTP request header fields (such as Sec-Fetch-\\*) indicate it is the correct context, using the sandbox directive of the Content-Security-Policy header field or using the attachment disposition type in the Content-Disposition header field."
+  },
+  "3.2.2": {
+   "level": 1,
+   "section": "V3.2 Unintended Content Interpretation",
+   "text": "Verify that content intended to be displayed as text, rather than rendered as HTML, is handled using safe rendering functions (such as createTextNode or textContent) to prevent unintended execution of content such as HTML or JavaScript."
+  },
+  "3.2.3": {
+   "level": 3,
+   "section": "V3.2 Unintended Content Interpretation",
+   "text": "Verify that the application avoids DOM clobbering when using client-side JavaScript by employing explicit variable declarations, performing strict type checking, avoiding storing global variables on the document object, and implementing namespace isolation."
+  },
+  "3.3.1": {
+   "level": 1,
+   "section": "V3.3 Cookie Setup",
+   "text": "Verify that cookies have the 'Secure' attribute set, and if the '\\__Host-' prefix is not used for the cookie name, the '__Secure-' prefix must be used for the cookie name."
+  },
+  "3.3.2": {
+   "level": 2,
+   "section": "V3.3 Cookie Setup",
+   "text": "Verify that each cookie's 'SameSite' attribute value is set according to the purpose of the cookie, to limit exposure to user interface redress attacks and browser-based request forgery attacks, commonly known as cross-site request forgery (CSRF)."
+  },
+  "3.3.3": {
+   "level": 2,
+   "section": "V3.3 Cookie Setup",
+   "text": "Verify that cookies have the '__Host-' prefix for the cookie name unless they are explicitly designed to be shared with other hosts."
+  },
+  "3.3.4": {
+   "level": 2,
+   "section": "V3.3 Cookie Setup",
+   "text": "Verify that if the value of a cookie is not meant to be accessible to client-side scripts (such as a session token), the cookie must have the 'HttpOnly' attribute set and the same value (e. g. session token) must only be transferred to the client via the 'Set-Cookie' header field."
+  },
+  "3.4.2": {
+   "level": 1,
+   "section": "V3.4 Browser Security Mechanism Headers",
+   "text": "Verify that the Cross-Origin Resource Sharing (CORS) Access-Control-Allow-Origin header field is a fixed value by the application, or if the Origin HTTP request header field value is used, it is validated against an allowlist of trusted origins. When 'Access-Control-Allow-Origin: *' needs to be used, verify that the response does not include any sensitive information."
+  },
+  "3.4.3": {
+   "level": 2,
+   "section": "V3.4 Browser Security Mechanism Headers",
+   "text": "Verify that HTTP responses include a Content-Security-Policy response header field which defines directives to ensure the browser only loads and executes trusted content or resources, in order to limit execution of malicious JavaScript. As a minimum, a global policy must be used which includes the directives object-src 'none' and base-uri 'none' and defines either an allowlist or uses nonces or hashes. For an L3 application, a per-response policy with nonces or hashes must be defined."
+  },
+  "3.4.4": {
+   "level": 2,
+   "section": "V3.4 Browser Security Mechanism Headers",
+   "text": "Verify that all HTTP responses contain an 'X-Content-Type-Options: nosniff' header field. This instructs browsers not to use content sniffing and MIME type guessing for the given response, and to require the response's Content-Type header field value to match the destination resource. For example, the response to a request for a style is only accepted if the response's Content-Type is 'text/css'. This also enables the use of the Cross-Origin Read Blocking (CORB) functionality by the browser."
+  },
+  "3.4.5": {
+   "level": 2,
+   "section": "V3.4 Browser Security Mechanism Headers",
+   "text": "Verify that the application sets a referrer policy to prevent leakage of technically sensitive data to third-party services via the 'Referer' HTTP request header field. This can be done using the Referrer-Policy HTTP response header field or via HTML element attributes. Sensitive data could include path and query data in the URL, and for internal non-public applications also the hostname."
+  },
+  "3.4.6": {
+   "level": 2,
+   "section": "V3.4 Browser Security Mechanism Headers",
+   "text": "Verify that the web application uses the frame-ancestors directive of the Content-Security-Policy header field for every HTTP response to ensure that it cannot be embedded by default and that embedding of specific resources is allowed only when necessary. Note that the X-Frame-Options header field, although supported by browsers, is obsolete and may not be relied upon."
+  },
+  "3.4.7": {
+   "level": 3,
+   "section": "V3.4 Browser Security Mechanism Headers",
+   "text": "Verify that the Content-Security-Policy header field specifies a location to report violations."
+  },
+  "3.4.8": {
+   "level": 3,
+   "section": "V3.4 Browser Security Mechanism Headers",
+   "text": "Verify that all HTTP responses that initiate a document rendering (such as responses with Content-Type text/html), include the Cross‑Origin‑Opener‑Policy header field with the same-origin directive or the same-origin-allow-popups directive as required. This prevents attacks that abuse shared access to Window objects, such as tabnabbing and frame counting."
+  },
+  "3.5.1": {
+   "level": 1,
+   "section": "V3.5 Browser Origin Separation",
+   "text": "Verify that, if the application does not rely on the CORS preflight mechanism to prevent disallowed cross-origin requests to use sensitive functionality, these requests are validated to ensure they originate from the application itself. This may be done by using and validating anti-forgery tokens or requiring extra HTTP header fields that are not CORS-safelisted request-header fields. This is to defend against browser-based request forgery attacks, commonly known as cross-site request forgery (CSRF)."
+  },
+  "3.5.2": {
+   "level": 1,
+   "section": "V3.5 Browser Origin Separation",
+   "text": "Verify that, if the application relies on the CORS preflight mechanism to prevent disallowed cross-origin use of sensitive functionality, it is not possible to call the functionality with a request which does not trigger a CORS-preflight request. This may require checking the values of the 'Origin' and 'Content-Type' request header fields or using an extra header field that is not a CORS-safelisted header-field."
+  },
+  "3.5.3": {
+   "level": 1,
+   "section": "V3.5 Browser Origin Separation",
+   "text": "Verify that HTTP requests to sensitive functionality use appropriate HTTP methods such as POST, PUT, PATCH, or DELETE, and not methods defined by the HTTP specification as \"safe\" such as HEAD, OPTIONS, or GET. Alternatively, strict validation of the Sec-Fetch-* request header fields can be used to ensure that the request did not originate from an inappropriate cross-origin call, a navigation request, or a resource load (such as an image source) where this is not expected."
+  },
+  "3.5.4": {
+   "level": 2,
+   "section": "V3.5 Browser Origin Separation",
+   "text": "Verify that separate applications are hosted on different hostnames to leverage the restrictions provided by same-origin policy, including how documents or scripts loaded by one origin can interact with resources from another origin and hostname-based restrictions on cookies."
+  },
+  "3.5.5": {
+   "level": 2,
+   "section": "V3.5 Browser Origin Separation",
+   "text": "Verify that messages received by the postMessage interface are discarded if the origin of the message is not trusted, or if the syntax of the message is invalid."
+  },
+  "3.5.6": {
+   "level": 3,
+   "section": "V3.5 Browser Origin Separation",
+   "text": "Verify that JSONP functionality is not enabled anywhere across the application to avoid Cross-Site Script Inclusion (XSSI) attacks."
+  },
+  "3.5.7": {
+   "level": 3,
+   "section": "V3.5 Browser Origin Separation",
+   "text": "Verify that data requiring authorization is not included in script resource responses, like JavaScript files, to prevent Cross-Site Script Inclusion (XSSI) attacks."
+  },
+  "3.5.8": {
+   "level": 3,
+   "section": "V3.5 Browser Origin Separation",
+   "text": "Verify that authenticated resources (such as images, videos, scripts, and other documents) can be loaded or embedded on behalf of the user only when intended. This can be accomplished by strict validation of the Sec-Fetch-* HTTP request header fields to ensure that the request did not originate from an inappropriate cross-origin call, or by setting a restrictive Cross-Origin-Resource-Policy HTTP response header field to instruct the browser to block returned content."
+  },
+  "3.6.1": {
+   "level": 3,
+   "section": "V3.6 External Resource Integrity",
+   "text": "Verify that client-side assets, such as JavaScript libraries, CSS, or web fonts, are only hosted externally (e.g., on a Content Delivery Network) if the resource is static and versioned and Subresource Integrity (SRI) is used to validate the integrity of the asset. If this is not possible, there should be a documented security decision to justify this for each resource."
+  },
+  "3.7.1": {
+   "level": 2,
+   "section": "V3.7 Other Browser Security Considerations",
+   "text": "Verify that the application only uses client-side technologies which are still supported and considered secure. Examples of technologies which do not meet this requirement include NSAPI plugins, Flash, Shockwave, ActiveX, Silverlight, NACL, or client-side Java applets."
+  },
+  "3.7.2": {
+   "level": 2,
+   "section": "V3.7 Other Browser Security Considerations",
+   "text": "Verify that the application will only automatically redirect the user to a different hostname or domain (which is not controlled by the application) where the destination appears on an allowlist."
+  },
+  "4.1.1": {
+   "level": 1,
+   "section": "V4.1 Generic Web Service Security",
+   "text": "Verify that every HTTP response with a message body contains a Content-Type header field that matches the actual content of the response, including the charset parameter to specify safe character encoding (e.g., UTF-8, ISO-8859-1) according to IANA Media Types, such as \"text/\", \"/+xml\" and \"/xml\"."
+  },
+  "4.1.4": {
+   "level": 3,
+   "section": "V4.1 Generic Web Service Security",
+   "text": "Verify that only HTTP methods that are explicitly supported by the application or its API (including OPTIONS during preflight requests) can be used and that unused methods are blocked."
+  },
+  "5.3.1": {
+   "level": 1,
+   "section": "V5.3 File Storage",
+   "text": "Verify that files uploaded or generated by untrusted input and stored in a public folder, are not executed as server-side program code when accessed directly with an HTTP request."
+  },
+  "5.3.2": {
+   "level": 1,
+   "section": "V5.3 File Storage",
+   "text": "Verify that when the application creates file paths for file operations, instead of user-submitted filenames, it uses internally generated or trusted data, or if user-submitted filenames or file metadata must be used, strict validation and sanitization must be applied. This is to protect against path traversal, local or remote file inclusion (LFI, RFI), and server-side request forgery (SSRF) attacks."
+  },
+  "6.3.1": {
+   "level": 1,
+   "section": "V6.3 General Authentication Security",
+   "text": "Verify that controls to prevent attacks such as credential stuffing and password brute force are implemented according to the application's security documentation."
+  },
+  "6.3.2": {
+   "level": 1,
+   "section": "V6.3 General Authentication Security",
+   "text": "Verify that default user accounts (e.g., \"root\", \"admin\", or \"sa\") are not present in the application or are disabled."
+  },
+  "7.2.1": {
+   "level": 1,
+   "section": "V7.2 Fundamental Session Management Security",
+   "text": "Verify that the application performs all session token verification using a trusted, backend service."
+  },
+  "7.2.2": {
+   "level": 1,
+   "section": "V7.2 Fundamental Session Management Security",
+   "text": "Verify that the application uses either self-contained or reference tokens that are dynamically generated for session management, i.e. not using static API secrets and keys."
+  },
+  "7.2.3": {
+   "level": 1,
+   "section": "V7.2 Fundamental Session Management Security",
+   "text": "Verify that if reference tokens are used to represent user sessions, they are unique and generated using a cryptographically secure pseudo-random number generator (CSPRNG) and possess at least 128 bits of entropy."
+  },
+  "7.2.4": {
+   "level": 1,
+   "section": "V7.2 Fundamental Session Management Security",
+   "text": "Verify that the application generates a new session token on user authentication, including re-authentication, and terminates the current session token."
+  },
+  "7.3.1": {
+   "level": 2,
+   "section": "V7.3 Session Timeout",
+   "text": "Verify that there is an inactivity timeout such that re-authentication is enforced according to risk analysis and documented security decisions."
+  },
+  "7.3.2": {
+   "level": 2,
+   "section": "V7.3 Session Timeout",
+   "text": "Verify that there is an absolute maximum session lifetime such that re-authentication is enforced according to risk analysis and documented security decisions."
+  },
+  "7.4.1": {
+   "level": 1,
+   "section": "V7.4 Session Termination",
+   "text": "Verify that when session termination is triggered (such as logout or expiration), the application disallows any further use of the session. For reference tokens or stateful sessions, this means invalidating the session data at the application backend. Applications using self-contained tokens will need a solution such as maintaining a list of terminated tokens, disallowing tokens produced before a per-user date and time or rotating a per-user signing key."
+  },
+  "7.4.2": {
+   "level": 1,
+   "section": "V7.4 Session Termination",
+   "text": "Verify that the application terminates all active sessions when a user account is disabled or deleted (such as an employee leaving the company)."
+  },
+  "8.3.1": {
+   "level": 1,
+   "section": "V8.3 Operation Level Authorization",
+   "text": "Verify that the application enforces authorization rules at a trusted service layer and doesn't rely on controls that an untrusted consumer could manipulate, such as client-side JavaScript."
+  },
+  "12.1.1": {
+   "level": 1,
+   "section": "V12.1 General TLS Security Guidance",
+   "text": "Verify that only the latest recommended versions of the TLS protocol are enabled, such as TLS 1.2 and TLS 1.3. The latest version of the TLS protocol must be the preferred option."
+  },
+  "12.1.2": {
+   "level": 2,
+   "section": "V12.1 General TLS Security Guidance",
+   "text": "Verify that only recommended cipher suites are enabled, with the strongest cipher suites set as preferred. L3 applications must only support cipher suites which provide forward secrecy."
+  },
+  "12.2.1": {
+   "level": 1,
+   "section": "V12.2 HTTPS Communication with External Facing Services",
+   "text": "Verify that TLS is used for all connectivity between a client and external facing, HTTP-based services, and does not fall back to insecure or unencrypted communications."
+  },
+  "12.2.2": {
+   "level": 1,
+   "section": "V12.2 HTTPS Communication with External Facing Services",
+   "text": "Verify that external facing services use publicly trusted TLS certificates."
+  },
+  "13.2.2": {
+   "level": 2,
+   "section": "V13.2 Backend Communication Configuration",
+   "text": "Verify that communications between backend application components, including local or operating system services, APIs, middleware, and data layers, are performed with accounts assigned the least necessary privileges."
+  },
+  "13.3.1": {
+   "level": 2,
+   "section": "V13.3 Secret Management",
+   "text": "Verify that a secrets management solution, such as a key vault, is used to securely create, store, control access to, and destroy backend secrets. These could include passwords, key material, integrations with databases and third-party systems, keys and seeds for time-based tokens, other internal secrets, and API keys. Secrets must not be included in application source code or included in build artifacts. For an L3 application, this must involve a hardware-backed solution such as an HSM."
+  },
+  "13.3.2": {
+   "level": 2,
+   "section": "V13.3 Secret Management",
+   "text": "Verify that access to secret assets adheres to the principle of least privilege."
+  },
+  "13.4.1": {
+   "level": 1,
+   "section": "V13.4 Unintended Information Leakage",
+   "text": "Verify that the application is deployed either without any source control metadata, including the .git or .svn folders, or in a way that these folders are inaccessible both externally and to the application itself."
+  },
+  "13.4.2": {
+   "level": 2,
+   "section": "V13.4 Unintended Information Leakage",
+   "text": "Verify that debug modes are disabled for all components in production environments to prevent exposure of debugging features and information leakage."
+  },
+  "13.4.3": {
+   "level": 2,
+   "section": "V13.4 Unintended Information Leakage",
+   "text": "Verify that web servers do not expose directory listings to clients unless explicitly intended."
+  },
+  "13.4.5": {
+   "level": 2,
+   "section": "V13.4 Unintended Information Leakage",
+   "text": "Verify that documentation (such as for internal APIs) and monitoring endpoints are not exposed unless explicitly intended."
+  },
+  "13.4.6": {
+   "level": 3,
+   "section": "V13.4 Unintended Information Leakage",
+   "text": "Verify that the application does not expose detailed version information of backend components."
+  },
+  "13.4.7": {
+   "level": 3,
+   "section": "V13.4 Unintended Information Leakage",
+   "text": "Verify that the web tier is configured to only serve files with specific file extensions to prevent unintentional information, configuration, and source code leakage."
+  },
+  "14.2.1": {
+   "level": 1,
+   "section": "V14.2 General Data Protection",
+   "text": "Verify that sensitive data is only sent to the server in the HTTP message body or header fields, and that the URL and query string do not contain sensitive information, such as an API key or session token."
+  },
+  "14.2.2": {
+   "level": 2,
+   "section": "V14.2 General Data Protection",
+   "text": "Verify that the application prevents sensitive data from being cached in server components, such as load balancers and application caches, or ensures that the data is securely purged after use."
+  },
+  "14.2.3": {
+   "level": 2,
+   "section": "V14.2 General Data Protection",
+   "text": "Verify that defined sensitive data is not sent to untrusted parties (e.g., user trackers) to prevent unwanted collection of data outside of the application's control."
+  },
+  "14.3.1": {
+   "level": 1,
+   "section": "V14.3 Client-side Data Protection",
+   "text": "Verify that authenticated data is cleared from client storage, such as the browser DOM, after the client or session is terminated. The 'Clear-Site-Data' HTTP response header field may be able to help with this but the client-side should also be able to clear up if the server connection is not available when the session is terminated."
+  },
+  "14.3.2": {
+   "level": 2,
+   "section": "V14.3 Client-side Data Protection",
+   "text": "Verify that the application sets sufficient anti-caching HTTP response header fields (i.e., Cache-Control: no-store) so that sensitive data is not cached in browsers."
+  },
+  "14.3.3": {
+   "level": 2,
+   "section": "V14.3 Client-side Data Protection",
+   "text": "Verify that data stored in browser storage (such as localStorage, sessionStorage, IndexedDB, or cookies) does not contain sensitive data, with the exception of session tokens."
+  },
+  "15.2.1": {
+   "level": 1,
+   "section": "V15.2 Security Architecture and Dependencies",
+   "text": "Verify that the application only contains components which have not breached the documented update and remediation time frames."
+  },
+  "15.2.2": {
+   "level": 2,
+   "section": "V15.2 Security Architecture and Dependencies",
+   "text": "Verify that the application has implemented defenses against loss of availability due to functionality which is time-consuming or resource-demanding, based on the documented security decisions and strategies for this."
+  },
+  "15.2.3": {
+   "level": 2,
+   "section": "V15.2 Security Architecture and Dependencies",
+   "text": "Verify that the production environment only includes functionality that is required for the application to function, and does not expose extraneous functionality such as test code, sample snippets, and development functionality."
+  },
+  "15.2.4": {
+   "level": 3,
+   "section": "V15.2 Security Architecture and Dependencies",
+   "text": "Verify that third-party components and all of their transitive dependencies are included from the expected repository, whether internally owned or an external source, and that there is no risk of a dependency confusion attack."
+  },
+  "15.3.3": {
+   "level": 2,
+   "section": "V15.3 Defensive Coding",
+   "text": "Verify that the application has countermeasures to protect against mass assignment attacks by limiting allowed fields per controller and action, e.g., it is not possible to insert or update a field value when it was not intended to be part of that action."
+  },
+  "15.3.7": {
+   "level": 2,
+   "section": "V15.3 Defensive Coding",
+   "text": "Verify that the application has defenses against HTTP parameter pollution attacks, particularly if the application framework makes no distinction about the source of request parameters (query string, body parameters, cookies, or header fields)."
+  },
+  "16.5.1": {
+   "level": 2,
+   "section": "V16.5 Error Handling",
+   "text": "Verify that a generic message is returned to the consumer when an unexpected or security-sensitive error occurs, ensuring no exposure of sensitive internal system data such as stack traces, queries, secret keys, and tokens."
+  },
+  "16.5.3": {
+   "level": 2,
+   "section": "V16.5 Error Handling",
+   "text": "Verify that the application fails gracefully and securely, including when an exception occurs, preventing fail-open conditions such as processing a transaction despite errors resulting from validation logic."
+  }
+ }
+}

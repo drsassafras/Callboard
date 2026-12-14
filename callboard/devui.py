@@ -1547,7 +1547,7 @@ def stage_parts(cfg: policy.Config, root: str) -> dict:
     names = install.branches(root)
     main, dev = names.get("release") or "main", names.get("development") or "dev"
     stage = {g: {k: list(v) for k, v in policy.stage_spec(cfg.own, g).items() if isinstance(v, list)} for g in policy.STAGES}
-    layouts = {n: {"title": policy.LAYOUT_NAMES[n], "gate": policy.layout(n, main, dev, kinds)} for n in policy.LAYOUTS}
+    layouts: dict[str, dict] = {n: {"title": policy.LAYOUT_NAMES[n], "gate": policy.layout(n, main, dev, kinds)} for n in policy.LAYOUTS}
 
     def bare(spec: dict) -> dict:
         return {k: sorted(v) for k, v in spec.items() if k != "github" and v}

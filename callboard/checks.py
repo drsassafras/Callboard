@@ -117,7 +117,7 @@ TIMEOUT = 300   # a download or an install
 
 # The check tools that come with a language's own toolchain (go vet, with Go): no pin in tools.toml, since their version
 # is the project's toolchain, but run, said and counted through this same code as every pinned one (command, version).
-TOOLCHAIN = {"govet": {"name": "go vet", "requires": "go", "cmd": ["go", "vet"], "version": ["go", "env", "GOVERSION"],
+TOOLCHAIN: dict[str, dict[str, Any]] = {"govet": {"name": "go vet", "requires": "go", "cmd": ["go", "vet"], "version": ["go", "env", "GOVERSION"],
                        "how": "comes with Go: the project's own Go runs it, at its version"},
              "clippy": {"name": "Clippy", "requires": "cargo", "cmd": ["cargo", "clippy"], "version": ["cargo", "clippy", "--version"],
                         "how": "comes with Rust (rustup's clippy): the project's own cargo runs it, at its version"},
@@ -1182,12 +1182,7 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
     # (diff mode, for the checks: the lines changed since the gate's base, per file; a trial run reads the whole code)
     changed = None if trying else changed_for(rules, seen)
     # what the bar counts: the files the checks read (each once), when every check says which; else the checks
-    read = [c.files() if c.files else None for c in checks] if feeding() else []
-    readers: dict[str, set[int]] = {}
-    if read and all(r is not None for r in read):
-        for i, r in enumerate(read):
-            for f in r or []:
-                readers.setdefault(f, set()).add(i)
+    readers = _readers(checks) if feeding() else {}
     # (a tool run as a command, with several checks: its checks among the computer's workers, one pool with the tests'
     # and every other tool's — callboard/budget.py; a single check, or the code called from another program, as ever)
     places = budget.Places(len(checks)) if len(checks) > 1 and memo.command() else None
@@ -1246,18 +1241,13 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
             else:
                 progress.show(progress.label, ticking=progress.since is not None)
 
-    def found(o: Outcome) -> str:
-        if o.findings is None:
-            return f"  {o.why}\n"
-        return "".join(say(f) + "\n" + (annotate(f) + "\n" if ON_GITHUB else "") for f in o.findings)
-
     def report(o: Outcome) -> bool:
         """What a check found, said as it ends — every finding, whatever its level, through the one way a finding is
         reported (progress.issue: on the board, above it at once under the section's title and with its level, once,
         and counted in its Issues at the end); never only what fails, and never once the slowest check is done. Returns whether it was
         said (False off the board: printed with the rest, at the end)."""
         if o.findings is None:   # (it couldn't run: an error, said as that)
-            return issue("error", o.why.strip() or f"{o.tool} didn't run", stream=stream, log=found(o))
+            return issue("error", o.why.strip() or f"{o.tool} didn't run", stream=stream, log=_found(o))
         # (each one said first, every one of them: all() over a generator would stop saying them at the first one not said)
         said = [issue(ISSUE_OF.get(f.level, "notice"), said_of(f), stream=stream, log=say(f) + ("\n" + annotate(f) if ON_GITHUB else "")) for f in o.findings]
         return bool(said) and all(said)
@@ -1299,27 +1289,7 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
                     sent[0] = time.time()
                     moved()
         _HERE.mark = mark
-        try:
-            got = c.run()
-        except Exception as e:   # noqa: BLE001 — one tool falling over is said as that, the others still report
-            got = Outcome(c.name, "", None, f"{c.name} fell over: {e!r}")
-        got = settingcheck.review(got, held_up)   # (a setting it doesn't take: said as that setting and its fix)
-        if got.findings is None and rules is not None and getattr(rules, "guest", False):
-            got = unchecked(got)   # (guest mode: nothing of the project's asks for the tool — a notice, never a failure)
-        if got.findings is not None:   # (each finding held at its level; one held off isn't a finding)
-            # (what the tool itself found: not callboard's word on a saved setting, nor one it held off itself — kept for
-            # another gate's light, never this gate's)
-            own = [f for f in got.findings if f.code != "settings" and f.level != "off"]
-            got.counts = {"errors": sum(1 for f in own if f.severity == "error"), "findings": len(own)}
-            got.raw = [replace(f) for f in got.findings]   # (as found, before the rules: every gate's light is judged from these)
-            for f in got.findings:
-                f.level = held(f, rules)
-            got.findings = [f for f in got.findings if f.level != "off"]
-            if changed is not None:   # (diff mode: a finding on a line that didn't change isn't this change's)
-                kept = [f for f in got.findings if f.line == 0 or f.line in changed.get(rel(f.path), set())]
-                if len(kept) != len(got.findings):
-                    got.facts = [*got.facts, f"{len(got.findings) - len(kept)} outside the change"]
-                got.findings = kept
+        got = _ran(c, held_up, rules, changed)
         with lock:
             outcomes[i] = got
             # what it found (or that it couldn't run), said now, not once the slowest is done: on the board, above it
@@ -1360,24 +1330,10 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
     done = [o for o in outcomes if o is not None]
     for i, o in enumerate(outcomes):
         if o is not None and not told[i]:
-            stream.write(found(o))
+            stream.write(_found(o))
     # (no callboard.toml asks anything of the code: each tool's settings measured against it as it stands, and kept —
     # callboard/measure.py, the one way every check tool is measured)
-    measured: dict = {}
-    if measuring and rules is not None:
-        runner = next((toolsettings.RUNNER[k] for k in (tool_key(c.name) for c in checks) if k in toolsettings.RUNNER), "")
-        if runner in measure.RUNNERS:
-            def measuring_now(name: str) -> None:
-                if progress:
-                    progress.show(f"measuring what the code meets: {name}", ticking=True)
-            ran = [(tool_key(c.name), o, list(c.files()) if c.files else []) for c, o in zip(checks, outcomes, strict=True) if o is not None]
-            try:
-                measured = measure.run(ROOT, runner, rules.id, ran, held_up.found or [], tell=measuring_now)
-            except (OSError, ValueError):
-                measured = {}
-            for key, _, _ in ran:
-                if key in measured:
-                    stream.write(f"  measured: {measure.said(measured[key])}\n")
+    measured = _measured(checks, outcomes, rules, held_up.found or [], progress, stream) if measuring and rules is not None else {}
     if progress and met:   # (each requirement: met, or missed at its level)
         missed = [o.level() if o.findings else ("fail" if o.findings is None else "") for o in done]
         progress.unit = met
@@ -1398,11 +1354,7 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
     findings = [f for o in done for f in o.findings or []]
     rc = policy.exit_code([f.level for f in findings], broken=any(o.findings is None for o in done))
     worst = policy.worst([f.level for f in findings])
-    note = (notes or {}).get(worst, "")
-    if not note and worst == "info" and any(o.fix for o in done) and all(o.fix for o in done if o.findings):
-        note = counted(sum(1 for o in done if o.fix), "tool") + " not checked"   # (guest mode: what's missing here, not a finding)
-    if not note and worst in ("warn", "info"):
-        note = counted(sum(1 for f in findings if f.level == worst), "warning" if worst == "warn" else "note")
+    note = _note(notes, worst, done, findings)
     if note:
         status(note, stream)
     # how every gate holds what was found here (the board's letters, the UI's dots): the run's own judgment made again
@@ -1415,16 +1367,107 @@ def run(checks: list[Check], bar: str = "main", stream=None, more: dict | None =
     detail({"kind": "checks", "result": line, "files": sorted(readers), "level": worst, "rc": rc, "note": note, **({"gates": gates} if gates else {}),   # (every gate's light, where there are any to say)
             "context": _context(rules),
             "rules": rules.said() if rules is not None else [], "skipped": list(rules.skipped_rules) if rules is not None else [],
-            "tools": [
-        {"name": checks[i].name, "tool": o.tool, "version": o.version, "ran": o.findings is not None and not o.fix, "why": o.why, "fix": o.fix,
-         "facts": [f for f in o.said() if f.strip()],
-         "failed": o.bad(), "level": o.level(), "findings": [{k: v for k, v in asdict(f).items() if k != "rule" or v} | ({"where": rel(f.path)} if f.path else {})
-                                                     for f in o.findings or []],   # (the rule it names, where it names one; where: its path from the project's root)
-         # (only where there's one to say, so every other run's detail is as its page has always read it: a trial run's
-         # whole count — what callboard/measure.py reads —, and the tool's measure in the run that measured it)
-         **({"counts": o.counts} if trying else {}), **({"measured": measured[key]} if (key := tool_key(checks[i].name)) in measured else {})}
-        for i, o in enumerate(outcomes) if o is not None], **(more or {})})
+            "tools": [_tool_detail(checks[i], o, trying, measured) for i, o in enumerate(outcomes) if o is not None], **(more or {})})
     return rc
+
+
+def _note(notes: dict[str, str] | None, worst: str, done: list[Outcome], findings: list[Finding]) -> str:
+    """The note the board shows beside the title: the one ``notes`` gives the worst level, else a count of what's at
+    it (or, in guest mode, of the tools not checked: what's missing here, not a finding)."""
+    note = (notes or {}).get(worst, "")
+    if not note and worst == "info" and any(o.fix for o in done) and all(o.fix for o in done if o.findings):
+        note = counted(sum(1 for o in done if o.fix), "tool") + " not checked"
+    if not note and worst in ("warn", "info"):
+        note = counted(sum(1 for f in findings if f.level == worst), "warning" if worst == "warn" else "note")
+    return note
+
+
+def _tool_detail(c: Check, o: Outcome, trying: bool, measured: dict) -> dict:
+    """A check as its page in the callboard UI shows it: the tool, what it found, and why it didn't run."""
+    key = tool_key(c.name)
+    return {"name": c.name, "tool": o.tool, "version": o.version, "ran": o.findings is not None and not o.fix, "why": o.why, "fix": o.fix,
+            "facts": [f for f in o.said() if f.strip()],
+            "failed": o.bad(), "level": o.level(), "findings": [{k: v for k, v in asdict(f).items() if k != "rule" or v} | ({"where": rel(f.path)} if f.path else {})
+                                                                for f in o.findings or []],   # (the rule it names, where it names one; where: its path from the project's root)
+            # (only where there's one to say, so every other run's detail is as its page has always read it: a trial run's
+            # whole count — what callboard/measure.py reads —, and the tool's measure in the run that measured it)
+            **({"counts": o.counts} if trying else {}), **({"measured": measured[key]} if key in measured else {})}
+
+
+def _found(o: Outcome) -> str:
+    """What a check found, as the log says it (each finding, and on GitHub its annotation), or why it couldn't run."""
+    if o.findings is None:
+        return f"  {o.why}\n"
+    return "".join(say(f) + "\n" + (annotate(f) + "\n" if ON_GITHUB else "") for f in o.findings)
+
+
+def _readers(checks: list[Check]) -> dict[str, set[int]]:
+    """What the bar counts: each file the checks read, and which of them read it — when every check says which; else
+    none (the bar counts the checks)."""
+    read = [c.files() if c.files else None for c in checks]
+    readers: dict[str, set[int]] = {}
+    if read and all(r is not None for r in read):
+        for i, r in enumerate(read):
+            for f in r or []:
+                readers.setdefault(f, set()).add(i)
+    return readers
+
+
+def _ran(c: Check, held_up, rules: policy.Rules | None, changed: dict[str, set[int]] | None) -> Outcome:
+    """A check run, and what it found as the run holds it: a setting it doesn't take (``held_up``: the tools' saved
+    settings) said as that setting and its fix, each finding held at its level (_hold)."""
+    try:
+        got = c.run()
+    except Exception as e:   # noqa: BLE001 — one tool falling over is said as that, the others still report
+        got = Outcome(c.name, "", None, f"{c.name} fell over: {e!r}")
+    got = settingcheck.review(got, held_up)
+    if got.findings is None and rules is not None and getattr(rules, "guest", False):
+        got = unchecked(got)   # (guest mode: nothing of the project's asks for the tool — a notice, never a failure)
+    if got.findings is not None:   # (each finding held at its level; one held off isn't a finding)
+        _hold(got, rules, changed)
+    return got
+
+
+def _hold(got: Outcome, rules: policy.Rules | None, changed: dict[str, set[int]] | None) -> None:
+    """A check's findings each held at its level (one held off isn't a finding), and in diff mode (``changed``: the
+    lines changed, per file) only those on a line that changed: what the tool itself found counted first, and kept as
+    found for every gate's light (``raw``)."""
+    findings = got.findings or []
+    # (what the tool itself found: not callboard's word on a saved setting, nor one it held off itself — kept for
+    # another gate's light, never this gate's)
+    own = [f for f in findings if f.code != "settings" and f.level != "off"]
+    got.counts = {"errors": sum(1 for f in own if f.severity == "error"), "findings": len(own)}
+    got.raw = [replace(f) for f in findings]   # (as found, before the rules: every gate's light is judged from these)
+    for f in findings:
+        f.level = held(f, rules)
+    got.findings = [f for f in findings if f.level != "off"]
+    if changed is not None:   # (diff mode: a finding on a line that didn't change isn't this change's)
+        kept = [f for f in got.findings if f.line == 0 or f.line in changed.get(rel(f.path), set())]
+        if len(kept) != len(got.findings):
+            got.facts = [*got.facts, f"{len(got.findings) - len(kept)} outside the change"]
+        got.findings = kept
+
+
+def _measured(checks: list[Check], outcomes: list[Outcome | None], rules: policy.Rules, found: list, progress: Progress | None, stream) -> dict:
+    """No callboard.toml asks anything of the code: each tool's settings measured against it as it stands, and kept
+    (callboard/measure.py, the one way every check tool is measured) — each one said. {} where the tools aren't measured."""
+    from callboard import measure
+    runner = next((toolsettings.RUNNER[k] for k in (tool_key(c.name) for c in checks) if k in toolsettings.RUNNER), "")
+    if runner not in measure.RUNNERS:
+        return {}
+
+    def measuring_now(name: str) -> None:
+        if progress:
+            progress.show(f"measuring what the code meets: {name}", ticking=True)
+    ran = [(tool_key(c.name), o, list(c.files()) if c.files else []) for c, o in zip(checks, outcomes, strict=True) if o is not None]
+    try:
+        measured = measure.run(ROOT, runner, rules.id, ran, found, tell=measuring_now)
+    except (OSError, ValueError):
+        measured = {}
+    for key, _, _ in ran:
+        if key in measured:
+            stream.write(f"  measured: {measure.said(measured[key])}\n")
+    return measured
 
 
 def _context(rules: policy.Rules | None) -> dict:

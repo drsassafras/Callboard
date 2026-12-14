@@ -144,7 +144,9 @@ select.pick{font:inherit;font-size:14px;font-weight:600;min-height:44px;border:1
 .t-warn{background:var(--warn-bg);color:var(--warn)}
 .t-info{background:var(--run-bg);color:var(--run)}
 .t-bad{background:var(--bad-bg);color:var(--bad)}
-.chev{color:var(--muted);font-size:22px;line-height:1;margin-top:1px;transition:transform .15s;justify-self:end}
+/* The dev pages' arrow is the › glyph, turned when open: the app's stylesheet (ui/theme/static/app.css) draws its own .chev
+   as a bordered box turned 45°, which drawn round the glyph made a second, crooked arrow — so none of that here */
+.chev{color:var(--muted);font-size:22px;line-height:1;margin-top:1px;transition:transform .15s;justify-self:end;width:auto;height:auto;border:0;transform:none}
 /* A row that opens has its arrow first, on the left, as a folded section does */
 .catrow:has(>.chev){grid-template-columns:14px 28px 1fr}
 .catrow>.chev{order:-1;justify-self:start}

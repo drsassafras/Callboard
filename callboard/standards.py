@@ -22,16 +22,28 @@ PEP 440 and PEP 508 grammars are the PEPs' own, read with re.
 from __future__ import annotations
 
 import configparser
+import json
 import os
 import re
 import tomllib
+from typing import TypedDict
 
 from callboard import home, memo
 
 CATALOG = os.path.join(home.LIB, "standards.toml")
-# The linters a project may keep beside Ruff, each run as it is where it's found: its pre-commit hook's repository,
-# and the settings files and tables it reads its own settings from.
-LINTERS = {
+
+
+class Linter(TypedDict):
+    """A linter a project may keep beside Ruff, each run as it is where it's found: its pre-commit hook's repository,
+    and the settings files and tables it reads its own settings from."""
+
+    repo: str
+    files: tuple[str, ...]
+    ini: tuple[str, ...]
+    pyproject: tuple[str, ...]
+
+
+LINTERS: dict[str, Linter] = {
     "flake8": {"repo": "pycqa/flake8", "files": (".flake8",), "ini": ("setup.cfg:flake8", "tox.ini:flake8"), "pyproject": ()},
     "pylint": {"repo": "pylint-dev/pylint", "files": (".pylintrc", "pylintrc"), "ini": ("setup.cfg:pylint.main", "tox.ini:pylint"), "pyproject": ("pylint",)},
     "black": {"repo": "psf/black", "files": (), "ini": (), "pyproject": ("black",)},
@@ -109,6 +121,19 @@ def _ruff_selects(cfg: dict, prefix: str) -> bool:
     def linter(code: str) -> str:   # (a code's linter, its letters: F is pyflakes, FURB another, so F doesn't cover FURB167)
         return code.rstrip("0123456789")
     return any(c == "ALL" or (prefix.startswith(c) and linter(c) == linter(prefix)) for c in picked)
+
+
+def _ruff_sets(cfg: dict, key: str) -> bool:
+    """Whether the project's Ruff settings (``cfg``) set this one ("lint.mccabe.max-complexity"): in [lint] or, as
+    Ruff still reads them, at the top."""
+    def found(table: object, parts: list[str]) -> bool:
+        for part in parts:
+            if not isinstance(table, dict) or part not in table:
+                return False
+            table = table[part]
+        return True
+    parts = key.split(".")
+    return found(cfg, parts) or (parts[0] == "lint" and found(cfg, parts[1:]))
 
 
 def docstring_convention(root: str) -> str:
@@ -259,8 +284,9 @@ def uses(root: str, key: str) -> str:
 def ruff_args(on: list[str], root: str, only: bool = False) -> list[str]:
     """Ruff's arguments for these standards (their keys): their rules added to the project's own (``only``: in their place,
     where the project has Ruff's own lint turned off), the rules some leave out ignored (unless the project's own settings
-    select them), a docstring convention where the layout's on and the project names none, and preview, each preview
-    rule named outright, where one of them needs it."""
+    select them), a docstring convention where the layout's on and the project names none, the settings their rules
+    run at (a complexity cap's limits) where the project's own don't set them, and preview, each preview rule named
+    outright, where one of them needs it."""
     cat = catalog()
     rules = [r for k in on for r in cat[k].get("ruff") or []]
     if not rules:
@@ -272,13 +298,17 @@ def ruff_args(on: list[str], root: str, only: bool = False) -> list[str]:
         args += ["--extend-ignore", ",".join(ignore)]
     if "pep257_wording" in on and not docstring_convention(root):
         args += ["--config", 'lint.pydocstyle.convention = "pep257"']
+    for k in on:   # (the settings its rules run at, where the project's own don't set them: a complexity cap's limits)
+        for key, value in (cat[k].get("limits") or {}).items():
+            if not _ruff_sets(own, key):
+                args += ["--config", f"{key} = {json.dumps(value)}"]
     if any(cat[k].get("preview") for k in on):
         args += ["--preview", "--config", "lint.explicit-preview-rules = true"]
     return args
 
 
-def pyright_rules(on: list[str], own: dict) -> dict[str, str]:
-    """pyright's rules these standards (their keys) turn on, {rule: level}, for its settings laid over the project's for
+def pyright_rules(on: list[str], own: dict) -> dict[str, str | bool]:
+    """pyright's rules these standards (their keys) turn on, {rule: level} (or {setting: True}, a strict inference one), for its settings laid over the project's for
     the run (callboard/typecheck.py's pyright_over): each one the project's own settings (``own``) don't set already,
     since those hold as the project set them."""
     cat = catalog()

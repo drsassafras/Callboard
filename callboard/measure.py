@@ -173,7 +173,7 @@ def run(root: str, runner: str, id_: str, ran: Sequence[tuple[str, Any, list[str
             continue
         if tell:
             tell(getattr(o, "tool", tool))
-        entry = {"name": getattr(o, "tool", tool), "version": getattr(o, "version", ""), "mark": made, "at": time.time(), **base, "options": {}}
+        entry: dict = {"name": getattr(o, "tool", tool), "version": getattr(o, "version", ""), "mark": made, "at": time.time(), **base, "options": {}}
         for x in options:
             entry["options"][x["name"]] = option(x, now[x["name"]], base, (lambda values, tool=tool: trial(tool, values)) if trial else (lambda values, tool=tool: tried(tool, id_, root, values)))
         out[tool] = entry

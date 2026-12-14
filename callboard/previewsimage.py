@@ -1732,7 +1732,7 @@ def pass_reads(tag: str, args: list[str], picks: list[Pick], stable: bool, exclu
     arguments; the plan and the run's options; where the project has tests for this computer, its Python and
     packages and what of the environment tests go by. "" where that can't be known: the previews are simply run."""
     from callboard import checks, unittests
-    said = ["previews", IMAGE, tag, list(args), [asdict(p) for p in picks], stable, sorted(exclude or []), asked, asdict(PLAN[0]),
+    said: list[object] = ["previews", IMAGE, tag, list(args), [asdict(p) for p in picks], stable, sorted(exclude or []), asked, asdict(PLAN[0]),
             platform.platform() if PLAN[0].host_tests else "", [(k, os.environ.get(k)) for k in unittests.SAME_ENV]]
     return checks.project_reads(said, packages=bool(PLAN[0].host_tests))
 

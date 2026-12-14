@@ -275,6 +275,7 @@ def tour_entry(cfg: policy.Config, root: str) -> dict:
     said, said_here = cfg.own.get("tour"), None if cfg.local_only else (cfg.local or {}).get("tour")
     shared = said if isinstance(said, dict) else {}
     local = said_here if isinstance(said_here, dict) else {}
+    got: dict
     try:
         got = tour.facts(shared, local, root)
     except (tour.FormulaError, OSError) as e:

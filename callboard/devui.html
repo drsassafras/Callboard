@@ -843,6 +843,25 @@ function webSecurityTables(d, stood) {
       : r.pages ? (r.held === r.pages ? "Held on all " + many(r.pages, "page") : "Held on " + r.held + " of " + many(r.pages, "page")) + " the page checks drew in Chromium, the last time they ran."
       : "Read from the project's code as its files stand now: no page needs drawing for this one.";
     return h("span", {class: "badge " + word[0], says: how}, word[1]); };
+  // (how far the browser's side reaches: callboard/websecurity.py's reach, MDN's data against the target browsers. A check
+  // the browser does says its share of people worldwide, and how many target versions lack it; one the server does
+  // holds in every browser alike)
+  const AS = (d.asvs || {}).requirements || {}, ASV = (d.asvs || {}).version || "";
+  const ESTIMATE = "These are estimates from what Callboard's checks can see, not a guarantee: an independent security audit is still recommended.";
+  const R = d.reach || {}, RF = R.features || {}, share = (c) => c && typeof c[""] === "number" ? c[""].toFixed(1) + "%" : "–";
+  const since = (f) => ["chrome", "edge", "firefox", "safari"].map(b => (BROWSER_NAMES[b] || b) + " " + (f.since && f.since[b] ? f.since[b] + " on" : "not yet")).join(", ");
+  const reachSaid = (f, what) => !R.ready ? "Its reach is " + (R.why || "not worked out yet") + "." : !f || f.error ? "MDN's browser data says nothing of " + what + (f && f.error ? " (" + f.error + ")" : "") + "."
+    : "In " + since(f) + ". " + share(f.without) + " of visitors worldwide aren't covered: their browser doesn't do it"
+      + (f.missed && f.missed[""] ? ", " + share(f.missed) + " of them on a browser you target (" + browsersSaid(f.lacking) + ")." : ", and none of them is on a browser you target.")
+      + " " + share(f.coverage) + " are covered; the rest use browsers MDN has no data for" + (f.unknown.length ? " (" + browsersSaid(f.unknown) + " among your targets)" : "") + ".";
+  const gap = (f) => f && f.without && typeof f.without[""] === "number" ? (f.without[""] < 0.05 ? "under 0.1%" : share(f.without)) + " not covered" : "";
+  const reachOf = (r) => r.browser === null || r.browser === undefined ? null : RF["check:" + r.id] || null;
+  const supportSaid = (r) => r.browser === null || r.browser === undefined ? "Done by the server or read from the code: it holds whatever browser a person uses."
+    : reachSaid(reachOf(r), (r.browser || []).join(", ") || r.looks_for);
+  // (and whether it's within the target browsers: every one of them does it, or some don't — those visitors go uncovered)
+  const support = (r) => { const f = reachOf(r), known = R.ready && f && !f.error, out = known && f.lacking.length > 0;
+    if (r.browser === null || r.browser === undefined) return h("span", {class: "tag t-plain wsthr", says: supportSaid(r)}, "Every browser");
+    return h("span", {class: out ? "badge b-warn" : "tag t-plain wsthr", says: supportSaid(r)}, known ? (out ? "Outside targets" : "Within targets") + " · " + gap(f).replace("under ", "<").replace(" not covered", " uncovered") : "Browser"); };
   const setting = (st) => {
     const mine = st.groups.flatMap(g => g.checks).map(id => by[id]).filter(Boolean), draft = WSDRAFT[st.id];
     const off = draft ? draft.off : new Set(mine.filter(r => r.reason !== null).map(r => r.id)), why = draft ? draft.why : st.reason;
@@ -862,6 +881,7 @@ function webSecurityTables(d, stood) {
         can ? h("label", {class: "cbx"}, h("input", {type: "checkbox", id: "ws-" + r.id, checked: is ? true : null, disabled: ok ? null : true, onchange: () => flip([r.id], !is)}), h("span", {}, r.plain))
           : h("span", {class: "wssaid"}, h("span", {class: "wsmark" + (is ? " on" : ""), "aria-hidden": "true"}, is ? "✓" : ""), h("span", {}, r.plain)),
         h("span", {class: "wstag"}, r.looks_for),
+        support(r),
         (r.guards || []).length ? h("span", {class: "wsthrs"}, ...r.guards.map(g => h("span", {class: "tag t-plain wsthr"}, TH[g] ? TH[g].chip : g))) : null,
         stood ? stands(r) : null,
         can && !ok && !all ? gate() : null,
@@ -871,6 +891,8 @@ function webSecurityTables(d, stood) {
       return [withInfo(row, "ws:" + r.id, r.plain, ["Content", sentence(r.plain)], ["Why it matters", r.why], ["Reasons to leave it out", r.unless], ["Looks for", r.looks_for],
         ["Guards against", (r.guards || []).map(g => !TH[g] ? g : TH[g].title === TH[g].chip ? TH[g].title : TH[g].title + " (" + TH[g].chip + ")").join(", ")],
         ["CWE", (r.cwe || []).map(n => "CWE-" + n + (named[n] ? " " + named[n] : "")).join("; ")],
+        ["ASVS", (r.asvs || []).length ? (r.asvs || []).map(id => "V" + id + " (L" + ((AS[id] || {}).level || "?") + "): " + ((AS[id] || {}).text || "")).join(" ") : "Verifies no ASVS " + ASV + " requirement by itself."],
+        ["Browser support", supportSaid(r)],
         ["Saved as", "callboard.toml [templates." + r.template + ".checks] " + r.id + ": the reason it's left out. Nothing where it's on."]), found]; };
     const group = (g) => { const its = g.checks.map(id => by[id]).filter(Boolean).filter(shows), reach = its.filter(able), n = its.filter(live).length, state = n === its.length ? "on" : n ? "part" : "";
       const head = h("span", {class: "wshead"}, h("span", {class: "wsmark " + state, "aria-hidden": "true"}, state === "part" ? "–" : state ? "✓" : ""),
@@ -914,8 +936,55 @@ function webSecurityTables(d, stood) {
   const any = (st) => st.groups.some(g => g.checks.some(id => by[id] && shows(by[id])));
   const headed = [...(d.sections || []).map(sc => [sc, sc.settings.map(id => byId[id]).filter(Boolean)]), [null, sets.filter(st => !placed.has(st.id))]]
     .map(([sc, its]) => [sc, its.filter(any)]).filter(([, its]) => its.length);
+  // (how strongly each attack is guarded against, with the checks on — on Integrations as the page has them, a change not
+  // saved yet included; on the block's page, the ones held: callboard/websecurity.toml's [threat] layers, each a defence
+  // an attack has to get through, on when every check of it is. Every layer on is Stops it where that shuts the attack,
+  // Well covered where nothing can rule it out; some, Partly; none, Not guarded. A layer the browser does holds only in
+  // the browsers that have every part of it: the bar is the share of visitors the layers on reach together. Shown only
+  // with an attack picked, above its checks, with how much of its area of OWASP ASVS the checks verify; never its layers)
+  const offNow = (r) => { const dr = WSDRAFT[r.setting]; return dr ? dr.off.has(r.id) : r.reason !== null; };
+  const onNow = (r) => !offNow(r) && (r.needs.length ? r.needs.some(n => by[n] && !offNow(by[n])) : r.state !== "needs");
+  const counts = (r) => !!r && (stood ? r.state === "held" : onNow(r));
+  const LEVEL = {stops: ["b-pass", "Stops it"], covered: ["b-running", "Well covered"], partly: ["b-warn", "Partly"], none: ["b-fail", "Not guarded"]};
+  const strengthRow = (t) => {
+    // (a check this project's shared tests haven't got is no part of a layer here; a layer with none of its checks isn't one)
+    const layers = (t.layers || []).map((l, n) => Object.assign({}, l, {n, checks: l.checks.filter(id => by[id]), absent: l.checks.filter(id => !by[id])})).filter(l => l.checks.length);
+    if (!layers.length) return null;
+    const on = (l) => l.checks.every(id => counts(by[id])), some = (l) => l.checks.some(id => counts(by[id])), up = layers.filter(on);
+    const far = (l) => l.browser && R.ready ? RF["layer:" + t.id + ":" + l.n] : null, all = R.ready ? RF["all:" + t.id] : null;
+    // (shut only where every browser you target has every layer: else some of your visitors still get through one)
+    const short = !!(all && !all.error && all.lacking.length);
+    const word = up.length === layers.length ? (t.shuts && !short ? "stops" : "covered") : up.length || layers.some(some) ? "partly" : "none";
+    // (the reach of the layers on: all of them together where every one is; else the weakest one on)
+    const weakest = up.map(l => [l, far(l)]).filter(([, f]) => f && !f.error).sort(([, a], [, b]) => b.without[""] - a.without[""])[0];
+    const f = word === "stops" || word === "covered" ? (all && !all.error ? all : null) : weakest ? weakest[1] : null;
+    const next = layers.find(l => !on(l));
+    const said = word === "none" ? (stood ? "No layer of it is held." : layers.every(l => l.checks.every(id => offNow(by[id]))) ? "Every check of it is left out." : "No layer of it is on: its checks are left out, or wait on one that is.")
+      : (f ? " " + gap(f).replace(/^./, c => c.toUpperCase()) + ": their browser lacks part of it"
+            + (f.missed && f.missed[""] ? ", " + share(f.missed) + " on browsers you target" : "") + "."
+          : up.length && !up.some(l => l.browser) ? " Done by the server: it holds in every browser." : "")
+        + (next ? " To strengthen it: " + next.title.replace(/^./, c => c.toLowerCase()) + "." : word !== "covered" ? "" : t.shuts ? " Not Stops it: some browsers you target lack part of it (" + browsersSaid(all.lacking) + ")."
+          : " An attack this broad can't be ruled out by checks: the app's own code matters too.");
+    const fill = h("span", {class: "fill"}), meter = f ? h("div", {class: "bmeter", role: "img", "aria-label": share(f.coverage) + " of visitors covered"}, fill) : null;
+    fill.style.width = Math.max(0, Math.min(100, (f && f.coverage[""]) || 0)) + "%";
+    // (how much of the attack's area of OWASP ASVS the checks verify: each requirement verified where a check of it counts)
+    const area = t.asvs || [], verifies = (id) => rows.some(r => (r.asvs || []).includes(id) && counts(r)), checkable = (id) => rows.some(r => (r.asvs || []).includes(id));
+    const done = area.filter(verifies), lvl = (n) => area.filter(id => (AS[id] || {}).level === n);
+    const levels = [1, 2, 3].filter(n => lvl(n).length).map(n => "L" + n + " " + lvl(n).filter(verifies).length + " of " + lvl(n).length).join(" · ");
+    const asvsLine = !area.length ? "ASVS " + ASV + " has no requirement for this." : "Verifies " + done.length + " of " + many(area.length, "ASVS " + ASV + " requirement") + " (" + levels + ")."
+      + (area.some(id => !checkable(id)) ? " " + area.filter(id => !checkable(id)).length + " no check of Callboard's can verify: review them yourself." : "");
+    const req = (id) => "V" + id + " (L" + ((AS[id] || {}).level || "?") + "): " + ((AS[id] || {}).text || "");
+    return withInfo(h("div", {class: "brow"}, h("div", {}, h("div", {class: "what"}, t.title), h("div", {class: "gsub"}, t.chip === t.title ? "" : t.chip)),
+        h("div", {}, meter, h("div", {class: "gsub"}, asvsLine), h("div", {class: "gsub"}, said.trim())), h("span", {class: "badge " + LEVEL[word][0]}, LEVEL[word][1])),
+      "ws:strength:" + t.id, t.title, ["Content", sentence(t.plain + " " + ESTIMATE)],
+      ["ASVS", !area.length ? "ASVS " + ASV + " has no requirement for this." : "Verified: " + (done.map(req).join(" ") || "none") + (area.length > done.length ? " Not verified: " + area.filter(id => !verifies(id)).map(req).join(" ") : "")],
+      ["Browser support", all && !all.error ? reachSaid(all, "it") : "Done by the server: it holds in every browser."],
+      ["Saved as", "callboard/websecurity.toml [threat." + t.id + "] layers, shuts and asvs"]);
+  };
+  // (an attack picked: its line above its checks — how strongly it's guarded against, and how much of ASVS that covers)
+  const strength = only && TH[only] ? h("div", {class: "btargets"}, strengthRow(TH[only]), h("p", {class: "hint"}, ESTIMATE)) : null;
   return {
-    checks: !sets.length ? null : h("div", {class: "ws"}, filter, ...headed.flatMap(([sc, its]) => [sc ? h("div", {class: "wssec"}, h("h3", {}, sc.title), h("p", {class: "hint"}, sc.line)) : null, ...its.map(setting)])),
+    checks: !sets.length ? null : h("div", {class: "ws"}, filter, strength, ...headed.flatMap(([sc, its]) => [sc ? h("div", {class: "wssec"}, h("h3", {}, sc.title), h("p", {class: "hint"}, sc.line)) : null, ...its.map(setting)])),
     lets: !lets.length ? null : h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Let in"), h("th", {}, "Why"), h("th", {}, "Used by"))),
       h("tbody", {}, ...lets.map(a => h("tr", {}, h("td", {class: "mono"}, a.kind + " " + a.what), h("td", {}, a.why || h("span", {class: "badge b-fail"}, "no reason")),
         h("td", {}, a.all ? "Every page" : a.by.length ? a.by.slice(0, 4).join(", ") + (a.by.length > 4 ? " and " + (a.by.length - 4) + " more" : "")
@@ -1316,7 +1385,7 @@ function reattachInfo() {   // (the page is drawn again under an open bubble: it
 // the option is), then where they apply what a rule's finding counts as (Failure, Warning, Note or Off), which way is
 // stricter (Strictness) and where it's kept (Saved as). Every bubble is made here, from [label, ...words] parts: none
 // runs its parts together in one paragraph, and each sentence starts with a capital.
-const INFO_LABELS = ["Content", "Why it matters", "Reasons to leave it out", "Looks for", "Failure", "Warning", "Note", "Off", "Stricter", "Looser", "Held by", "Strictness", "Guards against", "CWE", "Saved as"];
+const INFO_LABELS = ["Content", "Why it matters", "Reasons to leave it out", "Looks for", "Failure", "Warning", "Note", "Off", "Stricter", "Looser", "Held by", "Strictness", "Guards against", "CWE", "ASVS", "Browser support", "Saved as"];
 function sentence(t) { if (t && t.nodeType) return t; const s = String(t || "").trim(); return s ? s[0].toUpperCase() + s.slice(1) + (/[.!?]$/.test(s) ? "" : ".") : s; }   // (a sentence: its capital, its full stop)
 function infoParas(parts) {
   const has = (x) => x !== "" && x !== null && x !== undefined && x !== false;

@@ -77,6 +77,18 @@ SECTIONS = tuple((sc["id"], sc["title"], sc["line"], tuple(sc["settings"])) for 
 THREATS = {tid: (t["chip"], t["title"], t["plain"], tuple(t["cwe"])) for tid, t in _WORDS["threat"].items()}
 CWE = {int(n): name for n, name in _WORDS["cwe"].items()}   # (MITRE's name for each CWE number named here)
 TAGS = {check: (tuple(said["guards"]), tuple(said["cwe"])) for check, said in _WORDS["check"].items()}   # (each check: what it guards against, its CWEs)
+# (each check the browser does, not the server: the parts of MDN's browser data a browser needs to do it — () where MDN
+# has none; a check not here holds in every browser alike)
+BROWSER = {check: tuple(said["browser"]) for check, said in _WORDS["check"].items() if "browser" in said}
+# (OWASP ASVS: the requirements each check verifies, and each attack's area of them — the ones an app has to meet against
+# it — with each requirement's words and level, as read from OWASP's own file: websecurity-asvs.json)
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "websecurity-asvs.json"), encoding="utf-8") as _fh:
+    ASVS_DATA = json.load(_fh)
+ASVS = {check: tuple(said.get("asvs") or ()) for check, said in _WORDS["check"].items()}
+AREA = {tid: tuple(t.get("asvs") or ()) for tid, t in _WORDS["threat"].items()}
+# (how strongly each attack is guarded against: whether every layer on stops it outright, and its layers — the defences
+# an attack has to get through, each its title and checks)
+LAYERS = {tid: (bool(t["shuts"]), tuple((layer["title"], tuple(layer["checks"])) for layer in t["layers"])) for tid, t in _WORDS["threat"].items()}
 
 
 SCHEMA = policy.Schema("websecurity", "Web Security", {
@@ -457,7 +469,8 @@ def rows(root: str, rec: dict | None = None, code: dict[str, dict[str, list[str]
             row = {"id": check, "template": name, "of": t["title"], "about": about, "reason": None, "state": "held", "lines": [], "pages": 0, "held": 0,
                    "setting": setting, "group": group, "needs": [n.rpartition(".")[2] for n in (t.get("needs") or {}).get(check) or []],
                    "plain": plain, "looks_for": looks_for, "why": why, "unless": unless,
-                   "guards": list(TAGS.get(check, ((), ()))[0]), "cwe": list(TAGS.get(check, ((), ()))[1])}
+                   "guards": list(TAGS.get(check, ((), ()))[0]), "cwe": list(TAGS.get(check, ((), ()))[1]),
+                   "browser": list(BROWSER[check]) if check in BROWSER else None, "asvs": list(ASVS.get(check, ()))}
             whole, own = mine["opt_out"], mine["checks"].get(check)
             if whole or own:
                 row.update(reason=whole or own, state="left_out")
@@ -617,6 +630,31 @@ def set_checks(root: str, setting: str, off: list[str], why: str) -> str:
     return policy.save(cfg, data)
 
 
+def reach(root: str) -> dict:
+    """How far the browser's side of the checks reaches (callboard/browsers.py's support, against the project's target
+    browsers): each check the browser does ("check:<id>"), each layer of an attack ("layer:<threat>:<n>": the browsers
+    that have what every check of it needs) and its layers all together ("all:<threat>"), each {"coverage": {region: % of people}, "without" and "missed"
+    (% not covered: of everyone, and on a target browser), "lacking": [target versions without it], "targets",
+    "since"}; with "ready", "why", "targets", "regions" and "data" as support says them.
+    A layer of server checks alone needs nothing of the browser: it isn't asked, and holds for everyone."""
+    from callboard import browsers
+    found = policy.find_file(root)
+    cfg = policy.Config(found) if found and os.path.dirname(os.path.realpath(found)) == os.path.realpath(root) else None
+    features = {f"check:{c}": list(paths) for c, paths in BROWSER.items() if paths}
+    for tid, (_, layers) in LAYERS.items():
+        for n, (_, checks) in enumerate(layers):
+            need = sorted({p for c in checks for p in BROWSER.get(c, ())})
+            if need:
+                features[f"layer:{tid}:{n}"] = need
+        whole = sorted({p for _, checks in layers for c in checks for p in BROWSER.get(c, ())})
+        if whole:
+            features[f"all:{tid}"] = whole
+    try:
+        return browsers.support(root, cfg, features)
+    except (OSError, ValueError, policy.ConfigError) as e:
+        return {"ready": False, "why": str(e), "targets": [], "regions": [], "data": {}, "features": {}}
+
+
 def page(root: str, listed: list[dict], rec: dict | None) -> dict:
     """The Web Security block's page beyond its checks (checks.run's ``more``): how many pages conform, each check and
     how it stands, its settings under the page's headings (SECTIONS), the attacks a check stops (THREATS: the filter's
@@ -626,7 +664,11 @@ def page(root: str, listed: list[dict], rec: dict | None) -> dict:
             "pages": sum(len(g["pages"]) for g in found), "conforming": sum(g["conforming"] for g in found),
             "security": [{k: v for k, v in r.items() if k != "lines"} | {"found": [line for line, _, _ in r["lines"]]} for r in listed],
             "settings": settings(root, listed), "sections": [{"id": sid, "title": title, "line": line, "settings": list(sets)} for sid, title, line, sets in SECTIONS],
-            "threats": [{"id": tid, "chip": chip, "title": title, "plain": plain, "cwe": list(cwe)} for tid, (chip, title, plain, cwe) in THREATS.items()],
+            "threats": [{"id": tid, "chip": chip, "title": title, "plain": plain, "cwe": list(cwe),
+                         "shuts": LAYERS[tid][0], "asvs": list(AREA[tid]), "layers": [{"title": title, "checks": list(checks), "browser": any(BROWSER.get(c) for c in checks)} for title, checks in LAYERS[tid][1]]}
+                        for tid, (chip, title, plain, cwe) in THREATS.items()],
+            "reach": reach(root),
+            "asvs": {"version": ASVS_DATA["version"], "read": ASVS_DATA["read"], "requirements": ASVS_DATA["requirements"]},
             "cwe": {str(n): name for n, name in CWE.items()},
             "let_in": let_in(root, rec), "writes": writers(root), "policies": policies(root), "asked": asked(root, rec), "routes": list((rec or {}).get("routes") or []), "groups": found}
 

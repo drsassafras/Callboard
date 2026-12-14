@@ -1282,212 +1282,6 @@ class UITests(unittest.TestCase):
         empty = os.path.join(d, "Pentoniq")
         os.makedirs(empty)
         self.assertEqual(devui.project(empty), {"name": "Pentoniq", "icon": ""})   # (the page draws its first letter)
-        # an app's icon where there's no favicon: a Mac app's Dock icon (its asset catalogue's sizes: the smallest of at
-        # least ICON_PX pixels), an Android app's launcher icon
-        def png(path: str, px: int) -> None:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "wb") as fh:
-                fh.write(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + px.to_bytes(4, "big") + px.to_bytes(4, "big"))
-        app = os.path.join(d, "MacApp")
-        icons = os.path.join(app, "MacApp", "MacApp", "Assets.xcassets", "AppIcon.appiconset")
-        for name, px in (("A_16.png", 16), ("A_32@2x.png", 64), ("A_128.png", 128), ("A_512@2x.png", 1024)):
-            png(os.path.join(icons, name), px)
-        self.assertEqual(devui.find_icon(app), os.path.join(icons, "A_32@2x.png"))
-        self.assertEqual(devui.app_icon(icons, ["A_16.png"]), os.path.join(icons, "A_16.png"))   # (none big enough: the biggest)
-        png(os.path.join(app, "web", "favicon.png"), 32)
-        self.assertEqual(devui.find_icon(app), os.path.join(app, "web", "favicon.png"))   # (a favicon first)
-        droid = os.path.join(d, "Droid")
-        png(os.path.join(droid, "app", "src", "main", "res", "mipmap-hdpi", "ic_launcher.png"), 72)
-        self.assertEqual(devui.find_icon(droid), os.path.join(droid, "app", "src", "main", "res", "mipmap-hdpi", "ic_launcher.png"))
-        # more of where icons are kept, best first: a Home Assistant integration's brand/icon.png (the smaller of its
-        # sizes), a Tauri app's src-tauri/icons, an Electron app's build/icon.png (in build/, though what's built isn't
-        # looked in); an icon by its name (an SVG before a PNG at one depth), never a test's own; a logo, a square one
-        # only; a web app manifest's icons (a maskable one last), a browser extension's; an Apple touch icon
-        ha = os.path.join(d, "Harman")
-        brand = os.path.join(ha, "custom_components", "harman", "brand")
-        png(os.path.join(brand, "icon.png"), 256)
-        png(os.path.join(brand, "icon@2x.png"), 512)
-        png(os.path.join(brand, "logo.png"), 128)
-        with open(os.path.join(ha, "custom_components", "harman", "manifest.json"), "w", encoding="utf-8") as fh:
-            fh.write('{"domain": "harman", "name": "Harman"}')   # (no icons: not a web app's)
-        self.assertEqual(devui.find_icon(ha), os.path.join(brand, "icon.png"))
-        self.assertEqual(devui.project(ha)["icon"][:22], "data:image/png;base64,")
-        tauri = os.path.join(d, "Tauri")
-        for name, px in (("32x32.png", 32), ("128x128.png", 128), ("icon.png", 512)):
-            png(os.path.join(tauri, "src-tauri", "icons", name), px)
-        self.assertEqual(devui.find_icon(tauri), os.path.join(tauri, "src-tauri", "icons", "128x128.png"))
-        electron = os.path.join(d, "Electron")
-        png(os.path.join(electron, "build", "icon.png"), 512)
-        png(os.path.join(electron, "build", "out", "favicon.png"), 32)   # (what's built: never looked in)
-        self.assertEqual(devui.find_icon(electron), os.path.join(electron, "build", "icon.png"))
-        os.remove(os.path.join(electron, "build", "icon.png"))
-        png(os.path.join(electron, "build", "icons", "16x16.png"), 16)
-        png(os.path.join(electron, "build", "icons", "256x256.png"), 256)
-        self.assertEqual(devui.find_icon(electron), os.path.join(electron, "build", "icons", "256x256.png"))
-        named = os.path.join(d, "Named")
-        png(os.path.join(named, "tests", "fixtures", "icon.png"), 64)   # (a test's own: never)
-        png(os.path.join(named, "docs", "logo.png"), 64)
-        self.assertEqual(devui.find_icon(named), os.path.join(named, "docs", "logo.png"))
-        png(os.path.join(named, "assets", "images", "icon.png"), 64)
-        with open(os.path.join(named, "assets", "images", "icon.svg"), "w", encoding="utf-8") as fh:
-            fh.write("<svg/>")
-        self.assertEqual(devui.find_icon(named), os.path.join(named, "assets", "images", "icon.svg"))   # (an icon before a logo)
-        logos = os.path.join(d, "Logos")
-        png(os.path.join(logos, "logo.png"), 0)   # (not a picture)
-        os.makedirs(os.path.join(logos, ".github"))
-        with open(os.path.join(logos, ".github", "logo.svg"), "w", encoding="utf-8") as fh:
-            fh.write('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100"/>')   # (a wordmark: not)
-        self.assertEqual(devui.find_icon(logos), "")
-        with open(os.path.join(logos, ".github", "logo.svg"), "w", encoding="utf-8") as fh:
-            fh.write('<svg xmlns="http://www.w3.org/2000/svg" width="48px" height="48px"/>')
-        self.assertEqual(devui.find_icon(logos), os.path.join(logos, ".github", "logo.svg"))   # (.github: looked in)
-        for svg, sq in (("<svg/>", True), ('<svg viewBox="0 0 1.2.3 4"/>', True), ('<svg viewBox="0 0 100 105"/>', True), ('<svg viewBox="0 0 0 0"/>', False)):
-            with open(os.path.join(logos, "x.svg"), "w", encoding="utf-8") as fh:
-                fh.write(svg)
-            self.assertEqual(devui.square(os.path.join(logos, "x.svg")), sq, svg)
-        self.assertTrue(devui.square(os.path.join(logos, "x.ico")))
-        self.assertFalse(devui.square(os.path.join(logos, "missing.svg")))
-        web = os.path.join(d, "WebApp")
-        public = os.path.join(web, "public")
-        png(os.path.join(public, "icons", "icon-192.png"), 192)
-        png(os.path.join(public, "icons", "icon-512.png"), 512)
-        png(os.path.join(public, "icons", "mask.png"), 96)
-        png(os.path.join(web, "src", "assets", "logo.png"), 64)
-        with open(os.path.join(public, "manifest.webmanifest"), "w", encoding="utf-8") as fh:
-            json.dump({"icons": [{"src": "https://x/icon.png"}, {"src": "/icons/mask.png", "purpose": "maskable"}, {"src": "missing.png"},
-                                 {"src": "/icons/icon-512.png?v=2", "sizes": "512x512"}, {"src": "icons/icon-192.png"}, "x"]}, fh)
-        self.assertEqual(devui.find_icon(web), os.path.join(public, "icons", "icon-192.png"))   # (a manifest's before a logo)
-        png(os.path.join(public, "apple-touch-icon.png"), 180)
-        self.assertEqual(devui.find_icon(web), os.path.join(public, "apple-touch-icon.png"))   # (a touch icon before a manifest's)
-        for bad in ("[]", "{", '{"icons": "x"}'):
-            with open(os.path.join(public, "manifest.webmanifest"), "w", encoding="utf-8") as fh:
-                fh.write(bad)
-            self.assertEqual(devui.manifest_icon(os.path.join(public, "manifest.webmanifest")), "")
-        self.assertEqual(devui.manifest_icon(os.path.join(public, "missing.json")), "")
-        ext = os.path.join(d, "Extension")
-        png(os.path.join(ext, "images", "icon16.png"), 16)
-        png(os.path.join(ext, "images", "icon128.png"), 128)
-        with open(os.path.join(ext, "manifest.json"), "w", encoding="utf-8") as fh:
-            json.dump({"manifest_version": 3, "icons": {"16": "images/icon16.png", "128": "images/icon128.png"}}, fh)
-        self.assertEqual(devui.find_icon(ext), os.path.join(ext, "images", "icon128.png"))
-        for n in ("icon16.png", "icon128.png"):   # (by their names, they'd be found too)
-            os.remove(os.path.join(ext, "images", n))
-        with open(os.path.join(ext, "manifest.json"), "w", encoding="utf-8") as fh:   # (too big to be read: none)
-            fh.write(" " * (devui.ICON_MAX + 1))
-        self.assertEqual(devui.find_icon(ext), "")
-        big = os.path.join(d, "Big")
-        png(os.path.join(big, "favicon.png"), 32)
-        with open(os.path.join(big, "favicon.png"), "ab") as fh:   # (too big for a tab icon: the next one stands)
-            fh.write(b"x" * devui.ICON_MAX)
-        png(os.path.join(big, "icon.png"), 64)
-        self.assertEqual(devui.find_icon(big), os.path.join(big, "icon.png"))
-        self.assertEqual(devui.png_size(os.path.join(big, "missing.png")), (0, 0))
-        # the icons a page or a project's settings name: an index.html's icon link (the site's top: public/), an app's
-        # package.json, app.json, pubspec.yaml or .desktop file, a docs site's MkDocs, Sphinx or Docusaurus settings,
-        # the README's first picture (a logo: square); more names: a favicon generator's, sized ones, a picture named
-        # for the project, a Linux app's icon theme, an Android app's round launcher icon
-        def write(path: str, text: str) -> None:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "w", encoding="utf-8") as fh:
-                fh.write(text)
-        vite = os.path.join(d, "Vite")
-        png(os.path.join(vite, "public", "brand", "mark-64.png"), 64)
-        png(os.path.join(vite, "public", "icon.png"), 64)
-        write(os.path.join(vite, "index.html"), '<link rel="apple-touch-icon" href="/icon.png"><link href="https://x/y.png" rel="icon">'
-                                                '<link type="image/png" rel="shortcut icon" href="/brand/mark-64.png?v=1">')
-        self.assertEqual(devui.find_icon(vite), os.path.join(vite, "public", "brand", "mark-64.png"))   # (linked: before an icon by its name)
-        gen = os.path.join(d, "Generated")
-        png(os.path.join(gen, "static", "mstile-150x150.png"), 150)
-        png(os.path.join(gen, "static", "android-chrome-512x512.png"), 512)
-        png(os.path.join(gen, "static", "android-chrome-192x192.png"), 192)
-        png(os.path.join(gen, "assets", "icon.png"), 64)
-        self.assertEqual(devui.find_icon(gen), os.path.join(gen, "static", "mstile-150x150.png"))   # (the smallest big enough)
-        apps = os.path.join(d, "Apps")
-        png(os.path.join(apps, "images", "ext.png"), 128)
-        write(os.path.join(apps, "package.json"), json.dumps({"icon": "images/ext.png", "build": {"icon": "res/app.icns"}}))
-        png(os.path.join(apps, "res", "logo-512.png"), 512)
-        self.assertEqual(devui.find_icon(apps), os.path.join(apps, "images", "ext.png"))   # (an app's: before a logo)
-        write(os.path.join(apps, "package.json"), json.dumps({"build": {"icon": "res/app.icns"}}))
-        png(os.path.join(apps, "res", "app.png"), 256)   # (the .icns a page can't show: its PNG beside it)
-        self.assertEqual(devui.find_icon(apps), os.path.join(apps, "res", "app.png"))
-        write(os.path.join(apps, "package.json"), json.dumps({"build": {"icon": "icon"}}))   # (electron-builder's: in build/, no extension)
-        png(os.path.join(apps, "build", "icon.svg"), 0)
-        self.assertEqual(devui.find_icon(apps), os.path.join(apps, "build", "icon.svg"))
-        expo = os.path.join(d, "Expo")
-        png(os.path.join(expo, "assets", "adaptive.png"), 1024)
-        write(os.path.join(expo, "app.json"), json.dumps({"expo": {"icon": "./assets/adaptive.png"}}))
-        self.assertEqual(devui.find_icon(expo), os.path.join(expo, "assets", "adaptive.png"))
-        write(os.path.join(expo, "app.json"), "[]")
-        self.assertEqual(devui.find_icon(expo), "")
-        flutter = os.path.join(d, "Flutter")
-        png(os.path.join(flutter, "assets", "launcher", "app.png"), 512)
-        write(os.path.join(flutter, "pubspec.yaml"), 'flutter_launcher_icons:\n  android: true\n  image_path: "assets/launcher/app.png" # the icon\n')
-        self.assertEqual(devui.find_icon(flutter), os.path.join(flutter, "assets", "launcher", "app.png"))
-        linux = os.path.join(d, "Linux")
-        png(os.path.join(linux, "data", "org.example.Tool.png"), 128)
-        write(os.path.join(linux, "data", "org.example.Tool.desktop"), "[Desktop Entry]\nName=Tool\nIcon=org.example.Tool\n")
-        self.assertEqual(devui.find_icon(linux), os.path.join(linux, "data", "org.example.Tool.png"))   # (by its theme name)
-        png(os.path.join(linux, "share", "icons", "hicolor", "48x48", "apps", "tool.png"), 48)
-        png(os.path.join(linux, "share", "icons", "hicolor", "128x128", "apps", "tool.png"), 128)
-        write(os.path.join(linux, "share", "icons", "hicolor", "scalable", "apps", "tool.svg"), "<svg/>")
-        self.assertEqual(devui.find_icon(linux), os.path.join(linux, "data", "org.example.Tool.png"))   # (nearer the top)
-        write(os.path.join(linux, "data", "org.example.Tool.desktop"), "[Desktop Entry]\nIcon=../art/tool.svg\n")
-        write(os.path.join(linux, "art", "tool.svg"), "<svg/>")
-        self.assertEqual(devui.find_icon(linux), os.path.join(linux, "art", "tool.svg"))   # (a file it names)
-        os.remove(os.path.join(linux, "data", "org.example.Tool.desktop"))
-        self.assertEqual(devui.find_icon(linux), os.path.join(linux, "share", "icons", "hicolor", "scalable", "apps", "tool.svg"))
-        docs = os.path.join(d, "Docs")
-        write(os.path.join(docs, "site", "pages", "img", "fav.svg"), "<svg/>")
-        write(os.path.join(docs, "mkdocs.yml"), "site_name: Docs\ndocs_dir: site/pages\ntheme:\n  name: material\n  favicon: img/fav.svg\n  logo: material/library\n")
-        self.assertEqual(devui.find_icon(docs), os.path.join(docs, "site", "pages", "img", "fav.svg"))
-        sphinx = os.path.join(d, "Sphinx")
-        write(os.path.join(sphinx, "docs", "_static", "mark.svg"), '<svg viewBox="0 0 400 100"/>')   # (a wordmark: never)
-        png(os.path.join(sphinx, "docs", "_static", "sq.png"), 96)
-        write(os.path.join(sphinx, "docs", "conf.py"), 'project = "S"\nhtml_logo = "sq.png"\n')
-        self.assertEqual(devui.find_icon(sphinx), os.path.join(sphinx, "docs", "_static", "sq.png"))
-        write(os.path.join(sphinx, "docs", "conf.py"), 'html_logo = "_static/mark.svg"\n')
-        self.assertEqual(devui.find_icon(sphinx), "")
-        write(os.path.join(sphinx, "docs", "conf.py"), "html_favicon = '_static/sq.png'\n")
-        self.assertEqual(devui.find_icon(sphinx), os.path.join(sphinx, "docs", "_static", "sq.png"))
-        saurus = os.path.join(d, "Saurus")
-        write(os.path.join(saurus, "website", "static", "img", "logo.svg"), "<svg/>")
-        write(os.path.join(saurus, "website", "docusaurus.config.ts"), "export default {\n  favicon: 'img/none.ico',\n  navbar: {logo: {alt: 'S', src: `img/logo.svg`}},\n};\n")
-        self.assertEqual(devui.find_icon(saurus), os.path.join(saurus, "website", "static", "img", "logo.svg"))
-        readme = os.path.join(d, "Readme")
-        write(os.path.join(readme, "README.md"), '<p align="center"><img src="art/wide.png" width="400"></p>\n\n# Readme\n')
-        png(os.path.join(readme, "art", "wide.png"), 0)   # (not square: not a logo)
-        write(os.path.join(readme, "docs", "README.md"), "# Docs\n\n![](shot.png)\n")
-        png(os.path.join(readme, "docs", "shot.png"), 0)
-        self.assertEqual(devui.find_icon(readme), "")
-        write(os.path.join(readme, ".github", "README.md"), "![Readme](<../art/square.png>)\n")
-        png(os.path.join(readme, "art", "square.png"), 200)
-        self.assertEqual(devui.find_icon(readme), os.path.join(readme, "art", "square.png"))
-        write(os.path.join(readme, "deep", "README.md"), "![x](../art/deep.png)\n")   # (only the project's own README: its top, .github, docs)
-        named = os.path.join(d, "Harman-EASY-Touch-Resolver")
-        png(os.path.join(named, "assets", "harman_easytouch_resolver.png"), 128)
-        png(os.path.join(named, "tests", "harman-easy-touch-resolver.png"), 128)   # (a test's own: never)
-        png(os.path.join(named, "assets", "avatar.png"), 128)
-        self.assertEqual(devui.find_icon(named), os.path.join(named, "assets", "harman_easytouch_resolver.png"))   # (named for it: before a logo)
-        self.assertEqual(devui.find_icon(named, "Other"), os.path.join(named, "assets", "avatar.png"))   # (the project's name, as callboard.toml says it)
-        os.remove(os.path.join(named, "assets", "harman_easytouch_resolver.png"))
-        png(os.path.join(named, "res", "icon_192x192.png"), 192)
-        png(os.path.join(named, "res", "app.ico"), 0)
-        self.assertEqual(devui.find_icon(named), os.path.join(named, "res", "icon_192x192.png"))   # (an ICO after a PNG)
-        droid = os.path.join(d, "Droid2")
-        png(os.path.join(droid, "res", "mipmap-hdpi", "ic_launcher_round.png"), 72)
-        png(os.path.join(droid, "src", "ic_launcher-playstore.png"), 512)
-        self.assertEqual(devui.find_icon(droid), os.path.join(droid, "src", "ic_launcher-playstore.png"))
-        os.remove(os.path.join(droid, "src", "ic_launcher-playstore.png"))
-        self.assertEqual(devui.find_icon(droid), os.path.join(droid, "res", "mipmap-hdpi", "ic_launcher_round.png"))
-        outside = os.path.join(d, "Outside")   # (a setting never names a file outside the project, nor an address)
-        write(os.path.join(outside, "index.html"), '<link rel="icon" href="../secret.png"><link rel="icon" href="data:image/png;base64,x">')
-        write(os.path.join(outside, "app.json"), json.dumps({"icon": 7}))
-        self.assertEqual(devui.find_icon(outside), "")
-        self.assertEqual(devui.size_sub(os.path.join(outside, "app.json")), 2 ** 20)
-        self.assertEqual(devui._settings(os.path.join(outside, "missing.json")), {})
-        self.assertEqual(devui._settings_text(os.path.join(outside, "missing.json")), "")
-        os.symlink(os.path.join(outside, "gone.png"), os.path.join(outside, "icon.png"))   # (what can't be read: none)
-        self.assertEqual(devui.find_icon(outside), "")
         with open(os.path.join(empty, "favicon.svg"), "w", encoding="utf-8") as fh:
             fh.write("<svg></script>")
         page = devui.page(empty)
@@ -1508,6 +1302,216 @@ class UITests(unittest.TestCase):
         css = _read(os.path.join(DEVLIB, "devui.css"), encoding="utf-8")
         for want in (".proj{", ".pico{", ".pico.mono{", ".proj .pn{", ".projlist{", ".projlist .pico{"):
             self.assertIn(want, css)
+
+
+    def test_an_apps_icon_is_found_where_there_is_no_favicon(self):
+        """Where a project has no favicon, its app's icon: a Mac app's Dock icon, an Android app's launcher icon, and the
+        other places icons are kept, best first."""
+        from callboard import devui
+        d = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        # an app's icon where there's no favicon: a Mac app's Dock icon (its asset catalogue's sizes: the smallest of at
+        # least ICON_PX pixels), an Android app's launcher icon
+        app = os.path.join(d, "MacApp")
+        icons = os.path.join(app, "MacApp", "MacApp", "Assets.xcassets", "AppIcon.appiconset")
+        for name, px in (("A_16.png", 16), ("A_32@2x.png", 64), ("A_128.png", 128), ("A_512@2x.png", 1024)):
+            _png(os.path.join(icons, name), px)
+        self.assertEqual(devui.find_icon(app), os.path.join(icons, "A_32@2x.png"))
+        self.assertEqual(devui.app_icon(icons, ["A_16.png"]), os.path.join(icons, "A_16.png"))   # (none big enough: the biggest)
+        _png(os.path.join(app, "web", "favicon.png"), 32)
+        self.assertEqual(devui.find_icon(app), os.path.join(app, "web", "favicon.png"))   # (a favicon first)
+        droid = os.path.join(d, "Droid")
+        _png(os.path.join(droid, "app", "src", "main", "res", "mipmap-hdpi", "ic_launcher.png"), 72)
+        self.assertEqual(devui.find_icon(droid), os.path.join(droid, "app", "src", "main", "res", "mipmap-hdpi", "ic_launcher.png"))
+        # more of where icons are kept, best first: a Home Assistant integration's brand/icon.png (the smaller of its
+        # sizes), a Tauri app's src-tauri/icons, an Electron app's build/icon.png (in build/, though what's built isn't
+        # looked in); an icon by its name (an SVG before a PNG at one depth), never a test's own; a logo, a square one
+        # only; a web app manifest's icons (a maskable one last), a browser extension's; an Apple touch icon
+        ha = os.path.join(d, "Harman")
+        brand = os.path.join(ha, "custom_components", "harman", "brand")
+        _png(os.path.join(brand, "icon.png"), 256)
+        _png(os.path.join(brand, "icon@2x.png"), 512)
+        _png(os.path.join(brand, "logo.png"), 128)
+        with open(os.path.join(ha, "custom_components", "harman", "manifest.json"), "w", encoding="utf-8") as fh:
+            fh.write('{"domain": "harman", "name": "Harman"}')   # (no icons: not a web app's)
+        self.assertEqual(devui.find_icon(ha), os.path.join(brand, "icon.png"))
+        self.assertEqual(devui.project(ha)["icon"][:22], "data:image/png;base64,")
+        tauri = os.path.join(d, "Tauri")
+        for name, px in (("32x32.png", 32), ("128x128.png", 128), ("icon.png", 512)):
+            _png(os.path.join(tauri, "src-tauri", "icons", name), px)
+        self.assertEqual(devui.find_icon(tauri), os.path.join(tauri, "src-tauri", "icons", "128x128.png"))
+        electron = os.path.join(d, "Electron")
+        _png(os.path.join(electron, "build", "icon.png"), 512)
+        _png(os.path.join(electron, "build", "out", "favicon.png"), 32)   # (what's built: never looked in)
+        self.assertEqual(devui.find_icon(electron), os.path.join(electron, "build", "icon.png"))
+        os.remove(os.path.join(electron, "build", "icon.png"))
+        _png(os.path.join(electron, "build", "icons", "16x16.png"), 16)
+        _png(os.path.join(electron, "build", "icons", "256x256.png"), 256)
+        self.assertEqual(devui.find_icon(electron), os.path.join(electron, "build", "icons", "256x256.png"))
+        named = os.path.join(d, "Named")
+        _png(os.path.join(named, "tests", "fixtures", "icon.png"), 64)   # (a test's own: never)
+        _png(os.path.join(named, "docs", "logo.png"), 64)
+        self.assertEqual(devui.find_icon(named), os.path.join(named, "docs", "logo.png"))
+        _png(os.path.join(named, "assets", "images", "icon.png"), 64)
+        with open(os.path.join(named, "assets", "images", "icon.svg"), "w", encoding="utf-8") as fh:
+            fh.write("<svg/>")
+        self.assertEqual(devui.find_icon(named), os.path.join(named, "assets", "images", "icon.svg"))   # (an icon before a logo)
+        logos = os.path.join(d, "Logos")
+        _png(os.path.join(logos, "logo.png"), 0)   # (not a picture)
+        os.makedirs(os.path.join(logos, ".github"))
+        with open(os.path.join(logos, ".github", "logo.svg"), "w", encoding="utf-8") as fh:
+            fh.write('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100"/>')   # (a wordmark: not)
+        self.assertEqual(devui.find_icon(logos), "")
+        with open(os.path.join(logos, ".github", "logo.svg"), "w", encoding="utf-8") as fh:
+            fh.write('<svg xmlns="http://www.w3.org/2000/svg" width="48px" height="48px"/>')
+        self.assertEqual(devui.find_icon(logos), os.path.join(logos, ".github", "logo.svg"))   # (.github: looked in)
+        for svg, sq in (("<svg/>", True), ('<svg viewBox="0 0 1.2.3 4"/>', True), ('<svg viewBox="0 0 100 105"/>', True), ('<svg viewBox="0 0 0 0"/>', False)):
+            with open(os.path.join(logos, "x.svg"), "w", encoding="utf-8") as fh:
+                fh.write(svg)
+            self.assertEqual(devui.square(os.path.join(logos, "x.svg")), sq, svg)
+        self.assertTrue(devui.square(os.path.join(logos, "x.ico")))
+        self.assertFalse(devui.square(os.path.join(logos, "missing.svg")))
+        web = os.path.join(d, "WebApp")
+        public = os.path.join(web, "public")
+        _png(os.path.join(public, "icons", "icon-192.png"), 192)
+        _png(os.path.join(public, "icons", "icon-512.png"), 512)
+        _png(os.path.join(public, "icons", "mask.png"), 96)
+        _png(os.path.join(web, "src", "assets", "logo.png"), 64)
+        with open(os.path.join(public, "manifest.webmanifest"), "w", encoding="utf-8") as fh:
+            json.dump({"icons": [{"src": "https://x/icon.png"}, {"src": "/icons/mask.png", "purpose": "maskable"}, {"src": "missing.png"},
+                                 {"src": "/icons/icon-512.png?v=2", "sizes": "512x512"}, {"src": "icons/icon-192.png"}, "x"]}, fh)
+        self.assertEqual(devui.find_icon(web), os.path.join(public, "icons", "icon-192.png"))   # (a manifest's before a logo)
+        _png(os.path.join(public, "apple-touch-icon.png"), 180)
+        self.assertEqual(devui.find_icon(web), os.path.join(public, "apple-touch-icon.png"))   # (a touch icon before a manifest's)
+        for bad in ("[]", "{", '{"icons": "x"}'):
+            with open(os.path.join(public, "manifest.webmanifest"), "w", encoding="utf-8") as fh:
+                fh.write(bad)
+            self.assertEqual(devui.manifest_icon(os.path.join(public, "manifest.webmanifest")), "")
+        self.assertEqual(devui.manifest_icon(os.path.join(public, "missing.json")), "")
+        ext = os.path.join(d, "Extension")
+        _png(os.path.join(ext, "images", "icon16.png"), 16)
+        _png(os.path.join(ext, "images", "icon128.png"), 128)
+        with open(os.path.join(ext, "manifest.json"), "w", encoding="utf-8") as fh:
+            json.dump({"manifest_version": 3, "icons": {"16": "images/icon16.png", "128": "images/icon128.png"}}, fh)
+        self.assertEqual(devui.find_icon(ext), os.path.join(ext, "images", "icon128.png"))
+        for n in ("icon16.png", "icon128.png"):   # (by their names, they'd be found too)
+            os.remove(os.path.join(ext, "images", n))
+        with open(os.path.join(ext, "manifest.json"), "w", encoding="utf-8") as fh:   # (too big to be read: none)
+            fh.write(" " * (devui.ICON_MAX + 1))
+        self.assertEqual(devui.find_icon(ext), "")
+        big = os.path.join(d, "Big")
+        _png(os.path.join(big, "favicon.png"), 32)
+        with open(os.path.join(big, "favicon.png"), "ab") as fh:   # (too big for a tab icon: the next one stands)
+            fh.write(b"x" * devui.ICON_MAX)
+        _png(os.path.join(big, "icon.png"), 64)
+        self.assertEqual(devui.find_icon(big), os.path.join(big, "icon.png"))
+        self.assertEqual(devui.png_size(os.path.join(big, "missing.png")), (0, 0))
+
+    def test_the_icons_a_page_or_a_projects_settings_name_are_found(self):
+        """The icons a page or a project's settings name, and more of the names an icon goes by."""
+        from callboard import devui
+        d = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        # the icons a page or a project's settings name: an index.html's icon link (the site's top: public/), an app's
+        # package.json, app.json, pubspec.yaml or .desktop file, a docs site's MkDocs, Sphinx or Docusaurus settings,
+        # the README's first picture (a logo: square); more names: a favicon generator's, sized ones, a picture named
+        # for the project, a Linux app's icon theme, an Android app's round launcher icon
+        vite = os.path.join(d, "Vite")
+        _png(os.path.join(vite, "public", "brand", "mark-64.png"), 64)
+        _png(os.path.join(vite, "public", "icon.png"), 64)
+        _text(os.path.join(vite, "index.html"), '<link rel="apple-touch-icon" href="/icon.png"><link href="https://x/y.png" rel="icon">'
+                                                '<link type="image/png" rel="shortcut icon" href="/brand/mark-64.png?v=1">')
+        self.assertEqual(devui.find_icon(vite), os.path.join(vite, "public", "brand", "mark-64.png"))   # (linked: before an icon by its name)
+        gen = os.path.join(d, "Generated")
+        _png(os.path.join(gen, "static", "mstile-150x150.png"), 150)
+        _png(os.path.join(gen, "static", "android-chrome-512x512.png"), 512)
+        _png(os.path.join(gen, "static", "android-chrome-192x192.png"), 192)
+        _png(os.path.join(gen, "assets", "icon.png"), 64)
+        self.assertEqual(devui.find_icon(gen), os.path.join(gen, "static", "mstile-150x150.png"))   # (the smallest big enough)
+        apps = os.path.join(d, "Apps")
+        _png(os.path.join(apps, "images", "ext.png"), 128)
+        _text(os.path.join(apps, "package.json"), json.dumps({"icon": "images/ext.png", "build": {"icon": "res/app.icns"}}))
+        _png(os.path.join(apps, "res", "logo-512.png"), 512)
+        self.assertEqual(devui.find_icon(apps), os.path.join(apps, "images", "ext.png"))   # (an app's: before a logo)
+        _text(os.path.join(apps, "package.json"), json.dumps({"build": {"icon": "res/app.icns"}}))
+        _png(os.path.join(apps, "res", "app.png"), 256)   # (the .icns a page can't show: its PNG beside it)
+        self.assertEqual(devui.find_icon(apps), os.path.join(apps, "res", "app.png"))
+        _text(os.path.join(apps, "package.json"), json.dumps({"build": {"icon": "icon"}}))   # (electron-builder's: in build/, no extension)
+        _png(os.path.join(apps, "build", "icon.svg"), 0)
+        self.assertEqual(devui.find_icon(apps), os.path.join(apps, "build", "icon.svg"))
+        expo = os.path.join(d, "Expo")
+        _png(os.path.join(expo, "assets", "adaptive.png"), 1024)
+        _text(os.path.join(expo, "app.json"), json.dumps({"expo": {"icon": "./assets/adaptive.png"}}))
+        self.assertEqual(devui.find_icon(expo), os.path.join(expo, "assets", "adaptive.png"))
+        _text(os.path.join(expo, "app.json"), "[]")
+        self.assertEqual(devui.find_icon(expo), "")
+        flutter = os.path.join(d, "Flutter")
+        _png(os.path.join(flutter, "assets", "launcher", "app.png"), 512)
+        _text(os.path.join(flutter, "pubspec.yaml"), 'flutter_launcher_icons:\n  android: true\n  image_path: "assets/launcher/app.png" # the icon\n')
+        self.assertEqual(devui.find_icon(flutter), os.path.join(flutter, "assets", "launcher", "app.png"))
+        linux = os.path.join(d, "Linux")
+        _png(os.path.join(linux, "data", "org.example.Tool.png"), 128)
+        _text(os.path.join(linux, "data", "org.example.Tool.desktop"), "[Desktop Entry]\nName=Tool\nIcon=org.example.Tool\n")
+        self.assertEqual(devui.find_icon(linux), os.path.join(linux, "data", "org.example.Tool.png"))   # (by its theme name)
+        _png(os.path.join(linux, "share", "icons", "hicolor", "48x48", "apps", "tool.png"), 48)
+        _png(os.path.join(linux, "share", "icons", "hicolor", "128x128", "apps", "tool.png"), 128)
+        _text(os.path.join(linux, "share", "icons", "hicolor", "scalable", "apps", "tool.svg"), "<svg/>")
+        self.assertEqual(devui.find_icon(linux), os.path.join(linux, "data", "org.example.Tool.png"))   # (nearer the top)
+        _text(os.path.join(linux, "data", "org.example.Tool.desktop"), "[Desktop Entry]\nIcon=../art/tool.svg\n")
+        _text(os.path.join(linux, "art", "tool.svg"), "<svg/>")
+        self.assertEqual(devui.find_icon(linux), os.path.join(linux, "art", "tool.svg"))   # (a file it names)
+        os.remove(os.path.join(linux, "data", "org.example.Tool.desktop"))
+        self.assertEqual(devui.find_icon(linux), os.path.join(linux, "share", "icons", "hicolor", "scalable", "apps", "tool.svg"))
+        docs = os.path.join(d, "Docs")
+        _text(os.path.join(docs, "site", "pages", "img", "fav.svg"), "<svg/>")
+        _text(os.path.join(docs, "mkdocs.yml"), "site_name: Docs\ndocs_dir: site/pages\ntheme:\n  name: material\n  favicon: img/fav.svg\n  logo: material/library\n")
+        self.assertEqual(devui.find_icon(docs), os.path.join(docs, "site", "pages", "img", "fav.svg"))
+        sphinx = os.path.join(d, "Sphinx")
+        _text(os.path.join(sphinx, "docs", "_static", "mark.svg"), '<svg viewBox="0 0 400 100"/>')   # (a wordmark: never)
+        _png(os.path.join(sphinx, "docs", "_static", "sq.png"), 96)
+        _text(os.path.join(sphinx, "docs", "conf.py"), 'project = "S"\nhtml_logo = "sq.png"\n')
+        self.assertEqual(devui.find_icon(sphinx), os.path.join(sphinx, "docs", "_static", "sq.png"))
+        _text(os.path.join(sphinx, "docs", "conf.py"), 'html_logo = "_static/mark.svg"\n')
+        self.assertEqual(devui.find_icon(sphinx), "")
+        _text(os.path.join(sphinx, "docs", "conf.py"), "html_favicon = '_static/sq.png'\n")
+        self.assertEqual(devui.find_icon(sphinx), os.path.join(sphinx, "docs", "_static", "sq.png"))
+        saurus = os.path.join(d, "Saurus")
+        _text(os.path.join(saurus, "website", "static", "img", "logo.svg"), "<svg/>")
+        _text(os.path.join(saurus, "website", "docusaurus.config.ts"), "export default {\n  favicon: 'img/none.ico',\n  navbar: {logo: {alt: 'S', src: `img/logo.svg`}},\n};\n")
+        self.assertEqual(devui.find_icon(saurus), os.path.join(saurus, "website", "static", "img", "logo.svg"))
+        readme = os.path.join(d, "Readme")
+        _text(os.path.join(readme, "README.md"), '<p align="center"><img src="art/wide.png" width="400"></p>\n\n# Readme\n')
+        _png(os.path.join(readme, "art", "wide.png"), 0)   # (not square: not a logo)
+        _text(os.path.join(readme, "docs", "README.md"), "# Docs\n\n![](shot.png)\n")
+        _png(os.path.join(readme, "docs", "shot.png"), 0)
+        self.assertEqual(devui.find_icon(readme), "")
+        _text(os.path.join(readme, ".github", "README.md"), "![Readme](<../art/square.png>)\n")
+        _png(os.path.join(readme, "art", "square.png"), 200)
+        self.assertEqual(devui.find_icon(readme), os.path.join(readme, "art", "square.png"))
+        _text(os.path.join(readme, "deep", "README.md"), "![x](../art/deep.png)\n")   # (only the project's own README: its top, .github, docs)
+        named = os.path.join(d, "Harman-EASY-Touch-Resolver")
+        _png(os.path.join(named, "assets", "harman_easytouch_resolver.png"), 128)
+        _png(os.path.join(named, "tests", "harman-easy-touch-resolver.png"), 128)   # (a test's own: never)
+        _png(os.path.join(named, "assets", "avatar.png"), 128)
+        self.assertEqual(devui.find_icon(named), os.path.join(named, "assets", "harman_easytouch_resolver.png"))   # (named for it: before a logo)
+        self.assertEqual(devui.find_icon(named, "Other"), os.path.join(named, "assets", "avatar.png"))   # (the project's name, as callboard.toml says it)
+        os.remove(os.path.join(named, "assets", "harman_easytouch_resolver.png"))
+        _png(os.path.join(named, "res", "icon_192x192.png"), 192)
+        _png(os.path.join(named, "res", "app.ico"), 0)
+        self.assertEqual(devui.find_icon(named), os.path.join(named, "res", "icon_192x192.png"))   # (an ICO after a PNG)
+        droid = os.path.join(d, "Droid2")
+        _png(os.path.join(droid, "res", "mipmap-hdpi", "ic_launcher_round.png"), 72)
+        _png(os.path.join(droid, "src", "ic_launcher-playstore.png"), 512)
+        self.assertEqual(devui.find_icon(droid), os.path.join(droid, "src", "ic_launcher-playstore.png"))
+        os.remove(os.path.join(droid, "src", "ic_launcher-playstore.png"))
+        self.assertEqual(devui.find_icon(droid), os.path.join(droid, "res", "mipmap-hdpi", "ic_launcher_round.png"))
+        outside = os.path.join(d, "Outside")   # (a setting never names a file outside the project, nor an address)
+        _text(os.path.join(outside, "index.html"), '<link rel="icon" href="../secret.png"><link rel="icon" href="data:image/png;base64,x">')
+        _text(os.path.join(outside, "app.json"), json.dumps({"icon": 7}))
+        self.assertEqual(devui.find_icon(outside), "")
+        self.assertEqual(devui.size_sub(os.path.join(outside, "app.json")), 2 ** 20)
+        self.assertEqual(devui._settings(os.path.join(outside, "missing.json")), {})
+        self.assertEqual(devui._settings_text(os.path.join(outside, "missing.json")), "")
+        os.symlink(os.path.join(outside, "gone.png"), os.path.join(outside, "icon.png"))   # (what can't be read: none)
+        self.assertEqual(devui.find_icon(outside), "")
 
     def test_the_ui_wears_the_theme_kit_as_sync_wrote_it(self):
         """The UI's themes are the theme kit, never edited by hand: every file as its manifest has it, none added or gone
@@ -5015,6 +5019,138 @@ class WebSecurityTests(unittest.TestCase):
         self.assertEqual([sc["id"] for sc in out["sections"]], ["browser", "server", "kept"])
         self.assertEqual([t["chip"] for t in out["threats"]][:3], ["XSS", "CSRF", "Clickjacking"])
         self.assertEqual(out["cwe"]["79"], "Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')")
+
+    def test_each_attack_has_its_layers_and_each_browser_check_its_parts(self):
+        """How strongly an attack is guarded against (callboard/websecurity.toml's [threat] layers and shuts): each
+        layer names checks that guard against that attack, no check in two layers, and only the attacks every layer
+        shuts outright say so (XSS, CSRF, clickjacking, browser features); a broad one, such as data leaks, is Well
+        covered at best. A check the browser does names the parts of MDN's browser data it needs (browser: [] where MDN
+        has none); the page has each check's (None: the server does it, in every browser alike), each attack's layers,
+        and how far they reach."""
+        from callboard import browsers, websecurity
+        self.assertEqual(set(websecurity.LAYERS), set(websecurity.THREATS))
+        self.assertEqual({tid for tid, (shuts, _) in websecurity.LAYERS.items() if shuts}, {"xss", "csrf", "clickjacking", "features"})
+        for tid, (_, layers) in websecurity.LAYERS.items():
+            self.assertGreaterEqual(len(layers), 2, tid)
+            every = [c for _, checks in layers for c in checks]
+            self.assertEqual(len(set(every)), len(every), tid)
+            for title, checks in layers:
+                self.assertTrue(title.strip() and checks, (tid, title))
+                for check in checks:
+                    self.assertIn(tid, websecurity.TAGS[check][0], (tid, title, check))
+        self.assertLessEqual(set(websecurity.BROWSER), set(websecurity.SAID))
+        for check, paths in websecurity.BROWSER.items():
+            self.assertTrue(all(re.fullmatch(r"http\.headers\.[\w.-]+", p) for p in paths), check)
+        self.assertNotIn("text_stays_text", websecurity.BROWSER)   # (the server's: every browser alike)
+        self.assertEqual(websecurity.BROWSER["frame_refused"], ("http.headers.X-Frame-Options",))
+        folder = self._project()
+        rec = self._record(folder, [])
+        asked: list[dict] = []
+        def support(root, cfg, features):
+            asked.append(features)
+            return {"ready": True, "why": "", "targets": ["chrome 140"], "regions": [], "data": {},
+                    "features": {k: {"coverage": {"": 90.0}, "lacking": [], "unknown": [], "targets": 1, "since": {}} for k in features}}
+        with mock.patch.dict(os.environ, {"CALLBOARD_MYSTANDARDS": ""}), mock.patch.object(browsers, "support", side_effect=support):
+            listed = websecurity.rows(folder, rec)
+            out = websecurity.page(folder, listed, rec)
+        by = {r["id"]: r for r in listed}
+        self.assertEqual((by["frame_refused"]["browser"], by["text_stays_text"]["browser"]), (["http.headers.X-Frame-Options"], None))
+        features = asked[0]
+        self.assertEqual(features["check:frame_refused"], ["http.headers.X-Frame-Options"])
+        self.assertNotIn("check:no_plugin_policies", features)   # (MDN has nothing of it: not asked)
+        self.assertEqual((features["layer:clickjacking:0"], features["layer:clickjacking:1"]), (["http.headers.Content-Security-Policy.frame-ancestors"], ["http.headers.X-Frame-Options"]))
+        self.assertEqual(features["all:clickjacking"], sorted(["http.headers.Content-Security-Policy.frame-ancestors", "http.headers.X-Frame-Options"]))
+        self.assertFalse([k for k in features if k.startswith(("layer:injection:", "all:injection"))])   # (the server's checks alone: nothing of the browser to ask)
+        self.assertTrue(out["reach"]["ready"])
+        xss = next(t for t in out["threats"] if t["id"] == "xss")
+        self.assertEqual((xss["shuts"], [lv["browser"] for lv in xss["layers"]]), (True, [False, True, True, True]))   # (outside text stays text: the server's)
+        leaks = next(t for t in out["threats"] if t["id"] == "leaks")
+        self.assertFalse(leaks["shuts"])
+        injection = next(t for t in out["threats"] if t["id"] == "injection")
+        self.assertFalse(any(lv["browser"] for lv in injection["layers"]))
+        html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
+        self.assertIn('RF["layer:" + t.id + ":" + l.n]', html)
+        self.assertIn("const strength = only && TH[only] ?", html)   # (an attack's line: only with it picked, above its checks)
+        self.assertIn("not a guarantee: an independent security audit is still recommended.", html)
+        self.assertIn('["Browser support", supportSaid(r)]', html)
+
+    def test_each_check_names_the_asvs_requirements_it_verifies_and_each_attack_its_area(self):
+        """OWASP ASVS 5.0 (callboard/websecurity-asvs.json: OWASP's own words and level for each requirement named, read
+        from its file): each check names the requirements it verifies, each one in the area of an attack the check
+        guards against, so it counts there; each attack names its area, the requirements an app has to meet against it
+        whether a check verifies them or not; every number is one the file has, and the page hands them on."""
+        from callboard import websecurity
+        reqs = websecurity.ASVS_DATA["requirements"]
+        self.assertEqual((websecurity.ASVS_DATA["standard"], websecurity.ASVS_DATA["version"]), ("OWASP ASVS", "5.0.0"))
+        for n, r in reqs.items():
+            self.assertRegex(n, r"^\d+\.\d+\.\d+$")
+            self.assertIn(r["level"], (1, 2, 3), n)
+            self.assertTrue(r["text"].startswith("Verify that"), n)
+        self.assertEqual(set(websecurity.ASVS), set(websecurity.SAID))
+        self.assertEqual(set(websecurity.AREA), set(websecurity.THREATS))
+        for check, ids in websecurity.ASVS.items():
+            for n in ids:
+                self.assertIn(n, reqs, check)
+                self.assertTrue(any(n in websecurity.AREA[t] for t in websecurity.TAGS[check][0]), (check, n))
+        for tid, ids in websecurity.AREA.items():
+            self.assertEqual(len(set(ids)), len(ids), tid)
+            self.assertLessEqual(set(ids), set(reqs), tid)
+        self.assertEqual(set(reqs), {n for ids in [*websecurity.ASVS.values(), *websecurity.AREA.values()] for n in ids})   # (none kept that nothing names)
+        self.assertEqual(websecurity.AREA["clickjacking"], ("3.4.6",))
+        self.assertIn("3.4.6", websecurity.ASVS["csp_frame_ancestors"])
+        folder = self._project()
+        rec = self._record(folder, [])
+        with mock.patch.dict(os.environ, {"CALLBOARD_MYSTANDARDS": ""}), mock.patch("callboard.browsers.support", return_value={"ready": False, "features": {}}):
+            listed = websecurity.rows(folder, rec)
+            out = websecurity.page(folder, listed, rec)
+        self.assertEqual(next(r for r in listed if r["id"] == "no_sniffing")["asvs"], ["3.4.4"])
+        self.assertEqual(next(t for t in out["threats"] if t["id"] == "clickjacking")["asvs"], ["3.4.6"])
+        self.assertEqual(out["asvs"]["requirements"]["3.4.6"]["level"], 2)
+
+    def test_browser_support_is_said_by_the_targets_and_the_people_it_reaches(self):
+        """callboard/browsers.py's support: the web checks' targets, and for each feature, through callboard/browsers.js,
+        the people whose browser has every part of it, those whose browser lacks one (of everyone, and on a target browser),
+        the targets without it, and the ones MDN has no data for. A part
+        only partly done, or behind a flag, isn't had; one removed since isn't either. With no web tools there's nothing
+        to read it from, and it says why."""
+        from callboard import browsers
+        if not shutil.which("node"):
+            self.skipTest("needs Node")
+        base = tempfile.mkdtemp(prefix="cb-support-")
+        self.addCleanup(shutil.rmtree, base, True)
+        mods = os.path.join(base, "node_modules")
+        def module(name: str, code: str) -> None:
+            os.makedirs(os.path.join(mods, name), exist_ok=True)
+            with open(os.path.join(mods, name, "package.json"), "w", encoding="utf-8") as fh:
+                json.dump({"name": name, "version": "1.0.0", "main": "index.js"}, fh)
+            with open(os.path.join(mods, name, "index.js"), "w", encoding="utf-8") as fh:
+                fh.write(code)
+        # (a Browserslist that names what it's asked for, and counts each version's share of 100 people)
+        module("browserslist", "const u = require('caniuse-lite').agents;\n"
+               "const f = (q) => q.flatMap((x) => x.split(', '));\n"
+               "f.coverage = (list) => list.reduce((n, b) => { const [a, v] = b.split(' '); return n + ((u[a] || {}).usage_global || {})[v] || 0; }, 0);\n"
+               "module.exports = f;\n")
+        module("caniuse-lite", "module.exports = {agents: {chrome: {usage_global: {'100': 50, '90': 10}, release_date: {}}, firefox: {usage_global: {'120': 20}, release_date: {}},"
+               " safari: {usage_global: {'17': 15}, release_date: {}}, and_uc: {usage_global: {'15.5': 5}, release_date: {}}}};\n")
+        module("@mdn/browser-compat-data", "module.exports = {http: {headers: {"
+               "A: {__compat: {support: {chrome: {version_added: '95'}, firefox: {version_added: '110'}, safari: {version_added: '17', partial_implementation: true}}}},"
+               "B: {__compat: {support: {chrome: {version_added: '1'}, firefox: [{version_added: '1', version_removed: '115'}], safari: {version_added: '1'}}}}}}};\n")
+        cfg = types.SimpleNamespace(own={"dhtml": {"browsers": ["chrome 100, chrome 90, firefox 120, safari 17, and_uc 15.5"]}}, local={}, standard={},
+                                    local_only=False, defaults=False, data={}, integrations=lambda all_=False: [{"id": "dhtml", "cmd": "callboard tool webcheck"}])
+        with mock.patch.object(browsers, "packages", return_value=base):
+            got = browsers.support(base, cfg, {"a": ["http.headers.A"], "ab": ["http.headers.A", "http.headers.B"], "z": ["http.headers.Z"]})
+        self.assertTrue(got["ready"], got)
+        a, ab = got["features"]["a"], got["features"]["ab"]
+        self.assertEqual((a["coverage"][""], sorted(a["lacking"]), a["unknown"], a["targets"]), (70, ["chrome 90", "safari 17"], ["and_uc 15.5"], 5))
+        self.assertEqual((ab["coverage"][""], sorted(ab["lacking"])), (50, ["chrome 90", "firefox 120", "safari 17"]))
+        self.assertEqual((a["without"][""], a["missed"][""], ab["without"][""]), (25, 25, 45))   # (the visitors not covered: and_uc's, with no data, not counted)
+        self.assertEqual(a["since"]["chrome"], "95")
+        self.assertIn("MDN has no http.headers.Z", got["features"]["z"]["error"])
+        with mock.patch.object(browsers, "packages", return_value=""):
+            none = browsers.support(base, cfg, {"a": ["http.headers.A"]})
+        self.assertFalse(none["ready"])
+        self.assertTrue(none["why"])
+
     def test_a_check_with_nothing_to_check_goes_with_the_one_it_needs(self):
         """A check that has nothing to check without another (the shared tests' template.toml's [needs]: the checks
         about the Content-Security-Policy need there to be one; an unused allowance needs one declared) goes with it:
@@ -8864,6 +9000,7 @@ class StandardsTests(unittest.TestCase):
             self.assertTrue(all(isinstance(r, str) and ((r.startswith("report") and lvl in ("warning", "error")) or (r.startswith("strict") and lvl is True))
                                 for r, lvl in (st.get("pyright") or {}).items()), key)   # (a rule at its level, or a strict inference setting turned on)
             self.assertTrue(bool(st.get("ruff") or st.get("pyright")) != bool(st.get("check")), key)
+            self.assertTrue(not st.get("limits") or (st.get("ruff") and all(k.startswith("lint.") for k in st["limits"])), key)   # (a limit: Ruff's, for its rules)
             if st.get("check"):
                 self.assertTrue(st["check"] == "pep561" or callable(getattr(standards, st["check"], None)), key)
             s = checks.SCHEMA.settings[key]
@@ -8904,6 +9041,16 @@ class StandardsTests(unittest.TestCase):
         # and one of its strict inference settings, turned on, as a rule is
         self.assertIs(standards.pyright_rules(["strict_inference"], {})["strictParameterNoneValue"], True)
         self.assertNotIn("strictListInference", standards.pyright_rules(["strict_inference"], {"strictListInference": False}))
+        # a complexity cap: its rules run at its limits, each one the project's own Ruff settings don't set already
+        got = standards.ruff_args(["complexity"], self.project(**{"a.py": ""}))
+        self.assertEqual(got[:2], ["--extend-select", "C901,PLR0915"])
+        self.assertIn("lint.mccabe.max-complexity = 40", got)
+        self.assertIn("lint.pylint.max-statements = 150", got)
+        got = standards.ruff_args(["complexity"], self.project(**{"a.py": "", "ruff.toml": "[lint.mccabe]\nmax-complexity = 12\n"}))
+        self.assertNotIn("lint.mccabe.max-complexity = 40", got)
+        self.assertIn("lint.pylint.max-statements = 150", got)
+        got = standards.ruff_args(["complexity"], self.project(**{"a.py": "", "pyproject.toml": "[tool.ruff.pylint]\nmax-statements = 60\n"}))
+        self.assertNotIn("lint.pylint.max-statements = 150", got)
 
     def test_what_a_projects_own_settings_say_it_keeps(self):
         from callboard import standards
@@ -9853,7 +10000,7 @@ class CatalogTests(unittest.TestCase):
         (a label of their own); the page checks' template holds every project's bubbles to the same (info_paragraphs)."""
         html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
         css = _read(os.path.join(DEVLIB, "devui.css"), encoding="utf-8")
-        labels = ["Content", "Why it matters", "Reasons to leave it out", "Looks for", "Failure", "Warning", "Note", "Off", "Stricter", "Looser", "Held by", "Strictness", "Guards against", "CWE", "Saved as"]
+        labels = ["Content", "Why it matters", "Reasons to leave it out", "Looks for", "Failure", "Warning", "Note", "Off", "Stricter", "Looser", "Held by", "Strictness", "Guards against", "CWE", "ASVS", "Browser support", "Saved as"]
         self.assertIn("const INFO_LABELS = " + json.dumps(labels) + ";", html)
         self.assertIn('h("p", {class: "ipara"}, h("b", {class: "ilabel"}, label + ":"), " ", ...words.filter(has))', html)
         self.assertIn("INFO.set(key, infoParas(parts));", html)
@@ -17250,6 +17397,20 @@ def _checked(case: unittest.TestCase, found) -> dict:
     """What the code checks found, where they could be run ({check: findings}): a word of why they couldn't fails here."""
     case.assertIsInstance(found, dict, found)
     return cast(dict, found)
+
+
+def _png(path: str, px: int) -> None:
+    """A PNG's header alone, saying it's ``px`` pixels square (what callboard reads of an icon's size)."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as fh:
+        fh.write(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + px.to_bytes(4, "big") + px.to_bytes(4, "big"))
+
+
+def _text(path: str, text: str) -> None:
+    """A file written, its folders made."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
 
 
 def _write(folder: str, rel: str, text: str) -> str:
@@ -26448,7 +26609,7 @@ class RunSpeedTests(unittest.TestCase):
         out again as they start and end, and a run whose process ended counts for nothing. A worker past its run's share
         waits its turn (testfeed.Queue), and takes nothing once the queue is taken. The bar says how many of its workers
         work of those it has now, and the board's row says it while the run's under way: "5/6 workers"."""
-        from callboard import board, budget, progress, testfeed, unittests
+        from callboard import budget, testfeed
         self.assertEqual(budget.SHARE, testfeed.SHARE)
         self.assertEqual(budget.most(), 2 * (os.cpu_count() or 1))
         for asked, most, got in (([16], 16, [16]), ([16, 16], 16, [8, 8]), ([16, 16, 16], 16, [6, 5, 5]), ([16, 4], 16, [12, 4]), ([2, 16, 3], 16, [2, 11, 3]),
@@ -26592,6 +26753,12 @@ class RunSpeedTests(unittest.TestCase):
             self.assertEqual(budget.folder(), os.path.join("/x/cache", "runs"))
         with mock.patch.dict(os.environ, {"CALLBOARD_CACHE": "", "XDG_CACHE_HOME": "/x", budget.APART_VAR: ""}):
             self.assertEqual(budget.folder(), os.path.join("/x", "callboard-runs"))
+
+    def test_a_worker_past_its_runs_share_waits_its_turn_and_the_row_says_how_many_work(self):
+        """A worker past its run's share waits its turn (testfeed.Queue), and takes nothing once the queue is taken. The
+        bar says how many of its workers work of those it has now, and the board's row says it while the run's under way:
+        "5/6 workers"."""
+        from callboard import board, progress, testfeed, unittests
         # a worker's turn: the first of the run's share work, the rest wait until it grows or nothing's left
         folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
         said: list[dict] = []

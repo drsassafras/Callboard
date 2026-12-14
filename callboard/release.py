@@ -61,7 +61,7 @@ import shlex
 import subprocess
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # (the callboard install: its ``callboard`` package is this folder)
 if HOME not in sys.path:
@@ -231,7 +231,7 @@ def _as_release() -> dict[str, str]:
     words a reader's (not the board's feed)."""
     env = {k: v for k, v in os.environ.items() if k not in ("CALLBOARD_PROGRESS", "CALLBOARD_DETAIL")}
     ctx = policy.context()
-    env.update(ctx.__class__(**{**ctx.__dict__, "rules": "release", "cap": "", "diff": False}).env())
+    env.update(replace(ctx, rules="release", cap="", diff=False).env())
     return env
 
 

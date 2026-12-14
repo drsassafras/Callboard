@@ -28,7 +28,7 @@ that Python (Homebrew's takes no pip installs).
 The standards (callboard/standards.toml, each a toggle of [types]: the recommended ones on) hold the Python to the PEPs: the
 ones Ruff has rules for are added to Ruff's own run (its ruff.toml's ignores and noqa comments still hold), the rest are
 the Standards check here (PEP 440 versions, PEP 508 requirements, PEP 723 script metadata, PEP 621 metadata complete) and
-pyright's --verifytypes (PEP 561). After the PEPs, the wider rule sets that are no PEP's (the likely bugs, the dead code), each a
+pyright's --verifytypes (PEP 561). After the PEPs, the wider rule sets that are no PEP's (the likely bugs, the dead code, the strict inference, the complexity cap), each a
 toggle too: its Ruff rules added as the PEPs' are, its pyright rules laid over pyrightconfig.json for the run. The
 linters a project may keep beside Ruff (flake8, pylint, black, isort, pydocstyle, bandit) each run where it keeps their settings, as they are: its settings, its plugins (those tools.toml pins), at the
 version its own pre-commit hooks or requirements pin; black and isort only ever check, never write.

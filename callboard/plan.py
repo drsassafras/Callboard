@@ -243,20 +243,7 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
             sec["key"] = {"key": "i", "cmd": "callboard install-missing", "cwd": root, "does": "Install What's Missing", "opens": "the setup",
                           "line": "press i to install what's missing"}
         sec.update(more)
-        if broken and (re.search(r"\b(python3?|pytest|mypy|pip3?)\b", i["cmd"]) or "python3" in i["requires"]):
-            sec["cmd"] = f"printf '%s\\n' {shlex.quote(broken)}; exit {policy.BROKEN}"   # (its Python would be the wrong one, or none)
-            sec.pop("key", None)
-        elif i["missing"] and cfg.defaults:   # (guest mode: nothing of the project's asks for it — a notice of what's missing, never a failure)
-            names = " and ".join(i["missing"])
-            said = (f"{i['title']} not checked: it needs {names}, which {'is' if len(i['missing']) == 1 else 'are'}n't installed on this computer, "
-                    f"so this part of the project's status isn't known. To check it: {policy.fix_for('needs ' + i['missing'][0])}")
-            sec["cmd"] = f"printf '%s\\n' {shlex.quote(said)}; exit {policy.INFO}"
-            sec.pop("key", None)
-        elif i["missing"]:   # (a command it runs isn't on this computer: said, the block not run — it couldn't have)
-            names = " and ".join(i["missing"])
-            said = f"{i['title']} needs {names}, which {'is' if len(i['missing']) == 1 else 'are'}n't installed on this computer (callboard.toml: [integrations.{i['id']}] requires)"
-            sec["cmd"] = f"printf '%s\\n' {shlex.quote(said)}; exit {policy.BROKEN}"
-            sec.pop("key", None)
+        _not_runnable(sec, i, broken, cfg.defaults)
         return sec
 
     skip_tests, skip_future = bool(req.get("skip_tests")), bool(req.get("skip_future"))
@@ -304,28 +291,49 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
                          "then": {"cmd": f"export CALLBOARD_UPKEEP=move; {upkeep['cmd']}", "after": list(ids)}})
     style = next((i for i in ints if i["kind"] == "style"), None)
     if style and not skip_tests and want != "nothing" and (not chosen or style["id"] in chosen):
-        # the looks to approve, the last block: every time (it's quick, and approving them changes no code tested), on
-        # their own — not a check the copy waits for, nor one whose warning fails the run
-        cmd, e = style["cmd"], dict(env, CALLBOARD_INTEGRATION=style["id"])
-        sec: dict = {"id": style["id"], "title": style["title"], "cmd": cmd, "cwd": src, "stoppable": True, "env": e,
-                     "warn": {"rc": policy.WARN}, "tell": {"rc": policy.INFO}, **lit(style)}
-        is_check = cmd.endswith(" check")
-        base = cmd[: -len(" check")] if is_check else cmd
-        if tty and is_check:   # r: the review page, in your folder, where approving them writes the guide
-            sec["key"] = {"key": "r", "cmd": f"{base} review --board", "cwd": root, "does": "Review Style Changes",
-                          "opens": "the review page", "line": "press r to review them"}
-        if req.get("no_sample") or not is_check:
-            sec["env"] = dict(e, CALLBOARD_SAMPLE="0")   # (--no-sample: the check as it was, nothing of a sample on it)
-        else:
-            sec["then"] = {"cmd": f"{base} sample", "cwd": root, "after": [], "doing": "looks waiting: making sample",
-                           "fail_note": "looks waiting: no sample"}
-            if not req.get("dry_run"):
-                sec["finale"] = {"cmd": f"{base} review --step", "check": cmd, "cwd": root,
-                                 "env": {"CALLBOARD_SAMPLE": "0", "CALLBOARD_RECHECK": "1"}, "doing": "in review",
-                                 "checking": "checking again", "label": "looks · review page open", "enter": "Skip review",
-                                 "pass_note": "all approved"}
+        sec = _style_section(style, env, src, root, tty, req, lit(style))
         sections.append(sec)
     # the board's header: what's sent and tested, the tag's phase, the gate, the run's modes, the commit, how to stop it
+    head, kind = _header(req, ctx, cfg, words, ids, bool(style), chosen)
+    keys = [{"key": "Enter", "does": "Cancel"}] if tty and ids else []
+    import time
+    commit = req.get("commit", "")
+    if ctx.focus and ids and "uncommitted" in (ctx.why or ""):   # (the header says so already)
+        commit = commit.removesuffix("+ uncommitted").strip()
+    plan = {"header": [head], "commit": commit, "keys": keys, "mode": req["code"], "kind": kind, "only": only,
+            "rules": ctx.rules, "cap": ctx.cap, "phase": ctx.phase, "tag": ctx.tag, "gate": ctx.gate, "diff": ctx.diff, "branch": ctx.branch,
+            "focus": ctx.focus if ids else "", "why": ctx.why if ids else "", "gates": words,
+            "started": int(time.time()), "project": root, "config": cfg.path, "ui": req.get("ui") or {},
+            "letters": {i["id"]: i["letter"] for i in ints}, "hub_key": policy.letters(["Hub"])[0], "sections": sections}
+    return plan, ids
+
+
+def _style_section(style: dict, env: dict, src: str, root: str, tty: bool, req: dict, lights: dict) -> dict:
+    """The looks to approve, the last block: every time (it's quick, and approving them changes no code tested), on
+    their own — not a check the copy waits for, nor one whose warning fails the run. ``lights``: its title row's (lit)."""
+    cmd, e = style["cmd"], dict(env, CALLBOARD_INTEGRATION=style["id"])
+    sec: dict = {"id": style["id"], "title": style["title"], "cmd": cmd, "cwd": src, "stoppable": True, "env": e,
+                 "warn": {"rc": policy.WARN}, "tell": {"rc": policy.INFO}, **lights}
+    is_check = cmd.endswith(" check")
+    base = cmd[: -len(" check")] if is_check else cmd
+    if tty and is_check:   # r: the review page, in your folder, where approving them writes the guide
+        sec["key"] = {"key": "r", "cmd": f"{base} review --board", "cwd": root, "does": "Review Style Changes",
+                      "opens": "the review page", "line": "press r to review them"}
+    if req.get("no_sample") or not is_check:
+        sec["env"] = dict(e, CALLBOARD_SAMPLE="0")   # (--no-sample: the check as it was, nothing of a sample on it)
+    else:
+        sec["then"] = {"cmd": f"{base} sample", "cwd": root, "after": [], "doing": "looks waiting: making sample",
+                       "fail_note": "looks waiting: no sample"}
+        if not req.get("dry_run"):
+            sec["finale"] = {"cmd": f"{base} review --step", "check": cmd, "cwd": root,
+                             "env": {"CALLBOARD_SAMPLE": "0", "CALLBOARD_RECHECK": "1"}, "doing": "in review",
+                             "checking": "checking again", "label": "looks · review page open", "enter": "Skip review",
+                             "pass_note": "all approved"}
+    return sec
+
+
+def _header(req: dict, ctx: policy.Context, cfg: policy.Config, words: dict, ids: list[str], style: bool, chosen: set[str]) -> tuple[str, str]:
+    """The board's header: what's sent and tested, the tag's phase, the gate, the run's modes; and the run's kind."""
     head = req.get("label", "")
     if ctx.phase:
         head += f" · {ctx.phase} ({ctx.tag})"
@@ -357,17 +365,26 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
         kind = "sync"
     elif req.get("action") == "push":
         head += " · Copy to the NAS"
-    keys = [{"key": "Enter", "does": "Cancel"}] if tty and ids else []
-    import time
-    commit = req.get("commit", "")
-    if ctx.focus and ids and "uncommitted" in (ctx.why or ""):   # (the header says so already)
-        commit = commit.removesuffix("+ uncommitted").strip()
-    plan = {"header": [head], "commit": commit, "keys": keys, "mode": req["code"], "kind": kind, "only": only,
-            "rules": ctx.rules, "cap": ctx.cap, "phase": ctx.phase, "tag": ctx.tag, "gate": ctx.gate, "diff": ctx.diff, "branch": ctx.branch,
-            "focus": ctx.focus if ids else "", "why": ctx.why if ids else "", "gates": words,
-            "started": int(time.time()), "project": root, "config": cfg.path, "ui": req.get("ui") or {},
-            "letters": {i["id"]: i["letter"] for i in ints}, "hub_key": policy.letters(["Hub"])[0], "sections": sections}
-    return plan, ids
+    return head, kind
+
+
+def _not_runnable(sec: dict, i: dict, broken: str, guest: bool) -> None:
+    """A block that can't run here said in its place: its Python the wrong one or none (``broken``), or a command it
+    runs not on this computer — in guest mode (nothing of the project's asks for it) a notice, never a failure."""
+    if broken and (re.search(r"\b(python3?|pytest|mypy|pip3?)\b", i["cmd"]) or "python3" in i["requires"]):
+        sec["cmd"] = f"printf '%s\\n' {shlex.quote(broken)}; exit {policy.BROKEN}"   # (its Python would be the wrong one, or none)
+        sec.pop("key", None)
+    elif i["missing"] and guest:   # (guest mode: nothing of the project's asks for it — a notice of what's missing, never a failure)
+        names = " and ".join(i["missing"])
+        said = (f"{i['title']} not checked: it needs {names}, which {'is' if len(i['missing']) == 1 else 'are'}n't installed on this computer, "
+                f"so this part of the project's status isn't known. To check it: {policy.fix_for('needs ' + i['missing'][0])}")
+        sec["cmd"] = f"printf '%s\\n' {shlex.quote(said)}; exit {policy.INFO}"
+        sec.pop("key", None)
+    elif i["missing"]:   # (a command it runs isn't on this computer: said, the block not run — it couldn't have)
+        names = " and ".join(i["missing"])
+        said = f"{i['title']} needs {names}, which {'is' if len(i['missing']) == 1 else 'are'}n't installed on this computer (callboard.toml: [integrations.{i['id']}] requires)"
+        sec["cmd"] = f"printf '%s\\n' {shlex.quote(said)}; exit {policy.BROKEN}"
+        sec.pop("key", None)
 
 
 def main(argv: list[str] | None = None) -> int:

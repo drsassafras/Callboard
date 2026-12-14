@@ -365,6 +365,118 @@ TYPES = {".png": "image/png", ".svg": "image/svg+xml", ".css": "text/css; charse
          ".json": "application/json", ".txt": "text/plain; charset=utf-8", ".html": "text/html; charset=utf-8", ".woff2": "font/woff2"}
 
 
+def _all_declared(name: str, table: routes.Table, routes_get: dict, routes_post: dict) -> None:
+    """Every route handed to the page in its table: a route answered that it doesn't declare is a fault of the tool's
+    own, found as it starts (ValueError)."""
+    for method, handed in (("GET", routes_get), ("POST", routes_post)):
+        for path in handed:
+            if table.entry(method, path)[0] is None:
+                raise ValueError(f"{name}: {method} {path} is answered and isn't in the page's table of routes: declare it there")
+
+
+def _reopen_unless_back(ended, lock, tabs: dict[str, list], opened: str) -> None:
+    """Back on its old address: a tab still open reconnects within seconds; if none does, one is opened."""
+    if not ended.wait(10.0):
+        with lock:
+            none = not tabs
+        if none:
+            reopen(opened)
+
+
+def _answer_json(h, fn, q, title: str) -> None:
+    """What ``fn`` of the request's ``q`` returns, answered as JSON: a ValueError or OSError it raises as a 400 with its
+    message, and a fault in the tool's own code as a 500 that says what it was — never a dropped connection. Left to
+    http.server, the connection closes with no answer at all, and the page can't tell that from a server that's gone
+    ("Failed to fetch": "isn't answering"). Answered, the page says what went wrong."""
+    import json
+    try:
+        got = fn(q)
+        body = json.dumps(got, default=str).encode()
+    except (ValueError, OSError) as e:
+        return h._send(400, json.dumps({"error": str(e)}).encode(), "application/json")
+    except Exception as e:   # noqa: BLE001 — (a fault in the tool's own code: answered, never a dropped connection)
+        import traceback
+        traceback.print_exc()
+        return h._send(500, json.dumps({"error": f"{title} hit a fault answering this ({type(e).__name__}: {e}); "
+                                                 "what it printed says more"}).encode(), "application/json")
+    h._send(200, body, "application/json")
+    return None
+
+
+def _all_closed(tabs: dict[str, list], now: float, gone: tuple[float, float]) -> bool:
+    """Whether the page had tabs and every one is closed (the lock held): ``gone``'s first time past its goodbye, or its
+    second without a beat."""
+    open_ = [t for t, (beat_, bye) in tabs.items() if ((now - bye < gone[0]) if bye else (now - beat_ < gone[1]))]
+    return bool(tabs) and not open_
+
+
+def _policy_report(h, title: str, reports) -> None:
+    """The page's browser's own report of something the page did that its policy stopped (secureheaders.REPORTS):
+    said on the terminal (a few a minute, the rest counted). No token of the page's goes with a report: the page's
+    browser alone is asked for."""
+    import sys
+    if not h._host_ok():
+        return h._send(403, b"", "text/plain")
+    line = reports.take(h.asked.body if isinstance(h.asked.body, bytes) else b"")
+    if line:
+        print(f"{title}: the page's browser reports its policy stopped something: {line}", file=sys.stderr, flush=True)
+    return h._send(204, b"", "text/plain")
+
+
+def _stuck(h, name: str, title: str) -> None:
+    """The page gave up waiting: trace's report of why, said on the terminal and kept."""
+    import sys
+    if not h._host_ok() or not h._token_ok():
+        return h._send(403, b"", "text/plain")
+    try:
+        said = stuck_report(name, title, h.asked.body if isinstance(h.asked.body, bytes) else b"")
+    except ValueError as e:
+        return h._send(400, str(e).encode(), "text/plain; charset=utf-8")
+    print(said, file=sys.stderr, flush=True)
+    return h._send(204, b"", "text/plain")
+
+
+def _beat(tabs: dict[str, list], tab: str, alive: bool) -> None:
+    """A tab's beat (``alive``) or goodbye, kept as its last (the lock held): a beat after a goodbye is a reload."""
+    import time
+    seen = tabs.setdefault(tab, [time.time(), None])
+    seen[0 if alive else 1] = time.time()
+    if alive:
+        seen[1] = None
+
+
+def _send_file(h, name: str, path: str) -> None:
+    """One of the page's files (a picture of the sample, say), sent as it is; 404 where it can't be read."""
+    import os
+    try:
+        with open(path, "rb") as f:
+            body = f.read()
+    except OSError:
+        return h._send(404, b"", "text/plain")
+    return h._send(200, body, TYPES.get(os.path.splitext(name)[1].lower(), "application/octet-stream"))
+
+
+def _woke(tabs: dict[str, list]) -> float:
+    """The computer slept, so no tab could beat, nor anyone use the page, meanwhile: each open tab given its time to
+    beat again, as from now (the lock held). Now, the page's last use."""
+    import time
+    woke = time.time()
+    for seen in tabs.values():
+        if seen[1] is None:
+            seen[0] = woke
+    return woke
+
+
+def _asked_again(again: str, title: str) -> None:
+    """Its page opened again as asked: the file that asked removed, to say so."""
+    import os
+    try:
+        os.remove(again)
+    except OSError:
+        pass
+    print(f"The {title} page asked for again: opened in a tab.", flush=True)
+
+
 def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | None = None, *, files: dict[str, str] | None = None,
           title: str = "", note: str = "Ctrl-C to stop", img: str = "data:", gone: tuple[float, float] = (3.0, 10.0),
           idle: tuple[float, str] | None = None, busy=None, port: int = 0, open_browser: bool = True, ready=None,
@@ -396,7 +508,6 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
     import json
     import os
     import secrets
-    import sys
     import threading
     import time
     title = title or name
@@ -410,10 +521,7 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
     routes_get, routes_post, files = routes_get or {}, routes_post or {}, files if files is not None else {}
     # (the page's table is the whole of what it can be asked: a route handed here that it doesn't declare is a fault of
     # the tool's own, found as it starts — routes)
-    for method, handed in (("GET", routes_get), ("POST", routes_post)):
-        for path in handed:
-            if table.entry(method, path)[0] is None:
-                raise ValueError(f"{name}: {method} {path} is answered and isn't in the page's table of routes: declare it there")
+    _all_declared(name, table, routes_get, routes_post)
 
     def kept_now() -> dict:
         return {"port": port, "host": session.host, "secret": session.secret, "token": token, "at": session.at}
@@ -446,20 +554,7 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
             self._send(status, json.dumps({"error": message}).encode(), "application/json")
 
         def _json(self, fn, q) -> None:
-            try:
-                got = fn(q)
-                body = json.dumps(got, default=str).encode()
-            except (ValueError, OSError) as e:
-                return self._send(400, json.dumps({"error": str(e)}).encode(), "application/json")
-            except Exception as e:   # noqa: BLE001 — (a fault in the tool's own code: answered, never a dropped connection)
-                # Left to http.server, the connection closes with no answer at all, and the page can't tell that from a
-                # server that's gone ("Failed to fetch": "isn't answering"). Answered, the page says what went wrong.
-                import traceback
-                traceback.print_exc()
-                return self._send(500, json.dumps({"error": f"{title} hit a fault answering this ({type(e).__name__}: {e}); "
-                                                            "what it printed says more"}).encode(), "application/json")
-            self._send(200, body, "application/json")
-            return None
+            return _answer_json(self, fn, q, title)
 
         def do_GET(self):
             used[0] = time.time()
@@ -475,12 +570,7 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
                 return self._send(200, nonced(iconed(html(token)), nonce).encode(), "text/html; charset=utf-8", nonce)
             name = where.lstrip("/")
             if name in files:
-                try:
-                    with open(files[name], "rb") as f:
-                        body = f.read()
-                except OSError:
-                    return self._send(404, b"", "text/plain")
-                return self._send(200, body, TYPES.get(os.path.splitext(name)[1].lower(), "application/octet-stream"))
+                return _send_file(self, name, files[name])
             if where not in routes_get or not self._token_ok():
                 return self._send(404 if where not in routes_get else 403, b"", "text/plain")
             with safewrites.allowed("read", "the dev pages' reads ask git and the tools what is there, with commands that only read"):
@@ -490,30 +580,15 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
         def do_POST(self):
             where, _, _query = self.path.partition("?")
             if where == "/csp-report":   # (secureheaders.REPORTS: the browser's own report of something the page did that its policy stopped: said on the terminal. No token of the page's goes with a report: the page's browser alone is asked for)
-                if not self._host_ok():
-                    return self._send(403, b"", "text/plain")
-                line = reports.take(self.asked.body if isinstance(self.asked.body, bytes) else b"")
-                if line:
-                    print(f"{title}: the page's browser reports its policy stopped something: {line}", file=sys.stderr, flush=True)
-                return self._send(204, b"", "text/plain")
+                return _policy_report(self, title, reports)
             if where == "/stuck":   # (the page gave up waiting: trace's report of why, said on the terminal and kept)
-                if not self._host_ok() or not self._token_ok():
-                    return self._send(403, b"", "text/plain")
-                try:
-                    said = stuck_report(name, title, self.asked.body if isinstance(self.asked.body, bytes) else b"")
-                except ValueError as e:
-                    return self._send(400, str(e).encode(), "text/plain; charset=utf-8")
-                print(said, file=sys.stderr, flush=True)
-                return self._send(204, b"", "text/plain")
+                return _stuck(self, name, title)
             if where in ("/alive", "/bye"):   # (a tab's beat or goodbye: not a use of it, for idle's limit)
                 tab, t = self.asked.query.get("tab", ""), self.asked.query.get("t", "")
                 if not self._host_ok() or not tab or not secrets.compare_digest(t, token):
                     return self._send(403, b"", "text/plain")
                 with lock:
-                    seen = tabs.setdefault(tab, [time.time(), None])
-                    seen[0 if where == "/alive" else 1] = time.time()
-                    if where == "/alive":
-                        seen[1] = None   # (back after a goodbye: a reload)
+                    _beat(tabs, tab, where == "/alive")
                 if where == "/alive" and stale and stale():   # (the server runs old code: the page says to start it again)
                     return self._send(200, b"stale", "text/plain")
                 return self._send(204, b"", "text/plain")
@@ -541,14 +616,8 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
     print(f"The {title} page: {session.address(port)}  ({note}). " + ("A tab still open reconnects by itself. " if kept else "")
           + f"If no browser opened it: open {opened}")
 
-    def reopen_unless_back():   # (back on its old address: a tab still open reconnects within seconds; if none does, one is opened)
-        if not ended.wait(10.0):
-            with lock:
-                none = not tabs
-            if none:
-                reopen(opened)
     if kept and open_browser:
-        threading.Thread(target=reopen_unless_back, daemon=True).start()
+        threading.Thread(target=_reopen_unless_back, args=(ended, lock, tabs, opened), daemon=True).start()
 
     again, back = os.environ.get(AGAIN, ""), [0.0]
 
@@ -557,12 +626,8 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
         closed, last = None, time.time()
         while not ended.wait(min(waits)):   # (often enough for the times it keeps to)
             if time.time() - last > min(waits) + (SLEPT if slept is None else slept):   # (the computer slept: no tab could beat, nor anyone use it, meanwhile)
-                woke = time.time()
                 with lock:
-                    used[0] = woke
-                    for seen in tabs.values():
-                        if seen[1] is None:
-                            seen[0] = woke   # (each open tab given its time to beat again, as from now)
+                    used[0] = _woke(tabs)
                 closed = None
             last = time.time()
             if again and os.path.exists(again):   # (asked to open its page again: a tab, and the time for it to come)
@@ -570,11 +635,7 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
                     session.fresh()
                     show(session, port, open_browser)
                     back[0], used[0] = time.time(), time.time()
-                try:
-                    os.remove(again)
-                except OSError:
-                    pass
-                print(f"The {title} page asked for again: opened in a tab.", flush=True)
+                _asked_again(again, title)
             if session.used and session.folder:   # (the code spent: opener's file goes, here, by no request)
                 session.close()
             now = time.time()
@@ -582,8 +643,7 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
                 print(f"No one has used the page for {round(idle[0] / 60)} minutes, so it's closed: {idle[1]} opens it again.")
                 break
             with lock:   # (a request under way finishes first, if it holds the lock)
-                open_ = [t for t, (beat_, bye) in tabs.items() if ((now - bye < gone[0]) if bye else (now - beat_ < gone[1]))]
-                gone_ = bool(tabs) and not open_ and not (busy and busy()) and now - back[0] >= gone[1]
+                gone_ = _all_closed(tabs, now, gone) and not (busy and busy()) and now - back[0] >= gone[1]
             if not gone_:
                 closed = None
             elif closed is None:

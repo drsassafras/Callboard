@@ -62,7 +62,7 @@ def layers(cfg, id_: str, package: dict) -> list[dict]:
         return [str(q) for q in got] if isinstance(got, list) and got else []
     own = package.get("browserslist")
     own = [own] if isinstance(own, str) else [str(q) for q in own] if isinstance(own, list) else []
-    out = [{"layer": "baseline", "queries": own}] if own else []
+    out: list[dict] = [{"layer": "baseline", "queries": own}] if own else []
     if cfg is None:
         return out
     def add(layer: str, queries: list[str]) -> None:
@@ -103,9 +103,10 @@ def written(preset: str, leave: list[str], also: list[str]) -> list[str]:
     return [*PRESETS.get(preset, PRESETS["defaults"]), *[x.strip() for x in also if x.strip()], *[LEAVE[k][1] for k in LEAVE if k in leave]]
 
 
-def packages(root: str, folder: str) -> str:
-    """A folder whose node_modules has Browserslist: the project's own package folder, else one callboard fetched a web
-    tool into ("" when there's none yet: the first run of the checks fetches it)."""
+def packages(root: str, folder: str, need: tuple[str, ...] = ()) -> str:
+    """A folder whose node_modules has Browserslist (and every package of ``need`` beside it: MDN's browser data, say):
+    the project's own package folder, else one callboard fetched a web tool into ("" when there's none yet: the first
+    run of the checks fetches it)."""
     from callboard import checks
     try:   # (the tools at their pins first: the data the next run reads, not a folder an older pin left)
         known = checks.tools()
@@ -113,19 +114,21 @@ def packages(root: str, folder: str) -> str:
     except (OSError, ValueError, KeyError):
         pinned = []
     for where in ([os.path.join(root, folder)] if folder else []) + pinned + sorted(glob.glob(os.path.join(checks.CACHE, "*")), reverse=True):
-        if os.path.isfile(os.path.join(where, "node_modules", "browserslist", "package.json")):
+        if all(os.path.isfile(os.path.join(where, "node_modules", name, "package.json")) for name in ("browserslist", *need)):
             return where
     return ""
 
 
-def worked(sets: dict[str, list[list[str]]], where: str, dates: list[str] | None = None) -> dict:
-    """callboard/browsers.js on those sets: {name: {"browsers", "coverage": {region: %}, "error"}} ({} when it can't run)."""
+def worked(sets: dict[str, list[list[str]]], where: str, dates: list[str] | None = None, support: dict | None = None) -> dict:
+    """callboard/browsers.js on those sets: {name: {"browsers", "coverage": {region: %}, "error"}} ({} when it can't run);
+    with ``support`` ({"targets": a set's name, "features": {name: [MDN paths]}}), how far each feature reaches too
+    (its "support:")."""
     if not where or not shutil.which("node"):
         return {}
     with tempfile.TemporaryDirectory(prefix="callboard-browsers-") as scratch:
         path = os.path.join(scratch, "job.json")
         with open(path, "w", encoding="utf-8") as fh:
-            json.dump({"packages": where, "regions": [r for r, _ in REGIONS], "sets": sets} | ({"dates": dates} if dates else {}), fh)
+            json.dump({"packages": where, "regions": [r for r, _ in REGIONS], "sets": sets} | ({"dates": dates} if dates else {}) | ({"support": support} if support else {}), fh)
         try:
             run = subprocess.run(["node", HARNESS, path], capture_output=True, text=True, timeout=TIMEOUT)
             got = json.loads(run.stdout)
@@ -137,17 +140,15 @@ def worked(sets: dict[str, list[list[str]]], where: str, dates: list[str] | None
 def report(root: str, cfg, id_: str, package: dict, folder: str, trial: dict | None = None) -> dict:
     """The page's picture of the target browsers. ``trial``: {"layer", "queries"} — that layer as it would be with those
     queries (what the page's controls say before they're saved; [] takes the layer out)."""
-    found = layers(cfg, id_, package)
+    found: list[dict] = layers(cfg, id_, package)
     if trial and trial.get("layer"):
         found = [x for x in found if x["layer"] != trial["layer"]]
         if trial.get("queries"):
             order = ["baseline", "project", "mine", "standard"]
             asked = [str(q) for q in trial["queries"]]
             found = sorted([*found, {"layer": str(trial["layer"]), "queries": [], "off": True} if asked == OFF else {"layer": str(trial["layer"]), "queries": asked}], key=lambda x: order.index(x["layer"]) if x["layer"] in order else 9)
-    # (no layer names any: what the code works in as it stands — measured only where the project has no callboard.toml)
-    kept = measured(root, id_) if not layers(cfg, id_, package) and (cfg is None or cfg.defaults or cfg.local_only) else None
+    kept, measured_list = _measured(root, cfg, id_, package)
     was = layers(cfg, id_, package)   # (as saved: what the page lays a choice not saved yet over)
-    measured_list = (kept.get("queries") or years(kept["years"] or 1, kept["limited"])) if kept else None
     sets: dict[str, list[list[str]]] = {"effect": in_effect(found) if found or not measured_list else [measured_list]}
     if measured_list:
         sets["measured"] = [measured_list]
@@ -192,6 +193,51 @@ def report(root: str, cfg, id_: str, package: dict, folder: str, trial: dict | N
             "from": os.path.join(folder, "package.json") if folder and package else "",
             # (the usage data: caniuse-lite as installed with the tools — the project's own install, else callboard's)
             "data": dict(got.get("data:") or {}, own=bool(folder) and where == os.path.join(root, folder))}
+
+
+def _measured(root: str, cfg, id_: str, package: dict) -> tuple[dict | None, list[str] | None]:
+    """Where no layer names any browsers, what the code works in as it stands (measured only where the project has no
+    callboard.toml): the measure kept, and its list of queries (None, None where there's none to go by)."""
+    kept = measured(root, id_) if not layers(cfg, id_, package) and (cfg is None or cfg.defaults or cfg.local_only) else None
+    return kept, (kept.get("queries") or years(kept["years"] or 1, kept["limited"])) if kept else None
+
+
+def web_id(cfg) -> str:
+    """The integration that runs the web checks (callboard tool webcheck: DHTML), whose browsers are the project's
+    targets ("" where the project has none)."""
+    return next((str(i["id"]) for i in (cfg.integrations(all_=True) if cfg is not None else []) if str(i.get("cmd") or "").split()[:3] == ["callboard", "tool", "webcheck"]), "")
+
+
+# MDN's browser data, as installed beside Browserslist: what ``support`` reads how far a feature reaches from
+BCD = "@mdn/browser-compat-data"
+
+
+def support(root: str, cfg, features: dict[str, list[str]]) -> dict:
+    """How far each feature of the web reaches (``features``: {name: [MDN paths, every one needed]}), against the
+    project's target browsers (the web checks' integration's, ``web_id``; Browserslist's defaults where it has none):
+    {"ready", "why" (why not), "targets": the target versions, "regions", "data" (the usage data's version and date),
+    "features": {name: {"coverage": {region: % of people}, "without": {region: % whose browser MDN says lacks it},
+    "missed": {region: % on a target version that lacks it}, "lacking": [target versions without it], "unknown": [target
+    versions of a browser MDN has no data for], "targets": how many,
+    "since": {browser: the version it's in from}, "error"}}}. Kept while the files it's read from are the same."""
+    id_ = web_id(cfg)
+    folder, package = package_of(root, cfg, id_) if id_ else ("", {})
+    found = layers(cfg, id_, package) if id_ else []
+    _, measured_list = _measured(root, cfg, id_, package) if id_ else (None, None)
+    effect = in_effect(found) if found or not measured_list else [measured_list]
+    where = packages(root, folder, (BCD,))
+    if not where or not shutil.which("node"):
+        return {"ready": False, "why": "Node isn't installed" if not shutil.which("node") else "shown once the web tools are installed: their first run fetches them",
+                "targets": [], "regions": [{"id": r, "name": n} for r, n in REGIONS], "data": {}, "features": {}}
+    from callboard import memo
+    def work() -> dict:
+        got = worked({"effect": effect}, where, support={"targets": "effect", "features": features})
+        said = got.get("support:") or {}
+        broke = (said.get("") or {}).get("error") or ("" if got else "the browser data couldn't be read")
+        return {"ready": bool(said) and not broke, "why": broke, "targets": (got.get("effect") or {}).get("browsers") or [],
+                "regions": [{"id": r, "name": n} for r, n in REGIONS], "data": got.get("data:") or {}, "features": {k: v for k, v in said.items() if k}}
+    stamped = [os.path.join(where, "node_modules", name, "package.json") for name in ("browserslist", "caniuse-lite", BCD)]
+    return memo.while_same(("browsers.support", where, json.dumps(effect), json.dumps(features, sort_keys=True)), stamped, work)
 
 
 def package_of(root: str, cfg, id_: str) -> tuple[str, dict]:

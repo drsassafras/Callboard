@@ -35,6 +35,59 @@ try {
   for (const a of Object.values(from("caniuse-lite").agents)) for (const t of Object.values(a.release_date || {})) if (t && t * 1000 <= Date.now() && t > newest) newest = t;
   out["data:"] = { version: from("caniuse-lite/package.json").version, date: newest };
 } catch { out["data:"] = { version: "", date: 0 }; }
+// how far a feature of the web reaches ("support": {"targets": the name of a set above, "features": {name: [MDN paths,
+// every one needed]}}): MDN's compatibility data, as installed beside Browserslist, against every browser version
+// caniuse counts. Printed under "support:": {name: {"coverage": {region: percent of the people browsing there whose
+// browser has every one}, "without": {region: percent whose browser MDN says lacks one}, "missed": {region: percent on
+// a version of the set that lacks one}, "lacking": [the set's versions that lack one], "targets": how many the set has, "since":
+// {browser: the version each path is in from, the newest of them}, "unknown": the set's versions of a browser MDN has
+// no data for}}. A version is in it only by a support statement with no flag, prefix, other name or partial
+// implementation, not removed since; a browser MDN has no data for isn't counted among the people it reaches.
+if (JOB.support) {
+  const got = {};
+  try {
+    const from = createRequire(path.join(JOB.packages, "package.json"));
+    const bcd = from("@mdn/browser-compat-data"), agents = createRequire(from.resolve("browserslist"))("caniuse-lite").agents;
+    const BCD = { chrome: "chrome", edge: "edge", firefox: "firefox", safari: "safari", opera: "opera", ios_saf: "safari_ios",
+      and_chr: "chrome_android", and_ff: "firefox_android", samsung: "samsunginternet_android", op_mob: "opera_android", android: "webview_android" };
+    const num = (v) => parseFloat(String(v).replace("≤", ""));
+    const has = (compat, name, version) => {
+      const said = compat && BCD[name] ? compat.support[BCD[name]] : undefined, v = num(String(version).split("-")[0]);
+      if (said === undefined || Number.isNaN(v)) return false;
+      return [].concat(said).some((st) => {
+        if (!st || st.flags || st.prefix || st.alternative_name || st.partial_implementation) return false;
+        const added = st.version_added;
+        if (added === true) return true;
+        if (!added || added === "preview") return false;
+        const removed = typeof st.version_removed === "string" ? num(st.version_removed) : null;
+        return num(added) <= v && !(removed !== null && removed <= v);
+      });
+    };
+    const every = [];
+    for (const [id, a] of Object.entries(agents)) for (const v of Object.keys(a.usage_global || {})) every.push([id, v]);
+    const targets = (out[JOB.support.targets] || {}).browsers || [];
+    for (const [name, paths] of Object.entries(JOB.support.features)) {
+      const compats = paths.map((p) => (p.split(".").reduce((o, k) => (o ? o[k] : undefined), bcd) || {}).__compat);
+      if (compats.some((c) => !c)) { got[name] = { error: "MDN has no " + paths[compats.findIndex((c) => !c)] }; continue; }
+      const ok = (id, v) => compats.every((c) => has(c, id, v));
+      const known = targets.filter((t) => BCD[t.split(" ")[0]]), lacking = known.filter((t) => { const [id, v] = t.split(" "); return !ok(id, v); });
+      const share = (list) => { const by = {};
+        for (const region of JOB.regions) {
+          try { by[region] = Math.round(browserslist.coverage(list, region || undefined) * 10) / 10; } catch { by[region] = null; }
+        }
+        return by; };
+      const coverage = share(every.filter(([id, v]) => ok(id, v)).map(([id, v]) => id + " " + v));
+      const without = share(every.filter(([id, v]) => BCD[id] && !ok(id, v)).map(([id, v]) => id + " " + v));
+      const since = {};
+      for (const b of ["chrome", "edge", "firefox", "safari"]) {
+        const firsts = compats.map((c) => [].concat(c.support[b] || []).find((st) => st && !st.flags && !st.prefix && !st.alternative_name && !st.partial_implementation && !st.version_removed));
+        since[b] = firsts.every((st) => st && st.version_added) ? firsts.map((st) => st.version_added).reduce((a, x) => (x === true || num(a) >= num(x) ? a : x)) : null;
+      }
+      got[name] = { coverage, without, missed: share(lacking), lacking, unknown: targets.filter((t) => !BCD[t.split(" ")[0]]), targets: targets.length, since };
+    }
+  } catch (e) { got[""] = { error: String(e.message || e) }; }
+  out["support:"] = got;
+}
 // the day each asked version came out ("dates": ["safari 15.4", …]): caniuse's, by the version or the range that holds it
 if (JOB.dates) {
   const got = {};

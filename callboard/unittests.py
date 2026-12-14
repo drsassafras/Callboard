@@ -524,20 +524,11 @@ def run_python(t: Tally, args: list[str], cover: bool = False, n: int = 1, pytho
         if isinstance(among, budget.Among):
             pages[budget.RUNS_VAR] = among.where
         for k in range(n):
-            read_fd, write_fd = os.pipe()
-            e = dict(env, **pages, CALLBOARD_TESTS_FD=str(write_fd), CALLBOARD_TESTS_PYC=os.path.join(home.cache(ROOT, own=False), "pyc"), **({"CALLBOARD_TESTS_QUEUE": queued, "CALLBOARD_TESTS_WORKER": str(k),
-                                                                 "CALLBOARD_TESTS_TOOK": times_path(), "CALLBOARD_TESTS_FAILED": failed_path()} if queued else {}))
             out = files.enter_context(tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace"))
-            try:
-                proc = subprocess.Popen([exe, *flags, *runner(ROOT, cover, os.path.join(parts, f"{k}.json") if cover else ""), *args], cwd=ROOT,
-                                        env=e, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, pass_fds=(write_fd,))
-            except OSError as err:
-                os.close(read_fd)
-                os.close(write_fd)
-                t.broken.append(f"the Python tests couldn't start: {err}")
-                continue
-            os.close(write_fd)
-            procs.append((proc, read_fd, out))
+            started_ = _start_worker(t, [exe, *flags, *runner(ROOT, cover, os.path.join(parts, f"{k}.json") if cover else ""), *args],
+                                     dict(env, **pages), queued, k, out)
+            if started_ is not None:
+                procs.append((started_[0], started_[1], out))
 
         running: dict[int, tuple[str, float]] = {}   # (each worker's test under way, and since when: the bar names the newest)
         held: dict[int, str] = {}   # (each worker's group taken from the queue and not yet done)
@@ -579,19 +570,8 @@ def run_python(t: Tally, args: list[str], cover: bool = False, n: int = 1, pytho
             elif "warned" in ev:
                 t.warn(int(ev["warned"]), str(ev.get("text") or ""))
             elif "done" in ev or "failed_after" in ev:
-                name = str(ev.get("id") or ev.get("done") or ev.get("failed_after"))
-                text = str(ev.get("text") or "")
-                # (a failure's fix: that test alone, run again as this run ran it — not for another Python's, which this command doesn't run)
-                again = again_for(str(ev["id"])) if ev.get("id") and not python else ""
-                if ev.get("id") and not python:
-                    t.ids_run.add(str(ev["id"]))
-                    if "failed_after" in ev or ev.get("failed"):
-                        t.ids_failed.add(str(ev["id"]))
-                if "failed_after" in ev:
-                    t.end(name, True, False, text, counted=False, fix=again)
-                else:
-                    t.end(str(ev["done"]) if not (ev.get("failed") and text) else name, bool(ev.get("failed")), bool(ev.get("skipped")), text,
-                          missing=str(ev.get("missing") or ""), why=str(ev.get("why") or ""), fix=again if ev.get("failed") else "", part=bool(ev.get("part")))
+                _test_ended(t, ev, python)
+                if "failed_after" not in ev:
                     running.pop(k, None)
                     if running and t.progress is not None:   # (another still under way: named again, its seconds from when it started)
                         label, since = max(running.values(), key=lambda r: r[1])
@@ -656,45 +636,101 @@ def run_python(t: Tally, args: list[str], cover: bool = False, n: int = 1, pytho
             with lock:
                 over.set()
                 t.progress.working(None, None)
-        rcs, output = [], ""
-        for k, (proc, _, out) in enumerate(procs):
-            ended = proc.wait()
-            if k in stopped:   # (stopped once its tests were done: its result as it said it, and the run warned of it)
-                ended = stopped[k]
-                t.warn(1, f"A test worker's Python didn't end within {LINGER:g} seconds of its last test (a thread or a lock a test left holds it up): "
-                          "stopped, its tests' results as it said them")
-            rcs.append(ended)
-            if ended not in (0, 1) and k in held and seen["started"]:
-                # (a worker that ended part way through a group — a test that crashed its Python, or ended it: the
-                # others took the rest of the queue, and this one's group is said as what it left unfinished)
-                t.end(held[k], True, False, f"ERROR: {held[k]}\nThe worker running it ended (exit code {ended}) before its tests were done: "
-                      f"{running[k][0] if k in running else 'between two of them'} was the one under way.", counted=False)
-            out.seek(0)
-            said_ = out.read()
-            if ended not in (0, 1):
-                output += said_
+        rcs, output = _workers_ended(t, procs, stopped, held if seen["started"] else {}, running)
     if cover:   # (every worker's part, merged: what the whole suite reached)
-        from callboard import coverage
-        got = []
-        for name in sorted(os.listdir(parts)):
-            try:
-                with open(os.path.join(parts, name), encoding="utf-8") as fh:
-                    got.append(json.load(fh))
-            except (OSError, ValueError):
-                continue
-        if len(got) == len(procs) and procs:
-            coverage.save(coverage.merge(got), "passed" if all(rc == 0 for rc in rcs) else "failed")
-        shutil.rmtree(parts, ignore_errors=True)
+        _merge_coverage(parts, len(procs), rcs)
     shutil.rmtree(apart, ignore_errors=True)
     runner_name = str(seen["runner"])
     t.ran += [on or f"Python {platform.python_version()}", *([runner_name] if runner_name.startswith("pytest") else [])]
     bad = [rc for rc in rcs if rc not in (0, 1)]
     if procs and (not seen["started"] or (bad and t.failed == failed_before)):
         # (the runner stopped before or between its tests: not installed, a test file that won't import, nothing found)
-        lines = [x for x in output.strip().splitlines() if x.strip()]
-        why = "pytest isn't installed in " + exe if "No module named 'pytest'" in output else (settingcheck.told(output) or (lines[-1] if lines else f"exit {bad[0] if bad else rcs[0]}"))
-        print(output.rstrip())
-        t.broken.append(f"the Python tests didn't run: {why}")
+        _said_broken(t, output, exe, bad or rcs)
+
+
+def _start_worker(t: Tally, cmd: list[str], env: dict[str, str], queued: str, k: int, out: IO[str]) -> tuple[subprocess.Popen, int] | None:
+    """Worker ``k`` started (``cmd``, its output to ``out``), its events to come on a pipe of its own: the process and
+    the pipe's end to read them from; None where it couldn't start (said as the run's breakage). ``queued``: the
+    queue of the suite's classes it takes its share from, where the run has several workers."""
+    read_fd, write_fd = os.pipe()
+    e = dict(env, CALLBOARD_TESTS_FD=str(write_fd), CALLBOARD_TESTS_PYC=os.path.join(home.cache(ROOT, own=False), "pyc"), **({"CALLBOARD_TESTS_QUEUE": queued, "CALLBOARD_TESTS_WORKER": str(k),
+                                                         "CALLBOARD_TESTS_TOOK": times_path(), "CALLBOARD_TESTS_FAILED": failed_path()} if queued else {}))
+    try:
+        proc = subprocess.Popen(cmd, cwd=ROOT, env=e, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, pass_fds=(write_fd,))
+    except OSError as err:
+        os.close(read_fd)
+        os.close(write_fd)
+        t.broken.append(f"the Python tests couldn't start: {err}")
+        return None
+    os.close(write_fd)
+    return proc, read_fd
+
+
+def _workers_ended(t: Tally, procs: list[tuple[subprocess.Popen, int, IO[str]]], stopped: dict[int, int], held: dict[int, str],
+                   running: dict[int, tuple[str, float]]) -> tuple[list[int], str]:
+    """Each worker waited for: its exit code (``stopped``: those stopped for never ending once their tests were done,
+    and the result each said), and the output of those that ended badly. A worker that ended part way through a group
+    it ``held`` (a test that crashed its Python, or ended it: the others took the rest of the queue) has that group said
+    as what it left unfinished."""
+    rcs, output = [], ""
+    for k, (proc, _, out) in enumerate(procs):
+        ended = proc.wait()
+        if k in stopped:   # (stopped once its tests were done: its result as it said it, and the run warned of it)
+            ended = stopped[k]
+            t.warn(1, f"A test worker's Python didn't end within {LINGER:g} seconds of its last test (a thread or a lock a test left holds it up): "
+                      "stopped, its tests' results as it said them")
+        rcs.append(ended)
+        if ended not in (0, 1) and k in held:
+            t.end(held[k], True, False, f"ERROR: {held[k]}\nThe worker running it ended (exit code {ended}) before its tests were done: "
+                  f"{running[k][0] if k in running else 'between two of them'} was the one under way.", counted=False)
+        out.seek(0)
+        said_ = out.read()
+        if ended not in (0, 1):
+            output += said_
+    return rcs, output
+
+
+def _test_ended(t: Tally, ev: dict, python: str) -> None:
+    """A test's end as a worker said it (``done``, or ``failed_after``: one that failed once it had passed), told to
+    the tally: its result, and its fix where it failed (that test alone, run again as this run ran it — not for
+    another Python's, which this command doesn't run)."""
+    name = str(ev.get("id") or ev.get("done") or ev.get("failed_after"))
+    text = str(ev.get("text") or "")
+    again = again_for(str(ev["id"])) if ev.get("id") and not python else ""
+    if ev.get("id") and not python:
+        t.ids_run.add(str(ev["id"]))
+        if "failed_after" in ev or ev.get("failed"):
+            t.ids_failed.add(str(ev["id"]))
+    if "failed_after" in ev:
+        t.end(name, True, False, text, counted=False, fix=again)
+    else:
+        t.end(str(ev["done"]) if not (ev.get("failed") and text) else name, bool(ev.get("failed")), bool(ev.get("skipped")), text,
+              missing=str(ev.get("missing") or ""), why=str(ev.get("why") or ""), fix=again if ev.get("failed") else "", part=bool(ev.get("part")))
+
+
+def _merge_coverage(parts: str, workers: int, rcs: list[int]) -> None:
+    """Every worker's part of the coverage (in ``parts``), merged and saved: what the whole suite reached — where each
+    of the ``workers`` said its part."""
+    from callboard import coverage
+    got = []
+    for name in sorted(os.listdir(parts)):
+        try:
+            with open(os.path.join(parts, name), encoding="utf-8") as fh:
+                got.append(json.load(fh))
+        except (OSError, ValueError):
+            continue
+    if len(got) == workers and workers:
+        coverage.save(coverage.merge(got), "passed" if all(rc == 0 for rc in rcs) else "failed")
+    shutil.rmtree(parts, ignore_errors=True)
+
+
+def _said_broken(t: Tally, output: str, exe: str, rcs: list[int]) -> None:
+    """The runner stopped before or between its tests (not installed, a test file that won't import, nothing found):
+    its output shown, and why said as the run's breakage (``rcs``: the exit codes, the first one said where nothing else says why)."""
+    lines = [x for x in output.strip().splitlines() if x.strip()]
+    why = "pytest isn't installed in " + exe if "No module named 'pytest'" in output else (settingcheck.told(output) or (lines[-1] if lines else f"exit {rcs[0]}"))
+    print(output.rstrip())
+    t.broken.append(f"the Python tests didn't run: {why}")
 
 
 def keep_missing(missing: dict[str, list[str]]) -> None:
@@ -1852,7 +1888,7 @@ def same(flags: list[str], cover: bool) -> str:
             for dirpath, dirs, found in os.walk(folder):
                 dirs[:] = sorted(d for d in dirs if d != "__pycache__")
                 own += [os.path.join(dirpath, f) for f in sorted(found)]
-    said = ["unittests", os.path.realpath(ROOT), sys.version, os.path.realpath(sys.executable), platform.platform(), cover,
+    said: list[object] = ["unittests", os.path.realpath(ROOT), sys.version, os.path.realpath(sys.executable), platform.platform(), cover,
             list(flags), list(own_options()), [(k, searched(k, os.environ.get(k))) for k in SAME_ENV], others, with_]
     return checks.reads(said, files, own)
 

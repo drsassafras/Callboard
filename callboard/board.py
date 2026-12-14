@@ -1115,7 +1115,7 @@ class Board:
     def snapshot(self) -> dict:
         """How the board stands, as the UI shows it: the run's header, and each section's state, status line, bar, last
         line, issues and times (callboard/devui.py reads it; nothing it says is decided there)."""
-        out = {"header": self.header, "commit": self.commit, "started": self.started, "ended": self.ended,
+        out: dict = {"header": self.header, "commit": self.commit, "started": self.started, "ended": self.ended,
                "done": self.ended is not None, "aborted": self.aborted, "focus": self.focus, "lights": self.lights(), "sections": []}
         for s in self.sections:
             said = status(s.then["fail_note"]) if s.then_failed and s.done else status(s.note or SAID[s.state])
