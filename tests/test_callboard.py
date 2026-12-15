@@ -11090,9 +11090,10 @@ ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
             got = subprocess.run(["node", js, os.path.join(tmp, "plan.json"), "--json"], capture_output=True, text=True, timeout=300, env=env, cwd=tmp)
         said = json.loads(got.stdout)
         self.assertNotIn("error", said, got.stdout + got.stderr)
-        found = sorted((f["code"], f["message"].split(", where ")[0], f["message"].rsplit(", on ", 1)[1]) for f in said["findings"])
+        # (how many times, and in how long, is however fast this machine asked: past 1500 and 60 for each second, said as N and S)
+        found = sorted((f["code"], re.sub(r"\d+ times over in \d+ seconds", "N times over in S seconds", f["message"].split(", where ")[0]), f["message"].rsplit(", on ", 1)[1]) for f in said["findings"])
         self.assertEqual(found, [
-            ("calls_limited", "the server careless, asked GET / 1500 times over, answered every one", "careless"),
+            ("calls_limited", "the server careless, asked GET / N times over in S seconds, answered every one", "careless"),
             ("tls_only", "the server careless, which answers over plain HTTP alone and doesn't say why", "careless")], said)
 
     def test_the_page_checks_find_a_field_sent_twice_let_through(self):
