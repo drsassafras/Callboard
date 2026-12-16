@@ -353,7 +353,9 @@ function render() {
   const lost = lostBanner();
   if (lost) { const top = page.querySelector(":scope > .top"); if (top) top.after(lost); else page.prepend(lost); }
   main.className = ["main", page.className].filter(Boolean).join(" ");
+  const had = inUse(main);
   swap(main, page);
+  useAgain(had);
   // (the theme's decorations drawn with it, before anything reads the page's size, as the kit asks of a page it dresses:
   // left to its own watch they'd come a frame later, and a page measured in between, its place scrolled to put back or a
   // bubble placed, was that much shorter, the place pulled up with it)
@@ -411,6 +413,28 @@ function swap(el, made) {
   keepOpen(el, made);
   if (el.innerHTML === made.innerHTML) return;   // (what's there, as it is now: a button a click turned off is drawn anew)
   el.replaceChildren(...Array.from(made.childNodes));
+}
+// What has the focus in the page, kept through a redraw: a render builds the page anew, so a field being typed in (the
+// Integrations page's search) or a row just clicked would be dropped from under the person, the focus gone to the body —
+// and the letters still being typed then taken for the pages' keys, off to another page. Whatever draws the page again
+// (a search's own typing, a read the server answers, the poll once the server's back), the same element of the new
+// page, found by its id, else its data-place, is given the focus back, the caret and selection where they were.
+function inUse(main) {
+  const a = /** @type {Field | null} */ (document.activeElement);
+  if (!a || a === main || !main.contains(a)) return null;
+  const key = a.id ? "#" + CSS.escape(a.id) : a.dataset && a.dataset.place ? '[data-place="' + CSS.escape(a.dataset.place) + '"]' : "";
+  if (!key) return null;
+  let start = null, end = null, dir = undefined;
+  try { start = a.selectionStart; end = a.selectionEnd; dir = a.selectionDirection; } catch { /* (a field with no caret: a checkbox, a number) */ }
+  return {el: a, main, key, value: "value" in a ? a.value : null, start, end, dir};
+}
+function useAgain(had) {
+  if (!had || had.el.isConnected) return;   // (the same element still there: nothing was lost)
+  const el = /** @type {Field | null} */ (had.main.querySelector(had.key));
+  if (!el || el === document.activeElement) return;
+  el.focus({preventScroll: true});
+  if (had.start !== null && had.start !== undefined && "value" in el && el.value === had.value)
+    try { el.setSelectionRange(had.start, had.end, had.dir); } catch { /* (no caret here) */ }
 }
 // Each box a person opened or shut (a <details>) is drawn anew as they left it: found again by its summary's words, numbers
 // aside ("7 files checked" is the same box once it's 8), and its place among the boxes of those words. Drawn anew as the
@@ -1283,10 +1307,14 @@ function runs() {
 
 // ---------------------------------------------------------------- callboard.toml: the Integrations page, the Config tabs, the Gates page
 let CONFIG_ASKED = false;   // (a read of it is out: a page drawn again meanwhile waits for that one, never asks again on top of it)
-function askConfig(force) {
+// (behind: the page as the tab kept it stays drawn while it's read again — a reload's, see the end — and the answer is
+// drawn over it once nothing's being typed in, the poll's own rule)
+function askConfig(force, behind) {
   if ((CONFIG !== null || CONFIG_ASKED) && !force) return;
-  CONFIG = null; CONFIG_ASKED = true;
-  api("/api/config").then(c => { CONFIG_ASKED = false; CONFIG = c; DRAFT = DRAFT._gopen ? {_gopen: DRAFT._gopen} : {}; render(); })   // (the gates opened stay open)
+  if (behind && CONFIG_ASKED) return;
+  if (!behind) CONFIG = null;
+  CONFIG_ASKED = true;
+  api("/api/config").then(c => { CONFIG_ASKED = false; CONFIG = c; if (behind && editing()) return; DRAFT = DRAFT._gopen ? {_gopen: DRAFT._gopen} : {}; render(); })   // (the gates opened stay open)
     .catch(err => { CONFIG_ASKED = false; CONFIG = {error: err.message}; render(); });   // (what the server couldn't read is said, never "Reading…" for good)
 }
 // Whose rules are in view, on the Integrations and the Gates pages: the baseline's (what the project's own tools hold
@@ -1612,7 +1640,7 @@ function integrations() {
     ...[["here", "This project"], ["on", "On"], ["found", "Found here"], ["off", "Off"], ["all", "All"]].map(([k, label]) =>
       h("button", {role: "tab", "aria-selected": String(CATFILTER === k), onclick: () => { CATFILTER = k; render(); }}, label + " " + counts[k])));
   const search = h("input", {type: "search", id: "catq", class: "catsearch", value: CATQ, placeholder: "Search integrations, tools, languages…", "aria-label": "Search the integrations",
-    oninput: (e) => { CATQ = e.target.value; render(); const el = document.getElementById("catq"); if (el) { el.focus(); el.setSelectionRange(CATQ.length, CATQ.length); } }});
+    oninput: (e) => { CATQ = e.target.value; render(); }});   // (render keeps its focus and caret: useAgain)
   const list = h("div", {class: "card cat"});
   // the ones put away, under This project: their own section above Your own — one row that names them, opened into a list of each
   const more = view || CATFILTER !== "here" || CATQ ? [] : all.filter(e => away(e) && OPEN !== e.key);
@@ -3850,7 +3878,17 @@ addEventListener("pagehide", () => {
   try { sessionStorage.setItem("callboard.kept", JSON.stringify({open: OPEN, tset: TSET, gopen: DRAFT._gopen || {}, boxes: BOXES, scroll: Object.assign({}, KEPT.scroll, {[WHERE]: scrollY})})); } catch { /* (not kept) */ }
   try { sessionStorage.removeItem("callboard.drawn"); if (VIEW) sessionStorage.setItem("callboard.drawn", JSON.stringify({view: VIEW, where: WHERE, detail: DETAILS[WHERE] || null})); } catch { /* (not kept: the first poll draws it) */ }
   try { sessionStorage.removeItem("callboard.gates"); if (WHERE === "gates" && GATES && !GATES.error) sessionStorage.setItem("callboard.gates", JSON.stringify({layer: LAYER, gates: GATES, versioning: VERSIONING && !VERSIONING.error ? VERSIONING : null})); } catch { /* (not kept: asked afresh) */ }
+  try { sessionStorage.removeItem("callboard.config"); if (WHERE === "integrations" && CONFIG && !CONFIG.error) sessionStorage.setItem("callboard.config", JSON.stringify({config: CONFIG})); } catch { /* (not kept: asked afresh) */ }
 });
+// (the Integrations page as the tab last had it, the same: drawn at once on a reload, the entry opened open in it, and
+// read again behind it — not "Reading callboard.toml…" with the entry gone until the server answers, which on a busy
+// computer is seconds: the page checks' survives_reload)
+try {
+  const kept = JSON.parse(sessionStorage.getItem("callboard.config") || "null");
+  if (WHERE === "integrations" && kept && kept.config && typeof kept.config === "object" && Array.isArray(kept.config.catalog) && !kept.config.error) {
+    CONFIG = kept.config; askConfig(true, true);
+  }
+} catch { /* (no storage, or not ours: asked afresh) */ }
 // (the Gates page as the tab last had it, drawn at once on a reload — its change note's box with what was typed in it —
 // and asked again behind it; kept apart from the board's, and only for the layer it was read for)
 try {

@@ -2617,6 +2617,54 @@ const tick = async () => { const now = later; later = []; now.forEach(([fn]) => 
         self.assertNotIn("isn't answering", r["said"])
         self.assertEqual(r["lost"], [{"error": "Failed to fetch", "gone": True, "blocked": False}, 0])
 
+    @needs(command="node")
+    def test_a_redraw_keeps_the_field_in_use_and_a_reload_keeps_the_integrations_page(self):
+        """The page drawn again (render: built anew and swapped in) while a field has the focus gives that field's new
+        self the focus back, its caret where it was (devui.html's inUse and useAgain): whatever drew it, not only the
+        search's own typing. It was the search on Integrations losing the focus when a read the server answered, or the
+        poll once the server was back, drew the page as it was typed in — the next letters then taken for the pages'
+        keys, off to another page (the page checks' search_holds). And the Integrations page is kept for the tab as the
+        Gates page is (callboard.config), drawn at once on a reload with the entry opened in it and read again behind it:
+        it was "Reading callboard.toml…", the entry gone, until a busy computer's server answered (survives_reload)."""
+        html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
+        render = html[html.index("function render() {"):html.index("function renderNav()")]
+        self.assertLess(render.index("const had = inUse(main);"), render.index("swap(main, page);"))
+        self.assertLess(render.index("swap(main, page);"), render.index("useAgain(had);"))
+        self.assertNotIn('getElementById("catq"); if (el) { el.focus()', html)   # (the search's own refocus: the common one now)
+        script = html[html.index("function inUse(main) {"):html.index("// Each box a person opened or shut")]
+        js = r"""
+global.CSS = {escape: (s) => s};
+const el = (attrs) => Object.assign({isConnected: true, dataset: {}, id: "", focus() { document.activeElement = this; }}, attrs);
+const field = (id, value, at) => el({id, value, selectionStart: at, selectionEnd: at, selectionDirection: "none",
+  setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; }});
+global.document = {activeElement: null};
+""" + script + r"""
+const out = {};
+let now = {};
+const main = {contains: (x) => !!x && x.isConnected, querySelector: (k) => now[k] || null};
+const old = field("catq", "callb", 3); document.activeElement = old;
+const had = inUse(main);
+old.isConnected = false; const made = field("catq", "callb", 5); now = {"#catq": made};   // (drawn anew: the caret at its end)
+useAgain(had);
+out.search = [document.activeElement === made, made.selectionStart];
+const row = el({dataset: {place: "row:env"}}); document.activeElement = row;
+const had2 = inUse(main); row.isConnected = false; const row2 = el({dataset: {place: "row:env"}}); now = {'[data-place="row:env"]': row2};
+useAgain(had2); out.row = document.activeElement === row2;
+const same = field("catq", "x", 1); document.activeElement = same; const had3 = inUse(main); now = {"#catq": field("catq", "x", 1)};
+useAgain(had3); out.kept = document.activeElement === same;   // (not drawn anew: left as it is)
+document.activeElement = el({}); out.none = inUse(main);   // (nothing to find it again by)
+console.log(JSON.stringify(out));
+"""
+        got = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=60)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual(json.loads(got.stdout), {"search": [True, 3], "row": True, "kept": True, "none": None})
+        hide = html[html.index('addEventListener("pagehide"'):html.index("(function scrollBack(y)")]
+        self.assertIn('if (WHERE === "integrations" && CONFIG && !CONFIG.error) sessionStorage.setItem("callboard.config"', hide)
+        self.assertIn("CONFIG = kept.config; askConfig(true, true);", hide)
+        ask = html[html.index("function askConfig(force, behind) {"):html.index("let LAYER = ")]
+        self.assertIn("if (!behind) CONFIG = null;", ask)   # (read again behind the kept page: never "Reading…" over it)
+        self.assertIn("if (behind && editing()) return;", ask)   # (nor drawn over a field being typed in)
+
 class PolicyTests(unittest.TestCase):
     """callboard.toml, read through callboard/policy.py: the one place every rule lives — each kind of integration's schema, the branches' roles and the tags' phases, what a role inherits and its cap, full and diff mode, the gates, the exit codes every check shares, the menu letters, and callboard/plan.py's board from it."""
 
