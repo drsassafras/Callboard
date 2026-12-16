@@ -15,8 +15,9 @@ output is kept beside the results (their folder's logs/), and how the board stan
     {"id": "current", "title": "Current Tests", "cmd": "python3 tests/run.py", "cwd": "/the/code",
      "after": ["…"],        # (optional) starts only once these have passed; one that didn't (or a test of it failed): not run
      "follows": ["…"],      # (optional) starts only once these have ended, however they ended: it reads what they keep
-     "sooner": {"file": "…", "cmd": "…"},   # (optional, with follows) what it reads may be kept before they end: it starts without
-                            # waiting for them once ``cmd`` (asked each time ``file`` is written after the board starts) exits 0
+     "sooner": {"file": "…", "cmd": "…", "what": "…"},   # (optional, with follows) what it reads may be kept before they end: it starts
+                            # without waiting for them once ``cmd`` (asked each time ``file`` is written after the board starts) exits 0;
+                            # ``what`` names what keeps it ("Page Checks"), what its line says it waits for till then ("waiting: Page Checks")
      "stop_with": ["…"],    # (optional) stopped when one of these fails, at its first failing test (the future tests, with the current ones)
      "stoppable": true,     # (optional) Enter stops it (the tests; a copy under way is left to finish)
      "warn": {"rc": 1, "note": "…", "more": {"3": "…"}},   # (optional) that exit code is a warning (orange: the style guide's looks to approve), said in its block alone
@@ -293,6 +294,7 @@ class Section:
         self.sooner_seen = written(str(self.sooner.get("file") or ""))   # (its file as last looked at: when it was written, None while there's
                                         # none. As the board starts: what an earlier run kept is never asked about, only what's written from here on)
         self.sooner_ok = False
+        self.sooner_missed = False   # (its file written this run, and its command said no: it waits for what it follows to end, as it says)
         self.stop_with = list(spec.get("stop_with") or [])
         self.stoppable = bool(spec.get("stoppable"))
         self.not_run_rc = spec.get("not_run_rc")
@@ -936,6 +938,7 @@ class Board:
                                                  stderr=subprocess.DEVNULL, timeout=SOONER_TIMEOUT).returncode == 0
                 except (OSError, subprocess.SubprocessError):
                     s.sooner_ok = False
+                s.sooner_missed = not s.sooner_ok
         return s.sooner_ok
 
     def finale_due(self, s: Section) -> bool:
@@ -989,10 +992,17 @@ class Board:
                         break
 
     def ready_note(self, s: Section) -> str:
-        """What a section still waits for, as its line says it ("waiting: Unit Tests"); "" when nothing."""
+        """What a section still waits for, as its line says it ("waiting: Unit Tests"); "" when nothing. One that may start
+        before what it follows has ended names what it waits for of them (its "sooner"'s ``what``: Web Security, "waiting:
+        Page Checks", not the whole of the tests), till this run has kept it and it wasn't enough (``sooner_missed``)."""
         wait = s.then.get("after", []) if s.phase == 1 and s.then else s.after
-        wait = [*wait, *(s.follows if s.phase == 0 else [])]
         pending = [self.by_id[i].title for i in wait if i in self.by_id and not self.by_id[i].done]
+        follows = [i for i in (s.follows if s.phase == 0 else []) if i in self.by_id and not self.by_id[i].done and i not in wait]
+        what = str(s.sooner.get("what") or "")
+        if follows and what and not s.sooner_missed:
+            pending.append(what)
+        else:
+            pending += [self.by_id[i].title for i in follows]
         return "waiting: " + ", ".join(pending) if pending else ""
 
     def close(self, s: Section):

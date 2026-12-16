@@ -2046,7 +2046,12 @@ _JS = ("var R=window.REVIEW;"
        "document.querySelectorAll('.part').forEach(function(p){p.hidden=!p.querySelector('.change[data-ids]')});"
        "if(!n&&!document.querySelector('.making')){document.querySelector('.alldone b').textContent='All '+ALL+' looks approved.';"
        "document.querySelector('.alldone').hidden=false;"
-       "document.querySelectorAll('.online,.lead,.sum,.warn,.foot').forEach(function(x){x.hidden=true});}}"
+       "document.querySelectorAll('.online,.lead,.sum,.warn,.foot').forEach(function(x){x.hidden=true});}"
+       # (Re-draw, greyed out while there's nothing to redraw — every look approved, no sample being made — and on again
+       # once there is: its own off while it's made, or pressed, left as it is)
+       "var rd=document.querySelector('.redraw');if(rd){var none=!n&&!document.querySelector('.making');"
+       "if(none&&!rd.disabled){rd.disabled=true;rd.dataset.none=rd.title;rd.title='Nothing to redraw: every look is approved';}"
+       "else if(!none&&rd.dataset.none!==undefined){rd.disabled=false;rd.title=rd.dataset.none;delete rd.dataset.none;}}}"
        "left();"
        "function gone(done){document.querySelectorAll('.change[data-ids]').forEach(function(c){"
        "if(c.dataset.ids.split(',').filter(Boolean).every(function(i){return done[i]}))c.remove();});}"

@@ -233,7 +233,7 @@ def build(req: dict, cfg: policy.Config | None = None) -> tuple[dict, list[str]]
             # the code as it stands, it starts without waiting for the rest of the tests; asked of the tool itself, each
             # time the record is written. An earlier run's record is never enough: the board asks only of this run's)
             from callboard import websecurity
-            sec["sooner"] = {"file": websecurity.record_file(src), "cmd": "callboard tool websecurity current"}
+            sec["sooner"] = {"file": websecurity.record_file(src), "cmd": "callboard tool websecurity current", "what": "Page Checks"}
         if i["stop_with"]:
             sec["stop_with"] = [a for a in i["stop_with"] if a in by]
         if i["kind"] == "audit":   # a, once it says there's code to audit and while the board runs: the audits page

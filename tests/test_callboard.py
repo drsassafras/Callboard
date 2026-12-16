@@ -4842,7 +4842,7 @@ class WebSecurityTests(unittest.TestCase):
             got, _ = plan.build(req, policy.Config(path))
             sec = {s["id"]: s for s in got["sections"]}
             self.assertEqual((sec["websecurity"]["follows"], sec["websecurity"]["sooner"]),
-                             (["unit"], {"file": websecurity.record_file(folder), "cmd": "callboard tool websecurity current"}))
+                             (["unit"], {"file": websecurity.record_file(folder), "cmd": "callboard tool websecurity current", "what": "Page Checks"}))
             self.assertNotIn("sooner", sec["unit"])
 
     def test_the_result_line_names_the_checks_not_held_the_first_few_and_how_many_more(self):
@@ -20435,6 +20435,38 @@ class WardrobeLooksTests(unittest.TestCase):
         self.assertNotIn("differ from the style guide", made)   # (the counts and labels say it: no lead under the logo)
         self.assertEqual(style._with_redraw(style._with_redraw(plain)).count('class="redraw"'), 1)
 
+    @unittest.skipUnless(shutil.which("node"), "no node here")
+    def test_the_review_page_greys_out_redraw_when_theres_nothing_to_redraw(self):
+        """The review page's tally (style._JS's left), run with its page stood in for: once every look is approved and no
+        sample is being made, Re-draw is greyed out (disabled, saying why); with looks left, or the sample being made, it
+        isn't greyed out for that — and one off while it's made stays off."""
+        from callboard import style
+        left = style._JS[style._JS.index("function left(){"):style._JS.index("left();function gone(")]
+        js = ("const [all, done, making, busy] = process.argv.slice(1).map(Number);\n"
+              "const el = () => ({ hidden: false, textContent: '', dataset: {} });\n"
+              "const rd = Object.assign(el(), { disabled: !!busy, title: 'Make the sample again' });\n"
+              "const one = { '.bar[data-all]': Object.assign(el(), { dataset: { all: String(all) } }), '.pill.good': el(), '.pill.left': el(),\n"
+              "  '.alldone b': el(), '.alldone': el(), '.redraw': rd, '.making': making ? el() : null };\n"
+              "globalThis.document = { querySelector: (s) => one[s] === undefined ? null : one[s], querySelectorAll: () => [] };\n"
+              "const R = { token: 'tok' }; let ALL = 0; const DONE = {};\n"
+              "for (let i = 0; i < done; i++) DONE[i] = 1;\n" + left + "\nconst seen = [];\nleft(); seen.push([rd.disabled, rd.title]);\n"
+              "one['.bar[data-all]'].dataset.all = String(all + 1); left(); seen.push([rd.disabled, rd.title]);\n"
+              "console.log(JSON.stringify(seen));")
+
+        def run(all_, done, making=0, busy=0):
+            got = subprocess.run(["node", "-e", js, str(all_), str(done), str(making), str(busy)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(got.returncode, 0, got.stderr)
+            return json.loads(got.stdout)
+
+        off = [True, "Nothing to redraw: every look is approved"]
+        on = [False, "Make the sample again"]
+        self.assertEqual(run(1, 1), [off, on])   # (all 1 looks approved: nothing to redraw; on again once there's one more)
+        self.assertEqual(run(0, 0), [off, on])   # (no looks at all)
+        self.assertEqual(run(2, 1), [on, on])   # (one left: on)
+        self.assertEqual(run(1, 1, making=1), [on, on])   # (the sample being made: not greyed out for nothing to redraw)
+        busy = [True, "Make the sample again"]
+        self.assertEqual(run(1, 1, busy=1), [busy, busy])   # (off while it's made: left as it is, not turned on by the tally)
+
 
 class WardrobeEdgeTests(unittest.TestCase):
     """Wardrobe (callboard/style.py) run on a small app of its own, its browser and the app's demo stood in for: the
@@ -23537,6 +23569,22 @@ class BoardEdgeTests(unittest.TestCase):
                 self.assertFalse(b.kept_already(web), fails)
         web.sooner_seen = None
         self.assertTrue(b.kept_already(web))   # (asked, and it says yes)
+
+    def test_a_section_that_may_start_sooner_says_what_it_waits_for_of_what_it_follows(self):
+        """Web Security, which starts once this run's page checks have kept their record, says it waits for them
+        ("waiting: Page Checks", its "sooner"'s what), not for the whole of the tests; once the record kept this run
+        wasn't enough (of other code), it waits for the tests to end, and says so. One without a what, as ever."""
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        kept = os.path.join(folder, "kept")
+        b, _ = self.board([{"id": "unit", "title": "Unit Tests", "cmd": "true"}, {"id": "types", "title": "Types", "cmd": "true"},
+                           {"id": "web", "title": "Web Security", "cmd": "true", "follows": ["unit"], "after": ["types"],
+                            "sooner": {"file": kept, "cmd": "false", "what": "Page Checks"}},
+                           {"id": "plain", "title": "Plain", "cmd": "true", "follows": ["unit"], "sooner": {"file": kept, "cmd": "false"}}])
+        web, plain = b.by_id["web"], b.by_id["plain"]
+        self.assertEqual((b.ready_note(web), b.ready_note(plain)), ("waiting: Types, Page Checks", "waiting: Unit Tests"))
+        _write(folder, "kept", "of other code\n")
+        self.assertFalse(b.kept_already(web))   # (written this run, and it says no: the tests' end it waits for now)
+        self.assertEqual(b.ready_note(web), "waiting: Types, Unit Tests")
 
     def test_the_header_says_the_keys_that_work_and_the_gate_looked_at(self):
         from callboard import board
