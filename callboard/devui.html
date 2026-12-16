@@ -306,12 +306,13 @@ function meter(b) {   // the block's bar, as the board has it: a run of tests' c
   return h("div", {class: "barbox"}, h("div", {class: "meter" + state, role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100}, fill),
     h("div", {class: "barline"}, h("span", {class: "mono"}, barCounts(bar)), h("span", {class: "muted"}, bar.label || "")));
 }
-// The line under every block's bar, the one form for all of them: done / total and the bar's unit ("7 / 7 files checked",
-// "717 / 717"). What failed or warned isn't counted here: the badge, the tally and the block's own page say it.
-function barCounts(bar) {   // a bar's line, the one way: how many of its total passed (its own count where it says one, else the done less the skipped), then what was skipped
+// The line under every block's bar, the one form for all of them: passed / total and the bar's unit ("7 / 7 files checked",
+// "717 / 717"), then what failed and what was skipped ("934 / 935 tests · 1 failed"). Passed as the board's capsule counts
+// it (callboard/progress.py's capsule): its own count where it says one, else the done less what failed and was skipped.
+function barCounts(bar) {
   if (!bar.total) return "";
-  const n = bar.passed !== null && bar.passed !== undefined ? bar.passed : bar.done - (bar.skipped || 0);
-  return n + " / " + bar.total + (bar.unit ? " " + bar.unit : "") + (bar.skipped ? " · " + bar.skipped + " skipped" : "");
+  const n = bar.passed !== null && bar.passed !== undefined ? bar.passed : Math.max(0, bar.done - (bar.bad || 0) - (bar.skipped || 0));
+  return n + " / " + bar.total + (bar.unit ? " " + bar.unit : "") + (bar.bad ? " · " + bar.bad + " failed" : "") + (bar.skipped ? " · " + bar.skipped + " skipped" : "");
 }
 // The runs started from here, one at a time in each slot (callboard/devui.py's SLOTS): the checks', and the remote's
 // (Push, Restart), which never wait on the checks. busy(): any of them under way; busy(slot): that slot's.

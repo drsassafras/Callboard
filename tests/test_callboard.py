@@ -3867,6 +3867,27 @@ console.log(JSON.stringify([row, before].map(r => r.kids[0].kids.map(d => d.attr
         self.assertEqual(row[1:], ["gdot g-warn", "gdot g-info"])
         self.assertEqual(before[1:], ["gdot g-run", "gdot g-off"])   # (a pass so far is still running; a gate the check isn't at, a dash)
 
+    @needs(command="node")
+    def test_the_pages_bar_line_counts_what_passed_as_the_board_does(self):
+        """devui.html's line under a block's bar counts what passed as the board's capsule does: what failed is never
+        passed, so a run of tests with one failure doesn't read as all of them passed ("935 / 935 tests" under Failed),
+        and it says how many failed beside what was skipped."""
+        html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
+        start = html.index("function barCounts(bar)")
+        script = html[start:html.index("\n}\n", start) + 3]
+        js = script + r"""
+console.log(JSON.stringify([
+  barCounts({done: 935, total: 935, bad: 1, skipped: 0, passed: null, unit: "tests"}),
+  barCounts({done: 935, total: 935, bad: 0, skipped: 2, passed: null, unit: "tests"}),
+  barCounts({done: 7, total: 7, bad: 0, skipped: 0, passed: null, unit: "files checked"}),
+  barCounts({done: 10, total: 12, bad: 3, skipped: 0, passed: 6, unit: ""}),
+]));
+"""
+        got = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=60)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual(json.loads(got.stdout), ["934 / 935 tests · 1 failed", "933 / 935 tests · 2 skipped", "7 / 7 files checked",
+                                                  "6 / 12 · 3 failed"])
+
     def test_a_checks_letters_are_lit_only_while_its_work_runs(self):
         """callboard/board.py: a gate letter says what is happening now — blue while its check is at work, dim while it
         only waits its turn (nothing is running yet), and its result's colour once it has one; the header's likewise,
