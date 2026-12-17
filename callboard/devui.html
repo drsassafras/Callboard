@@ -1454,6 +1454,7 @@ function infoParas(parts) {
 function withInfo(row, key, name, ...parts) {
   INFO.set(key, infoParas(parts));
   row.classList.add("ib");
+  infoPop();   // (the bubble its button names, there from the button's first draw: never a name of nothing)
   row.prepend(h("button", {type: "button", class: "info", "aria-expanded": String(POPFOR === key), "aria-controls": "infopop", "aria-label": "About " + name, "data-info": key, "data-place": "info:" + key,
     onclick: (ev) => { ev.preventDefault(); ev.stopPropagation(); if (POPFOR === key && POPPIN) hideInfo(); else showInfo(ev.currentTarget, true); }}, "i"));
   return row;

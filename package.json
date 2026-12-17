@@ -9,7 +9,8 @@
   },
   "htmlvalidate": {
     "extends": [
-      "html-validate:recommended"
+      "html-validate:recommended",
+      "html-validate:document"
     ],
     "rules": {
       "doctype-style": [
@@ -24,6 +25,12 @@
           "exclude": [
             "progressbar"
           ]
+        }
+      ],
+      "require-sri": [
+        "error",
+        {
+          "target": "crossorigin"
         }
       ]
     }
