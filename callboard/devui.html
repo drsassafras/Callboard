@@ -77,17 +77,23 @@ function strictHTML(s) {
 }
 const POLICY = window.trustedTypes && window.trustedTypes.createPolicy ? window.trustedTypes.createPolicy("callboard", {createHTML: strictHTML}) : null;
 const trusted = (s) => POLICY ? POLICY.createHTML(s) : s;
+/** @type {{name: string, icon: string}} */
 const PROJECT = Object.assign({name: "", icon: ""}, /*PROJECT*/null);   // (the project this page is for: devui.py's project)
+/** @type {Record<string, {svg: string, brand: string}>} */
 const LOGOS = Object.assign({}, /*LOGOS*/null);   // (each Tour formula's logo, by its id: {svg, brand}, callboard/tour.py's logos)
 const STATES = {pass: "b-pass", warn: "b-warn", fail: "b-fail", running: "b-running", waiting: "b-waiting", stopped: "b-stopped",
                 skipped: "b-info", notrun: "b-info", info: "b-info"};
 const BARS = {pass: "pass", warn: "warn", fail: "fail", stopped: "warn", running: "run", waiting: "wait"};   // (a card's bar: the colour of a gate's dot)
 const DOTS = {pass: "ok", warn: "warn", fail: "fail", stopped: "warn", running: "run", waiting: "wait"};
 let EDITED = () => {};   // (the Config tab's: Save and Undo kept in step with the draft)
-let VIEW = null, WHERE = "hub", LOGS = {}, DETAILS = {}, SHOWN = null;   // (SHOWN: the record LOGS and DETAILS are from)
+// (VIEW and CONFIG: null until their first answer, and CONFIG again while it's asked anew; each page asks "if (!VIEW)" or
+// "if (!CONFIG)" before it draws from them, and what it draws then reads them as there)
+// (NOT_YET: VIEW's and CONFIG's null, as their type has it)
+const NOT_YET = /** @type {Row} */ (/** @type {unknown} */ (null));
+let VIEW = NOT_YET, WHERE = "hub", LOGS = {}, DETAILS = {}, SHOWN = null;   // (SHOWN: the record LOGS and DETAILS are from)
 // callboard.toml as the server reads it (/api/config: the Integrations page; null while asked), what
 // the Config tabs changed and haven't saved (by integration), and the Gates page's facts (/api/gates)
-let CONFIG = null, DRAFT = {}, GATES = null;
+let CONFIG = NOT_YET, DRAFT = {}, GATES = /** @type {Row|null} */ (null);
 let WSFILTER = "";   // (Web Security's checks shown: those that guard against this attack (a [threat] id of callboard/websecurity.toml), every one where it's "")
 const WSDRAFT = {};   // (Web Security's settings being changed and not yet saved: {setting: {off: Set of checks, why}} — what's off waits for its reason)
 const LEVELS = ["fail", "warn", "info", "off"];
@@ -99,7 +105,7 @@ const STATUS = {};
 // it's starting up rather than giving the error, and knocks (its hello alone, /api/hello: no SSH) every WAKE_EVERY until it
 // answers, then shows it at once. Only after WAKE_FOR with no answer is what's wrong said. WAKING: {since, last, asking,
 // over} from the end of the restart until it answers, the card is refreshed or another push or restart starts; else null.
-let WAKING = null;
+let WAKING = /** @type {{since: number, last: number, asking: boolean, over: boolean}|null} */ (null);
 const WAKE_EVERY = 2000, WAKE_FOR = 120000;
 // The Dionysus that last answered, by app: who the card shows, dimmed, while a push or restart leaves it unsure (nothing
 // on the card comes and goes, so it doesn't jump)
@@ -178,8 +184,13 @@ function lostBanner() {
       " Its server hasn't answered for a few seconds: it has stopped, or was started again on another address, so what's shown here is what it last said. A run started from here keeps going on its own. If this doesn't clear by itself, run ", h("code", {}, "callboard ui"), " to open a fresh page."),
     h("button", {class: "btn sm", onclick: () => poll()}, "Try again"));
 }
+// an element the page always has (devui.html's, or one just drawn): found, or an error that names it
+/** @param {string} sel @param {ParentNode} [root] @returns {Field} */
+function sole(sel, root) { const el = (root || document).querySelector(sel); if (!el) throw new Error("the page has no " + sel); return el; }
+/** a canvas's 2D pen (every browser the board is for has one) @param {HTMLCanvasElement} c */
+function pen2d(c) { const g = c.getContext("2d"); if (!g) throw new Error("no 2D canvas here"); return g; }
 function toast(text, err) {
-  const t = document.getElementById("toast");
+  const t = sole("#toast");
   t.textContent = text; t.className = "toast show" + (err ? " err" : "");
   clearTimeout(t._t); t._t = setTimeout(() => { t.className = "toast"; }, err ? 6000 : 2500);
 }
@@ -346,7 +357,7 @@ function pageBtn(b, pri) {
 function render() {
   if (!VIEW) return;
   renderNav();
-  const main = document.getElementById("main");
+  const main = sole("#main");
   // the page's parts straight in <main>, as the app's are, so the theme finds them (decor.js: the film under .main > .top)
   const page = WHERE === "hub" ? hub() : WHERE === "runs" ? runs() : WHERE === "integrations" ? integrations() : WHERE === "gates" ? gates()
              : block(WHERE);
@@ -403,7 +414,7 @@ function renderNav() {
   swap(nav, h("div", {}, pick("hub", lettered("Hub", VIEW.hub_key), VIEW.live ? "run" : "ok"),
     h("div", {class: "kids"}, ...VIEW.blocks.map(b => pick(b.id, lettered(b.title, b.page), DOTS[shownAs(b)] || "wait", true))),
     pick("integrations", "Integrations", ""), pick("gates", "Gates", ""), pick("runs", "Runs", "")));
-  const sub = document.getElementById("brandsub"), said = titleOf() || "the board, in the browser";
+  const sub = sole("#brandsub"), said = titleOf() || "the board, in the browser";
   if (sub.textContent !== said) sub.textContent = said;   // (set again only when it changes: text selected in it stays selected)
 }
 // A part of the page drawn anew (its children: those of ``made``), only where what's drawn differs from what's there: an
@@ -424,7 +435,7 @@ function inUse(main) {
   if (!a || a === main || !main.contains(a)) return null;
   const key = a.id ? "#" + CSS.escape(a.id) : a.dataset && a.dataset.place ? '[data-place="' + CSS.escape(a.dataset.place) + '"]' : "";
   if (!key) return null;
-  let start = null, end = null, dir = undefined;
+  let start = /** @type {number|null} */ (null), end = /** @type {number|null} */ (null), dir = /** @type {SelectionDirection|null|undefined} */ (undefined);
   try { start = a.selectionStart; end = a.selectionEnd; dir = a.selectionDirection; } catch { /* (a field with no caret: a checkbox, a number) */ }
   return {el: a, main, key, value: "value" in a ? a.value : null, start, end, dir};
 }
@@ -458,10 +469,10 @@ function keepOpen(was, made) {
 // the logo's tile: from the top of the name's letters to the bottom of its stage edge, 15% taller (its bottom kept on the edge),
 // measured in the font the theme shows the name in; again when the font comes in or the theme changes it (the name's size changes)
 function fitLogo() {
-  const tileEl = document.getElementById("logotile"), name = document.getElementById("logoname");
-  const edge = name.parentNode.querySelector(".edge"), cs = getComputedStyle(name), pen = document.createElement("canvas").getContext("2d");
+  const tileEl = sole("#logotile"), name = sole("#logoname");
+  const edge = sole(".edge", /** @type {ParentNode} */ (name.parentNode)), cs = getComputedStyle(name), pen = pen2d(document.createElement("canvas"));
   pen.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
-  const ink = pen.measureText(name.textContent).actualBoundingBoxAscent;
+  const ink = pen.measureText(name.textContent || "").actualBoundingBoxAscent;
   const probe = document.createElement("i"); probe.className = "base"; name.append(probe);
   const base = probe.getBoundingClientRect().bottom; probe.remove();
   const px = Math.round((edge.getBoundingClientRect().bottom - (base - ink)) * 1.15 * 10) / 10;
@@ -478,18 +489,18 @@ function initial(name) { return ([...name.trim()][0] || "?").toUpperCase(); }
 function picture(src) { return new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = src; }); }
 function monoTile(name, px) {   // (the stand-in, as a picture: the tab icon's badge)
   const c = document.createElement("canvas"); c.width = c.height = px;
-  const g = c.getContext("2d");
+  const g = pen2d(c);
   g.fillStyle = monoColor(name); g.beginPath(); g.roundRect(0, 0, px, px, px * 0.19); g.fill();
   g.fillStyle = "#fff"; g.font = `700 ${Math.round(px * 0.62)}px system-ui, sans-serif`; g.textAlign = "center"; g.textBaseline = "middle";
   g.fillText(initial(name), px / 2, px * 0.55);
   return c.toDataURL();
 }
 async function showProject() {
-  const name = PROJECT.name || "", box = document.getElementById("projicon");
-  document.getElementById("projname").textContent = name;
-  document.getElementById("proj").title = name;
-  document.getElementById("proj").setAttribute("aria-label", name ? name + ", switch project" : "Switch project");   // (what a screen reader says for it: the project's name and what the button does)
-  let badgeImg = null;
+  const name = PROJECT.name || "", box = sole("#projicon");
+  sole("#projname").textContent = name;
+  sole("#proj").title = name;
+  sole("#proj").setAttribute("aria-label", name ? name + ", switch project" : "Switch project");   // (what a screen reader says for it: the project's name and what the button does)
+  let badgeImg = /** @type {HTMLImageElement|null} */ (null);
   if (PROJECT.icon) {
     try { badgeImg = await picture(PROJECT.icon); box.replaceChildren(h("img", {src: PROJECT.icon, alt: ""})); } catch { badgeImg = null; }
   }
@@ -499,10 +510,10 @@ async function showProject() {
   }
   for (const link of document.querySelectorAll('link[rel="icon"]')) {
     try {
-      const px = parseInt(link.getAttribute("sizes"), 10) || 32, tilePic = await picture(link.href);
+      const px = parseInt(link.getAttribute("sizes") || "", 10) || 32, tilePic = await picture(link.href);
       const c = document.createElement("canvas"); c.width = c.height = px;
-      const g = c.getContext("2d"), s = Math.round(px * BADGE);
-      g.drawImage(tilePic, 0, 0, px, px); g.drawImage(badgeImg, px - s, px - s, s, s);
+      const g = pen2d(c), s = Math.round(px * BADGE);
+      g.drawImage(tilePic, 0, 0, px, px); g.drawImage(/** @type {HTMLImageElement} */ (badgeImg), px - s, px - s, s, s);   // (a picture by here: the icon's, or the stand-in's)
       link.type = "image/png"; link.href = c.toDataURL("image/png");
     } catch { /* (that size of the tab icon stays callboard's own) */ }
   }
@@ -524,7 +535,7 @@ function projRows(list) {
   return list.length > 1 ? rows : [...rows, h("small", {}, "Another project is listed here once callboard has run in it.")];
 }
 function projList(open) {
-  const band = document.getElementById("proj"), list = document.getElementById("projlist");
+  const band = sole("#proj"), list = sole("#projlist");
   open = open === undefined ? list.hidden : open;
   band.setAttribute("aria-expanded", String(open)); list.hidden = !open;
   if (!open) return;
@@ -539,16 +550,16 @@ function pickProject(p) {
     toast((got.already ? "Opened " : "Opening ") + got.name + " in a tab of its own");
   }, err => toast(err.message, true));
 }
-document.getElementById("proj").addEventListener("click", () => projList());
-document.getElementById("projlist").addEventListener("keydown", /** @param {On<KeyboardEvent>} ev */ (ev) => {   // (a menu's arrows: the next project, or the one before)
+sole("#proj").addEventListener("click", () => projList());
+sole("#projlist").addEventListener("keydown", /** @param {On<KeyboardEvent>} ev */ (ev) => {   // (a menu's arrows: the next project, or the one before)
   if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
   const items = [...document.querySelectorAll("#projlist [role=menuitem]")], at = items.indexOf(/** @type {Field} */ (document.activeElement));
   if (!items.length) return;
   ev.preventDefault();
   items[(at + (ev.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus();
 });
-document.addEventListener("keydown", /** @param {On<KeyboardEvent>} ev */ (ev) => { if (ev.key === "Escape" && !document.getElementById("projlist").hidden) { projList(false); document.getElementById("proj").focus(); } });
-document.addEventListener("click", /** @param {On<MouseEvent>} ev */ (ev) => { if (!document.getElementById("projlist").hidden && !(ev.target.closest && ev.target.closest("#proj, #projlist"))) projList(false); });
+document.addEventListener("keydown", /** @param {On<KeyboardEvent>} ev */ (ev) => { if (ev.key === "Escape" && !sole("#projlist").hidden) { projList(false); sole("#proj").focus(); } });
+document.addEventListener("click", /** @param {On<MouseEvent>} ev */ (ev) => { if (!sole("#projlist").hidden && !(ev.target.closest && ev.target.closest("#proj, #projlist"))) projList(false); });
 // The hub's top row. A run by hand with a focus: the gate the page shows and the code checked, each a drop-down, and the
 // button beside them, named for what pressing it does with the two as they stand: Check again (the run as it was),
 // Confirm results (another gate picked: this run's results held to its rules are an estimate, and the checks are run as
@@ -657,7 +668,7 @@ function connected() {
     pushing ? h("div", {class: "banner bn-testing", role: "status"}, h("span", {class: "light l-testing"}),
       (job.what === "the restart" ? "Restarting " + st.app : "Pushing " + st.label + " to " + st.app) + "…")
     : waiting ? h("div", {class: "banner bn-testing", role: "status"}, h("span", {class: "light l-testing"}),
-      "Restarted: waiting for " + st.app + " to answer at " + (he.url || st.host) + " (" + waitSaid(Date.now() - WAKING.since) + " so far, up to " + waitSaid(WAKE_FOR) + ")")
+      "Restarted: waiting for " + st.app + " to answer at " + (he.url || st.host) + " (" + waitSaid(Date.now() - (WAKING ? WAKING.since : Date.now())) + " so far, up to " + waitSaid(WAKE_FOR) + ")")
     : h("div", {class: "banner bn-" + tone}, h("span", {class: "light l-" + tone}), said), acts);
 }
 function connWho(st, he, id, unsure, gaveUp) {   // the Connected to card's who: the identicon and its short name, the app and where it answers
@@ -1312,7 +1323,7 @@ let CONFIG_ASKED = false;   // (a read of it is out: a page drawn again meanwhil
 function askConfig(force, behind) {
   if ((CONFIG !== null || CONFIG_ASKED) && !force) return;
   if (behind && CONFIG_ASKED) return;
-  if (!behind) CONFIG = null;
+  if (!behind) CONFIG = NOT_YET;
   CONFIG_ASKED = true;
   api("/api/config").then(c => { CONFIG_ASKED = false; CONFIG = c; if (behind && editing()) return; DRAFT = DRAFT._gopen ? {_gopen: DRAFT._gopen} : {}; render(); })   // (the gates opened stay open)
     .catch(err => { CONFIG_ASKED = false; CONFIG = {error: err.message}; render(); });   // (what the server couldn't read is said, never "Reading…" for good)
@@ -1385,22 +1396,24 @@ const VIEWSRC = {};
 // hasn't. Shown while its "i" is pointed at or has the focus; a click keeps it open (a click again or elsewhere, or
 // Escape, closes it). Nothing in the row moves, and the row's own line stays short.
 const INFO = new Map();   // (each option's words, by its key: what the bubble says)
-let POP = null, POPFOR = "", POPPIN = false, POPUP = false;
+let POP = /** @type {Field|null} */ (null), POPFOR = "", POPPIN = false, POPUP = false;
+/** @returns {Field} */
 function infoPop() {
   if (POP) return POP;
-  POP = h("div", {id: "infopop", class: "infopop", role: "tooltip"});
-  POP.hidden = true;
-  if (typeof POP.showPopover === "function") POP.setAttribute("popover", "manual");
-  document.body.append(POP);
-  return POP;
+  const pop = h("div", {id: "infopop", class: "infopop", role: "tooltip"});
+  pop.hidden = true;
+  if (typeof pop.showPopover === "function") pop.setAttribute("popover", "manual");
+  document.body.append(pop);
+  POP = pop;
+  return pop;
 }
 function infoBtn(key) { return [...document.querySelectorAll(".info")].find(b => b.dataset.info === key) || null; }
 function placeInfo(btn) {
-  const r = btn.getBoundingClientRect(), w = POP.offsetWidth, tall = POP.offsetHeight;
+  const pop = infoPop(), r = btn.getBoundingClientRect(), w = pop.offsetWidth, tall = pop.offsetHeight;
   const left = Math.max(8, Math.min(document.documentElement.clientWidth - w - 8, r.left + r.width / 2 - w / 2));
   const below = r.bottom + 8 + tall < window.innerHeight || r.top < tall + 16;
-  POP.style.left = (left + window.scrollX) + "px";
-  POP.style.top = ((below ? r.bottom + 8 : r.top - tall - 8) + window.scrollY) + "px";
+  pop.style.left = (left + window.scrollX) + "px";
+  pop.style.top = ((below ? r.bottom + 8 : r.top - tall - 8) + window.scrollY) + "px";
 }
 function showInfo(btn, pinned) {
   const pop = infoPop(), was = POPFOR && POPFOR !== btn.dataset.info ? infoBtn(POPFOR) : null;
@@ -1416,8 +1429,9 @@ function hideInfo() {
   if (!POPFOR) return;
   const b = infoBtn(POPFOR);
   if (b) { b.setAttribute("aria-expanded", "false"); b.removeAttribute("aria-describedby"); }
-  POPFOR = ""; POPPIN = false; POP.hidden = true;
-  if (POPUP) { POP.hidePopover(); POPUP = false; }
+  const pop = infoPop();
+  POPFOR = ""; POPPIN = false; pop.hidden = true;
+  if (POPUP) { pop.hidePopover(); POPUP = false; }
 }
 function reattachInfo() {   // (the page is drawn again under an open bubble: it stays on its button, or goes with it)
   if (!POPFOR) return;
@@ -1564,7 +1578,7 @@ function stdBrings(id) { const d = (CONFIG.standard || {}).data || {}; return ST
 // on the server that held one another up. Another layer, or a forced ask, asks anew, and what an older ask brings is
 // then dropped. (GATES_ASKED: the layer being asked for, "" when nothing is) Asked with keep, what's drawn stays till the
 // answer's in: a reload's page drawn from what the tab kept of it (callboard.gates), as the board is (callboard.drawn)
-let VERSIONING = null, GATES_ASKED = "", GATES_SEQ = 0;
+let VERSIONING = /** @type {Row|null} */ (null), GATES_ASKED = "", GATES_SEQ = 0;
 function askGates(force, keep) {
   if (!force && (GATES !== null || GATES_ASKED === LAYER)) return;
   const mine = ++GATES_SEQ, fresh = () => mine === GATES_SEQ;
@@ -1587,7 +1601,7 @@ function loading(what, got, title) {   // the page while the server's asked, or 
 let OPEN = "", CATFILTER = "here", CATQ = "", CATMORE = false;   // (the entry opened, by its key; the filter; the search; the ones put away, shown)
 // The check tools' newest releases (/api/pins: callboard/pins.py, asked of npm, PyPI and GitHub once an hour), asked the
 // first time a panel with tools opens: null not asked, {} while asked, {pins: [...]} or {error}
-let PINS = null;
+let PINS = /** @type {Row|null} */ (null);
 function askPins(fresh) {
   if (PINS !== null && !fresh) return;
   PINS = {};
@@ -1711,7 +1725,7 @@ function ownLayer() { return CONFIG.defaults && !CONFIG.local_path ? "defaults" 
 // callboard.toml made for a project that has none, from the setup in view — once its owner has read what that takes on
 // callboard.toml made for a project that has none: one step, on the page (no browser box to click through) — what it
 // takes on, whether it's filled from my standard (a project of mine: on to start with), and the button that writes it
-let MAKING = null;   // ({fill}: the step is open)
+let MAKING = /** @type {{fill: boolean, can: boolean}|null} */ (null);   // ({fill}: the step is open)
 function makeProject() {
   const st = CONFIG.standard || {}, sd = st.data || {};
   const has = Object.keys(sd.everywhere || {}).concat(Object.keys(sd.mine || {})).length > 0;
@@ -1728,7 +1742,7 @@ function makeCard() {
   const write = async (ev) => {
     ev.target.disabled = true;
     try {
-      const got = await api("/api/project-file", {fill: !!MAKING.fill});
+      const got = await api("/api/project-file", {fill: !!(MAKING && MAKING.fill)});
       toast("Wrote " + got.path + ((got.templates || []).length ? " and " + got.templates.join(", ") : "") + ": commit it to share it"); MAKING = null; LAYER = "project"; askConfig(true); GATES = null; render();
     } catch (err) { ev.target.disabled = false; toast(err.message, true); }
   };
@@ -1740,7 +1754,7 @@ function makeCard() {
       h("li", {}, "Its rules become the project's bar: coverage is held to this file's rules alone, no longer to what the unedited code's tests reached."),
       h("li", {}, "The project's maintainers may not want a file of callboard's in it: for yourself alone, change a rule instead (saved as " + CONFIG.local_name + ", never committed).")),
     MAKING.can ? h("label", {class: "cbx", says: "What your standard asks of your own projects, laid over what was found here: it only adds, and makes rules stricter"},
-      h("input", {type: "checkbox", checked: MAKING.fill ? true : null, onchange: (ev) => { MAKING.fill = ev.target.checked; }}),
+      h("input", {type: "checkbox", checked: MAKING.fill ? true : null, onchange: (ev) => { if (MAKING) MAKING.fill = ev.target.checked; }}),
       h("span", {}, h("b", {}, "Fill it from my standard"), ": " + (names.length ? names.join(", ") + " with their gates and rules, its" : "its") + " rules wherever they're stricter" + (asks.shared ? ", and with Shared Code every shared test written in (a project leaves one out only in callboard.toml, with the reason)." : "."))) : null,
     h("div", {class: "acts"}, h("button", {class: "btn pri", onclick: write}, "Make callboard.toml"), h("button", {class: "btn", onclick: () => { MAKING = null; render(); }}, "Cancel")));
 }
@@ -2343,7 +2357,7 @@ function steady(place, change) {
   if (!moved) return;
   let box = now.parentElement;   // (the nearest box that scrolls, else the page)
   while (box && !(box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
-  (box || document.scrollingElement).scrollBy({top: moved, behavior: "instant"});
+  (box || document.scrollingElement || document.documentElement).scrollBy({top: moved, behavior: "instant"});
 }
 // A section of an integration's panel folded under its title and a line of what's in it, opened to see or change it.
 // One is open at a time: opening one closes the others (kept while the page is: DRAFT._fold, the open one by integration)
@@ -2540,9 +2554,9 @@ async function tourStore(now) {
   const naming = TOURUI.renaming >= 0 && !now && draft.remotes ? draft.remotes[TOURUI.renaming] : null;
   if (naming && naming.was) return;
   if (TOURSAVE.busy) { TOURSAVE.again = true; return; }
-  let body = null;
+  let body = /** @type {Row|null} */ (null);
   try { body = tourBody(e.tour, naming ? Object.assign({}, draft, {remotes: draft.remotes.filter(r => r !== naming)}) : draft, CONFIG.local_only || CONFIG.defaults); TOURSAVE.said = ""; } catch (err) { TOURSAVE.said = err.message; }
-  const text = body && JSON.stringify(body);
+  const text = body ? JSON.stringify(body) : "";
   if (body && (now === true || text !== TOURSAVE.last && text !== JSON.stringify(tourBody(e.tour, draft.remotes ? tourWas(e.tour) : tourFlatWas(e.tour), CONFIG.local_only || CONFIG.defaults)))) {
     TOURSAVE.busy = true;
     try {
@@ -2839,7 +2853,7 @@ function handedOn(sch, under, own) {
 }
 function gateWhole(tables, sch, gid) {
   tables = tables || {};
-  let acc = null, from = "";
+  let acc = /** @type {Row|null} */ (null), from = "";
   for (const g of CONFIG.gates) {
     let own = tables[g.id];
     if (!isT(own)) {   // (at every gate from its first on: one it says nothing at holds what it's handed)
@@ -2955,7 +2969,7 @@ function putRules(table, sch, rows) {
 // another row of the rule has is not offered, nor one or a number looser than its floor, nor a failure's bar that a
 // warning's would never be under (a failure below 95% over a warning below 90%).
 // where the pointer went down, and what's to be done once it's up (a row kept on the way out is drawn again after the click)
-const POINTER = {down: false, at: null, after: null};
+const POINTER = {down: false, at: /** @type {EventTarget|null} */ (null), after: /** @type {(() => void)|null} */ (null)};
 document.addEventListener("pointerdown", /** @param {On<PointerEvent>} ev */ (ev) => { POINTER.down = true; POINTER.at = ev.target; }, true);
 document.addEventListener("pointerup", () => { POINTER.down = false; const f = POINTER.after; POINTER.after = null; if (f) setTimeout(f, 0); }, true);
 function unitOf(s) { return s.unit === "%" ? "%" : s.unit ? " " + s.unit : ""; }
@@ -3257,8 +3271,10 @@ function gateCard(e, i, draft, g, sch, floored) {
   const opts = view ? {floor: [], src: view.src[g.id] || new Map(), mode: view.mode} : {floor: floorsOf(id, g, sch, floored), layered: !own, attach: floored ? () => { if (Object.keys(table).length) draft[g.id] = table; else delete draft[g.id]; EDITED(); } : null};
   // (the card says only what this gate changes of what the one before hands it)
   const casc = !view, cw = casc ? gateWhole(draft, sch, g.id) : null;
+  // (cw as it is wherever casc is: there — and on every staged card, as staged is never a view)
+  const handed = /** @type {Row} */ (cw);
   const handedRows = cw && cw.under ? ruleRows(cw.under, sch) : null;
-  if (casc) { opts.casc = true; opts.from = cw.from; }
+  if (casc) { opts.casc = true; opts.from = handed.from; }
   if (Object.values(sch.settings).some(x => x.part) && sch.settings.move) {   // (the parts of a version: what this gate moves by itself, as it's handed or says)
     const handedMove = () => (cw && cw.under && cw.under.move !== undefined ? cw.under.move : draft.move) || "none";
     opts.move = (cw ? cw.whole.move : table.move) !== undefined ? (cw ? cw.whole.move : table.move) : (draft.move || "none");
@@ -3283,9 +3299,9 @@ function gateCard(e, i, draft, g, sch, floored) {
       h("span", {class: "chev", "aria-hidden": "true"}, "›")));
   }
   return h("div", {class: "gate open" + (casc ? " casc" : ""), "data-place": "gate:" + key}, h("div", {class: "ghead"},
-    h("span", {class: "gname", role: "button", tabindex: "0", "aria-expanded": "true", onclick: flip, onkeydown: keyed}, name), h("span", {class: "gsub"}, gateSays(g) + (casc && cw.from ? " Starts from " + GATE_NAMES[cw.from] + "." : stg ? " The start of the chain." : "")),
+    h("span", {class: "gname", role: "button", tabindex: "0", "aria-expanded": "true", onclick: flip, onkeydown: keyed}, name), h("span", {class: "gsub"}, gateSays(g) + (casc && handed.from ? " Starts from " + GATE_NAMES[handed.from] + "." : stg ? " The start of the chain." : "")),
     floored ? h("span", {class: "pv"}, "the project's gate") : ro ? null
-      : stg && !isFirst ? (saysOwn ? h("button", {class: "rx", title: "Back to everything " + GATE_NAMES[cw.from] + " hands it", "aria-label": "Remove what " + name + " changes", onclick: () => { delete draft[g.id]; EDITED(); render(); }}, "×") : null)
+      : stg && !isFirst ? (saysOwn ? h("button", {class: "rx", title: "Back to everything " + GATE_NAMES[handed.from] + " hands it", "aria-label": "Remove what " + name + " changes", onclick: () => { delete draft[g.id]; EDITED(); render(); }}, "×") : null)
       : h("button", {class: "rx", title: "Take " + e.title + " off the " + name + " gate" + (stg ? ": it starts at the next one it says rules at" : ""), "aria-label": "Remove the " + name + " gate", onclick: () => { delete draft[g.id]; EDITED(); render(); }}, "×")),
     ...ruleList(e, i, g, table, sch, key, handedRows, opts));
 }
@@ -3607,7 +3623,7 @@ async function saveConfig(id, overlay, dkey, quiet) {
 // for the next, or is saved at once on leaving its field or Enter. The draft is kept as it is (it's what was saved), so
 // what's typed meanwhile isn't lost; what the files now say is drawn once no field is being typed in. What the file
 // won't take is said under the panel, and the draft kept as typed, saved with the next change.
-const CFGSAVE = {timer: 0, run: null, busy: false, again: false, said: "", stale: false};
+const CFGSAVE = {timer: 0, run: /** @type {(() => Promise<any>)|null} */ (null), busy: false, again: false, said: "", stale: false};
 function cfgSoon(run) { clearTimeout(CFGSAVE.timer); CFGSAVE.run = run; CFGSAVE.timer = window.setTimeout(cfgFlush, 800); }
 async function cfgFlush() {
   clearTimeout(CFGSAVE.timer); CFGSAVE.timer = 0;
@@ -3667,7 +3683,7 @@ function stagedGates(page, g, ro, gh, local, act, tag) {
     if (id === "dev") cell.append(h("span", {class: "muted small"}, br.length ? "and every branch no other gate lists" : "every branch no other gate lists"));
     if (fixed) return cell;
     if (BADD === id) {
-      const add = () => { const v = document.getElementById("badd-" + id).value.trim(); if (!v) { BADD = ""; render(); return; } if (Object.values(st).some(sp => (sp.branches || []).includes(v))) { toast(v + " belongs to a gate already", true); return; } put((gate) => { gate[id].branches = br.concat([v]); }); };
+      const add = () => { const v = sole("#badd-" + id).value.trim(); if (!v) { BADD = ""; render(); return; } if (Object.values(st).some(sp => (sp.branches || []).includes(v))) { toast(v + " belongs to a gate already", true); return; } put((gate) => { gate[id].branches = br.concat([v]); }); };
       cell.append(h("input", {type: "text", class: "tadd", id: "badd-" + id, placeholder: "main, or release/*", "aria-label": "A branch of the " + GATE_NAMES[id] + " gate: a name or a pattern",
         onkeydown: (ev) => { if (ev.key === "Enter") { ev.preventDefault(); add(); } else if (ev.key === "Escape") { BADD = ""; render(); } }}), h("button", {class: "btn sm", onclick: add}, "Add"));
     } else cell.append(h("button", {type: "button", class: "tchip add", "aria-label": "Add a branch to the " + GATE_NAMES[id] + " gate", onclick: () => { BADD = id; render(); refocus("badd-" + id); }}, "+ Add"));
@@ -3812,7 +3828,7 @@ function gatesTail(page, g) {
 }
 
 // ---------------------------------------------------------------- moving about
-function go(where) { WHERE = where; location.hash = where; render(); document.getElementById("main").focus({preventScroll: true}); }
+function go(where) { WHERE = where; location.hash = where; render(); sole("#main").focus({preventScroll: true}); }
 addEventListener("keydown", /** @param {On<KeyboardEvent>} e */ (e) => {
   if (e.altKey || e.ctrlKey || e.metaKey || /^(input|textarea|select)$/i.test(e.target.tagName)) return;
   if (VIEW && e.key === VIEW.hub_key) go("hub");
@@ -3846,7 +3862,7 @@ function pickers() {
   const info = {classic: "Classic", dionysus: "Dionysus"}, own = window.PCTHEME.own() || {};
   const now = {theme: own.theme || document.documentElement.getAttribute("data-theme"), mode: own.mode || "auto"};   // (the app's default until a choice is made here)
   const seg = (id, choices, key) => {
-    const el = document.getElementById(id);
+    const el = sole("#" + id);
     el.replaceChildren(...Object.entries(choices).map(([v, label]) => h("button", {role: "tab", "aria-selected": String(now[key] === v),
       onclick: () => { window.PCTHEME.setOwn(Object.assign({}, now, window.PCTHEME.own() || {}, {[key]: v})); pickers(); }}, label)));
   };
@@ -3871,7 +3887,7 @@ if ("scrollRestoration" in history) history.scrollRestoration = "manual";
 // opened and its place scrolled to with it — and the first poll then brings it up to date, rather than an empty page till
 // the server has answered twice (the run, then the detail: slow on a busy computer). Kept apart from the rest, so a board
 // too big to keep never loses what's opened and where.
-let DRAWN = null;
+let DRAWN = /** @type {Row|null} */ (null);
 try { DRAWN = JSON.parse(sessionStorage.getItem("callboard.drawn") || "null"); } catch { /* (no storage, or not ours) */ }
 addEventListener("pagehide", () => {
   keepOpen(document.getElementById("main"), h("div", {}));   // (the boxes as they are this moment, not at the last poll)
@@ -3904,13 +3920,13 @@ try {
 (function scrollBack(y) {
   if (!(y > 0)) return;
   const STOPS = ["wheel", "touchstart", "keydown", "pointerdown", "hashchange"];
-  let live = true, watch = null;
+  let live = true, watch = /** @type {ResizeObserver|null} */ (null);
   const done = () => { live = false; if (watch) watch.disconnect(); for (const ev of STOPS) removeEventListener(ev, done); };
   const tryIt = () => {
-    if (live && Math.abs(scrollY - y) > 1 && document.scrollingElement.scrollHeight - innerHeight >= y) scrollTo(0, y);
+    if (live && Math.abs(scrollY - y) > 1 && (document.scrollingElement || document.documentElement).scrollHeight - innerHeight >= y) scrollTo(0, y);
   };
   for (const ev of STOPS) addEventListener(ev, done, {once: true, passive: true});
-  if (window.ResizeObserver) { watch = new ResizeObserver(tryIt); watch.observe(document.documentElement); watch.observe(document.body); }
+  if (window.ResizeObserver) { const w = new ResizeObserver(tryIt); watch = w; w.observe(document.documentElement); w.observe(document.body); }
   else (function again() { tryIt(); if (live) setTimeout(again, 100); })();
   tryIt();
 })((KEPT.scroll || {})[WHERE]);
@@ -3922,9 +3938,9 @@ function drawKept() {   // (the board as the page last had it, drawn till the fi
   if (!(DRAWN && DRAWN.view && typeof DRAWN.view === "object" && Array.isArray(DRAWN.view.blocks))) return;
   VIEW = Object.assign({}, DRAWN.view, {wanted: ""}); SHOWN = VIEW.run;
   if (DRAWN.where === WHERE && DRAWN.detail && DRAWN.detail.detail) DETAILS[WHERE] = DRAWN.detail;
-  try { render(); } catch { VIEW = null; DETAILS = {}; }   // (one kept by another callboard that can't be drawn: the poll's own)
+  try { render(); } catch { VIEW = NOT_YET; DETAILS = {}; }   // (one kept by another callboard that can't be drawn: the poll's own)
 }
-if (window.ResizeObserver) new ResizeObserver(fitLogo).observe(document.getElementById("logoname"));   // (a theme's font)
+if (window.ResizeObserver) new ResizeObserver(fitLogo).observe(sole("#logoname"));   // (a theme's font)
 poll();
 setInterval(poll, 1000);
 })();

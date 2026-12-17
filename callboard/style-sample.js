@@ -423,7 +423,8 @@ async function shoot(sides, file, shot) {
 // Before and After pixel for pixel: the same (no pixel off), or not, with a picture of the After that marks what's
 // different (the rest faded), a box round each area of it (so a few pixels off in a whole page are found), and how
 // many pixels differ in how many areas.
-let judge = null;
+// (judge: the page every comparison is drawn on, opened first thing, before any comparing)
+let judge = /** @type {any} */ (null);
 async function compare(before, after, diffFile) {
   if (!before || !after) return { same: false };
   const a = fs.readFileSync(path.join(OUT, before)), b = fs.readFileSync(path.join(OUT, after));
@@ -432,7 +433,8 @@ async function compare(before, after, diffFile) {
     const load = (src) => new Promise((ok, no) => { const i = new globalThis.Image(); i.onload = () => ok(i); i.onerror = no; i.src = src; });
     const [ia, ib] = await Promise.all([load(srcA), load(srcB)]);
     const w = Math.max(ia.width, ib.width), h = Math.max(ia.height, ib.height);
-    const px = (img) => { const c = globalThis.document.createElement("canvas"); c.width = w; c.height = h; const g = c.getContext("2d"); g.drawImage(img, 0, 0); return g.getImageData(0, 0, w, h); };
+    const pen = (c) => { const g = c.getContext("2d"); if (!g) throw new Error("no 2D canvas here"); return g; };
+    const px = (img) => { const c = globalThis.document.createElement("canvas"); c.width = w; c.height = h; const g = pen(c); g.drawImage(img, 0, 0); return g.getImageData(0, 0, w, h); };
     const da = px(ia), db = px(ib), out = new globalThis.ImageData(w, h);
     let off = 0;
     for (let i = 0; i < da.data.length; i += 4) {
@@ -453,7 +455,7 @@ async function compare(before, after, diffFile) {
       const todo = [k];
       cells[k] = 2;
       while (todo.length) {
-        const q = todo.pop(), x = q % cw, y = Math.floor(q / cw);
+        const q = /** @type {number} */ (todo.pop()), x = q % cw, y = Math.floor(q / cw);
         x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
         for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
           const nx = x + dx, ny = y + dy, n = ny * cw + nx;
@@ -463,7 +465,7 @@ async function compare(before, after, diffFile) {
       boxes.push({ x: x0 * CELL, y: y0 * CELL, w: (x1 - x0 + 1) * CELL, h: (y1 - y0 + 1) * CELL });
     }
     const c = globalThis.document.createElement("canvas"); c.width = w; c.height = h;
-    const g = c.getContext("2d");
+    const g = pen(c);
     g.putImageData(out, 0, 0);
     g.strokeStyle = "#0a5adc"; g.lineWidth = 4;
     for (const bx of boxes) g.strokeRect(bx.x - 6, bx.y - 6, bx.w + 12, bx.h + 12);
@@ -618,7 +620,7 @@ async function drained() {
       // (a look that can't be photographed — its page didn't open, or something on it threw — is said on that look alone,
       // error: why; every other look goes on: the sample isn't lost for one)
       const why = (e) => String((e && e.message) || e).split("\n")[0].slice(0, 300);
-      let lookFailed = null;
+      let lookFailed = /** @type {Record<string, any>|null} */ (null);
       try {
         for (const side of SIDES) open_[side] = await open(browser, look, pg, Number(width), side, media);
         lookFailed = failures(open_);
@@ -641,7 +643,7 @@ async function drained() {
       // (each of its looks: photographed on both sides, then said)
       async function shootItem(it) {
         try {
-          const ss = Object.fromEntries(SIDES.map((sd) => [sd, null]));
+          const ss = /** @type {Record<string, any>} */ (Object.fromEntries(SIDES.map((sd) => [sd, null])));
           let caught = true, opened = null;
           // (its own side first: a part it opened there — an info bubble's ⓘ — is opened on the other side too)
           for (const side of [it.side, ...SIDES.filter((sd) => sd !== it.side)].filter((sd) => SIDES.includes(sd))) {
@@ -721,9 +723,10 @@ async function drained() {
         let fixedPair;
         if (!plan.before) fixedPair = { before: null, same: false, diff: null, ...(afterFailed ? { failed: { after: afterFailed } } : {}) };
         else {
-          let before = file("before");
+          const beforeAt = file("before");
+          let before = /** @type {string|null} */ (beforeAt);
           ({ ctx, p, failed: openFailed } = await open(browser, look, pg, 1280, "before"));
-          try { await p.screenshot({ ...SHOT, path: path.join(OUT, before), timeout: 15000 }); } catch { before = null; }   // (it couldn't draw)
+          try { await p.screenshot({ ...SHOT, path: path.join(OUT, beforeAt), timeout: 15000 }); } catch { before = null; }   // (it couldn't draw)
           await ctx.close();
           const bad = failures({ before: { failed: openFailed }, after: { failed: afterFailed } });
           const c = bad ? { same: false } : await compared(before, after, file("diff"));

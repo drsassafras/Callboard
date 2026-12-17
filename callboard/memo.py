@@ -6,6 +6,10 @@ read's done. Outside one (a run of callboard on the command line) nothing is kep
     @kept                     a function whose answer, within a read, is the first one (a copy of it, so the caller's
                               changes stay its own)
     read(fn)                  ``fn``, each call of it one read (a page's request: /api/gates)
+    together(fn)              ``fn``, its calls with the same arguments made while one is under way given that one's
+                              answer (a copy each), not each worked out again beside it: a page's read that many tabs
+                              ask at once (a page's checks open it in a dozen browsers) is worked out once. ``wrote()``:
+                              something was written (a page's POST), so a call under way from before it isn't joined
     kept_on(obj, name, fn)    ``fn()`` worked out once for that object within a read (a copy each time)
     cleared(d)                a module's own cache (a dict), emptied as each read starts: what it kept for the last one
                               isn't taken for this one (the project may have changed between the two)
@@ -112,6 +116,62 @@ def read[F: Callable[..., Any]](fn: F) -> F:
     def wrapped(*args: Any, **kwargs: Any) -> Any:
         with once():
             return fn(*args, **kwargs)
+    return wrapped  # type: ignore[return-value]
+
+
+class _Flight:
+    """One call of a ``together`` function under way: done once it's answered, with its answer or its error."""
+    def __init__(self, writes: int) -> None:
+        self.done = threading.Event()
+        self.answer: Any = None
+        self.error: BaseException | None = None
+        self.writes = writes   # (wrote()'s count as it began)
+
+
+_FLIGHTS: dict[tuple, _Flight] = {}   # (each call of a ``together`` function under way, by its key)
+_WRITES = [0]   # (how many writes there have been: wrote())
+
+
+def wrote() -> None:
+    """Something was written (a page's POST answered): a ``together`` call under way from before it isn't joined, as its
+    answer may be of the files as they were."""
+    with _LOCK:
+        _WRITES[0] += 1
+
+
+def together[F: Callable[..., Any]](fn: F) -> F:
+    """``fn``, its calls with the same arguments that come while one is under way given that one's answer (a copy each,
+    so a caller's changes stay its own; its error raised again for each), rather than each worked out again beside it.
+    A read many tabs ask at once — the Integrations page's, a dozen of them opened together by its page checks — was
+    worked out a dozen times over, each slower for the others: on a busy computer ten seconds each, and every other
+    request of that server, the page itself among them, waited behind them. One that comes once it's answered, or
+    after a write since it began (``wrote``), works it out afresh."""
+    @functools.wraps(fn)
+    def wrapped(*args: Any, **kwargs: Any) -> Any:
+        key = (id(fn), repr(args), repr(sorted(kwargs.items())))
+        with _LOCK:
+            found = _FLIGHTS.get(key)
+            if found is not None and found.writes == _WRITES[0]:
+                flight, mine = found, False
+            else:
+                flight, mine = _Flight(_WRITES[0]), True
+                _FLIGHTS[key] = flight
+        if not mine:
+            flight.done.wait()
+            if flight.error is not None:
+                raise flight.error
+            return copy.deepcopy(flight.answer)
+        try:
+            flight.answer = fn(*args, **kwargs)
+            return copy.deepcopy(flight.answer)
+        except BaseException as e:
+            flight.error = e
+            raise
+        finally:
+            with _LOCK:
+                if _FLIGHTS.get(key) is flight:
+                    del _FLIGHTS[key]
+            flight.done.set()
     return wrapped  # type: ignore[return-value]
 
 

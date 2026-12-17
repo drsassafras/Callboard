@@ -14,7 +14,7 @@ interface Window {
   __cb: any; __cbDated: any; __cbDatedObserver: any; __cbUsed: any; __cbLoose: any; __cbBlocked: any;
 }
 // The settings' drawer keeps its own on the elements it draws: how a row hides, tidies and writes
-interface Element { __setHide?: any; __setTidy?: any; __setWrite?: any; }
+interface Element { __setHide?: any; __setShow?: any; __setTidy?: any; __setWrite?: any; }
 // A toast's timer, kept on its element
 interface HTMLElement { _t?: any; }
 // Chromium's own, where it has it (the page checks ask first)
@@ -32,3 +32,5 @@ interface Document { getElementById(elementId: string): Field | null; }
 // Playwright, which the scripts that draw pages load where it's installed (style-sample.js, the page checks): its types
 // aren't fetched with TypeScript, so what it hands back is read as it comes
 declare module "playwright";
+// What the dev UI's API answers (/api/view, /api/config…), read field by field as each page needs it
+type Row = Record<string, any>;

@@ -61,6 +61,7 @@ import argparse
 import contextlib
 import functools
 import hashlib
+import http.client
 import json
 import os
 import platform
@@ -77,7 +78,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # (the callboard install: its ``callboard`` package is this folder)
 if HOME not in sys.path:
@@ -620,6 +621,8 @@ class Pick:
     kind: str = ""  # "npm": one of the web folder's packages (installed for the run, not a build argument)
     arg: str = ""   # the Dockerfile ARG its value is the build's argument for (a tool's pin; a snapshot's source)
     stamp: str = ""  # (a snapshot) the ARG given its version, the week: its layer built again when that changes
+    sums: dict[str, str] = field(default_factory=dict)   # (a release other than the pin) each download's ARG → its SHA-256
+    unsummed: str = ""   # (a release other than the pin) why a download's SHA-256 couldn't be had: the image isn't built
 
 
 def hub_tags(python: str) -> list[str]:
@@ -703,6 +706,7 @@ class Tool:
     arg: str      # the ARG its version is pinned in
     source: str   # where its releases are (github:<owner>/<repo>, page:<url> /<pattern>/…: callboard/upkeep.py's)
     built: str = ""   # the download a release must have to be taken ({version} in it)
+    sums: tuple[tuple[str, str], ...] = ()   # each download the image checks: the ARG holding its SHA-256, its URL ({version} in it)
 
 
 def tools() -> list[Tool]:
@@ -717,7 +721,11 @@ def tools() -> list[Tool]:
         if not colon or not came or not m:
             continue
         built = next((p.partition("=")[2] for p in rest if p.startswith("built=")), "")
-        out.append(Tool(name.strip(), m.group(1), source.strip(), built))
+        try:
+            sums = tuple(upkeep.sum_option(name.strip(), p.partition("=")[2]) for p in rest if p.startswith("sum="))
+        except ValueError:   # (a line upkeep can't read: not one of the image's — upkeep's own report says what's wrong)
+            continue
+        out.append(Tool(name.strip(), m.group(1), source.strip(), built, sums))
     return out
 
 
@@ -760,6 +768,30 @@ def pick_tool(tool: Tool) -> Pick:
         return got
     version = upkeep.upstream(tool.source)()
     return Pick(tool.name, version, "stable", "releases only upstream", version, arg=tool.arg)
+
+
+def summed(pick: Pick, tool: Tool, pin: str, sha256: Callable[[str], str] | None = None) -> Pick:
+    """A tool's choice with the SHA-256 each of its downloads must hash to (its sum=<ARG>@<url>), worked out as
+    callboard/upkeep.py works a moved pin's out: the file that version's URL serves, fetched and hashed. Only for a
+    release other than the pin — the Dockerfile's own hashes are the pin's, and a snapshot isn't checked. One that
+    can't be had is said (unsummed), and the image isn't built: its pin's hash would fail the new release's download."""
+    if not tool.sums or pick.channel in ("pin", "snapshot") or pick.value == pin:
+        return pick
+    for arg, url in tool.sums:
+        where = url.replace("{version}", pick.value)
+        try:
+            pick.sums[arg] = (sha256 or upkeep._sha256_of)(where)
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            pick.sums.clear()
+            pick.unsummed = f"{tool.name} {pick.version}: its download's SHA-256 ({arg}) couldn't be worked out from {where}: {getattr(e, 'reason', e)}"
+            break
+    return pick
+
+
+def unsummed(picks: list[Pick]) -> str:
+    """Why the image can't be built on these choices: a release ahead of its pin whose downloads' hashes couldn't be had
+    (summed), a line each; nothing when every one has its hashes."""
+    return "\n".join(f"    {p.unsummed}" for p in picks if p.unsummed)
 
 
 def npm_tags(package: str) -> dict[str, str]:
@@ -875,14 +907,17 @@ def resolve(python: str, debian: str, arch: str) -> list[Pick]:
     """Every dependency's choice from upstream now; one not reached means its pin (said as such)."""
     picks: list[Pick] = []
 
+    def pin_of(arg: str) -> str:
+        try:
+            return _arg(arg) if arg else ""
+        except (OSError, ValueError):
+            return ""
+
     def take(fn: Callable[[], Pick], name: str, arg: str) -> None:
         try:
             picks.append(fn())
         except (OSError, ValueError, KeyError, TypeError, re.error) as e:
-            try:
-                pin = _arg(arg) if arg else ""
-            except (OSError, ValueError):
-                pin = ""
+            pin = pin_of(arg)
             picks.append(Pick(name, pin, "pin", f"upstream not reached: {getattr(e, 'reason', e)}", pin, arg=arg))
 
     try:
@@ -898,6 +933,7 @@ def resolve(python: str, debian: str, arch: str) -> list[Pick]:
             take(lambda s=snap, t=tool: pick_snapshot(s, upkeep._exists(s.url), upkeep.upstream(t.source), t.arg), tool.name, tool.arg)
         else:
             take(lambda t=tool: pick_tool(t), tool.name, tool.arg)
+        picks[-1] = summed(picks[-1], tool, pin_of(tool.arg))   # (a release ahead of the pin: its downloads' hashes with it)
     for snap in snaps.values():   # (a snapshot of something the Dependencies don't list: taken while there's one)
         try:
             if upkeep._exists(snap.url):
@@ -934,7 +970,7 @@ def channels(python: str, debian: str, arch: str, fresh: bool = False) -> list[P
     except (OSError, ValueError):
         cached = {}
     kept = cached.get("picks") or []
-    if (not fresh and cached.get("key") == key and time.time() - cached.get("at", 0) < upkeep.A_DAY and not any(p["channel"] == "pin" for p in kept)
+    if (not fresh and cached.get("key") == key and time.time() - cached.get("at", 0) < upkeep.A_DAY and not any(p["channel"] == "pin" or p.get("unsummed") for p in kept)
             and {p["name"] for p in kept if p.get("kind") == "npm"} == set(web_packages())):  # (a package added or gone: asked again)
         try:
             return [Pick(**p) for p in kept]
@@ -949,7 +985,7 @@ def channels(python: str, debian: str, arch: str, fresh: bool = False) -> list[P
 
 def build_args(picks: list[Pick]) -> list[str]:
     """The docker build arguments the choices become: the Python's tag, each tool's ARG (a snapshot's source in its own,
-    with the week as its stamp)."""
+    with the week as its stamp; a release ahead of its pin with its downloads' hashes, in theirs)."""
     out: list[str] = []
     for p in picks:
         if p.name == "Python":
@@ -958,6 +994,8 @@ def build_args(picks: list[Pick]) -> list[str]:
             out += ["--build-arg", f"{p.arg}={p.value}"]
             if p.channel == "snapshot" and p.stamp:
                 out += ["--build-arg", f"{p.stamp}={p.version}"]
+            for arg, sha in p.sums.items():
+                out += ["--build-arg", f"{arg}={sha}"]
     return out
 
 
@@ -1635,6 +1673,10 @@ def image_route(python: str, tag: str | None, tests: list[str], verbose: bool, s
         tag = tag or next(p.value.split(":", 1)[1] for p in picks if p.name == "Python")
         print("The future stack — each dependency's newest pre-release, else its stable release — inside the project's image, every warning an error:")
         print(table(picks))
+        why = unsummed(picks)
+        if why:   # (built, the pin's hash would fail the new release's download: nothing known of the next Python from that)
+            print(f"\nNot run: a download's SHA-256 the image checks couldn't be worked out for a release ahead of its pin, so the image isn't built:\n{why}\nRun it again once that download can be reached.")
+            return policy.NOTRUN
     WORD[0], SAME[0], REUSED[0] = "", None, False
     if not tests and not verbose:   # (the whole previews: a clean pass of just this stands — before Docker is asked anything)
         SAME[0] = functools.partial(pass_reads, tag, args, picks, stable, exclude, asked)

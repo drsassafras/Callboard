@@ -69,7 +69,7 @@ function frozen(answers, change) {
 function fontsFirst(target) {
   return target.addInitScript((pageData) => {
     const real = globalThis.fetch;
-    let ready = null;
+    let ready = /** @type {Promise<unknown>|null} */ (null);
     const fonts = () => ready || (ready = new Promise((ok) => {
       if (globalThis.document.readyState === "complete") ok(undefined); else globalThis.addEventListener("load", ok, { once: true });
     }).then(() => Promise.all([...globalThis.document.fonts].map((f) => f.load().catch(() => null)))));

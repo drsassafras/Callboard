@@ -2025,7 +2025,7 @@ class UITests(unittest.TestCase):
         for want in ('"/api/projects": data.projects', '"/api/open-project": data.open_project', "data.remember()"):
             self.assertIn(want, source)
         page = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
-        for want in ('api("/api/projects")', 'api("/api/open-project", {path: p.path})', 'document.getElementById("proj").addEventListener("click", () => projList());'):
+        for want in ('api("/api/projects")', 'api("/api/open-project", {path: p.path})', 'sole("#proj").addEventListener("click", () => projList());'):
             self.assertIn(want, page)
 
     def test_the_review_button_is_always_there_and_lit_once_looks_are_known_to_wait(self):
@@ -2186,7 +2186,7 @@ class UITests(unittest.TestCase):
         push or restart under way: not asked."""
         html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
         script = (html[html.index("const PROJECT = "):html.index("const STATES = ")] +
-                  html[html.index("let WAKING = null;"):html.index("// Whether the page's server stopped answering")] +
+                  html[html.index("let WAKING = "):html.index("// Whether the page's server stopped answering")] +
                   html[html.index("function askStatus(force"):html.index("// Beside Restart: how the checks stand")] +
                   html[html.index("async function poll()"):html.index("function pickers()")])
         js = r"""
@@ -2259,7 +2259,7 @@ const n = (p) => asked.filter(x => x === p).length;
         WAKE_FOR without one is the error said, with how long it was waited for; a restart that failed isn't waited for."""
         html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
         script = (html[html.index("const PROJECT = "):html.index("const STATES = ")] +
-                  html[html.index("let WAKING = null;"):html.index("// Whether the page's server stopped answering")] +
+                  html[html.index("let WAKING = "):html.index("// Whether the page's server stopped answering")] +
                   html[html.index("function askStatus(force"):html.index("// Beside Restart: how the checks stand")] +
                   html[html.index("async function poll()"):html.index("function pickers()")])
         js = r"""
@@ -2336,7 +2336,7 @@ const view = (running, rc) => ({run: "r", gates: null, jobs: {remote: {what: "th
         checks' tally isn't on the card (with a Tour it heads the blocks, under it)."""
         html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
         script = (html[html.index("const PROJECT = "):html.index("const STATES = ")] +
-                  html[html.index("let WAKING = null;"):html.index("// Whether the page's server stopped answering")] +
+                  html[html.index("let WAKING = "):html.index("// Whether the page's server stopped answering")] +
                   html[html.index("function askStatus(force"):html.index("// Beside Restart: how the checks stand")] +
                   html[html.index("function liveLine()"):html.index("function titleOf()")] +
                   html[html.index("async function poll()"):html.index("function pickers()")])
@@ -2662,7 +2662,7 @@ console.log(JSON.stringify(out));
         self.assertIn('if (WHERE === "integrations" && CONFIG && !CONFIG.error) sessionStorage.setItem("callboard.config"', hide)
         self.assertIn("CONFIG = kept.config; askConfig(true, true);", hide)
         ask = html[html.index("function askConfig(force, behind) {"):html.index("let LAYER = ")]
-        self.assertIn("if (!behind) CONFIG = null;", ask)   # (read again behind the kept page: never "Reading…" over it)
+        self.assertIn("if (!behind) CONFIG = NOT_YET;", ask)   # (read again behind the kept page: never "Reading…" over it)
         self.assertIn("if (behind && editing()) return;", ask)   # (nor drawn over a field being typed in)
 
 class PolicyTests(unittest.TestCase):
@@ -10149,7 +10149,7 @@ class CatalogTests(unittest.TestCase):
         the Tour through it, an integration's Config tab to the file in hand, and my owners on leaving their field."""
         html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
         js = _read(os.path.join(DEVLIB, "settingslib", "settings.js"), encoding="utf-8")
-        for said in ("if (!opts.save || !waiting.size || problem()) { tidy(); return; }", "timer = now ? null : setTimeout(flush, 800);",
+        for said in ("if (!opts.save || !waiting.size || problem()) { tidy(); return; }", "timer = now ? undefined : setTimeout(flush, 800);",
                      'f.input.addEventListener("blur", () => { if (timer) flush(); });', 'error.textContent = bad && unsaved ? bad + " " + t("(not saved)") : bad;',
                      "changed(read(), true)", "soon(true);", "(missing && !(said && !touched.has(key))", "const bad = problem(true) || failed;"):
             self.assertIn(said, js)
@@ -10173,8 +10173,8 @@ class CatalogTests(unittest.TestCase):
         import re
         css = _read(os.path.join(DEVLIB, "devui.css"), encoding="utf-8")
         made = html[html.index("const INFO = new Map()"):html.index("const LEVEL_SAYS")]
-        for said in ("row.prepend(h(\"button\"", 'class: "info"', '"aria-label": "About " + name', '"aria-controls": "infopop"', 'POP.setAttribute("popover", "manual")',
-                     'if (typeof POP.showPopover === "function")', "pop.showPopover()", "POP.hidePopover()", 'if (ev.key === "Escape" && POPFOR) hideInfo();'):
+        for said in ("row.prepend(h(\"button\"", 'class: "info"', '"aria-label": "About " + name', '"aria-controls": "infopop"', 'pop.setAttribute("popover", "manual")',
+                     'if (typeof pop.showPopover === "function")', "pop.showPopover()", "pop.hidePopover()", 'if (ev.key === "Escape" && POPFOR) hideInfo();'):
             self.assertIn(said, made)
         self.assertNotIn("DRAFT._info", html)   # (no bubble drawn into the row: nothing in it moves)
         self.assertIn("reattachInfo();", html[html.index("function render()"):html.index("const ICONS")])
@@ -11994,7 +11994,7 @@ ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
                      '"unset": standard.unset(self.root, got)'):
             self.assertIn(said, ui)
         html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
-        for said in ("function unsetBanner()", '"This project is yours and has no callboard.toml."', '"Fill it from my standard"', 'api("/api/project-file", {fill: !!MAKING.fill})', "function makeCard()"):
+        for said in ("function unsetBanner()", '"This project is yours and has no callboard.toml."', '"Fill it from my standard"', 'api("/api/project-file", {fill: !!(MAKING && MAKING.fill)})', "function makeCard()"):
             self.assertIn(said, html)
         # only what applies here is taken on, or asked: TypeScript, where the project keeps no jsconfig.json, is neither
         # written into the new file nor a shortfall of my standard (a tool that has something here to check still is)
@@ -14956,6 +14956,66 @@ class PreviewsImageTests(unittest.TestCase):
         wide = future.table(picks + [future.Pick("stylelint-no-unsupported-browser-features", "8.1.2", "stable", "", "8.1.2", "npm")])
         self.assertIn("libjpeg-turbo" + " " * 29 + "3.2.90", wide)                                  # (the names' column as wide as the longest)
 
+    def test_a_release_ahead_of_its_pin_is_built_with_its_own_downloads_hashes(self):
+        """A tool the Previews move ahead of its pin brings the SHA-256 of each download the image checks (its sum=),
+        worked out as upkeep works a moved pin's out — the file that release's URL serves — and passed as that ARG's
+        build argument, so the new release isn't checked against the pin's hash. The pin itself, a snapshot, or a tool
+        with no sum= brings none (the Dockerfile's own hashes stand). A hash that can't be had is said, and the run
+        isn't built (not run): the day's choices aren't kept with it."""
+        from callboard import previewsimage as future
+        ljt = future.Tool("libjpeg-turbo", "LIBJPEG_TURBO", "github:libjpeg-turbo/libjpeg-turbo",
+                          sums=(("LIBJPEG_TURBO_SHA256", "https://example.org/{version}/libjpeg-turbo-{version}.tar.gz"),))
+        asked = []
+
+        def sha(url):
+            asked.append(url)
+            return "ab" * 32
+        p = future.summed(future.Pick("libjpeg-turbo", "3.2.2", "stable", "", "3.2.2", arg="LIBJPEG_TURBO"), ljt, "3.2.1", sha)
+        self.assertEqual((p.sums, p.unsummed, asked), ({"LIBJPEG_TURBO_SHA256": "ab" * 32}, "", ["https://example.org/3.2.2/libjpeg-turbo-3.2.2.tar.gz"]))
+        self.assertEqual(future.build_args([p]), ["--build-arg", "LIBJPEG_TURBO=3.2.2", "--build-arg", f"LIBJPEG_TURBO_SHA256={'ab' * 32}"])
+        self.assertEqual(future.unsummed([p]), "")
+        asked.clear()
+        for same in (future.Pick("libjpeg-turbo", "3.2.1", "stable", "", "3.2.1", arg="LIBJPEG_TURBO"),       # (the pin: the Dockerfile's hash is its)
+                     future.Pick("libjpeg-turbo", "3.2.1", "pin", "upstream not reached", "3.2.1", arg="LIBJPEG_TURBO")):
+            self.assertEqual(future.summed(same, ljt, "3.2.1", sha).sums, {})
+        snap = future.Pick("ffmpeg", "git snapshot (2026-W51)", "snapshot", "", "https://x/snap.tar.bz2", arg="FFMPEG_SOURCE")
+        self.assertEqual(future.summed(snap, future.Tool("ffmpeg", "FFMPEG", "page:x /y/", sums=(("FFMPEG_SHA256", "u/{version}"),)), "9.1", sha).sums, {})
+        self.assertEqual(future.summed(future.Pick("oxipng", "11.0.0", "stable", "", "11.0.0", arg="OXIPNG"), future.Tool("oxipng", "OXIPNG", "github:o/o"), "10.2.1", sha).sums, {})
+        self.assertEqual(asked, [])   # (none of those fetched anything)
+        # two downloads, the second not reached: neither passed, and why said
+        two = future.Tool("ffmpeg", "FFMPEG", "page:x /y/", sums=(("FFMPEG_SHA256", "https://a/ffmpeg-{version}.tar.xz"), ("FFMPEG_GH_SHA256", "https://b/n{version}.tar.gz")))
+
+        def half(url):
+            if url.startswith("https://b/"):
+                raise future.urllib.error.HTTPError(url, 404, "Not Found", None, None)
+            return "cd" * 32
+        p = future.summed(future.Pick("ffmpeg", "9.2", "stable", "", "9.2", arg="FFMPEG"), two, "9.1", half)
+        self.assertEqual(p.sums, {})
+        self.assertIn("ffmpeg 9.2: its download's SHA-256 (FFMPEG_GH_SHA256) couldn't be worked out from https://b/n9.2.tar.gz", p.unsummed)
+        self.assertEqual(future.build_args([p]), ["--build-arg", "FFMPEG=9.2"])
+        self.assertEqual(future.unsummed([future.Pick("Python", "3.16.0a3", "alpha"), p]), f"    {p.unsummed}")
+        cut = future.summed(future.Pick("ffmpeg", "9.2", "stable", "", "9.2", arg="FFMPEG"), two, "9.1",
+                            lambda url: (_ for _ in ()).throw(future.http.client.IncompleteRead(b"", 10)))   # (a download cut short)
+        self.assertTrue(cut.unsummed)
+        # unpatched, upkeep's own hashing is what's asked
+        with mock.patch.object(future.upkeep, "_sha256_of", return_value="ef" * 32) as own:
+            p = future.summed(future.Pick("libjpeg-turbo", "3.2.2", "stable", "", "3.2.2", arg="LIBJPEG_TURBO"), ljt, "3.2.1")
+        own.assert_called_once_with("https://example.org/3.2.2/libjpeg-turbo-3.2.2.tar.gz")
+        self.assertEqual(p.sums, {"LIBJPEG_TURBO_SHA256": "ef" * 32})
+        # the day's choices: kept with their hashes, but asked again when one couldn't be had
+        kept = os.path.join(tempfile.mkdtemp(dir=TMP), "channels.json")
+        good = [future.Pick("libjpeg-turbo", "3.2.2", "stable", "", "3.2.2", arg="LIBJPEG_TURBO", sums={"LIBJPEG_TURBO_SHA256": "ab" * 32})]
+        bad = [future.Pick("libjpeg-turbo", "3.2.2", "stable", "", "3.2.2", arg="LIBJPEG_TURBO", unsummed="not reached")]
+        with mock.patch.object(future, "CACHE", kept), mock.patch.object(future, "plan_key", return_value="k"), \
+                mock.patch.object(future, "web_packages", return_value={}):
+            for first, again in ((good, 1), (bad, 2)):
+                with mock.patch.object(future, "resolve", return_value=first) as res:
+                    if os.path.exists(kept):
+                        os.remove(kept)
+                    self.assertEqual(future.channels("3.16", "trixie", "arm64"), first)
+                    self.assertEqual(future.channels("3.16", "trixie", "arm64"), first)
+                self.assertEqual(res.call_count, again)
+
     def test_the_run_names_only_what_is_ahead_of_the_images_pins(self):
         """The Previews' line on the board (after the suite's own "Python 3.16.0a1"): of the channels' choices the
         image pins, only what's ahead of the pin — a Node nightly, a source snapshot, a newer release — not one the
@@ -15213,11 +15273,13 @@ class PreviewsImageTests(unittest.TestCase):
     def test_the_images_tools_are_the_dependencies_own_list(self):
         """The tools an image pins in an ARG are read from the Dependencies' own list ([upkeep] also), as
         callboard/upkeep.py reads its lines: the name, the ARG, where upstream lists it, and the release's address
-        (built=) where it says one. A line that pins something else (not an ARG of the Dockerfile), or isn't a pin at
-        all, is not one of the image's."""
+        (built=) where it says one, and each download's hash ARG and address (sum=). A line that pins something else
+        (not an ARG of the Dockerfile), isn't a pin at all, or has a sum= upkeep can't read, is not one of the image's."""
         from callboard import previewsimage as pi
-        lines = ["ffmpeg: ARG FFMPEG from page:https://ffmpeg.org/releases/ /ffmpeg-(\\d+)/; built=https://ffmpeg.org/releases/ffmpeg-{version}.tar.xz; major",
+        lines = ["ffmpeg: ARG FFMPEG from page:https://ffmpeg.org/releases/ /ffmpeg-(\\d+)/; built=https://ffmpeg.org/releases/ffmpeg-{version}.tar.xz; major; "
+                 "sum=FFMPEG_SHA256@https://ffmpeg.org/releases/ffmpeg-{version}.tar.xz; sum=FFMPEG_GH_SHA256@https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n{version}.tar.gz",
                  "oxipng: ARG OXIPNG from github:oxipng/oxipng",
+                 "libjpeg-turbo: ARG LIBJPEG_TURBO from github:libjpeg-turbo/libjpeg-turbo; sum=no-at-sign",   # (a sum= that isn't <ARG>@<url>)
                  "mkvtoolnix: ARG MKVTOOLNIX from page:https://mkvtoolnix.download/debian/ /(\\d+\\.\\d+)/; cve; built=https://example.org/{version}.deb",
                  "playwright: dev/package.json playwright from npm:playwright",   # (a pin in another file)
                  "actions: uses actions/checkout",                                # (no source)
@@ -15225,7 +15287,9 @@ class PreviewsImageTests(unittest.TestCase):
         with mock.patch.object(pi.upkeep, "said", return_value=lines) as said:
             got = pi.tools()
         said.assert_called_once_with("also")
-        self.assertEqual(got, [pi.Tool("ffmpeg", "FFMPEG", "page:https://ffmpeg.org/releases/ /ffmpeg-(\\d+)/", "https://ffmpeg.org/releases/ffmpeg-{version}.tar.xz"),
+        self.assertEqual(got, [pi.Tool("ffmpeg", "FFMPEG", "page:https://ffmpeg.org/releases/ /ffmpeg-(\\d+)/", "https://ffmpeg.org/releases/ffmpeg-{version}.tar.xz",
+                                       (("FFMPEG_SHA256", "https://ffmpeg.org/releases/ffmpeg-{version}.tar.xz"),
+                                        ("FFMPEG_GH_SHA256", "https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n{version}.tar.gz"))),
                                pi.Tool("oxipng", "OXIPNG", "github:oxipng/oxipng", ""),
                                pi.Tool("mkvtoolnix", "MKVTOOLNIX", "page:https://mkvtoolnix.download/debian/ /(\\d+\\.\\d+)/", "https://example.org/{version}.deb")])
         with mock.patch.object(pi.upkeep, "said", return_value=[]):
@@ -18909,7 +18973,10 @@ class ReleaseEdgeTests(unittest.TestCase):
             self.assertEqual(listed.call_count, 4)   # (outside a read: listed each time)
         routes = json.loads(_read(os.path.join(DEVLIB, "routes_devui.json"), encoding="utf-8"))["routes"]
         self.assertIn("GET /api/versioning", routes)
-        self.assertIn('"/api/versioning": memo.read(data.versioning)', _read(os.path.join(DEVLIB, "devui.py"), encoding="utf-8"))
+        served = _read(os.path.join(DEVLIB, "devui.py"), encoding="utf-8")
+        self.assertIn('"/api/versioning": memo.read(data.versioning)', served)   # (a read of its own)
+        for heavy in ('"/api/config": memo.together(data.config)', '"/api/pins": memo.together(data.pins)'):
+            self.assertIn(heavy, served)
         html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
         body = html[html.index("function gates() {"):html.index("function stagedGates(")]
         self.assertNotIn('loading("callboard.toml"', body)   # (never the whole page held for callboard.toml's read)
@@ -25951,6 +26018,70 @@ class TemplateEdgeTests(unittest.TestCase):
             self.assertEqual(cli.version(), "unknown")
         # (a test runner's own short options pass through; an option's value is never read as an option)
         self.assertIsNone(cli.front(["-x", "--workers", "-3", "tests"], "Runs the tests.\n\n    callboard tool unit\n", "callboard tool unit", options=("--workers=",), runner=True))
+
+    def test_a_read_asked_by_many_at_once_is_worked_out_once(self):
+        # (the Integrations page's read, asked by a dozen tabs together: worked out once for them all, each given its
+        # own copy; one asked after it's answered, or after a write since it began, is worked out afresh; its error is
+        # each caller's)
+        from callboard import memo
+        calls: list[str] = []
+        going, let_go = threading.Event(), threading.Event()
+
+        @memo.together
+        def page(q: dict) -> dict:
+            calls.append(q.get("n", ""))
+            going.set()
+            let_go.wait(5)
+            if q.get("n") == "bad":
+                raise ValueError("can't be read")
+            return {"said": [len(calls)]}
+        got: list = []
+        first = threading.Thread(target=lambda: got.append(page({})))
+        first.start()
+        self.assertTrue(going.wait(5))
+        others = [threading.Thread(target=lambda: got.append(page({}))) for _ in range(5)]
+        for t in others:
+            t.start()
+        time.sleep(0.2)   # (the others waiting on the first)
+        let_go.set()
+        for t in (first, *others):
+            t.join(5)
+        self.assertEqual((calls, got), ([""], [{"said": [1]}] * 6))
+        got[0]["said"].append(9)   # (each caller's own copy)
+        self.assertEqual(got[1], {"said": [1]})
+        self.assertEqual(page({}), {"said": [2]})   # (asked once it's answered: worked out again)
+        self.assertEqual(page({"n": "x"}), {"said": [3]})   # (other arguments: their own)
+        # (a write since it began: not joined, worked out again)
+        going.clear()
+        let_go.clear()
+        first = threading.Thread(target=lambda: got.append(page({})))
+        first.start()
+        self.assertTrue(going.wait(5))
+        memo.wrote()
+        let_go.set()
+        self.assertEqual(page({}), {"said": [5]})
+        first.join(5)
+        self.assertEqual(calls, ["", "", "x", "", ""])
+        # (its error, raised for each that waited on it)
+        going.clear()
+        let_go.clear()
+        errors: list[str] = []
+
+        def bad() -> None:
+            try:
+                page({"n": "bad"})
+            except ValueError as e:
+                errors.append(str(e))
+        waiting = [threading.Thread(target=bad) for _ in range(3)]
+        waiting[0].start()
+        self.assertTrue(going.wait(5))
+        for t in waiting[1:]:
+            t.start()
+        time.sleep(0.2)
+        let_go.set()
+        for t in waiting:
+            t.join(5)
+        self.assertEqual((errors, calls.count("bad")), (["can't be read"] * 3, 1))
 
 
 class SetupEdgeTests(unittest.TestCase):

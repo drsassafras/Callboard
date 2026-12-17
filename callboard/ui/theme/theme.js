@@ -2,7 +2,7 @@
 const d=document.documentElement,mq=window.matchMedia?window.matchMedia("(prefers-color-scheme: dark)"):null;
 const ME=document.currentScript,NONCE=ME&&ME.nonce||"",ASSETS={"decor.js":["spots","vines","film","grapes"]},GOT={};
 const INTEGRITY={"decor.js":"__SRI_decor.js__"};
-let TT=null;function SRC(u){if(!TT&&window.trustedTypes&&window.trustedTypes.createPolicy)TT=window.trustedTypes.createPolicy("dionysus-theme",{createScriptURL:function(x){if(!/^\/static\/\w[\w.-]*\.js(\?v=[\w.+-]*)?$/.test(x))throw new TypeError("not one of the app's files");return x;}});return TT?TT.createScriptURL(u):u;}
+let TT=/** @type {{createScriptURL(s: string): any}|null} */(null);function SRC(u){if(!TT&&window.trustedTypes&&window.trustedTypes.createPolicy)TT=window.trustedTypes.createPolicy("dionysus-theme",{createScriptURL:function(x){if(!/^\/static\/\w[\w.-]*\.js(\?v=[\w.+-]*)?$/.test(x))throw new TypeError("not one of the app's files");return x;}});return TT?TT.createScriptURL(u):u;}
 function need(x){Object.keys(ASSETS).forEach(function(f){if(GOT[f]||!ASSETS[f].some(function(k){return x[k];}))return;GOT[f]=true;
 const s=document.createElement("script");s.src=SRC("/static/"+f+"?v=__BUILD__");if(NONCE)s.nonce=NONCE;if(INTEGRITY[f]){s.integrity=INTEGRITY[f];s.crossOrigin="anonymous";}(document.head||d).appendChild(s);});}
 function own(){try{const o=JSON.parse(localStorage.getItem("pc-theme")||"null");return o&&typeof o==="object"?o:null;}catch{return null;}}

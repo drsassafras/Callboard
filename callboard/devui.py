@@ -2203,8 +2203,9 @@ def serve(data: Data, open_browser: bool = True, port: int = 0, ready=None, firs
 
     def served(token: str) -> str:
         return html.replace("__TOKEN__", token, 1).replace("/*BEAT*/", devpage.beat(token, 5), 1)
+    # (the Integrations page's heavy reads: asked by many tabs at once, worked out once for them all — memo.together)
     routes_get = {"/api/run": lambda q: data.view(), "/api/output": data.log, "/api/detail": data.detail, "/api/status": data.status, "/api/hello": data.knock, "/api/edits": data.edits,
-                  "/api/config": data.config, "/api/pins": data.pins, "/api/gates": memo.read(data.gates),   # (the Gates page: one read, as /api/config is)
+                  "/api/config": memo.together(data.config), "/api/pins": memo.together(data.pins), "/api/gates": memo.read(data.gates),   # (the Gates page: one read, as /api/config is)
                   "/api/versioning": memo.read(data.versioning),   # (its Version card: a read of its own, asked beside it)
                   "/api/browsers": data.browsers, "/api/look": data.look, "/api/projects": data.projects}
     routes_post = {"/api/scan": data.scan, "/api/rerun": data.rerun, "/api/push": data.push, "/api/restart": data.restart, "/api/setup": data.setup,

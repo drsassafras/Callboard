@@ -54,7 +54,7 @@ if (JOB.support) {
     const has = (compat, name, version) => {
       const said = compat && BCD[name] ? compat.support[BCD[name]] : undefined, v = num(String(version).split("-")[0]);
       if (said === undefined || Number.isNaN(v)) return false;
-      return [].concat(said).some((st) => {
+      return /** @type {any[]} */ ([]).concat(said).some((st) => {
         if (!st || st.flags || st.prefix || st.alternative_name || st.partial_implementation) return false;
         const added = st.version_added;
         if (added === true) return true;
@@ -80,7 +80,7 @@ if (JOB.support) {
       const without = share(every.filter(([id, v]) => BCD[id] && !ok(id, v)).map(([id, v]) => id + " " + v));
       const since = {};
       for (const b of ["chrome", "edge", "firefox", "safari"]) {
-        const firsts = compats.map((c) => [].concat(c.support[b] || []).find((st) => st && !st.flags && !st.prefix && !st.alternative_name && !st.partial_implementation && !st.version_removed));
+        const firsts = compats.map((c) => /** @type {any[]} */ ([]).concat(c.support[b] || []).find((st) => st && !st.flags && !st.prefix && !st.alternative_name && !st.partial_implementation && !st.version_removed));
         since[b] = firsts.every((st) => st && st.version_added) ? firsts.map((st) => st.version_added).reduce((a, x) => (x === true || num(a) >= num(x) ? a : x)) : null;
       }
       got[name] = { coverage, without, missed: share(lacking), lacking, unknown: targets.filter((t) => !BCD[t.split(" ")[0]]), targets: targets.length, since };

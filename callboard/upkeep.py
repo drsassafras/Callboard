@@ -750,6 +750,15 @@ def upstream(spec: str) -> Callable[[], str]:
 OPTIONS = ("major", "built", "check", "sum", "cve", "repo", "tag", "todo", "manual")
 
 
+def sum_option(name: str, value: str) -> tuple[str, str]:
+    """A listed dependency's sum=<ARG>@<url> read: the Dockerfile ARG holding that download's SHA-256, and the download's
+    URL ({version} in it). ValueError: what's wrong with it."""
+    arg, at, url = value.partition("@")
+    if not at or not re.fullmatch(r"\w+", arg):
+        raise ValueError(f"[upkeep] also: {name}: sum={value!r} isn't <ARG>@<url>")
+    return arg, url
+
+
 def listed(line: str, root: str, dockerfile: str) -> Dep:
     """A dependency as [upkeep] also lists it (the module's docstring has the line's form). ValueError: what's wrong with it."""
     # (an option starts at "; <its name>=": a command or a pattern may hold a ";" of its own)
@@ -774,12 +783,7 @@ def listed(line: str, root: str, dockerfile: str) -> Dep:
             raise ValueError(f"[upkeep] also: {name}: its pin's pattern needs a group around the version")
     else:
         raise ValueError(f"[upkeep] also: {name}: {pin!r} isn't where a pin is: ARG <NAME>, or <file> /<pattern>/")
-    sums = {}
-    for s in opts.get("sum", []):
-        arg, at, url = s.partition("@")
-        if not at or not re.fullmatch(r"\w+", arg):
-            raise ValueError(f"[upkeep] also: {name}: sum={s!r} isn't <ARG>@<url>")
-        sums[arg] = url
+    sums = dict(sum_option(name, s) for s in opts.get("sum", []))
     cve = tuple(one("cve").split(":", 2)) if one("cve") else ()
     if cve and (len(cve) != 3 or cve[0] not in ("cpe", "osv")):
         raise ValueError(f"[upkeep] also: {name}: cve={one('cve')!r} isn't cpe:<vendor>:<product> or osv:<ecosystem>:<name>")

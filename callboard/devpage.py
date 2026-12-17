@@ -595,7 +595,11 @@ def serve(name: str, html, routes_get: dict | None = None, routes_post: dict | N
             used[0] = time.time()
             if not self._host_ok() or not self._token_ok() or where not in routes_post:
                 return self._send(403, b"", "text/plain")
-            self._json(routes_post[where], dict(self.asked.body or {}))
+            memo.wrote()   # (a read under way from before it isn't taken for one during it, nor one begun during it for
+            try:           # one after: memo.together)
+                self._json(routes_post[where], dict(self.asked.body or {}))
+            finally:
+                memo.wrote()
             return None
 
     safewrites.install()   # (every write made while a GET is answered is seen from here on)
