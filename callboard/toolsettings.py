@@ -72,6 +72,10 @@ OPTIONS: dict[str, list[dict]] = {
         {"name": "typescript_strict", "key": "compilerOptions.strict", "label": "Strict mode", "sub": "every strict type check on", "kind": "toggle", "rule": "toggle", "default": True, "flag": "--strict",
          "info": "TypeScript's whole family of strict checks at once: no implicit any, strict null checks and the rest. Unset, it's on, as "
                  "TypeScript has it. Turned off, only the plainest mistakes are reported. It's TypeScript's \"strict\", under compilerOptions."},
+        {"name": "typescript_nulls", "key": "compilerOptions.strictNullChecks", "label": "Strict null checks", "sub": "a value that may be missing is checked first", "kind": "toggle", "rule": "toggle", "flag": "--strictNullChecks",
+         "info": "Holds null and undefined apart from every other value, so the code checks a value that may be missing (a lookup that "
+                 "found nothing, data not loaded yet) before it uses one. Strict mode includes it; this turns it on alone. It's "
+                 "TypeScript's \"strictNullChecks\", under compilerOptions."},
         {"name": "typescript_checkjs", "key": "compilerOptions.checkJs", "label": "Plain JavaScript files", "sub": "the .js files, not only .ts", "kind": "toggle", "rule": "toggle", "flag": "--checkJs",
          "info": "Whether TypeScript reports type mistakes in the project's .js files too, going by their JSDoc comments and what it can work "
                  "out. Unset, .js files are read but nothing in them is reported. It's TypeScript's \"checkJs\", under compilerOptions."},
