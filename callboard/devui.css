@@ -2,14 +2,16 @@
    (dionysus/themes.py). The dev tools' pages are outside the style guide: no approval is asked for these. */
 .side{position:sticky;top:0;max-height:100vh;overflow:auto}
 .nav .icon .pic{margin-right:0;opacity:.85}
+
 /* the Hub's checks: indented under it and a size smaller, so they read as its own (folded to icons, they stand centred as the rest) */
 .nav.kid{padding:7px 12px 7px 30px;min-height:34px;font-size:13.5px;gap:10px}
 .nav.kid .pic{width:16px;height:16px}
 .kids{margin:2px 0 8px}
 .projlist .nav.kid{padding-left:12px}   /* (the switcher's rows, under the project's band: devui.html's projList) */
 .shell.collapsed .nav.kid{padding:7px 0}
+
 @media (max-width:720px){.shell.collapsed .nav.kid{padding:7px 12px 7px 30px}}
-.nav kbd{margin-left:auto;font:600 11px/1 var(--mono);color:var(--side-ink);opacity:.7;border:1px solid currentColor;border-radius:4px;padding:2px 5px}
+.nav kbd{margin-left:auto;font:600 11px/1 var(--mono);color:var(--side-ink);opacity:.7;border:1px solid currentcolor;border-radius:4px;padding:2px 5px}
 h1 .letter,.nav .letter,.block h2 .letter{text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:3px}
 .dot.run{background:#6B8FB5;animation:pulse 1s ease-in-out infinite}
 .dot.wait{background:#A3ABA6}
@@ -24,6 +26,7 @@ h1 .letter,.nav .letter,.block h2 .letter{text-decoration:underline;text-decorat
 .block.st-fail{border-top-color:var(--bad)}
 .block.st-running{border-top-color:var(--run)}
 .block .acts{margin-top:auto;padding-top:4px}
+
 /* the other gates' lights, at the end of a card's head: a dot under each gate's letter, in the colour of that gate's verdict on this same run */
 .block .head{justify-content:flex-start}   /* (room kept at the top right for the lights; the badge goes under the title when the two don't fit beside them) */
 .block .head .took{margin-left:auto;font-variant-numeric:tabular-nums}
@@ -33,7 +36,7 @@ h1 .letter,.nav .letter,.block h2 .letter{text-decoration:underline;text-decorat
 .tally .runbox{gap:10px;padding:0 12px;min-height:34px;border:1px solid var(--line);border-radius:8px;box-sizing:border-box;background:var(--panel);font-size:13px}
 .tally .runbox.first{margin-left:auto}
 .tally .minibar{display:inline-block;width:90px;height:8px;border-radius:999px;background:var(--track);overflow:hidden}
-.tally .pill.btn.on{box-shadow:inset 0 0 0 2px currentColor}
+.tally .pill.btn.on{box-shadow:inset 0 0 0 2px currentcolor}
 .glight{display:inline-flex;flex-direction:column;align-items:center;gap:4px;padding:2px 5px;border:0;border-radius:6px;background:none;color:inherit;font:inherit;cursor:pointer}
 .glight:hover,.glight:focus-visible{background:var(--track)}
 .glight .gl{font:700 11px/1 var(--mono)}
@@ -44,15 +47,18 @@ h1 .letter,.nav .letter,.block h2 .letter{text-decoration:underline;text-decorat
 .glegend{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;margin:14px 0 16px}
 .glegend .gkey{display:inline-flex;align-items:center;gap:6px}
 .glegend .glight{padding:0;cursor:default}.glegend .glight:hover{background:none}
+
 /* a check's gates in one row: the gate the page shows is the progress bar, grown in its place; the others a dot each */
 .grow{display:flex;align-items:center;gap:6px;margin-bottom:6px}
 .gbar{position:relative;flex:1;min-width:0;height:28px;border-radius:999px;overflow:hidden}
+
 /* A bar's colours and a dot's are the one pair for a verdict, the status badge's own (app.css .b-pass and its kin) */
 .gbar,.gdot{color:var(--info);background:var(--info-bg)}
 .gbar.g-pass,.gdot.g-pass{color:var(--ok);background:var(--ok-bg)}.gbar.g-warn,.gdot.g-warn{color:var(--warn);background:var(--warn-bg)}
 .gbar.g-fail,.gdot.g-fail{color:var(--bad);background:var(--bad-bg)}.gbar.g-run,.gbar.g-wait,.gdot.g-run,.gdot.g-wait{color:var(--run);background:var(--run-bg)}
-.gbar .gfill{position:absolute;inset:0 auto 0 0;background:currentColor;opacity:.22;transition:width .3s}
+.gbar .gfill{position:absolute;inset:0 auto 0 0;background:currentcolor;opacity:.22;transition:width .3s}
 .gbar .gtext{position:absolute;inset:0;display:flex;align-items:center;gap:8px;padding:0 12px;font-size:13px;white-space:nowrap}
+
 .gdot{flex:none;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:50%;
   font:700 12px/1 var(--mono);font-style:normal;cursor:pointer}
 .gdot:hover,.gdot:focus-visible{box-shadow:0 0 0 3px var(--track)}
@@ -79,6 +85,7 @@ select.pick{font:inherit;font-size:14px;font-weight:600;min-height:44px;border:1
 .log.out{white-space:pre-wrap;max-height:60vh;overflow:auto;margin:0;padding:14px 16px;border-radius:8px}
 .small{font-size:13px}
 .top .acts{margin-top:0}
+
 /* Connected to: the app callboard pushes to, its Dionysus's identicon and fingerprint, how the NAS stands, Push and Restart */
 .conn{display:flex;flex-direction:column;gap:12px;margin-top:20px}
 .conn .head{justify-content:space-between}
@@ -90,6 +97,7 @@ select.pick{font:inherit;font-size:14px;font-weight:600;min-height:44px;border:1
 .conn .acts{align-items:center;margin-top:0}
 .tbl td.c,.tbl th.c{text-align:center}
 .tbl .dot{display:inline-block;width:12px;height:12px;vertical-align:middle}   /* (the runs' table: big enough to tell apart, within a letter's column) */
+
 @media (max-width:720px){.main{padding:20px 16px 40px}.blocks{grid-template-columns:1fr}}
 .tally{display:flex;flex-wrap:wrap;align-items:center;gap:6px 18px;font-size:14px}
 .conn .acts .tally{margin-left:auto}
@@ -99,14 +107,15 @@ select.pick{font:inherit;font-size:14px;font-weight:600;min-height:44px;border:1
 .tally .n.fail{background:var(--bad-bg);color:var(--bad)}
 .tally .n.warn{background:var(--warn-bg);color:var(--warn)}
 .tally .n.ok{background:var(--ok-bg);color:var(--ok)}
-.cfg select,.cfg input[type=text],.cfg input[type=number]{font:inherit;font-size:14px;min-height:38px;border:1px solid var(--line);border-radius:8px;padding:0 10px;background:var(--panel);color:var(--ink)}
-.cfg input[type=number]{width:110px}
-.cfg input[type=text]{width:260px;max-width:100%}
+.cfg select,.cfg input[type="text"],.cfg input[type="number"]{font:inherit;font-size:14px;min-height:38px;border:1px solid var(--line);border-radius:8px;padding:0 10px;background:var(--panel);color:var(--ink)}
+.cfg input[type="number"]{width:110px}
+.cfg input[type="text"]{width:260px;max-width:100%}
 .cfg .pair{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
 .cfg details{margin-top:14px}
 .cfg summary{cursor:pointer;font-weight:600}
 .badge.lvl{margin-left:8px;min-width:0}
-.tbl kbd{font:600 12px/1 var(--mono);border:1px solid currentColor;border-radius:4px;padding:2px 5px}
+.tbl kbd{font:600 12px/1 var(--mono);border:1px solid currentcolor;border-radius:4px;padding:2px 5px}
+
 @media (max-width:720px){.conn .acts .tally{margin-left:0;width:100%}}
 .cfg .roles{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .cfg .reveal{display:flex;align-items:center;gap:8px;margin-top:14px;padding:6px 0;background:none;border:0;color:var(--accent,inherit);cursor:pointer}
@@ -115,9 +124,11 @@ select.pick{font:inherit;font-size:14px;font-weight:600;min-height:44px;border:1
 .cfg .card > .roles{margin-bottom:10px}
 .cfg h2.tname{margin:4px 0 2px}
 .cfg input.wide{min-width:340px}
+
 @media (max-width:720px){.cfg input.wide{min-width:0}}
 
 .cfg .tbl.targets{margin-top:8px;width:auto}
+
 /* The Integrations page: one list of every integration (callboard/catalog.toml's and the project's own), ticked on the
    board or not, its tags, and opened, its settings */
 .catbar{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:16px}
@@ -132,7 +143,7 @@ select.pick{font:inherit;font-size:14px;font-weight:600;min-height:44px;border:1
 .catrow>input{width:18px;height:18px;margin:3px 0 0;accent-color:var(--accent)}
 .catline{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px}
 .catline .what{font-size:16px;margin-right:4px}
-.catline kbd{font:600 11px/1 var(--mono);border:1px solid currentColor;border-radius:4px;padding:2px 5px;margin-right:4px}
+.catline kbd{font:600 11px/1 var(--mono);border:1px solid currentcolor;border-radius:4px;padding:2px 5px;margin-right:4px}
 .catbody{min-width:0}
 .catbody .det{margin-top:5px}
 .catrow.off .catbody{opacity:.72}
@@ -144,15 +155,19 @@ select.pick{font:inherit;font-size:14px;font-weight:600;min-height:44px;border:1
 .t-warn{background:var(--warn-bg);color:var(--warn)}
 .t-info{background:var(--run-bg);color:var(--run)}
 .t-bad{background:var(--bad-bg);color:var(--bad)}
+
 /* The dev pages' arrow is the › glyph, turned when open: the app's stylesheet (ui/theme/static/app.css) draws its own .chev
    as a bordered box turned 45°, which drawn round the glyph made a second, crooked arrow — so none of that here */
 .chev{color:var(--muted);font-size:22px;line-height:1;margin-top:1px;transition:transform .15s;justify-self:end;width:auto;height:auto;border:0;transform:none}
+
 /* A row that opens has its arrow first, on the left, as a folded section does */
 .catrow:has(>.chev){grid-template-columns:14px 28px 1fr}
 .catrow>.chev{order:-1;justify-self:start}
+
 /* (a catalogue row's › and its + are the buttons that open it: drawn as they were, no button's own look) */
 .catrow>button.chev,.catrow>button.plus{font-family:inherit;background:none;padding:0;cursor:pointer}
 .catrow>button.plus{font-size:inherit;line-height:inherit}
+
 /* (its › turns when the row opens, not the button: the button stays where it's clicked) */
 .catrow>button.chev,.catrow.open>button.chev{transform:none;transition:none}
 .catdetail{background:var(--guide-bg);border-top:1px solid var(--guide-line);padding:6px 24px 20px 52px;display:grid;grid-template-columns:1fr 1fr;gap:4px 32px}
@@ -161,9 +176,10 @@ select.pick{font:inherit;font-size:14px;font-weight:600;min-height:44px;border:1
 .catsec h3{font-size:14px;margin:16px 0 4px}
 .catsec .hint{margin:2px 0 4px}
 .catsec .row{padding:9px 0}
-.catsec input[type=text]{width:220px}
+.catsec input[type="text"]{width:220px}
 .catsec input.short{width:60px}
 .catsec input.wide{width:340px}   /* (the Tour's panel: a folder's path fits) */
+
 /* a setting's row as the settings drawer makes it (callboard/settingslib/settings.js): its field and its revert button
    beside its words, and what's wrong with what's typed under them */
 .setf{display:flex;align-items:center;gap:6px;flex:none}
@@ -184,21 +200,25 @@ select.pick{font:inherit;font-size:14px;font-weight:600;min-height:44px;border:1
 .multi summary{list-style:none;cursor:pointer;font-size:14px;min-height:36px;display:flex;align-items:center;border:1px solid var(--line);border-radius:8px;padding:0 30px 0 10px;background:var(--panel);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .multi summary::-webkit-details-marker{display:none}
 .multi summary::after{content:"▾";position:absolute;right:10px;color:var(--muted)}
-.multilist{position:absolute;z-index:5;left:0;right:0;margin-top:4px;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 10px;box-shadow:0 4px 14px rgba(0,0,0,.12)}
+.multilist{position:absolute;z-index:5;left:0;right:0;margin-top:4px;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 10px;box-shadow:0 4px 14px rgb(0 0 0 / 12%)}
 .multilist label{display:flex;align-items:center;gap:8px;min-height:32px;font-size:14px;cursor:pointer}
 .multilist input{width:16px;height:16px;accent-color:var(--accent)}
 .catacts{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:14px;padding-top:14px;border-top:1px solid var(--guide-line)}
 .catacts .grow{flex:1}
+
 @media (max-width:900px){.catdetail{grid-template-columns:1fr;padding-left:24px}.catrow{padding:14px 16px}.cathead{padding-left:16px}}
-@media (max-width:720px){.catsec input[type=text],.multi{width:160px}}
+
+@media (max-width:720px){.catsec input[type="text"],.multi{width:160px}}
 .toolshead{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
 .toolshead .linkbtn{font-size:13px;padding:0}
 .toolname{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px}
 .pinnew{display:inline-flex;align-items:center;gap:8px}
 .pinnew .btn.sm{min-height:28px;padding:0 10px;font-size:13px}
+
 /* An integration's Gates section (its panel on the Integrations page) and the Gates page: a card per gate, a row per
    rule with its level, its "On GitHub" tick and its ×; what's left to add, hidden until asked for */
 .gatesec{grid-column:1/-1}
+
 /* An integration's panel: its gates first, then each other section folded under its title and a line of what's in it */
 .fold{grid-column:1/-1;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:0 16px;margin-top:10px}
 .fold>summary{list-style:none;cursor:pointer;display:flex;align-items:baseline;gap:10px;padding:12px 0;min-width:0}
@@ -211,10 +231,11 @@ select.pick{font:inherit;font-size:14px;font-weight:600;min-height:44px;border:1
 .gate{background:var(--panel);border:1px solid var(--line);border-radius:12px;margin:12px 0;overflow:hidden}
 .ghead{display:flex;gap:12px;align-items:baseline;padding:12px 16px;border-bottom:1px solid var(--line2)}
 .gname{font-weight:600;font-size:15px}
-.ghead .gname[role=button],.gclosed{cursor:pointer}
+.ghead .gname[role="button"],.gclosed{cursor:pointer}
 .gsub{font-size:12.5px;color:var(--muted);margin-top:2px}
 .ghead .gsub{flex:1;margin-top:0}
 .gclosed{display:flex;gap:8px 10px;align-items:center;flex-wrap:wrap;padding:12px 16px}
+
 /* a cascade (callboard/policy.py): a gate lists what it changes — a grey Stricter or Looser pill on the row, the level tags and gate names one width so the words line up */
 .casw{display:inline-flex;gap:6px;align-items:center;white-space:nowrap}
 .tag.cas{background:var(--info-bg);color:var(--info);font-size:11px;font-weight:700;letter-spacing:.03em}
@@ -233,6 +254,7 @@ select.lv{min-height:0;height:24px;padding:0 4px;cursor:pointer}
 .lv-warn{background:var(--warn-bg);color:var(--warn)}
 .lv-info{background:var(--info-bg);color:var(--info)}
 .lv-off{background:var(--panel);color:var(--muted);box-shadow:inset 0 0 0 1.5px var(--line)}
+
 /* a part of a version (Dependencies): its heading, whether it moves by itself (lined up, an empty slot where it doesn't), and its example */
 .gsec{padding:8px 16px;font:700 11.5px var(--sans);letter-spacing:.06em;text-transform:uppercase;color:var(--muted);border-bottom:1px solid var(--line2);background:var(--guide-bg)}
 .tag.auto{display:inline-block;min-width:118px;box-sizing:border-box;text-align:center;background:var(--run-bg);color:var(--run);font-size:11px;font-weight:700;letter-spacing:.03em;text-transform:uppercase}
@@ -247,7 +269,7 @@ input.num,.catsec input.num{width:76px;min-height:32px;font:inherit;font-size:14
 .cbx input{width:17px;height:17px;accent-color:var(--accent)}
 .rx{background:none;border:0;color:var(--muted);font-size:20px;line-height:1;width:28px;height:28px;border-radius:6px;cursor:pointer}
 .rx:hover{background:var(--line2);color:var(--ink)}
-.racts{display:grid;grid-template-columns:28px 44px;gap:4px;align-items:center;justify-items:center}
+.racts{display:grid;grid-template-columns:28px 44px;gap:4px;place-items:center center}
 .rule .btn.sm{min-height:30px;padding:0 12px;font-size:13px}
 .rx.pen{font-size:16px}
 .rule .val{font:700 14.5px var(--sans);color:var(--ink);font-variant-numeric:tabular-nums}
@@ -269,9 +291,9 @@ button.addr{cursor:pointer}
 .addr .muted,.addr.muted{font-weight:400;color:var(--muted)}
 .addr.quiet{font-weight:500;border-top:1px solid var(--line2)}
 .addr.gadd{padding-left:0}
-.addr .plus{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border:1.5px solid currentColor;border-radius:50%;font-size:14px;line-height:1}
-.addr input[type=text]{width:240px;min-height:32px;font:inherit;font-size:14px;border:1px solid var(--line);border-radius:8px;padding:0 8px;background:var(--panel);color:var(--ink)}
-.picker{margin:0 16px 14px;border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.12);overflow:hidden;max-width:620px;background:var(--panel)}
+.addr .plus{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border:1.5px solid currentcolor;border-radius:50%;font-size:14px;line-height:1}
+.addr input[type="text"]{width:240px;min-height:32px;font:inherit;font-size:14px;border:1px solid var(--line);border-radius:8px;padding:0 8px;background:var(--panel);color:var(--ink)}
+.picker{margin:0 16px 14px;border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px rgb(0 0 0 / 12%);overflow:hidden;max-width:620px;background:var(--panel)}
 .gatesec>.picker{margin-left:0}
 .picker .mi{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;width:100%;padding:9px 14px;border:0;border-top:1px solid var(--line2);background:none;text-align:left;font:inherit;font-size:14px;color:var(--ink)}
 .picker .mi:first-child{border-top:0}
@@ -303,7 +325,9 @@ button.addr{cursor:pointer}
 .setrow:hover{background:none}
 .setrow .ic{width:24px;height:24px;border-radius:6px;background:var(--info-bg);color:var(--info);display:flex;align-items:center;justify-content:center;font-size:13px}
 .setrow .acts{margin:0;display:flex;gap:8px}
+
 @media (max-width:900px){.cards3{grid-template-columns:1fr}.rule{grid-template-columns:1fr auto}.rule .cbx,.rule .pv{grid-column:1}}
+
 /* Whose rules are in view (the baseline's, the project's, mine): the picker over the Integrations and the Gates pages,
    its stripe in that one's colour, and beside a row the floor under it where it differs */
 .pick{display:flex;gap:14px;align-items:center;flex-wrap:wrap;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin:14px 0 10px}
@@ -316,13 +340,14 @@ button.addr{cursor:pointer}
 .pick .lab{font-size:13px;color:var(--muted);font-weight:600}
 .pseg{display:inline-flex;background:var(--track);border-radius:9px;padding:3px}
 .pseg button{padding:7px 14px;border:0;border-radius:7px;background:none;font:600 14px var(--sans);color:var(--muted);white-space:nowrap;text-align:left;cursor:pointer}
-.pseg button.on{color:#fff;box-shadow:0 1px 2px rgba(0,0,0,.2)}
+.pseg button.on{color:#fff;box-shadow:0 1px 2px rgb(0 0 0 / 20%)}
 .pseg button.on.baseline,.stripe.baseline,.lyr.baseline,.lyrkey i.baseline{background:#5B3B86}
 .pseg button.on.project,.stripe.project,.lyr.project,.lyrkey i.project{background:#0B6F8E}
 .pseg button.on.mine,.stripe.mine,.lyr.mine,.lyrkey i.mine{background:#2C4A7C}
 .lyr.defaults,.lyrkey i.defaults{background:#8E5CC2}   /* (callboard's own starter rules, where the project has no config: the baseline's colour, lighter) */
 .pseg button.on.standard,.stripe.standard,.lyr.standard,.lyrkey i.standard{background:#A3336F}
 .pseg button.on.effect,.stripe.effect{background:var(--ink);color:var(--panel)}
+
 /* each layer's own colour (never a pass, warning or failure's): a rule's button says it's in effect, in the tab's
    colour, or shows the value that wins over it, in the colour of the file that sets it; the legend names them */
 .lyr{display:inline-block;min-width:96px;box-sizing:border-box;text-align:center;border-radius:999px;padding:4px 11px;font:600 12px var(--sans);white-space:nowrap;color:#fff}
@@ -330,6 +355,7 @@ button.addr{cursor:pointer}
 .lyrkey i{display:inline-block;width:12px;height:12px;border-radius:4px;margin-right:6px;vertical-align:-2px}
 .catrow.haslyr{grid-template-columns:14px 28px 1fr auto}
 .catrow .lyr{align-self:center}
+
 /* My standard: whether this project counts as mine (and why), my owners; in a panel, where it applies */
 .whose{display:flex;flex-direction:column;gap:8px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin:0 0 10px}
 .whose ul.short{margin:2px 0 0 18px;padding:0;font-size:13px;color:var(--ink);font-family:var(--mono,ui-monospace,monospace)}
@@ -350,6 +376,7 @@ button.addr{cursor:pointer}
 .rule.ro{background:var(--guide-bg)}
 .rule .src{font:12px var(--mono);color:var(--muted)}
 .rule .lk{opacity:.7}
+
 /* The name in the menu: the tab icon's tile, then the name on its stage edge with the footlights, the subtitle under them
    (devui.html's .logo; the tile's size: fitLogo). The menu is dark in both modes, so "board" is the theme's bright accent in both. */
 .brand{flex-direction:column;align-items:flex-start;gap:6px}
@@ -365,22 +392,25 @@ button.addr{cursor:pointer}
 .logo .edge i{position:absolute;top:50%;width:6px;height:6px;border-radius:50%;transform:translate(-50%,-50%)}
 .logo .edge .r{right:22px;background:#dc9a8c}
 .logo .edge .y{right:12px;background:#ead795}
-.logo .edge .g{right:0;width:7px;height:7px;background:#3fb060;box-shadow:0 0 0 2.5px rgba(63,176,96,.38)}
+.logo .edge .g{right:0;width:7px;height:7px;background:#3fb060;box-shadow:0 0 0 2.5px rgb(63 176 96 / 38%)}
+
 /* the project the page is for, under the logo (devui.html's showProject): its icon and name on a band of their own, as wide
    as the menu's (out past the logo's own indent, its icon over theirs), a long name wrapping to a second line; where it
    has no icon, its first letter on a colour of its own (the colour set by script) */
-.proj{display:flex;align-items:center;gap:10px;margin:4px -10px 0;padding:7px 12px;border:0;border-radius:8px;background:rgba(255,255,255,.06);width:calc(100% + 20px);box-sizing:border-box;font:inherit;color:inherit;text-align:left;cursor:pointer}
+.proj{display:flex;align-items:center;gap:10px;margin:4px -10px 0;padding:7px 12px;border:0;border-radius:8px;background:rgb(255 255 255 / 6%);width:calc(100% + 20px);box-sizing:border-box;font:inherit;color:inherit;text-align:left;cursor:pointer}
 .proj:hover,.proj:focus-visible{background:#2A302D}
 .pico{flex:none;width:25px;height:25px;border-radius:5px;display:block;overflow:hidden}
 .pico img{display:block;width:100%;height:100%}
 .pico.mono{display:grid;place-items:center;font:700 15px var(--sans,system-ui);color:#fff}
 .proj .pn{font:600 14px/1.2 var(--sans,system-ui);color:#E7EAE6;min-width:0;overflow-wrap:anywhere;flex:1}
+
 /* the switcher's list, under the project's band (devui.html's projList): the menu's own rows, a size smaller as the Hub's
    checks are, each project's tile in the place of a page's icon */
 .projlist{margin:2px -10px 0;width:calc(100% + 20px);font-weight:400}
 .projlist .pico{width:16px;height:16px;border-radius:3px}
 .projlist .pico.mono{font-size:10px}
 .projlist small{padding:4px 12px}
+
 /* the target browsers (devui.html's browserTargets): the share of people a list covers, its controls a row each with
    the layer's button on the right, and what would clear what a run found */
 .btargets{border:1px solid var(--line2);border-radius:10px;padding:10px 14px 6px;background:var(--panel);margin-bottom:14px}
@@ -397,12 +427,13 @@ button.addr{cursor:pointer}
 .bmore .chev{flex:none;width:12px;text-align:center;font-size:20px}
 .bmore .what{font-weight:600;font-size:13.5px}.bmore .gsub{margin-top:0}
 .bmore:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.brow .what{font-weight:600;font-size:13.5px}.brow input[type=text],.brow textarea{width:100%;box-sizing:border-box}
+.brow .what{font-weight:600;font-size:13.5px}.brow input[type="text"],.brow textarea{width:100%;box-sizing:border-box}
 .bchips{display:flex;gap:6px 16px;flex-wrap:wrap}.bpre{flex-wrap:wrap}
 .bres{line-height:1.6}
 .bpass{margin:10px 0 4px;border:1px solid var(--line);border-radius:10px;padding:8px 12px 2px}
 .bprow{display:grid;grid-template-columns:1fr auto;gap:12px;align-items:center;padding:9px 0;border-top:1px solid var(--line2)}
 .bfix{display:grid;gap:6px;justify-items:end;text-align:right}.bfix small{display:block}
+
 @media (max-width:900px){.brow{grid-template-columns:1fr}.bprow{grid-template-columns:1fr}.bfix{justify-items:start;text-align:left}}
 .lyrkey i.setby{background:var(--panel);box-shadow:inset 0 0 0 1px var(--muted)}
 .lyrs{display:flex;gap:6px;align-self:center}.toolrow>.lyr{margin-left:auto;align-self:center;flex:none}
@@ -411,16 +442,19 @@ button.addr{cursor:pointer}
 .bmeter.two{position:relative}.bmeter.two .fill{position:absolute;left:0;top:0}   /* (the share as saved, a change laid over it) */
 .bmeter .fill.was{background:var(--muted);opacity:.35;z-index:1}.bmeter.two .fill:not(.was){z-index:0;opacity:.9}
 .picker .mi.pickhead{font:600 11px var(--sans);letter-spacing:.06em;text-transform:uppercase;color:var(--muted);background:var(--guide-bg);padding:7px 14px}   /* (the tool picker's groups: Available, Not recommended) */
+
 /* An option's info button: the first thing in its row, in one column; what it says opens under the row */
 .info{display:inline-flex;align-items:center;justify-content:center;flex:none;position:relative;width:18px;height:18px;padding:0;border-radius:50%;border:1px solid var(--muted);background:transparent;color:var(--muted);font:700 11px/1 var(--sans);cursor:pointer}
 .infopop .ipara{margin:0}.infopop .ipara+.ipara{margin-top:6px}.infopop .ilabel{font-weight:700}  /* a bubble's parts: a paragraph each, led by its label */
 .info::before{content:"";position:absolute;inset:-9px}
-.info:hover,.info[aria-expanded=true]{border-color:var(--accent);color:var(--accent);background:var(--guide-bg)}
+.info:hover,.info[aria-expanded="true"]{border-color:var(--accent);color:var(--accent);background:var(--guide-bg)}
 .info:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .rule.ib{grid-template-columns:18px 1fr auto auto auto minmax(28px,auto)}
 .brow.ib{grid-template-columns:18px 172px 1fr auto}
 .row.ib{flex-wrap:wrap}.row.ib>.info{align-self:center;margin-right:10px}
+
 @media (max-width:900px){.brow.ib{grid-template-columns:18px 1fr}.brow.ib>:nth-child(n+3){grid-column:2}}
+
 /* A tool's own settings: the arrow beside its name opens them under its row; Advanced names the tool's file */
 .tset{display:inline-flex;align-items:center;justify-content:center;flex:none;width:16px;height:20px;padding:0;margin:0 -2px 0 -4px;background:none;border:0;cursor:pointer;position:relative}
 .tset::before{content:"";position:absolute;inset:-8px}
@@ -429,6 +463,7 @@ button.addr{cursor:pointer}
 .tsub{padding:0 16px 8px 36px;border-bottom:1px solid var(--line2)}
 .tools>.tsub{padding-left:28px;border-bottom:0}
 .adv{display:flex;gap:10px;align-items:baseline;padding:11px 0 4px;font-size:13.5px}.adv .what{font-weight:600;flex:none}
+
 /* Each setting by its rule (devui.html's toolRow). A ladder is a slider, one column a rung so the handle, ticks and words
    line up: looser on the left, stricter on the right; the hatched band over it is what a page before this one rules out,
    each page's dot sits on the band's line at what that page says, and the page in hand's and the one that holds glow.
@@ -436,18 +471,18 @@ button.addr{cursor:pointer}
 .brow.trow,.brow.trow.ib{grid-template-columns:18px 190px minmax(0,1fr);align-items:start;padding:14px 0}
 .brow.trow>.info,.brow.trow>.tlab{margin-top:4px}
 .tctl{--col:96px;--half:calc(var(--col)/2);display:flex;flex-direction:column;gap:10px;min-width:0;overflow-x:auto;padding:2px 8px 6px;margin:0 -8px}
-.tdot{display:inline-block;width:9px;height:9px;border-radius:50%;background:currentColor;flex:none}
+.tdot{display:inline-block;width:9px;height:9px;border-radius:50%;background:currentcolor;flex:none}
 .tdot.project{color:#0B6F8E}.tdot.mine{color:#2C4A7C}.tdot.standard{color:#A3336F}
 :root[data-mode="dark"] .tdot.project{color:#2A93B4}:root[data-mode="dark"] .tdot.mine{color:#5A7FBF}:root[data-mode="dark"] .tdot.standard{color:#C9548F}   /* (the pages' colours, lifted to read on the dark panel) */
-.tdot.glow{box-shadow:0 0 0 3px color-mix(in srgb,currentColor 30%,transparent),0 0 10px 3px color-mix(in srgb,currentColor 55%,transparent)}
-.sl{--n:4;position:relative;display:grid;grid-template-columns:repeat(var(--n),var(--col));grid-template-rows:28px auto;justify-items:center;align-items:center;touch-action:none;user-select:none;cursor:pointer;width:max-content;margin-top:20px}
+.tdot.glow{box-shadow:0 0 0 3px color-mix(in srgb,currentcolor 30%,transparent),0 0 10px 3px color-mix(in srgb,currentcolor 55%,transparent)}
+.sl{--n:4;position:relative;display:grid;grid-template-columns:repeat(var(--n),var(--col));grid-template-rows:28px auto;place-items:center center;touch-action:none;user-select:none;cursor:pointer;width:max-content;margin-top:20px}
 .sl.ro{cursor:default}
 .sl .rail{position:absolute;left:var(--half);right:var(--half);top:11px;height:6px;border-radius:3px;background:linear-gradient(90deg,color-mix(in srgb,var(--accent) 30%,var(--track)),var(--accent))}
 .sl .mk{position:absolute;top:-14px;height:10px;align-items:center;transform:translateX(-50%);display:flex;gap:5px;z-index:1}
 .sl .band{position:absolute;left:var(--half);top:-14px;height:10px;border-radius:5px;background:repeating-linear-gradient(135deg,var(--track) 0 4px,color-mix(in srgb,var(--muted) 55%,transparent) 4px 6px)}
 .sl .tick{grid-row:1;width:2px;height:12px;border-radius:1px;background:var(--line);z-index:1}
 .sl .rung{grid-row:2;font:600 13px var(--sans);color:var(--ink);white-space:nowrap}
-.knob{box-sizing:border-box;position:absolute;top:14px;width:22px;height:22px;margin:-11px 0 0 -11px;border-radius:50%;background:var(--panel);border:2px solid var(--accent);box-shadow:0 1px 4px rgba(0,0,0,.3);z-index:2;cursor:grab;transition:left .12s ease}
+.knob{box-sizing:border-box;position:absolute;top:14px;width:22px;height:22px;margin:-11px 0 0 -11px;border-radius:50%;background:var(--panel);border:2px solid var(--accent);box-shadow:0 1px 4px rgb(0 0 0 / 30%);z-index:2;cursor:grab;transition:left .12s ease}
 .knob:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
 .knob.unset{border-style:dashed;box-shadow:none}
 .sl.ro .knob{cursor:default}
@@ -457,6 +492,7 @@ button.addr{cursor:pointer}
 .revert:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .tlab .what{display:flex;align-items:flex-start;gap:6px}.tlab .revert{flex:none;margin:-1px 0 0}
 .row.ib>.revert{align-self:center;margin-left:-6px}
+
 /* The Tour's remotes (callboard.toml's [tour.remotes.<name>]): a card a remote in the Tour's panel — its light, name, formula,
    where a push to it goes, and whether it's on — opened for its own settings; Add a remote last, dashed. */
 .remotes{display:grid;gap:10px;margin:8px 0 4px}
@@ -498,7 +534,7 @@ h3 .lyr.rlocal{margin-left:10px;vertical-align:1px}
 .tchip.gone{color:var(--muted);text-decoration:line-through;border-style:dashed;background:none}
 .tchip.gone .x{text-decoration:none}
 .tchip.add{border-style:dashed;color:var(--accent);font:600 12.5px var(--sans);cursor:pointer;background:none}
-.tchip.add[aria-disabled=true]{color:var(--muted);cursor:not-allowed}
+.tchip.add[aria-disabled="true"]{color:var(--muted);cursor:not-allowed}
 .tchip.add:focus-visible,.tchip .x:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .tchips .tadd{width:150px;padding:3px 8px;font-size:12.5px}
 .lock{width:11px;height:11px;flex:none;color:var(--muted)}
@@ -506,11 +542,13 @@ h3 .lyr.rlocal{margin-left:10px;vertical-align:1px}
 .tfact .from{font:400 12.5px var(--sans);color:var(--muted)}
 .tnote{font-size:12.5px;color:var(--muted)}
 .tmaybe{display:flex;gap:7px;align-items:baseline;font-size:12.5px;color:var(--muted)}
-.tmaybe .bang{display:inline-flex;align-items:center;justify-content:center;flex:none;width:12px;height:12px;border-radius:50%;border:1.2px solid currentColor;font:700 9px/1 var(--sans)}
+.tmaybe .bang{display:inline-flex;align-items:center;justify-content:center;flex:none;width:12px;height:12px;border-radius:50%;border:1.2px solid currentcolor;font:700 9px/1 var(--sans)}
 .tmaybe code{font:12px var(--mono);color:var(--ink);background:var(--guide-bg);border-radius:4px;padding:1px 5px}
+
 @media (max-width:900px){.tctl{--col:72px}.brow.trow,.brow.trow.ib{grid-template-columns:18px 1fr}.brow.trow>.tctl{grid-column:2}}
 .banner.unsetup{align-items:center;gap:12px}.banner.unsetup .grow{flex:1}
 .mkproject{border-color:var(--accent)}.mkproject ul{margin:0 0 12px;padding-left:20px}.mkproject .cbx{white-space:normal;line-height:1.45;display:flex;gap:10px;align-items:flex-start;margin:0 0 14px;font-size:14px}.mkproject .acts{display:flex;gap:10px}.mkproject .cbx input{flex:none;margin-top:3px}.mkproject .cbx span{min-width:0}
+
 /* The narrower rules for a thing that a later section also styles (a .det, .grow, .muted, .seg, .chev, .gsub, small,
    .plus, a select or a td in one place): here, after every plainer rule for the same thing and from the plainest up, so
    a more specific selector never comes before a less specific one (Stylelint's no-descending-specificity). Moving them
@@ -523,6 +561,7 @@ h3 .lyr.rlocal{margin-left:10px;vertical-align:1px}
 .conn .who .grow{min-width:0}
 .conn .who .det{overflow-wrap:anywhere}
 .conn .acts .seg{margin:0}
+
 /* (Connected to: the identicon with the identity's short name under it, beside the app, where it answers and its OS, and its
    Dionysus; dimmed while a push or restart leaves them unsure. The checks' tally under the card, heading their blocks.) */
 .conn .head .pushed{margin-left:auto}
@@ -534,6 +573,7 @@ h3 .lyr.rlocal{margin-left:10px;vertical-align:1px}
 .conn .what .appicon{width:20px;height:20px;vertical-align:-4px;margin-right:7px;border-radius:4px}   /* (the project's own icon, before what's pushed) */
 .conn .what .flogo{display:inline-flex;vertical-align:-3px;margin-right:5px}   /* (the remote's system as its logo: callboard/formulas/logos) */
 .conn .what .flogo svg{width:17px;height:17px}
+
 /* (Connected to before it answers: who it is as blanks the size of what comes — the identicon, its name, the two lines) */
 .conn .who.held .phpic{display:block;width:40px;height:40px;border-radius:6px;background:var(--line2)}
 .conn .who.held .phline{display:inline-block;vertical-align:middle;border-radius:5px;background:var(--line2)}
@@ -551,12 +591,13 @@ h3 .lyr.rlocal{margin-left:10px;vertical-align:1px}
 .picker .mi .gsub{margin-top:0}
 .bmore[aria-expanded="true"] .chev{transform:rotate(90deg)}
 .proj[aria-expanded="true"] .chev{transform:rotate(90deg)}   /* (its list open) */
-.tset[aria-expanded=true] .chev,.remote.open .rhead .chev{transform:rotate(90deg)}   /* (after the plainer .chev rules above, as a longer selector goes after a shorter one) */
+.tset[aria-expanded="true"] .chev,.remote.open .rhead .chev{transform:rotate(90deg)}   /* (after the plainer .chev rules above, as a longer selector goes after a shorter one) */
 .rule.hastset .gsub{padding-left:20px}
 .rule.editing.ib{grid-template-columns:auto 1fr;column-gap:12px}.rule.editing.ib>.info{grid-row:1;align-self:center}.rule.editing.ib>:not(.info){grid-column:2}   /* (an open rule's info button: beside its name, its fields under the name; after every plainer .info rule) */
 .catsec .what .lyr{margin-left:8px}.catdetail.one .fields .what{white-space:nowrap}   /* (the Tour's panel: "Local" beside a setting's name; after every plainer .what and .lyr rule) */
 .rlook .lookhead h3{margin:0;flex:1}
 .rnext .nextcopy code{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
+
 /* (kept last: each ends in a bare i or span, as shorter selectors above do, and a longer selector goes after a shorter one) */
 .glight.g-pass>i{background:var(--ok)}.glight.g-warn>i{background:var(--warn)}.glight.g-fail>i{background:var(--bad)}
 .glight.g-info>i,.glight.g-notrun>i,.glight.g-unk>i{background:#A3ABA6}   /* (a grey conclusion: a note, not run, or not known — its hover says which) */
@@ -576,8 +617,10 @@ h3 .lyr.rlocal{margin-left:10px;vertical-align:1px}
 .cfg .tbl.targets td{padding:4px 12px 4px 0}
 .gcb{width:19px;height:19px;accent-color:var(--accent);margin:0}
 .card.cat>.hint{padding:10px 24px 16px;margin:0}
+
 /* a setting's in-effect line (devui.html's inEffect): on its own line under the row, under the setting's name */
 .row.ib>.tfact{flex-basis:100%;margin:0 0 4px 28px}
+
 /* Web Security's settings (devui.html's webSecurityTables): a card a setting, its checks in groups by what they guard */
 .ws{display:flex;flex-direction:column;gap:14px}
 .wsset{border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:14px 16px;display:flex;flex-direction:column;gap:10px;min-width:0}
@@ -599,6 +642,7 @@ h3 .lyr.rlocal{margin-left:10px;vertical-align:1px}
 .wsmark.on{background:var(--accent);border-color:var(--accent);color:var(--panel)}
 .wsmark.part{border-color:var(--accent);color:var(--accent)}
 .wschecks{display:flex;flex-direction:column;gap:2px}
+
 /* a check's row: info, name, what it looks for, then its badge, gate and revert, in the same columns in every group */
 .ws .wsrow.ib{display:grid;grid-template-columns:18px minmax(0,280px) minmax(0,1fr);grid-auto-flow:column;grid-auto-columns:auto;column-gap:12px;align-items:center;min-height:26px;padding:2px 0}
 .ws .wsrow.ib>.info{margin:0}
@@ -607,6 +651,7 @@ h3 .lyr.rlocal{margin-left:10px;vertical-align:1px}
 .wssaid .wsmark{width:16px;height:16px;border-width:1.5px;font-size:10px}
 .wsrow .cbx input,.wssaid .wsmark{flex:none}
 .wsrow .wstag{min-width:0;overflow-wrap:anywhere}
+
 @media (max-width:700px){.ws .wsrow.ib{grid-template-columns:18px minmax(0,1fr);grid-auto-flow:row}.ws .wsrow.ib>.wstag{grid-column:2}.ws .wsrow.ib>:nth-child(n+4){grid-column:2;justify-self:start}}
 .wsrev{margin:0}
 .wsfound{margin-left:26px;white-space:normal}
@@ -626,11 +671,12 @@ h3 .lyr.rlocal{margin-left:10px;vertical-align:1px}
 .wswhy label{flex:1 1 calc(100% - 40px);font-weight:600;font-size:13px;color:var(--warn)}
 .wsreason{flex:1;min-width:0;font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:6px 9px}
 .wsnote{flex-basis:100%;font-size:12.5px;color:var(--warn)}
+
 /* A setting callboard finds the values of (callboard/detect.py): its values picked as chips, or from a menu (devui.html's pickField) */
 .cfg .fields .row>.dpick{flex:none;width:420px;max-width:100%;display:flex;flex-direction:column;align-items:flex-end;gap:6px}
 .cfg .dpick select{width:100%}
 .cfg .fields .row:has(>.dpick) .what{white-space:nowrap}   /* (its name whole beside the wide field: never a letter or two a line) */
-.cfg .dpick input.mini[type=text]{width:100%;min-height:30px;font-size:13px}
+.cfg .dpick input.mini[type="text"]{width:100%;min-height:30px;font-size:13px}
 .dchips{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
 .tchip .ok{color:var(--accent);font:700 12px var(--sans)}
 .tchip.held.auto{background:none;border-style:dashed}
@@ -645,9 +691,12 @@ h3 .lyr.rlocal{margin-left:10px;vertical-align:1px}
 .dfound{font-size:12.5px;color:var(--muted);text-align:right}
 .cfg .dfound b{color:var(--soft);font-weight:600}.cfg .dfound .w{color:var(--warn);font-weight:600}.cfg .dfound .b{color:var(--bad);font-weight:600}
 .note.attn{display:flex;gap:12px;align-items:center;margin:0 0 14px}.note.attn .grow{flex:1}
+
 @media (max-width:720px){.cfg .fields .row>.dpick{width:100%;align-items:stretch}.dchips{justify-content:flex-start}.dfound{text-align:left}}
 .conn .who.unsure .idtile,.conn .who.unsure .det{opacity:.55}   /* (Connected to, while a push or restart leaves who answers unsure: after every .det rule, as the most specific) */
+
 /* (a catalogue row's ›, turned in its button when the row opens: catalogue rows, above. Last, after every plainer span rule) */
 .catrow>button.chev>span{display:inline-block;transition:transform .15s}
 .catrow.open>button.chev>span{transform:rotate(90deg)}
+
 @media (prefers-reduced-motion: reduce){.catrow>button.chev>span{transition:none}}

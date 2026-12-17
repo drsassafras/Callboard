@@ -225,7 +225,7 @@ def build(src: str, rev: str = WORKTREE, theme: str = DEFAULT["theme"], mode: st
         faces = re.findall(rb"@font-face\{[^{}]*\}", out["static/app.css"])
         if not faces:
             raise KitError("app.css has no @font-face rules for the fonts")
-        out["fonts.css"] = b"\n".join(faces) + b"\n"
+        out["fonts.css"] = b"\n\n".join(faces) + b"\n"   # (a blank line before each at-rule: Stylelint's Standard)
         fonts = os.path.join(web, "fonts")
         for name in sorted(os.listdir(fonts)):
             if name.endswith((".woff2", ".txt")):   # (the fonts, and their licences: the OFL asks that they go with them)

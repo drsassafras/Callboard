@@ -20326,6 +20326,48 @@ class WardrobeLooksTests(unittest.TestCase):
         self.assertEqual(style.css_looks("a{color:red} a{color:blue}"), {"css a": "color:red ‖ color:blue"})
         self.assertEqual(style._head("@media ( max-width : 600px )"), "@media (max-width:600px)")
 
+    def test_the_same_look_written_otherwise_is_no_change(self):
+        # (a linter's rewrite changes how a look is written, not what it draws: the same look, never flagged; a real
+        # change, however small, still is)
+        from callboard import style
+        same = [("css .a", "box-shadow:0 1px 2px rgba(0,0,0,.25)", "css .a", "box-shadow:0 1px 2px rgb(0 0 0 / 25%)"),
+                ("css .a", "color:#FFFFFF;background:#FFF", "css .a", "color:#fff;background:rgb(255,255,255)"),
+                ("css .a", "border-color:currentColor", "css .a", "border-color:currentcolor"),
+                ("css @font-face", 'font-family:"Cinzel";src:url(/f.woff2)format("woff2")', "css @font-face", 'font-family:cinzel;src:url("/f.woff2")format("woff2")'),
+                ("css :root", "--mono:ui-monospace,Menlo,Consolas,monospace;--x:0.50", "css :root", "--mono:ui-monospace,menlo,consolas,monospace;--x:.5"),
+                ("css .a", "display:flex !important;top:var(--t,0px)", "css .a", "display:flex!important;top:var(--t,0)"),
+                ("css .a", "flex-direction:row;flex-wrap:wrap;padding:12px", "css .a", "flex-flow:row wrap;padding:12px"),
+                ("css .a", "overflow-x:auto;max-height:4px;overflow-y:auto", "css .a", "overflow:auto;max-height:4px"),
+                ("css .a", "margin:0 auto;color:red", "css .a", "color:red;margin-top:0;margin-right:auto;margin-bottom:0;margin-left:auto"),
+                ("css .fld input[type=text]", "x:1", 'css .fld input[type="text"]', "x:1"),
+                ("css .a:before", "x:1", "css .a::before", "x:1"),
+                ("css @media (max-width:600px) | .a", "x:1", "css @media (width<=600px) | .a", "x:1"),
+                ("css @keyframes spin", "from{top:0}to{top:1px}", "css @keyframes spin", "0%{top:0}100%{top:1px}"),
+                ("inline color:#FFF", "", "inline color:#ffffff", "")]
+        for k, v, k2, v2 in same:
+            self.assertEqual(style.same_look(k, v), style.same_look(k2, v2), (k, v))
+        changed = [("css .a", "color:#fff", "css .a", "color:#ffe"), ("css .a", "box-shadow:0 1px 2px rgba(0,0,0,.25)", "css .a", "box-shadow:0 1px 2px rgba(0,0,0,.26)"),
+                   ("css .a", "padding:0", "css .a", "padding:0 1px"), ("css .a", "margin:0;margin-top:4px", "css .a", "margin-top:4px;margin:0"),
+                   ("css .a", "flex-direction:row", "css .a", "flex-flow:row"), ("css .a", "content:\" / \"", "css .a", "content:\"/\""),
+                   ("css .a", "top:calc(0px + 1px)", "css .a", "top:calc(0 + 1px)"), ("css .a", "--x:0px", "css .a", "--x:0"),
+                   ("css .a", "animation:Spin 1s", "css .a", "animation:spin 1s"), ("css .a", 'font-family:"serif"', "css .a", "font-family:serif"),
+                   ("css .A", "x:1", "css .a", "x:1"), ("css .a", "--P:1", "css .a", "--p:1"), ("css .a", "color:red", "css .a", "color:red!important"),
+                   ("css @media (max-width:600px) | .a", "x:1", "css @media (width<600px) | .a", "x:1"), ("svg <path fill=\"#FFF\"/>", "", "svg <path fill=\"#fff\"/>", "")]
+        for k, v, k2, v2 in changed:
+            self.assertNotEqual(style.same_look(k, v), style.same_look(k2, v2), (k, v, k2, v2))
+        # (compare: the same look, written otherwise or under its new notation's name, isn't new, changed or gone; an
+        # approved look kept under its old notation beside the new one is gone from neither)
+        approved = {"css .a": "color:#FFF", "css b[x=y]": "margin:0", 'css b[x="y"]': "margin:0", "css .c": "top:1px"}
+        now = {"css .a": "color:#fff", 'css b[x="y"]': "margin:0px", "css .c": "top:2px"}
+        self.assertEqual(style.compare(approved, now, {}), {"new": {}, "changed": {"css .c": ["top:1px", "top:2px"]}, "gone": {}})
+        # (the last look approved: the guide then has every look as it's written now, none kept as it was written before)
+        path = os.path.join(tempfile.mkdtemp(dir=TMP), "guide.json")
+        style.write_guide(approved, {"date": "2026-01-01", "on": "test"}, path)
+        items = [{"id": 1, "state": "changed", "look": "css .c", "was": "top:1px", "now": "top:2px"}]
+        kept: list = []
+        self.assertEqual(style.approve_looks(items, [1], now, path, keep=lambda: kept.append(1)), ([1], {}))
+        self.assertEqual((style.load_guide(path)["looks"], kept), (now, [1]))
+
     def test_words_arent_a_look(self):
         from callboard import style
         self.assertEqual(style._wordless('<a title="Open it" alt="→" data-n="3">Hello <b>→</b> 50%</a>'), '<a title="…" alt="→" data-n="3">…<b>→</b>50%</a>')
@@ -20789,6 +20831,35 @@ class WardrobeEdgeTests(unittest.TestCase):
             self.assertEqual(style.problems(), [])
             with _person(style):
                 self.assertIn("nothing to approve", _told(style.approve, ask=lambda q: "approve")[1])
+
+    def test_a_name_changed_everywhere_its_used_is_no_change(self):
+        """A class or custom property renamed in the stylesheet and in every script and page that uses it, its rules as
+        they were: the same looks, nothing waits. Renamed in the stylesheet alone (a script still writes the old name),
+        or to a name something already used, or with a rule changed too: flagged as ever."""
+        css = ".card.L{padding:1px;color:#FFF}\n.bar{width:var(--P)}\n"
+        js = 'el.innerHTML = \'<div class="card L" style="--P:3px"></div>\' + (d ? "L" : "M");\n'
+        folder, style = self.app(**{"app__web__app.css": css, "app__web__app.js": js})
+        self.approved(folder, style)
+
+        def now(css2: str, js2: str) -> dict:
+            _write(folder, "app/web/app.css", css2)
+            _write(folder, "app/web/app.js", js2)
+            with self.at(folder, style):
+                return style.pending()
+        none = {"new": {}, "changed": {}, "gone": {}}
+        renamed = js.replace("card L", "card at-left").replace("--P", "--path-len")
+        self.assertEqual(now(".card.at-left{padding:1px;color:#fff}\n.bar{width:var(--path-len)}\n", renamed), none)
+        # (the script still writes class="card L": the old look is lost to it, so both are flagged)
+        got = now(".card.at-left{padding:1px;color:#fff}\n.bar{width:var(--P)}\n", js)
+        self.assertEqual((list(got["new"]), list(got["gone"])), (["css .card.at-left"], ["css .card.L"]))
+        # (renamed, and its rule changed too)
+        got = now(".card.at-left{padding:2px;color:#fff}\n.bar{width:var(--path-len)}\n", renamed)
+        self.assertEqual((list(got["new"]), list(got["gone"])), (["css .card.at-left"], ["css .card.L"]))
+        # (renamed to a name the app used already)
+        got = now(".card.bar{padding:1px;color:#fff}\n.bar{width:var(--P)}\n", js.replace("card L", "card bar"))
+        self.assertEqual((list(got["new"]), list(got["gone"])), (["css .card.bar"], ["css .card.L"]))
+        with self.at(folder, style):   # (no approved files to hold a rename to: none)
+            self.assertEqual(style.renames({"css .a": "x:1"}, {"css .b": "x:1"}, {"new": {"css .b": "x:1"}, "changed": {}, "gone": {"css .a": "x:1"}}, {}), {})
 
     def test_the_maintainer_keeps_the_changed_look_files_by_approving_them(self):
         """approve, with no look waiting but a look file changed after it was approved: the files as they are now kept

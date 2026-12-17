@@ -1,4 +1,12 @@
 {
+  "stylelint": {
+    "extends": [
+      "stylelint-config-standard"
+    ],
+    "rules": {
+      "media-feature-range-notation": "prefix"
+    }
+  },
   "htmlvalidate": {
     "extends": [
       "html-validate:recommended"

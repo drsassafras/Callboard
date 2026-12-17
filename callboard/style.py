@@ -77,6 +77,11 @@ The guide lists each look by what it is, with what it is now:
 * ``file <path>``: an image or font the app ships (the web folder's), by its SHA-256.
 
 A look that isn't in the guide, or isn't as the guide has it, or is in the guide but gone from the code, is flagged.
+What a look is, not how it's written: the same look written otherwise (rgba(0,0,0,.25) as rgb(0 0 0 / 25%), #FFFFFF as
+#fff, currentColor as currentcolor, url("x") as url(x), [type=text] as [type="text"], :before as ::before, a shorthand as
+its longhands, declarations that can't touch each other in another order…: same_look) isn't flagged, nor is a class,
+id or custom property renamed everywhere it's used, its rules as they were (renames: held to the approved look files,
+so a page or script still using the old name is still flagged). check says how many it took as the same.
 Only ``approve`` (and the review page's Approve buttons) writes the guide, and only for a sample made of exactly the
 looks that differ now (its fingerprint is kept in the guide with the date): the maintainer sees each look before it is
 allowed. It asks at a terminal and won't run without one, nor for an AI agent (callboard/human.py: its environment, or
@@ -102,6 +107,7 @@ sample.json.
 
 import ast
 import datetime
+import functools
 import hashlib
 import io
 import json
@@ -704,6 +710,450 @@ def looks(root: str | None = None) -> dict:
     return dict(sorted(found.items()))
 
 
+# ------------------------------------------------------------------ the same look, written otherwise
+# A look is what it draws, not how it's written: the maintainer's rule. Two ways of writing that a browser reads as
+# exactly the same thing are one look, so a rewrite that only changes the notation (rgba(0,0,0,.25) for
+# rgb(0 0 0 / 25%), #FFFFFF for #fff, currentColor for currentcolor, url("x") for url(x), [type=text] for
+# [type="text"], :before for ::before, (max-width:600px) for (width<=600px)…) is no change: compare holds both sides
+# to the same notation (same_look) before it says a look is new, changed or gone. And a name changed everywhere it's
+# used (a class, an id or a custom property renamed, every rule of it as it was) is no change either (renames).
+_CSS_WIDE = {"currentcolor", "transparent", "inherit", "initial", "unset", "revert", "revert-layer", "important"}
+_GENERIC_FONTS = {"serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "ui-serif", "ui-sans-serif",
+                  "ui-monospace", "ui-rounded", "emoji", "math", "fangsong"}
+_LENGTHS = {"px", "em", "rem", "ex", "ch", "vw", "vh", "vmin", "vmax", "cm", "mm", "in", "pt", "pc", "q", "lh", "rlh",
+            "svw", "svh", "lvw", "lvh", "dvw", "dvh", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax"}
+_MATHS = {"calc", "min", "max", "clamp", "round", "mod", "rem", "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
+          "pow", "sqrt", "hypot", "log", "exp", "abs", "sign"}
+_CSS_TOKEN = re.compile(r'''"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|url\((?:[^()"'\\]|\\.)*\)|url\(\s*(?:"[^"]*"|'[^']*')\s*\)|'''
+                        r'''#[0-9A-Fa-f]+(?![\w-])|-?-?[A-Za-z_][\w-]*\(?|(?:\d+\.?\d*|\.\d+)(?:[A-Za-z]+|%)?|\s+|.''', re.S | re.I)
+_RGB = re.compile(r"\brgba?\(([^()]*)\)", re.I)
+
+
+def _number(n: str) -> str:
+    """A number as written shortest and alike: 0.50 and .5 are 0.5, 10.0 is 10."""
+    if "." in n:
+        n = n.rstrip("0").rstrip(".")
+    n = n.lstrip("0") or "0"
+    return "0" + n if n.startswith(".") else n
+
+
+def _channel(s: str, scale: float) -> float | None:
+    try:
+        return float(s[:-1]) * scale / 100 if s.endswith("%") else float(s)
+    except ValueError:
+        return None
+
+
+def _color(r: float, g: float, b: float, a: float) -> str:
+    """A colour as one notation: #rrggbb when it's opaque, else rgba(r,g,b,alpha)."""
+    rgb = [max(0, min(255, round(x))) for x in (r, g, b)]
+    a = max(0.0, min(1.0, a))
+    if a >= 1:
+        return "#" + "".join(f"{x:02x}" for x in rgb)
+    return "rgba(" + ",".join(str(x) for x in rgb) + "," + _number(f"{round(a, 3):.3f}") + ")"
+
+
+def _hex(h: str) -> str:
+    d = h[1:].lower()
+    if len(d) in (3, 4):
+        d = "".join(c * 2 for c in d)
+    if len(d) not in (6, 8):
+        return h
+    return _color(int(d[0:2], 16), int(d[2:4], 16), int(d[4:6], 16), int(d[6:8], 16) / 255 if len(d) == 8 else 1)
+
+
+def _rgb(m: re.Match) -> str:
+    parts = [p for p in re.split(r"[\s,/]+", m.group(1).strip()) if p]
+    if len(parts) not in (3, 4) or not all(re.fullmatch(r"[+-]?(?:\d+\.?\d*|\.\d+)%?", p) for p in parts):
+        return m.group(0)   # (var(), none, a calc: as written)
+    r, g, b = (_channel(p, 255) for p in parts[:3])
+    alpha = _channel(parts[3], 1) if len(parts) == 4 else 1.0
+    if r is None or g is None or b is None or alpha is None:
+        return m.group(0)
+    return _color(r, g, b, alpha)
+
+
+def _top_split(text: str, seps: str) -> list[str]:
+    """``text`` cut at each of ``seps`` that isn't in a string or brackets; the separators kept, each a part of its own."""
+    out, cur, depth, quote, i = [], "", 0, "", 0
+    while i < len(text):
+        c = text[i]
+        if quote:
+            cur += c
+            if c == "\\" and i + 1 < len(text):
+                cur += text[i + 1]
+                i += 1
+            elif c == quote:
+                quote = ""
+        elif c in "\"'":
+            quote, cur = c, cur + c
+        elif c in "([":
+            depth, cur = depth + 1, cur + c
+        elif c in ")]":
+            depth, cur = max(0, depth - 1), cur + c
+        elif depth == 0 and c in seps:
+            out += [cur, c]
+            cur = ""
+        else:
+            cur += c
+        i += 1
+    return out + [cur]
+
+
+def _fonts(value: str) -> str:
+    """A list of font families as one notation: a family's name matches whatever its case and quotes, a generic
+    family (serif, monospace…) only unquoted."""
+    out = []
+    for written in _top_split(value, ",")[::2]:
+        item = written.strip()
+        if "(" in item:
+            out.append(item)
+        elif item.lower() in _GENERIC_FONTS:
+            out.append(item.lower())
+        else:
+            name = item[1:-1] if len(item) > 1 and item[0] == item[-1] and item[0] in "\"'" else item
+            out.append('"' + re.sub(r"\s+", " ", name).strip().lower() + '"')
+    return ",".join(out)
+
+
+def _value(prop: str, value: str) -> str:
+    """A declaration's value as one notation: its colours, numbers, keywords' case, urls and spaces."""
+    if prop == "unicode-range":
+        return value.strip().lower()
+    value = _RGB.sub(_rgb, value)
+    out: list[str] = []
+    stack: list[str] = []
+    toks = _CSS_TOKEN.findall(value)
+    for at, tok in enumerate(toks):
+        low = tok.lower()
+        if tok[0] in "\"'":
+            out.append(tok)
+        elif low.startswith("url("):
+            inner = tok[4:-1].strip()
+            if len(inner) > 1 and inner[0] == inner[-1] and inner[0] in "\"'":
+                inner = inner[1:-1]
+            out.append("url(" + inner + ")")
+        elif tok[0] == "#":
+            out.append(_hex(tok))
+        elif tok.endswith("("):
+            stack.append(low[:-1])
+            out.append(tok if tok.startswith("--") else low)
+        elif tok == "(":
+            stack.append("")
+            out.append(tok)
+        elif tok == ")":
+            if stack:
+                stack.pop()
+            out.append(tok)
+        elif re.match(r"-?-?[A-Za-z_]", tok):
+            out.append(low if low in _CSS_WIDE else tok)
+        elif tok[0].isdigit() or tok[0] == ".":
+            m = re.fullmatch(r"(\d+\.?\d*|\.\d+)([A-Za-z]+|%)?", tok)
+            if not m:
+                out.append(tok)
+                continue
+            n, unit = _number(m.group(1)), (m.group(2) or "").lower()
+            in_math = any(f in _MATHS for f in stack)
+            out.append("0" if n == "0" and unit in _LENGTHS and not in_math and not prop.startswith("--") else n + unit)
+        elif tok.isspace():   # (a space where it's needed: none beside a comma, slash or bracket, nor before !important)
+            nxt = toks[at + 1] if at + 1 < len(toks) else ""
+            if out and out[-1][-1:] not in ",/(!" and nxt[:1] not in (",", "/", ")", "!", ""):
+                out.append(" ")
+        else:
+            out.append(tok)
+    text = "".join(out)
+    if prop == "font-family" or (prop.startswith("--") and _top_split(text, ",")[-1].strip().lower() in _GENERIC_FONTS
+                                 and _top_split(text, ",")[-1].strip() != text.strip()):
+        imp = text.endswith("!important")
+        text = _fonts(text[:-10] if imp else text) + ("!important" if imp else "")
+    return text
+
+
+_FLEX_FLOW = {"row": 0, "row-reverse": 0, "column": 0, "column-reverse": 0, "nowrap": 1, "wrap": 1, "wrap-reverse": 1}
+_BOX = {"margin": ("margin-top", "margin-right", "margin-bottom", "margin-left"),
+        "padding": ("padding-top", "padding-right", "padding-bottom", "padding-left"),
+        "inset": ("top", "right", "bottom", "left")}
+_PAIRS = {"overflow": ("overflow-x", "overflow-y"), "gap": ("row-gap", "column-gap"),
+          "place-items": ("align-items", "justify-items"), "place-content": ("align-content", "justify-content"),
+          "place-self": ("align-self", "justify-self")}
+
+
+def _longhands(prop: str, value: str) -> list[tuple[str, str]]:
+    """A shorthand whose parts are plain (margin, padding, inset, overflow, gap, place-*, flex-flow), as its longhands
+    (what a linter's "redundant longhands" fix writes it as, or back); any other declaration, as it is. A var() can be
+    any number of values: as it is."""
+    imp = "!important" if value.endswith("!important") else ""
+    words = _top_split(value[: len(value) - len(imp)], " ")[::2]
+    if "var(" in value or not words or not all(words):
+        return [(prop, value)]
+    if prop in _BOX and len(words) <= 4:
+        t = words[0]
+        r = words[1] if len(words) > 1 else t
+        b = words[2] if len(words) > 2 else t
+        left = words[3] if len(words) > 3 else r
+        return [(p, v + imp) for p, v in zip(_BOX[prop], (t, r, b, left), strict=True)]
+    if prop in _PAIRS and len(words) <= 2:
+        return [(p, v + imp) for p, v in zip(_PAIRS[prop], (words[0], words[-1]), strict=True)]
+    if prop == "flex-flow" and len(words) <= 2 and all(w in _FLEX_FLOW for w in words) and len({_FLEX_FLOW[w] for w in words}) == len(words):
+        got = {_FLEX_FLOW[w]: w for w in words}
+        return [("flex-direction", got.get(0, "row") + imp), ("flex-wrap", got.get(1, "nowrap") + imp)]
+    return [(prop, value)]
+
+
+# Declarations of different properties that can't touch each other may be written in any order; of properties that
+# can (a shorthand and its parts, a property and its logical twin), only in theirs. So each family below keeps its order
+# and the families are put in one: more than one property in a family where they don't overlap only keeps their order.
+_FAMILY = {"top": "inset", "right": "inset", "bottom": "inset", "left": "inset", "width": "size", "height": "size",
+           "inline": "size", "block": "size", "row": "gap", "column": "gap", "gap": "gap", "columns": "gap",
+           "line": "font", "place": "align", "justify": "align", "text": "white", "word": "overflow", "page": "break",
+           "alignment": "vertical", "baseline": "vertical", "dominant": "vertical"}
+
+
+def _family(prop: str) -> str:
+    if prop.startswith("--"):
+        return prop
+    bare = re.sub(r"^-[a-z]+-", "", prop)
+    if bare.startswith("grid") and bare.endswith("gap"):
+        return "gap"
+    first = bare.split("-", 1)[0]
+    return _FAMILY.get(first, first)
+
+
+def _declaration(decl: str) -> list[str]:
+    decl = decl.strip()
+    head, colon, value = decl.partition(":")
+    if not colon or "(" in head or "[" in head:
+        return [decl]
+    prop = head.strip()
+    prop = prop if prop.startswith("--") else prop.lower()
+    return [f"{p}:{v}" for p, v in _longhands(prop, _value(prop, value))]
+
+
+def _block(decls: list[str]) -> list[str]:
+    """A rule's declarations in one order: by family, each family's in its own (above); with all: as written."""
+    props = [d.split(":", 1)[0] for d in decls]
+    if "all" in props:
+        return decls
+    return [d for _, d in sorted(enumerate(decls), key=lambda x: (_family(props[x[0]]), x[0]))]
+
+
+def _declarations(body: str, keyframes: bool = False) -> str:
+    """A look's declarations (several rules' joined by " ‖ ", a @keyframes' steps in their braces) as one notation."""
+    parts = _top_split(body.replace(" ‖ ", "‖"), ";{}‖")
+    out: list[str] = []
+    run: list[str] = []
+    for i, part in enumerate(parts):
+        if part == ";":
+            continue
+        if part in ("{", "}", "‖"):
+            out += [";".join(_block(run)), part] if run else [part]
+            run = []
+        elif i + 1 < len(parts) and parts[i + 1] == "{":   # (a step's selector: from is 0%, to is 100%)
+            if run:
+                out.append(";".join(_block(run)))
+                run = []
+            sel = ",".join({"from": "0%", "to": "100%"}.get(s.strip().lower(), s.strip()) for s in part.split(","))
+            out.append(sel if keyframes else part.strip())
+        elif part.strip():
+            run += _declaration(part)
+    if run:
+        out.append(";".join(_block(run)))
+    return "".join(out)
+
+
+_ATTR = re.compile(r"""\[\s*([\w-]+)\s*([~|^$*]?=)\s*(?:"([^"]*)"|'([^']*)'|([^\]\s"']+))\s*([iIsS])?\s*\]""")
+
+
+def _canon_selector(sel: str) -> str:
+    sel = _ATTR.sub(lambda m: "[" + m.group(1) + m.group(2) + '"' + next(g for g in m.groups()[2:5] if g is not None)
+                    + '"' + (" " + m.group(6).lower() if m.group(6) else "") + "]", sel)
+    return re.sub(r"(?<!:):(before|after|first-line|first-letter)\b", r"::\1", sel, flags=re.I)
+
+
+def _canon_media(head: str) -> str:
+    for dim in ("width", "height"):
+        head = re.sub(rf"\(\s*{dim}\s*<=\s*([^()\s<>=]+)\s*\)", rf"(max-{dim}:\1)", head)
+        head = re.sub(rf"\(\s*{dim}\s*>=\s*([^()\s<>=]+)\s*\)", rf"(min-{dim}:\1)", head)
+        head = re.sub(rf"\(\s*([^()\s<>=]+)\s*>=\s*{dim}\s*\)", rf"(max-{dim}:\1)", head)
+        head = re.sub(rf"\(\s*([^()\s<>=]+)\s*<=\s*{dim}\s*\)", rf"(min-{dim}:\1)", head)
+    return head
+
+
+@functools.lru_cache(maxsize=65536)
+def same_look(key: str, value: str) -> tuple[str, str]:
+    """A look as one notation (key, value): what two ways of writing the same look both come to. Only a stylesheet's
+    rules and inline styles are written more than one way; every other look is as it is."""
+    kind = key.split(" ", 1)[0]
+    if kind == "inline":
+        return "inline " + _declarations(key[len("inline "):]), value
+    if kind != "css":
+        return key, value
+    where, bar, sel = key[4:].rpartition(" | ")
+    if not bar:
+        where, sel = "", key[4:]
+    if sel.startswith("@"):
+        where, sel = (where + " " + sel).strip(), ""
+    canon = "css " + " | ".join(x for x in (_canon_media(where), _canon_selector(sel)) if x)
+    return canon, _declarations(value, keyframes="@keyframes" in where)
+
+
+# A name changed everywhere it's used: .s-x_y written .s-x-y, --P written --path-len. Found in the looks (a look gone and
+# one new, or one changed, alike but for the names in them), and held to the code that uses the names (the scripts,
+# pages and theme file: _uses): a rename only where no code uses the old name now, as many uses of the new one are
+# there as there were of the old, and nothing had the new name before. So a script or page still drawing with the old
+# name (where its look would be lost), or one renamed only in part, or a name that was already some other look's, is
+# flagged as ever. A name no code used is the stylesheets' alone.
+_CLASS_NAME = re.compile(r"(?<=[.#])-?[A-Za-z_][\w-]*")
+_PROP_NAME = re.compile(r"(?<![\w-])--[\w-]+")
+_CLASS_ATTR = re.compile(r'(\sclass=")([^"]*)(")')
+_CODE_FILES = (".js", ".mjs", ".html", ".htm", ".py", ".svg")
+_NAMED = re.compile(r"""\b(?:class|id)\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.I)
+_A_NAME = re.compile(r"-?[A-Za-z_][\w-]*")
+_NAME_LIST = re.compile(r"\s*-?[A-Za-z_][\w-]*(?:\s+-?[A-Za-z_][\w-]*)*\s*")
+_GIVES_NAME = re.compile(r"(?:classList\.\w+|getElementById|toggleClass|addClass|removeClass|hasClass)\(\s*$|(?:className|\bid)\s*\+?=\s*$")
+_SELECTOR = re.compile(r"[\w\s.#\[\]=\"':>+~,()*-]+")
+
+
+@functools.lru_cache(maxsize=65536)
+def _names(key: str, value: str) -> tuple[str, tuple[str, ...]]:
+    """A look with its names (classes, ids and custom properties) taken out: (what's left, the names in order)."""
+    names: list[str] = []
+
+    def take(m: re.Match) -> str:
+        names.append(m.group(0))
+        return "\0"
+    kind = key.split(" ", 1)[0]
+    if kind == "css":
+        head, bar, sel = key.rpartition(" | ")
+        if not bar:
+            head, bar, sel = "css", " ", key[4:]
+        if not sel.startswith("@"):
+            sel = _CLASS_NAME.sub(take, sel)
+        key = head + bar + sel
+    elif kind in ("svg", "sized"):
+        key = _CLASS_ATTR.sub(lambda m: m.group(1) + re.sub(r"[^\s…]+", take, m.group(2)) + m.group(3), key)
+    key = _PROP_NAME.sub(take, key)
+    return key + "\n" + _PROP_NAME.sub(take, value), tuple(names)
+
+
+def _renamed(key: str, value: str, renames: dict) -> tuple[str, str]:
+    """A look with its names renamed."""
+    skeleton, names = _names(key, value)
+    for n in names:
+        skeleton = skeleton.replace("\0", "\1" + renames.get(n, n), 1)
+    k, _, v = skeleton.replace("\1", "").partition("\n")
+    return k, v
+
+
+def _strings(rel: str, text: str) -> list[tuple[str, str]]:
+    """The strings a file of code has, each with what comes before it: a script's (Translations' JavaScript tokenizer),
+    a Python file's, a page's attributes (its own <style> left out)."""
+    if rel.endswith((".js", ".mjs")):
+        try:
+            return [(text[max(0, t[2] - 40):t[2]], t[1]) for t in _i18n.js_tokens(text) if t[0] == "str"]
+        except (IndexError, ValueError):   # (a script it can't read through: every quoted run, as written)
+            pass
+    elif rel.endswith(".py"):
+        try:
+            return [("", t.string) for t in tokenize.generate_tokens(io.StringIO(text).readline) if t.type == tokenize.STRING]
+        except (tokenize.TokenError, SyntaxError):
+            pass
+    text = re.sub(r"<style\b.*?</style>", "", text, flags=re.S | re.I)
+    return [(text[max(0, m.start() - 40):m.start()], m.group(0)[1:-1]) for m in re.finditer(r'"[^"\n]*"|\'[^\'\n]*\'', text)]
+
+
+def _uses(rel: str, text: str, into: dict) -> dict:
+    """Each use the code of a file makes of a class or id (in a class="…" or id="…", a string of class names, one given
+    to classList, getElementById…, or a selector) or of a custom property (--name, wherever it is), counted into ``into``."""
+    for w in _PROP_NAME.findall(text):
+        into[w] = into.get(w, 0) + 1
+    for before, s in _strings(rel, text):
+        names = [w for m in _NAMED.finditer(s) for w in (m.group(1) or m.group(2) or "").split()]
+        if _NAME_LIST.fullmatch(s) and (len(s.split()) > 1 or s != s.strip() or _GIVES_NAME.search(before)):
+            names += s.split()
+        if _SELECTOR.fullmatch(s) and re.search(r"[.#][A-Za-z_-]", s):
+            names += re.findall(r"[.#](-?[A-Za-z_][\w-]*)", s)
+        for w in names:
+            if _A_NAME.fullmatch(w):
+                into[w] = into.get(w, 0) + 1
+    return into
+
+
+def _words(texts: list[str]) -> dict:
+    count: dict = {}
+    for t in texts:
+        for w in re.findall(r"[\w-]+", t):
+            count[w] = count.get(w, 0) + 1
+    return count
+
+
+_APPROVED_USES: dict = {}
+
+
+def _approved_uses(files: dict, repo: str) -> tuple[dict, dict] | None:
+    """The approved look files' uses of the names (_uses), and how often each word is in them at all (stylesheets
+    too). Read out of git once for each set of them; None when git here hasn't got them all."""
+    at = (repo, tuple(sorted(files.items())))
+    if at not in _APPROVED_USES:
+        uses: dict = {}
+        texts = []
+        for rel, blob in sorted(files.items()):
+            if not str(rel).endswith(_CODE_FILES + (".css",)):
+                continue
+            got = subprocess.run(["git", "-C", repo, "cat-file", "blob", str(blob)], capture_output=True, timeout=60) if _BLOB.match(str(blob)) else None
+            if got is None or got.returncode:
+                _APPROVED_USES[at] = None   # (a file git here hasn't got: no way to tell a rename)
+                break
+            texts.append(got.stdout.decode("utf-8", "replace"))
+            if str(rel).endswith(_CODE_FILES):
+                _uses(str(rel), texts[-1], uses)
+        else:
+            _APPROVED_USES[at] = (uses, _words(texts))
+    return _APPROVED_USES[at]
+
+
+def _current_uses(root: str) -> dict:
+    uses: dict = {}
+    for rel in look_files(root):
+        if rel.endswith(_CODE_FILES):
+            with open(own_file(root, rel), encoding="utf-8", errors="replace") as f:
+                _uses(rel, f.read(), uses)
+    return uses
+
+
+def renames(approved: dict, now: dict, diff: dict, files: dict | None = None, root: str = ROOT) -> dict:
+    """The names changed everywhere they're used ({old: new}) that the looks of ``diff`` (compare's) differ by. ``files``:
+    the approved look files (the guide's: path -> blob id) the old names are counted in; none, no renames."""
+    pairs = [(k, v, k, v2) for k, (v, v2) in diff["changed"].items()]
+    shape_new: dict = {}
+    for k, v in diff["new"].items():
+        shape_new.setdefault(_names(*same_look(k, v))[0], []).append((k, v))
+    for k, v in diff["gone"].items():
+        pairs += [(k, v, k2, v2) for k2, v2 in shape_new.get(_names(*same_look(k, v))[0], [])]
+    found: dict = {}
+    for k, v, k2, v2 in pairs:
+        a, b = _names(*same_look(k, v)), _names(*same_look(k2, v2))
+        if a[0] != b[0] or len(a[1]) != len(b[1]):
+            continue
+        for x, y in zip(a[1], b[1], strict=True):
+            if x != y:
+                found.setdefault(x, set()).add(y)
+    if not found or not files:
+        return {}
+    once = {x: next(iter(ys)) for x, ys in found.items() if len(ys) == 1}
+    once = {x: y for x, y in once.items() if list(once.values()).count(y) == 1 and y not in found}
+    if not once:
+        return {}
+    got = _approved_uses(files, root)
+    if got is None:
+        return {}
+    before, anywhere = got
+    after = _current_uses(root)
+    in_looks_now = set().union(*(_names(k, v)[1] for k, v in now.items())) if now else set()
+    return {x: y for x, y in once.items() if x not in in_looks_now and not after.get(x) and not anywhere.get(y)
+            and before.get(x, 0) == after.get(y, 0)}
+
+
 # ------------------------------------------------------------------ the guide
 def seal(items: dict, files: dict | None = None) -> str:
     """The guide's seal: its looks and, once it keeps them, the approved look files' ids (``files``). An unkeyed hash:
@@ -720,13 +1170,46 @@ def load_guide(path: str = GUIDE) -> dict:
         return json.load(f)
 
 
-def compare(approved: dict, now: dict) -> dict:
-    """What differs from the guide: {"new": {look: now}, "changed": {look: [approved, now]}, "gone": {look: approved}}."""
-    return {
-        "new": {k: v for k, v in now.items() if k not in approved},
-        "changed": {k: [approved[k], v] for k, v in now.items() if k in approved and approved[k] != v},
-        "gone": {k: v for k, v in approved.items() if k not in now},
-    }
+def compare(approved: dict, now: dict, files: dict | None = None, root: str = ROOT) -> dict:
+    """What differs from the guide: {"new": {look: now}, "changed": {look: [approved, now]}, "gone": {look: approved}}.
+    A look written otherwise (same_look) or renamed everywhere it's used (renames) is the same look: no difference.
+    ``files``: the approved look files the renames are held to (the guide's, where it isn't said)."""
+    diff = _compare(approved, now, {})
+    if any(diff.values()):
+        if files is None:
+            files = load_guide().get("files") if os.path.exists(GUIDE) else None
+        names = renames(approved, now, diff, files, root)
+        if names:
+            diff = _compare(approved, now, names)
+    return diff
+
+
+def _compare(approved: dict, now: dict, names: dict) -> dict:
+    def index(looks_: dict, rename: bool) -> dict:
+        out: dict = {}
+        for key, value in looks_.items():
+            ck, cv = same_look(*(_renamed(key, value, names) if rename and names else (key, value)))
+            out.setdefault(ck, set()).add(cv)
+        return out
+    was, is_ = index(approved, True), index(now, False)
+
+    def held(k, v, idx, rename=False):
+        if rename and names:
+            k, v = _renamed(k, v, names)
+        ck, cv = same_look(k, v)
+        return cv in idx.get(ck, ())
+    diff: dict = {"new": {}, "changed": {}, "gone": {}}
+    for k, v in now.items():
+        if (k in approved and approved[k] == v) or held(k, v, was):
+            continue
+        if k in approved:
+            diff["changed"][k] = [approved[k], v]
+        else:
+            diff["new"][k] = v
+    for k, v in approved.items():
+        if k not in now and not held(k, v, is_, True):
+            diff["gone"][k] = v
+    return diff
 
 
 def fingerprint(diff: dict) -> str:
@@ -738,7 +1221,7 @@ def pending(guide: dict | None = None, now: dict | None = None) -> dict:
     """What waits for approval — every look new, changed or gone since the guide (compare's) — as check, the board's
     line and review all take it: what check flags, review shows."""
     guide = (load_guide() if os.path.exists(GUIDE) else {}) if guide is None else guide
-    return compare(guide.get("looks", {}), looks() if now is None else now)
+    return compare(guide.get("looks", {}), looks() if now is None else now, guide.get("files", {}))
 
 
 MADE_WITH = (devpage.__file__, os.path.abspath(__file__), os.path.join(HERE, "style-sample.js"), os.path.join(HERE, "still.js"))
@@ -1098,7 +1581,7 @@ def keep_unchanged(now: dict | None = None, keep=None) -> list[str]:
     if not found or any(STALE_FILE not in p for p in found):
         return []
     current = looks() if now is None else now
-    if any(compare(guide.get("looks", {}), current).values()):
+    if any(compare(guide.get("looks", {}), current, guide.get("files", {})).values()):
         return []
     kept = [p.split("'s files has ", 1)[1].split(" as ", 1)[0] for p in found]
     write_guide(current, {"date": datetime.date.today().isoformat(), "files": "kept again", "looks": 0,
@@ -1377,7 +1860,7 @@ def _sample(out: str, before: str | None, shown: str, live=None, stop=None) -> i
         _moved("the Before: the approved app, from git")
         tree = before_tree(src, tmp, approved) if src else None
         steps.draw("the Before ready")
-        off = compare(approved, looks(tree)) if tree else None   # (where the Before isn't quite as the guide has it)
+        off = compare(approved, looks(tree), root=tree) if tree else None   # (where the Before isn't quite as the guide has it)
         items = []
         for state in ("new", "changed", "gone"):
             for look, v in diff[state].items():
@@ -2191,7 +2674,7 @@ def approve(out: str = SAMPLE, ask=None, guide_path: str = GUIDE, now: dict | No
     ask = human.ask if ask is None else ask
     before = load_guide(guide_path) if os.path.exists(guide_path) else {}
     current = looks() if now is None else now
-    diff = compare(before.get("looks", {}), current)
+    diff = compare(before.get("looks", {}), current, before.get("files", {}))
     count = sum(len(v) for v in diff.values())
     if not count:
         stale = [p for p in (files_problems(before) if before.get("files") and guide_path == GUIDE else []) if STALE_FILE in p]
@@ -2288,7 +2771,7 @@ def approve_looks(items: list, ids, now: dict, guide_path: str = GUIDE, keep=Non
     as the sample showed it. (approved ids, {refused id: why})."""
     before = load_guide(guide_path) if os.path.exists(guide_path) else {}
     looks_ = dict(before.get("looks", {}))
-    diff = compare(looks_, now)
+    diff = compare(looks_, now, before.get("files", {}))
     by_id = {it["id"]: it for it in items}
     done, refused, already = [], {}, []
     for i in ids:
@@ -2312,9 +2795,12 @@ def approve_looks(items: list, ids, now: dict, guide_path: str = GUIDE, keep=Non
     if done:
         fp = fingerprint({st: {it["look"]: diff[it["state"]][it["look"]] for it in (by_id[i] for i in done) if it["state"] == st}
                           for st in ("new", "changed", "gone")})
-        write_guide(looks_, {"date": datetime.date.today().isoformat(), "sample": fp, "looks": len(done), "on": on},
+        whole = not any(compare(looks_, now, before.get("files", {})).values())   # all of it approved: the app as it is now is the next Before
+        # (and the guide has its looks as they're written now: one kept as it was written before, the same look written
+        # otherwise or renamed, would be held to the new files as gone)
+        write_guide(dict(now) if whole else looks_, {"date": datetime.date.today().isoformat(), "sample": fp, "looks": len(done), "on": on},
                     guide_path, before)
-        if not any(compare(looks_, now).values()):   # all of it approved: the app as it is now is the next Before
+        if whole:
             if keep is None and guide_path == GUIDE:
                 keep = keep_approved
             if keep:
@@ -2606,6 +3092,10 @@ def main(argv: list[str]) -> int:
         found = problems(now=now)
         diff = pending(now=now)
         waiting = sum(len(v) for v in diff.values())
+        approved = load_guide().get("looks", {}) if os.path.exists(GUIDE) else {}
+        same = sum(approved.get(k) != v for k, v in now.items()) + sum(k not in now for k in approved) - waiting
+        if same > 0:   # (written otherwise or renamed, as the guide has them: not flagged, but said)
+            print(f"{same} look{'s' if same != 1 else ''} only written otherwise or renamed: the same as the style guide has them, not flagged.")
         made = made_by(diff) if waiting and os.environ.get("CALLBOARD_SAMPLE") != "0" else None
         if feeding():   # (on callboard's board: its bar — every look compared with the guide, by this process alone; or,
             # the looks waiting already in a sample, that sample and the workers that made it)
