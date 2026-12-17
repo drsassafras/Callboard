@@ -26,7 +26,8 @@ What it reads:
     [dhtml] plan       a command of the project's that prints, as JSON, what else there is to check: {"files": [{"path",
                        "as"}]} (files it made in $CALLBOARD_WEB_OUT: a page as the app draws it, a script the server
                        makes) and {"a11y": {"servers", "pages", "wait_for", "settle"}} (the pages the accessibility check
-                       draws: callboard/webcheck.js's axe); without one, axe-core draws each .html file as it is.
+                       draws: callboard/webcheck.js's axe, and html-validate where html_as_drawn is on); without one,
+                       axe-core draws each .html file as it is.
     [dhtml] <standard> the rule sets of callboard/standards.toml that are DHTML's (``tool = "webcheck"``), each a toggle:
                        inline_scripts, ESLint on the script inside each page's <script> tags too; js_conventions,
                        js_likely_bugs, ESLint's rules (and a plugin's) laid over the project's own: a rule
@@ -93,6 +94,13 @@ def inline(rules) -> bool:
     """Whether ESLint reads the script inside each page's <script> tags too (a standard that's on says ``inline``)."""
     cat = standards.catalog("webcheck")
     return any(cat[k].get("inline") for k in standards_on(rules))
+
+
+def as_drawn(rules) -> bool:
+    """Whether html-validate reads each page the accessibility check draws, as it's drawn, too (a standard that's on
+    says ``drawn``)."""
+    cat = standards.catalog("webcheck")
+    return any(cat[k].get("drawn") for k in standards_on(rules))
 
 
 def package_folder(rules) -> str:
@@ -315,7 +323,7 @@ def tool_run(key: str, job: dict, pinned) -> Outcome:
     # (what it's done with, as it goes: the bar; a tool that only reads files, with nothing it reads changed since its
     # last run here, says that run's answer again and isn't run — the shared code's, checks.json_out)
     got, run = checks.json_out(["node", HARNESS, key, path], timeout=TOOL_TIMEOUT, streaming=True, unless=job["scratch"],
-                               kept=(f"webcheck-{key}", lambda: tool_reads(key, sent, job["scratch"])) if key in KEPT else None)
+                               kept=(f"webcheck-{key}", lambda: tool_reads(key, sent, job["scratch"])) if key in KEPT and not job.get("drawer") else None)   # (pages it draws: read anew, as axe-core's are)
     if not isinstance(got, dict):
         return Outcome(name, "", None, f"{name} didn't run: {checks.last_line(run)}")
     if got.get("error"):
@@ -344,8 +352,17 @@ def typescript(job: dict) -> Outcome:
 
 
 def htmlvalidate(job: dict) -> Outcome:
-    """html-validate on the pages."""
-    return tool_run("htmlvalidate", job, lambda: checks.packages("htmlvalidate"))
+    """html-validate on the pages; with html_as_drawn, on each page as Chromium draws it too — by the accessibility
+    check's Playwright (its install: the project's own, else callboard's at its pin), its pages at once borrowed as
+    axe-core's are."""
+    if not (job.get("drawn") and (job.get("a11y") or {}).get("pages")):
+        return tool_run("htmlvalidate", job, lambda: checks.packages("htmlvalidate"))
+    drawer, why = own_install("axe", job["package"], job["folder"], lambda: checks.packages("axe"))
+    if not drawer:
+        return Outcome(TOOLS["htmlvalidate"][0], "", None, f"{TOOLS['htmlvalidate'][0]} can't draw the pages: {why}")
+    from callboard import budget
+    with budget.Borrowed(job["workers"]) as held:
+        return tool_run("htmlvalidate", dict(job, workers=held.count, drawer=drawer), lambda: checks.packages("htmlvalidate"))
 
 
 def axe(job: dict) -> Outcome:
@@ -478,6 +495,7 @@ def main() -> int:
                # its run's options, the page checks' when they're run here: the checks to leave out, how long each page is watched)
                "flags": {"typescript": toolsettings.flags("typescript", tool_layers)},
                "inline": inline(rules),   # (ESLint and TypeScript on each page's own script too: standards.toml's inline)
+               "drawn": as_drawn(rules),   # (html-validate on each page as Chromium draws it too: standards.toml's drawn)
                "standards": standard_rules(rules, package),   # (the rules the standards that are on lay over each tool's own)
                "axe": toolsettings.overrides("axe", tool_layers),
                "skip": (toolsettings.in_effect(tool_layers).get("pages_skip") or {}).get("value")}
@@ -492,7 +510,7 @@ def main() -> int:
             return [f for f in files if f.endswith(ends(key))]
 
         def any_of(key: str) -> bool:
-            return any(f["path"].endswith(ends(key)) for f in every)
+            return any(f["path"].endswith(ends(key)) for f in every) or (key == "htmlvalidate" and bool(job["drawn"] and a11y.get("pages")))
 
         # (the tools the project has on, each only where it has something to read: a project with no page has no
         # html-validate to run, one with no jsconfig no TypeScript; the accessibility check where it's ticked)

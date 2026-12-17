@@ -1,5 +1,6 @@
 {"commands": [
   {"name": "python3 tests/pagechecks_server.py", "run": ["{python}", "tests/pagechecks_server.py"]},
+  {"name": "python3 tests/webplan.py", "run": ["{python}", "tests/webplan.py"]},
   {"name": "callboard", "run": ["bin/callboard"]},
   {"name": "callboard tool board", "run": ["{python}", "callboard/board.py"]},
   {"name": "callboard tool audit", "run": ["{python}", "callboard/audit.py"]},

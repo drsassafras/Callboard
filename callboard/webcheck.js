@@ -10,6 +10,7 @@
 // (the browsers, a Browserslist query), "graceful" (what a target lacks but the pages can do without: {feature: why}; a CSS feature by its caniuse name, a
 // page's by its MDN path (html.…), a script's as js.<what the script asks for>),
 // "settings" (the tool's own, from the project's package.json), "inline" (ESLint reads each page's own script too),
+// "drawn" (html-validate reads each of the "a11y" pages as Chromium draws it too, by the Playwright in "drawer"),
 // "standards" (the rules the standards that are on lay over ESLint's own: {"eslint": {"rules", "plugins"}}), and for TypeScript "tsconfig", for axe-core "a11y".
 // What it prints: one JSON object, {"version", "findings": [{"path", "line", "col", "severity", "message", "code"}]}
 // or {"error": why it couldn't run}. Nothing here decides what a finding is held as: callboard.toml's rules do.
@@ -19,7 +20,7 @@
 // for them: a newer feature it rewrites for them is one the CSS can use). ESLint reads the scripts (its recommended
 // checks; no feature a target lacks: eslint-plugin-compat), and with "inline" the script in each page's <script> tags,
 // said at the page's own lines. html-validate reads the pages (its standard checks; no
-// element, attribute or input type a target lacks: MDN's data). TypeScript checks the scripts the project's jsconfig or
+// element, attribute or input type a target lacks: MDN's data), and with "drawn" each page as the browser drew it. TypeScript checks the scripts the project's jsconfig or
 // tsconfig names. axe-core (its standard rules, none turned off) reads each page drawn in Chromium by Playwright, and
 // the page checks (pages) use each page as a person would, there too.
 "use strict";
@@ -380,7 +381,8 @@ function compatPlugin() {
 async function htmlvalidate() {
   const { HtmlValidate } = need("html-validate");
   const own = { extends: ["html-validate:standard"], rules: {}, ...(JOB.settings.htmlvalidate || {}) };
-  const hv = new HtmlValidate({ ...own, plugins: [compatPlugin()], rules: { ...own.rules, "web-compat/compat": JOB.nocompat ? "off" : "error" } });
+  const config = { ...own, plugins: [compatPlugin()], rules: { ...own.rules, "web-compat/compat": JOB.nocompat ? "off" : "error" } };
+  const hv = new HtmlValidate(config);
   const found = [];
   for (const file of filesOf(".html", ".htm")) {
     const report = await hv.validateFile(file.path);
@@ -389,7 +391,40 @@ async function htmlvalidate() {
     }
     seen(file);
   }
+  if (JOB.drawn && ((JOB.a11y || {}).pages || []).length) {
+    const got = await asDrawn(new HtmlValidate({ ...config, rules: { ...config.rules, ...Object.fromEntries(AS_WRITTEN.map((r) => [r, "off"])) } }));
+    if (got.error) return { version: versionOf("html-validate"), error: got.error };
+    found.push(...got.findings);
+  }
   return { version: versionOf("html-validate"), findings: found };
+}
+
+// What a drawn page can't say, as the browser writes its document out (the same for every page, whatever its source
+// says): how it was written — the doctype's case, a boolean attribute's ="" or an empty one's, quotes, case, a void
+// element's slash, spacing — and a style a script set (element.style: the page's CSS through the CSSOM, which its
+// Content-Security-Policy allows, written out as a style="…"). Its file is read as written, with all of them.
+const AS_WRITTEN = ["doctype-style", "attribute-boolean-style", "attribute-empty-style", "attr-quotes", "attr-case", "element-case", "void-style",
+  "no-trailing-whitespace", "attr-delimiter", "no-inline-style"];
+
+// Each of the job's "a11y" pages as Chromium draws it (drawEach: as axe-core reads them), its script run and what it
+// paints painted, read by html-validate as the browser has the document then — the HTML a page's script makes, which no
+// file holds. A finding is the rule, the element (its selector: the drawn page's lines are the browser's, not the
+// project's) and the pages it's on, as axe-core's are.
+async function asDrawn(hv) {
+  const found = new Map();   // rule + element + message -> { m, where: [] }
+  const got = await drawEach(JOB.a11y || {}, async (p, label) => {
+    const html = await p.evaluate(() => { const d = globalThis.document; return (d.doctype ? `<!DOCTYPE ${d.doctype.name}>\n` : "") + d.documentElement.outerHTML; });
+    const report = await hv.validateString(html, label);
+    for (const r of report.results) for (const m of r.messages) {
+      const key = `${m.ruleId}\t${m.selector || ""}\t${m.message}`;
+      if (!found.has(key)) found.set(key, { m, where: [] });
+      found.get(key).where.push(label);
+    }
+  });
+  if (got.error) return got;
+  const list = [...found.values()].sort((a, b) => String(a.m.ruleId).localeCompare(String(b.m.ruleId)) || String(a.m.selector).localeCompare(String(b.m.selector)));
+  return { findings: list.map(({ m, where }) => ({ path: "", line: 0, col: 0, severity: SEVERITY[m.severity] || "error",
+    message: `${m.selector || "the page"}: ${m.message} (as drawn) on ${shownPages(where)}`, code: m.ruleId || "" })) };
 }
 
 // ---------------------------------------------------------------- axe-core
@@ -415,25 +450,29 @@ function axeOptions() {
   return opts;
 }
 
-async function axe() {
-  const plan = JOB.a11y || {};
-  const { chromium } = need("playwright");
-  const source = fs.readFileSync(from.resolve("axe-core/axe.min.js"), "utf8");
+// Each page of a plan ({"servers", "pages", "wait_for", "settle"}: the job's "a11y") drawn in Chromium by Playwright,
+// its servers started first, and visit(page, label) run on it once it's drawn and has settled — what axe-core and
+// html-validate's pages as drawn read alike. A page that never shows its "wait_for" isn't visited: what's read of it
+// would only be a page not drawn yet, so the run says which pages didn't draw and that it didn't run. {"pages": how many
+// were visited} or {"error"}.
+async function drawEach(plan, visit) {
+  // (Playwright from the job's "drawer" where the tool reading the pages isn't the one that draws them — html-validate's,
+  // with the accessibility check's install — else the tool's own)
+  const { chromium } = JOB.drawer ? createRequire(path.join(JOB.drawer, "x.js"))("playwright") : need("playwright");
   let browser;
   try {
     browser = await chromium.launch(JOB.chromium ? { executablePath: JOB.chromium } : {});
   } catch (e) {
-    return { error: `Chromium won't start for Playwright ('npx --prefix ${JOB.packages} playwright install chromium', or CALLBOARD_CHROMIUM: a Chromium of this computer's): ${String(e.message || e).split("\n")[0]}` };
+    return { error: `Chromium won't start for Playwright ('npx --prefix ${JOB.drawer || JOB.packages} playwright install chromium', or CALLBOARD_CHROMIUM: a Chromium of this computer's): ${String(e.message || e).split("\n")[0]}` };
   }
   const servers = {};
-  const found = new Map();   // rule + element -> { id, el, impact, help, where: [] }
   let pages = 0;
-  const undrawn = [];   // (the pages that never drew: not checked)
+  const undrawn = [];   // (the pages that never drew: not visited)
   try {
     for (const [name, spec] of Object.entries(plan.servers || {})) servers[name] = await startServer(name, spec);
     const jobs = plan.pages || [];
     const one = async (job) => {
-      // bypassCSP: a page may forbid inline scripts, and axe-core is put in the page as one
+      // bypassCSP: a page may forbid inline scripts, and what reads it (axe-core) is put in the page as one
       const ctx = await browser.newContext({ colorScheme: job.scheme === "dark" ? "dark" : "light", bypassCSP: true, viewport: { width: 1280, height: 900 } });
       try {
         if (job.storage) {
@@ -441,23 +480,14 @@ async function axe() {
         }
         const p = await ctx.newPage();
         await p.goto(job.url || `${servers[job.server].url}${job.path}`);
-        // the page drawn (slower on a busy machine), then what it paints on the next frames; a page that never draws
-        // isn't checked (axe-core would only report it unfinished): it's named, and the run didn't run
+        // the page drawn (slower on a busy machine), then what it paints on the next frames
         if (plan.wait_for && !(await p.waitForSelector(plan.wait_for, { timeout: 30000 }).then(() => true, () => false))) {
           undrawn.push(job.label || job.url || job.path);
           part(pages + undrawn.length, jobs.length);
           return;
         }
         if (plan.settle) await p.waitForTimeout(plan.settle);
-        await p.addScriptTag({ content: source });
-        // (run in the page, not here: what it reads is the page's, through globalThis)
-        const got = await p.evaluate(async (opts) => (await globalThis.axe.run(globalThis.document, opts)).violations
-          .map((v) => ({ id: v.id, impact: v.impact, help: v.help, nodes: v.nodes.map((n) => n.target.join(" ")) })), axeOptions());
-        for (const v of got) for (const el of v.nodes) {
-          const key = `${v.id}\t${el}`;
-          if (!found.has(key)) found.set(key, { id: v.id, el, impact: v.impact, help: v.help, where: [] });
-          found.get(key).where.push(job.label || job.url || job.path);
-        }
+        await visit(p, job.label || job.url || job.path);
         pages++;
         part(pages + undrawn.length, jobs.length);   // (each page as it's drawn and read)
       } finally {
@@ -473,15 +503,31 @@ async function axe() {
     await browser.close();
     for (const s of Object.values(servers)) s.stop();
   }
-  if (undrawn.length) {
-    const shown = undrawn.slice(0, 3).join(", ") + (undrawn.length > 3 ? ` and ${undrawn.length - 3} more` : "");
-    return { version: versionOf("axe-core"), error: `${undrawn.length} of ${(plan.pages || []).length} pages never drew (no ${plan.wait_for} in 30 seconds: a busy computer, or a page that doesn't draw): ${shown}` };
-  }
+  if (undrawn.length) return { error: `${undrawn.length} of ${(plan.pages || []).length} pages never drew (no ${plan.wait_for} in 30 seconds: a busy computer, or a page that doesn't draw): ${shownPages(undrawn)}` };
+  return { pages };
+}
+
+// (the pages a finding is on: the first three by name, the rest counted)
+const shownPages = (where) => where.slice(0, 3).join(", ") + (where.length > 3 ? ` and ${where.length - 3} more` : "");
+
+async function axe() {
+  const source = fs.readFileSync(from.resolve("axe-core/axe.min.js"), "utf8");
+  const found = new Map();   // rule + element -> { id, el, impact, help, where: [] }
+  const got = await drawEach(JOB.a11y || {}, async (p, label) => {
+    await p.addScriptTag({ content: source });
+    // (run in the page, not here: what it reads is the page's, through globalThis)
+    const said = await p.evaluate(async (opts) => (await globalThis.axe.run(globalThis.document, opts)).violations
+      .map((v) => ({ id: v.id, impact: v.impact, help: v.help, nodes: v.nodes.map((n) => n.target.join(" ")) })), axeOptions());
+    for (const v of said) for (const el of v.nodes) {
+      const key = `${v.id}\t${el}`;
+      if (!found.has(key)) found.set(key, { id: v.id, el, impact: v.impact, help: v.help, where: [] });
+      found.get(key).where.push(label);
+    }
+  });
+  if (got.error) return { version: versionOf("axe-core"), error: got.error };
   const list = [...found.values()].sort((a, b) => a.id.localeCompare(b.id) || a.el.localeCompare(b.el));
-  return { version: versionOf("axe-core"), pages, findings: list.map((f) => {
-    const shown = f.where.slice(0, 3).join(", ") + (f.where.length > 3 ? ` and ${f.where.length - 3} more` : "");
-    return { path: "", line: 0, col: 0, severity: IMPACT[f.impact] || "error", message: `${f.el}: ${f.help} (${f.impact}) on ${shown}`, code: f.id };
-  }) };
+  return { version: versionOf("axe-core"), pages: got.pages, findings: list.map((f) => ({ path: "", line: 0, col: 0, severity: IMPACT[f.impact] || "error",
+    message: `${f.el}: ${f.help} (${f.impact}) on ${shownPages(f.where)}`, code: f.id })) };
 }
 
 // ---------------------------------------------------------------- the page checks

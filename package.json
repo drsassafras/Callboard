@@ -9,6 +9,14 @@
         {
           "style": "lowercase"
         }
+      ],
+      "prefer-native-element": [
+        "error",
+        {
+          "exclude": [
+            "progressbar"
+          ]
+        }
       ]
     }
   }

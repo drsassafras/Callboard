@@ -2428,7 +2428,8 @@ async function run(plan, opts = {}) {
       task.run([jobs.length + 1, 0], () => { for (const [what, said] of declared) if (!usedByAny.has(what) && !said.used) say("nothing_spare", what, TOGETHER); });
     }
     const short = unchecked.length ? `${unchecked.length} of ${jobs.length} page${jobs.length === 1 ? "" : "s"} couldn't be checked` : "";
-    if (opts.onPage) opts.onPage({ page: jobs.length, label: TOGETHER, findings: fold(heard.filter((h) => h[0] === jobs.length + 1)), security: null, ...(short ? { error: `not checked: ${short}` } : {}) });
+    // (each page not checked named, with why: a test of the pages together run without those pages' own tests says which)
+    if (opts.onPage) opts.onPage({ page: jobs.length, label: TOGETHER, findings: fold(heard.filter((h) => h[0] === jobs.length + 1)), security: null, ...(short ? { error: `not checked: ${short}: ${unchecked.join("; ")}` } : {}) });
     if (unchecked.length) throw new Error(`${short}: ${unchecked.join("; ")}`);
   } finally {
     await browser.close();

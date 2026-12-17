@@ -150,6 +150,11 @@ select.pick{font:inherit;font-size:14px;font-weight:600;min-height:44px;border:1
 /* A row that opens has its arrow first, on the left, as a folded section does */
 .catrow:has(>.chev){grid-template-columns:14px 28px 1fr}
 .catrow>.chev{order:-1;justify-self:start}
+/* (a catalogue row's › and its + are the buttons that open it: drawn as they were, no button's own look) */
+.catrow>button.chev,.catrow>button.plus{font-family:inherit;background:none;padding:0;cursor:pointer}
+.catrow>button.plus{font-size:inherit;line-height:inherit}
+/* (its › turns when the row opens, not the button: the button stays where it's clicked) */
+.catrow>button.chev,.catrow.open>button.chev{transform:none;transition:none}
 .catdetail{background:var(--guide-bg);border-top:1px solid var(--guide-line);padding:6px 24px 20px 52px;display:grid;grid-template-columns:1fr 1fr;gap:4px 32px}
 .catdetail.one{grid-template-columns:1fr}
 .catsec{min-width:0}
@@ -642,3 +647,7 @@ h3 .lyr.rlocal{margin-left:10px;vertical-align:1px}
 .note.attn{display:flex;gap:12px;align-items:center;margin:0 0 14px}.note.attn .grow{flex:1}
 @media (max-width:720px){.cfg .fields .row>.dpick{width:100%;align-items:stretch}.dchips{justify-content:flex-start}.dfound{text-align:left}}
 .conn .who.unsure .idtile,.conn .who.unsure .det{opacity:.55}   /* (Connected to, while a push or restart leaves who answers unsure: after every .det rule, as the most specific) */
+/* (a catalogue row's ›, turned in its button when the row opens: catalogue rows, above. Last, after every plainer span rule) */
+.catrow>button.chev>span{display:inline-block;transition:transform .15s}
+.catrow.open>button.chev>span{transform:rotate(90deg)}
+@media (prefers-reduced-motion: reduce){.catrow>button.chev>span{transition:none}}

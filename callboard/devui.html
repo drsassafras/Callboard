@@ -204,6 +204,7 @@ function installed(m) { return !VIEW || !Array.isArray(VIEW.modules) ? m !== "to
 function h(tag, attrs, ...kids) {
   if (attrs && attrs.module !== undefined && !installed(attrs.module)) return null;
   const el = document.createElement(tag);
+  if (tag === "button") el.type = "button";   // (a button does what its onclick says, never a form's submit: one that says another type keeps it, below)
   for (const [k, v] of Object.entries(attrs || {})) {
     if (k === "says") continue;   // (put in after: says)
     if (k === "module") el.setAttribute("data-module", v);
@@ -314,7 +315,7 @@ function meter(b) {   // the block's bar, as the board has it: a run of tests' c
   fill.style.width = pct + "%";
   const as = seenAs(b), sh = as ? as[0] : b.shown;   // (looked at as another gate: its bar in that gate's colour)
   const state = sh === "fail" || (!as && bar.bad) ? " bad" : sh === "warn" ? " warn" : (as ? sh : b.state) === "pass" ? " ok" : "";
-  return h("div", {class: "barbox"}, h("div", {class: "meter" + state, role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100}, fill),
+  return h("div", {class: "barbox"}, h("div", {class: "meter" + state, role: "progressbar", "aria-label": b.title, "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100}, fill),
     h("div", {class: "barline"}, h("span", {class: "mono"}, barCounts(bar)), h("span", {class: "muted"}, bar.label || "")));
 }
 // The line under every block's bar, the one form for all of them: passed / total and the bar's unit ("7 / 7 files checked",
@@ -504,9 +505,10 @@ async function showProject() {
   if (PROJECT.icon) {
     try { badgeImg = await picture(PROJECT.icon); box.replaceChildren(h("img", {src: PROJECT.icon, alt: ""})); } catch { badgeImg = null; }
   }
-  if (!badgeImg) {
-    box.className = "pico mono"; box.textContent = initial(name); box.style.background = monoColor(name);
-    badgeImg = await picture(monoTile(name, 64));
+  if (!badgeImg) {   // (the stand-in as a picture, as an icon is, not a letter: what the button shows in words is the project's name alone, as its label says it)
+    const stand = monoTile(name, 64);
+    box.replaceChildren(h("img", {src: stand, alt: ""}));
+    badgeImg = await picture(stand);
   }
   for (const link of document.querySelectorAll('link[rel="icon"]')) {
     try {
@@ -719,7 +721,7 @@ function tally() {
   // line has it ("5 / 6"), then its time. The bar's colour is the worst the checks have come to so far: red once one has
   // failed, the warning's once one has warned, else blue while any is at work and green when all have passed.
   const worst = failed ? "fail" : warned ? "warn" : togo ? "run" : "ok";
-  return h("div", {class: "tally", "aria-label": "The checks"},
+  return h("div", {class: "tally", role: "group", "aria-label": "The checks"},
     filterPill(failed, "failed", "fail", "fail"), filterPill(warned, "warnings", "warn", "warn"), filterPill(passed, "passed", "ok", "pass"),
     h("span", {class: "pill runbox first", role: "group", "aria-label": (blocks.length - togo) + " of " + blocks.length + " checks done"},
       h("span", {class: "minibar m-" + worst, "aria-hidden": "true"}, mini),
@@ -1034,7 +1036,7 @@ function webSecurityTables(d, stood) {
     lets: !lets.length ? null : h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Let in"), h("th", {}, "Why"), h("th", {}, "Used by"))),
       h("tbody", {}, ...lets.map(a => h("tr", {}, h("td", {class: "mono"}, a.kind + " " + a.what), h("td", {}, a.why || h("span", {class: "badge b-fail"}, "no reason")),
         h("td", {}, a.all ? "Every page" : a.by.length ? a.by.slice(0, 4).join(", ") + (a.by.length > 4 ? " and " + (a.by.length - 4) + " more" : "")
-          : a.used ? h("span", {}, a.used, h("div", {class: "muted small"}, "by its own word: no page the checks drew used it")) : d.pages ? h("span", {class: "badge b-warn"}, "no page") : h("span", {class: "muted"}, "not run yet")))))))};
+          : a.used ? h("div", {}, a.used, h("div", {class: "muted small"}, "by its own word: no page the checks drew used it")) : d.pages ? h("span", {class: "badge b-warn"}, "no page") : h("span", {class: "muted"}, "not run yet")))))))};
 }
 function upkeepCves(out, j) {   // upkeep's CVEs card: what's to act on, what waits on upstream
   const tallyParts = [j.quiet ? j.quiet + " being fixed upstream" : "", j.debian ? j.debian + " Debian with no fix" : "", j.decided ? j.decided + " decided ([upkeep] decisions)" : ""].filter(Boolean).join(", ");
@@ -1076,7 +1078,7 @@ const KINDS = {
       tile(news.filter(x => x.auto).length, "to be moved here"), tile((d.held || []).length, "held by choice"), tile(j ? j.shown : "—", j ? (j.shown === 1 ? "CVE to act on" : "CVEs to act on") : "CVEs not looked at", j && j.shown ? "r-warn" : j ? "r-ok" : "")));
     if (d.error) out.push(h("div", {class: "card"}, h("h2", {}, "Upstream not reached"), h("div", {class: "det"}, d.error)));
     if (deps.length) out.push(h("div", {class: "card"}, h("h2", {}, "Each dependency"),
-      h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Dependency"), h("th", {}, "Pinned"), h("th", {}, "Newest"), h("th", {}, ""), h("th", {}, "Where"))),
+      h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Dependency"), h("th", {}, "Pinned"), h("th", {}, "Newest"), h("th", {}, h("span", {class: "sr-only"}, "State")), h("th", {}, "Where"))),
         h("tbody", {}, ...deps.map(x => { const st = STATE[x.state] || ["b-info", x.state]; return h("tr", {}, h("td", {}, x.name), h("td", {class: "mono nw"}, x.have), h("td", {class: "mono nw"}, x.newest),
           h("td", {class: "nw"}, h("span", {class: "badge " + st[0]}, st[1] + (x.level === "major" && x.state !== "for dev" ? " (major)" : ""))), h("td", {class: "muted small"}, x.where)); }))))));
     if (d.bumped && d.bumped.length) out.push(h("div", {class: "card"}, h("h2", {}, "Moved here"), h("p", {class: "hint"}, "Run the tests, then commit them."), h("div", {class: "log"}, ...d.bumped.map(x => h("div", {}, x)))));
@@ -1112,7 +1114,7 @@ const KINDS = {
       tile(met + " / " + langs.length, "at target", met === langs.length ? "r-ok" : ""), tile(complete, "complete", complete === langs.length ? "r-ok" : ""), tile((d.leftovers || []).length, "texts not through T()", (d.leftovers || []).length ? "r-warn" : "r-ok")));
     const exporter = (l) => download(l.code + "-needs.json", JSON.stringify(Object.fromEntries(l.needs.map(i => texts[i])), null, 1) + "\n");
     out.push(h("div", {class: "card"}, h("div", {class: "head"}, h("h2", {}, "Each language"), h("span", {class: "hint"}, "Export: what the language still needs, as 'callboard tool i18n missing' gives it — translate the values, then 'callboard tool i18n merge <code> <file>'.")),
-      h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Language"), h("th", {}, "Code"), h("th", {}, "Translated"), h("th", {}, ""), h("th", {}, "Needs"), h("th", {}, "To do"), h("th", {}, "Catalog"), h("th", {}, ""))),
+      h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Language"), h("th", {}, "Code"), h("th", {}, "Translated"), h("th", {}, h("span", {class: "sr-only"}, "Share")), h("th", {}, "Needs"), h("th", {}, "To do"), h("th", {}, "Catalog"), h("th", {}, h("span", {class: "sr-only"}, "Export")))),
         h("tbody", {}, ...langs.map(l => h("tr", {}, h("td", {}, l.name), h("td", {class: "mono"}, l.code), h("td", {class: "nw"}, l.done + " / " + l.total),
           h("td", {class: "nw"}, h("span", {class: "badge " + (l.pct >= 100 ? "b-pass" : l.pct >= 50 ? "b-info" : "b-warn")}, l.pct + "%")),
           h("td", {class: "nw"}, target(l) ? h("span", {class: "badge " + (l.pct >= target(l) ? "b-pass" : d.strict ? "b-fail" : "b-warn")}, target(l) + "%") : h("span", {class: "muted"}, "no target")), h("td", {class: "nw"}, String(l.needs.length)),
@@ -1168,7 +1170,7 @@ const KINDS = {
     out.push(h("div", {class: "card"}, h("h2", {}, "The rules"), h("p", {class: "hint"}, "callboard.toml's [coverage], as this run was held to them — git says how long each line has stood; " + (said.join("; ") || "no rule set") + "." + (d.note ? " (" + d.note + ")" : "") + (d.tests ? " Measured by: " + d.tests : ""))));
     const fresh = (d.files || []).flatMap(f => f.units.map(u => Object.assign({path: f.path}, u)));
     if (fresh.length) out.push(h("div", {class: "card"}, h("h2", {}, "Fresh functions"),
-      h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Where"), h("th", {}, "What"), h("th", {}, ""))),
+      h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Where"), h("th", {}, "What"), h("th", {}, h("span", {class: "sr-only"}, "Reached")))),
         h("tbody", {}, ...fresh.map(u => h("tr", {}, h("td", {class: "mono nw"}, u.path + ":" + u.line), h("td", {}, u.kind + " " + u.name), h("td", {}, h("span", {class: "badge " + (u.ran ? "b-pass" : "b-warn")}, u.ran ? "reached" : "no test reaches it")))))))));
     out.push(h("div", {class: "card"}, h("h2", {}, "Each file"),
       h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "File"), h("th", {}, "Lines"), h("th", {}, "Ran"), h("th", {}, "Cover"), h("th", {}, "Fresh"), h("th", {}, "Not run"))),
@@ -1187,7 +1189,7 @@ const KINDS = {
       const fixable = t.findings.filter(f => f.fixable).length;
       out.push(h("div", {class: "card"}, h("div", {class: "head"}, h("h2", {}, t.tool + ": " + t.findings.length + (t.findings.length === 1 ? " finding" : " findings")),
         fixable ? h("span", {class: "badge b-info"}, fixable + " fixable with --fix") : null),
-        h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Where"), h("th", {}, ""), h("th", {}, "What"), h("th", {}, "Rule"))),
+        h("div", {class: "tbl-wrap"}, h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, h("th", {}, "Where"), h("th", {}, h("span", {class: "sr-only"}, "Severity")), h("th", {}, "What"), h("th", {}, "Rule"))),
           h("tbody", {}, ...t.findings.map(f => h("tr", {}, whereCell(f), h("td", {}, h("span", {class: "badge " + (sev[f.severity] || "b-info")}, f.severity)),
             h("td", {class: "fwhat"}, f.message, f.fixable ? h("span", {class: "badge b-info lvl", says: t.tool + "'s --fix makes this change"}, "fixable") : null), h("td", {class: "mono nw"}, f.code || ""))))))));
     }
@@ -1375,8 +1377,8 @@ function layerPick(localOnly, localName, defaults) {
     now === "standard" && CONFIG && CONFIG.standard ? whoseBar() : null,
     h("div", {class: "stripe " + now}),
     // (Baseline's own key: how each thing there came to be — measured from the code, or said by a config of the project's)
-    now === "baseline" ? h("div", {class: "lyrkey", "aria-label": "How each came to be"}, CONFIG.has_project ? null : h("span", {}, h("i", {class: "baseline"}), "Measured"), h("span", {}, h("i", {class: "setby"}), "Configured"))   // (with a callboard.toml nothing is measured: its configs say what holds)
-      : h("div", {class: "lyrkey", "aria-label": "Each layer's colour"}, ...shown.filter(([k]) => k !== "effect").map(([k, name]) => h("span", {}, h("i", {class: k}), name)))];
+    now === "baseline" ? h("div", {class: "lyrkey", role: "group", "aria-label": "How each came to be"}, CONFIG.has_project ? null : h("span", {}, h("i", {class: "baseline"}), "Measured"), h("span", {}, h("i", {class: "setby"}), "Configured"))   // (with a callboard.toml nothing is measured: its configs say what holds)
+      : h("div", {class: "lyrkey", role: "group", "aria-label": "Each layer's colour"}, ...shown.filter(([k]) => k !== "effect").map(([k, name]) => h("span", {}, h("i", {class: k}), name)))];
 }
 // Which file each rule in effect comes from: every layer's rules for an integration at a gate, the strictest of each
 // kept ({name, s, level, n, from}). The layers in order: the baseline, the project's (or, set up here only, Local's),
@@ -1662,10 +1664,9 @@ function integrations() {
     if (!more.length) return;
     list.append(h("div", {class: "cathead"}, "Hidden here"));
     const mine = more.filter(e => e.tucked === "you").length, rest = more.length - mine;
-    list.append(h("div", {class: "catrow add" + (CATMORE ? " open" : ""), role: "button", tabindex: "0", "aria-expanded": String(CATMORE), "data-place": "row:_more",
-      onclick: () => steady("row:_more", () => { CATMORE = !CATMORE; render(); }),
-      onkeydown: (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); ev.currentTarget.click(); } }},
-      h("span", {class: "plus", "aria-hidden": "true"}, CATMORE ? "−" : "+"),
+    list.append(h("div", {class: "catrow add" + (CATMORE ? " open" : ""), "data-place": "row:_more",
+      onclick: () => steady("row:_more", () => { CATMORE = !CATMORE; render(); })},   // (opened by its + as catRow's by its ›)
+      h("button", {class: "plus", "aria-expanded": String(CATMORE), "aria-label": CATMORE ? "Hide the hidden integrations" : "Show the hidden integrations"}, CATMORE ? "−" : "+"),
       h("div", {class: "catbody"}, h("div", {class: "catline"}, h("span", {class: "what"}, more.length + (more.length === 1 ? " integration" : " integrations")), h("span", {class: "muted"}, "· " + more.map(e => e.title).join(", "))),
         h("div", {class: "det"}, [rest ? rest + (rest === 1 ? " doesn't" : " don't") + " apply to this project" : "", mine ? mine + " you hid" : ""].filter(Boolean).join(" and ") + ". " +
           (CATMORE ? "Tick one to have it here anyway." : "Show them to tick one anyway."))),
@@ -1682,12 +1683,12 @@ function integrations() {
     list.append(h("div", {class: "cathead"}, GROUP_NAMES[g]));
     for (const e of shown) { list.append(catRow(e)); if (OPEN === e.key) list.append(onlyOpen(catPanel(e), e.id)); }
     if (adding) {
-      list.append(h("div", {class: "catrow add" + (OPEN === "_add" ? " open" : ""), role: "button", tabindex: "0", "aria-expanded": String(OPEN === "_add"),
-        onclick: () => { OPEN = OPEN === "_add" ? "" : "_add"; render(); }},
+      list.append(h("div", {class: "catrow add" + (OPEN === "_add" ? " open" : ""),
+        onclick: () => { OPEN = OPEN === "_add" ? "" : "_add"; render(); }},   // (opened by its › as catRow's)
         h("span", {class: "plus", "aria-hidden": "true"}, "+"),
         h("div", {class: "catbody"}, h("div", {class: "catline"}, h("span", {class: "what"}, "Add your own command")),
           h("div", {class: "det"}, "Any command that runs from the project's root. Pick which kind it is (tests, checks…) so its findings follow that kind's rules.")),
-        h("span", {class: "chev", "aria-hidden": "true"}, "›")));
+        h("button", {class: "chev", "aria-expanded": String(OPEN === "_add"), "aria-label": "Add your own command"}, h("span", {"aria-hidden": "true"}, "›"))));
       if (OPEN === "_add") list.append(addIntegration());
     }
   }
@@ -1813,9 +1814,10 @@ function catRow(e) {
   const put = !view && !std && e.tucked ? e.tucked : "";
   // (put away or back: [catalog] hide, in the file the tick writes — callboard/catalog.py's hide)
   const mayHide = catMayHide(e, view, std), hideIt = catHideIt(e);
-  return h("div", {class: "catrow" + (e.enabled || view ? " on" : "") + ((!e.can && !view) || put ? " off" : "") + (mark ? " haslyr" : "") + (OPEN === e.key ? " open" : ""), role: "button", tabindex: "0",
-      "aria-expanded": String(OPEN === e.key), "data-place": "row:" + e.key, onclick: () => steady("row:" + e.key, () => { OPEN = OPEN === e.key ? "" : e.key; render(); }),
-      onkeydown: (ev) => { if ((ev.key === "Enter" || ev.key === " ") && ev.target === ev.currentTarget) { ev.preventDefault(); ev.currentTarget.click(); } }},
+  // (the row opens where it's clicked; its › is the button that opens it, for the keyboard and a screen reader: the row
+  // holds its tick and its own buttons, and a control can't hold another)
+  return h("div", {class: "catrow" + (e.enabled || view ? " on" : "") + ((!e.can && !view) || put ? " off" : "") + (mark ? " haslyr" : "") + (OPEN === e.key ? " open" : ""),
+      "data-place": "row:" + e.key, onclick: () => steady("row:" + e.key, () => { OPEN = OPEN === e.key ? "" : e.key; render(); })},
     view ? h("span", {}) : tick,   // (shown only: nothing to tick)
     h("div", {class: "catbody"},
       h("div", {class: "catline"}, h("span", {class: "what"}, e.title), onBoard(e) && e.letter ? h("kbd", {}, e.letter) : null, ...catTags(e),
@@ -1825,7 +1827,7 @@ function catRow(e) {
       : !view && (e.why || e.why_not) ? h("div", {class: "why"}, e.why_not ? "Can't be ticked here: " + e.why_not + "." : "Why: " + e.why,
         e.why_not && e.local ? toLocal() : null) : null,
       !put && mayHide && OPEN === e.key ? h("div", {class: "why"}, "Not for this project? ", h("button", {class: "linkbtn small", onclick: hideIt(true)}, "Hide it here")) : null),
-    mark, h("span", {class: "chev", "aria-hidden": "true"}, "›"));
+    mark, h("button", {class: "chev", "aria-expanded": String(OPEN === e.key), "aria-label": "About " + e.title}, h("span", {"aria-hidden": "true"}, "›")));
 }
 function catMark(e, view) {   // (a catalogue row's pill, only where it tells something: on In effect the file it's from, on Baseline how the project holds it)
   const bf = boardFrom(e) === "defaults" ? "baseline" : boardFrom(e);   // (no file here: on the board for what was found in the project — its baseline)

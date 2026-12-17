@@ -235,3 +235,13 @@ tool = "webcheck"
 needs = ["JavaScript", "HTML"]
 eslint = { "no-unsanitized/method" = ["error", { escape = { methods = ["trusted", "PCI18N.html"] } }], "no-unsanitized/property" = ["error", { escape = { methods = ["trusted", "PCI18N.html"] } }] }
 eslint_plugins = { no-unsanitized = "eslint-plugin-no-unsanitized" }
+
+[html_as_drawn]
+title = "Pages checked as drawn"
+source = "html-validate, on each page Chromium draws"
+about = "html-validate reads each page the accessibility check draws (the plan's pages, else each .html file) as the browser has it once its script has run, each finding by its element and the pages it's on"
+why = "A page that draws itself from its script is mostly HTML that no file holds: what its script makes is checked only once it's drawn."
+on = false
+tool = "webcheck"
+needs = ["HTML"]
+drawn = true

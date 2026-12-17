@@ -8743,6 +8743,36 @@ class WebCheckTests(unittest.TestCase):
             self.assertRegex(got.stdout, r"web/index\.html:8:49 - error: 'qq' is not defined\. \(ESLint no-undef\)")
             self.assertNotIn("web/index.html:4", got.stdout)   # (JSON: not a script)
 
+    def test_a_page_its_script_draws_is_checked_where_its_standard_is_on(self):
+        """[dhtml] html_as_drawn (standards.toml's, a toggle of DHTML's): html-validate reads the page as Chromium draws
+        it too, once its script has run — what the script makes said by its element and the page it's on — beside the
+        file, which is clean; off, only the file is read, and nothing is found."""
+        from callboard import checks
+        needs(command="node")()
+        page = ('<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>T</title></head><body><main><h1>T</h1><p id="say">hi</p></main>\n'
+                '<script>const p = document.getElementById("say"); const s = document.createElement("span"); s.id = "say"; p.append(s);</script></body></html>\n')
+        toml = ('[config]\nversion = 2\n\n[integrations.dhtml]\ntitle = "DHTML"\nkind = "checks"\ncmd = "callboard tool webcheck"\n\n'
+                '[dhtml]\nhtml_as_drawn = {on}\neslint = false\nstylelint = false\n\n[dhtml.dev]\nerrors = "fail"\nwarnings = "warn"\ninformation = "info"\n')
+        for on in (True, False):
+            folder = self.project(**{"callboard.toml": toml.replace("{on}", str(on).lower()), "web__index.html": page})
+            cache = os.path.join(checks.home.cache(folder), "tools")
+            needs(tool="htmlvalidate", cache=cache)()
+            if on:
+                needs(tool="axe", cache=cache)()   # (Playwright, which draws the page: the accessibility check's, pinned with it)
+            got = subprocess.run([sys.executable, os.path.join(DEVLIB, "webcheck.py")], cwd=folder, capture_output=True, text=True, timeout=300,
+                                 env={k: v for k, v in os.environ.items() if not k.startswith("CALLBOARD_")} | {"CALLBOARD_CONFIG": os.path.join(folder, "callboard.toml"),
+                                                                                                                "CALLBOARD_CHROMIUM": os.environ.get("CALLBOARD_CHROMIUM", "")})
+            if not on:
+                self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+                self.assertNotIn("as drawn", got.stdout)
+                continue
+            if "Chromium won't start" in got.stdout:   # (the page is drawn in a browser: none here)
+                from callboard.needs import reason
+                raise unittest.SkipTest(reason("chromium", "command"))
+            self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
+            self.assertRegex(got.stdout, r"p > span: Duplicate ID \"say\" \(as drawn\) on web/index\.html \(html-validate no-dup-id\)")
+            self.assertIn("1 html-validate finding", got.stdout)
+
     def test_the_scripts_standards_are_eslints_rules_a_plugins_too(self):
         """[dhtml] js_likely_bugs (standards.toml's, a toggle of DHTML's): ESLint runs its rules, a plugin's too
         (eslint-plugin-regexp, pinned beside it), over the project's own settings; off, neither is said."""
@@ -9259,7 +9289,7 @@ class StandardsTests(unittest.TestCase):
         self.assertIn("inline_scripts", web)
         for key, st in web.items():
             self.assertTrue(st["title"] and st.get("source") and not st.get("pep") and st["about"] and st["why"], key)
-            self.assertTrue(st.get("inline") or st.get("eslint"), f"{key}: held by something webcheck.js does")
+            self.assertTrue(st.get("inline") or st.get("drawn") or st.get("eslint"), f"{key}: held by something webcheck.js does")
             self.assertTrue(all(isinstance(r, str) and (lvl in ("error", "warn") or (isinstance(lvl, list) and lvl[0] == "error"))
                                 for r, lvl in (st.get("eslint") or {}).items()), key)   # (rules at a level, or a list of the level and its options)
             plugins = st.get("eslint_plugins") or {}   # (each rule a plugin's is from a plugin it names, pinned beside ESLint)
@@ -10053,7 +10083,7 @@ class CatalogTests(unittest.TestCase):
         pill = html[html.index("function basePill("):html.index("function baseHow(")]
         self.assertIn('"Configured"', pill)
         self.assertNotIn("Set by the project", html)
-        self.assertIn('now === "baseline" ? h("div", {class: "lyrkey", "aria-label": "How each came to be"}, CONFIG.has_project ? null : h("span", {}, h("i", {class: "baseline"}), "Measured"), h("span", {}, h("i", {class: "setby"}), "Configured"))', html)
+        self.assertIn('now === "baseline" ? h("div", {class: "lyrkey", role: "group", "aria-label": "How each came to be"}, CONFIG.has_project ? null : h("span", {}, h("i", {class: "baseline"}), "Measured"), h("span", {}, h("i", {class: "setby"}), "Configured"))', html)
         self.assertIn('view === "baseline" ? (baseHow(e).length ? h("span", {class: "lyrs"}, ...baseHow(e)) : null)', html)
         self.assertIn('viewing() === "baseline" ? basePill({}) : null', html)
         self.assertIn(".lyrkey i.setby{", css)
@@ -10479,7 +10509,7 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual([(x.get("page"), x.get("label")) for x in lines[:-1]], [(0, "first"), (1, "refused"), (2, "after"), (3, "the pages together")], got.stdout)
         self.assertEqual([("error" in x) for x in lines[:3]], [False, True, False], got.stdout)   # (the page after it checked, and passed)
         self.assertTrue(lines[1]["error"].startswith("page.goto: net::ERR_"), lines[1])
-        self.assertEqual(lines[3].get("error"), "not checked: 1 of 3 pages couldn't be checked")
+        self.assertTrue(lines[3].get("error", "").startswith("not checked: 1 of 3 pages couldn't be checked: refused: page.goto: net::ERR_"), lines[3])   # (which, and why)
         self.assertEqual(set(lines[-1]), {"error"}, lines[-1])
         self.assertTrue(lines[-1]["error"].startswith("1 of 3 pages couldn't be checked: refused: "), lines[-1])
         self.assertEqual(got.returncode, 2, got.stderr)
@@ -14987,7 +15017,7 @@ class PreviewsImageTests(unittest.TestCase):
 
         def half(url):
             if url.startswith("https://b/"):
-                raise future.urllib.error.HTTPError(url, 404, "Not Found", None, None)
+                raise OSError(f"{url}: 404 Not Found")
             return "cd" * 32
         p = future.summed(future.Pick("ffmpeg", "9.2", "stable", "", "9.2", arg="FFMPEG"), two, "9.1", half)
         self.assertEqual(p.sums, {})
@@ -15276,8 +15306,8 @@ class PreviewsImageTests(unittest.TestCase):
         (built=) where it says one, and each download's hash ARG and address (sum=). A line that pins something else
         (not an ARG of the Dockerfile), isn't a pin at all, or has a sum= upkeep can't read, is not one of the image's."""
         from callboard import previewsimage as pi
-        lines = ["ffmpeg: ARG FFMPEG from page:https://ffmpeg.org/releases/ /ffmpeg-(\\d+)/; built=https://ffmpeg.org/releases/ffmpeg-{version}.tar.xz; major; "
-                 "sum=FFMPEG_SHA256@https://ffmpeg.org/releases/ffmpeg-{version}.tar.xz; sum=FFMPEG_GH_SHA256@https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n{version}.tar.gz",
+        lines = [("ffmpeg: ARG FFMPEG from page:https://ffmpeg.org/releases/ /ffmpeg-(\\d+)/; built=https://ffmpeg.org/releases/ffmpeg-{version}.tar.xz; major; "
+                  "sum=FFMPEG_SHA256@https://ffmpeg.org/releases/ffmpeg-{version}.tar.xz; sum=FFMPEG_GH_SHA256@https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n{version}.tar.gz"),
                  "oxipng: ARG OXIPNG from github:oxipng/oxipng",
                  "libjpeg-turbo: ARG LIBJPEG_TURBO from github:libjpeg-turbo/libjpeg-turbo; sum=no-at-sign",   # (a sum= that isn't <ARG>@<url>)
                  "mkvtoolnix: ARG MKVTOOLNIX from page:https://mkvtoolnix.download/debian/ /(\\d+\\.\\d+)/; cve; built=https://example.org/{version}.deb",
@@ -25173,6 +25203,15 @@ class WebCheckEdgeTests(unittest.TestCase):
             self.assertEqual("eslint" in self.jobs, on, self.jobs)
             if on:
                 self.assertTrue(self.jobs["eslint"]["inline"])
+
+    def test_pages_as_drawn_are_html_validates_where_the_standard_says(self):
+        """[dhtml] html_as_drawn on: the job tells html-validate to read each page the accessibility check draws too
+        (with no plan, each .html file drawn as it is); off (as where it isn't said), only the files."""
+        for on in (True, False):
+            folder = self.project(f"[dhtml]\nfolders = [\"web\"]\nhtml_as_drawn = {str(on).lower()}\n\n")
+            self.web(folder)
+            self.assertEqual(self.jobs["htmlvalidate"]["drawn"], on, self.jobs)
+            self.assertEqual([p["label"] for p in self.jobs["htmlvalidate"]["a11y"]["pages"]], ["web/index.html"])
 
     def test_the_standards_that_are_on_lay_their_rules_over_the_projects_own(self):
         """[dhtml] js_likely_bugs on: the job carries its ESLint rules (with the plugin they're from), but a rule the
