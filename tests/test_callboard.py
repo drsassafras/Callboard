@@ -4716,14 +4716,15 @@ class TemplateTests(unittest.TestCase):
         pages = {name: ('<!doctype html><title>t</title><main><h1>t</h1><input id="v" type="text" aria-label="Name"></main><script>'
                         'const f = document.getElementById("v"), at = "/" + location.pathname.split("/").pop();'
                         'fetch(at + "/value").then((r) => r.text()).then((t) => { f.value = t; });'
-                        'let t = 0; f.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => {'
-                        # (the page drawn again while its save is under way: empty, as a stale answer would draw it)
+                        # (saved once the whole of what the check types is there — however slowly a busy computer types it —
+                        # and the page drawn again while its save is under way: empty, as a stale answer would draw it)
+                        'f.addEventListener("input", () => { if (f.value !== "callboard 0") return;'
                         'const v = f.value; f.value = ""; fetch(at + "/save", { method: "POST", body: v }).then((r) => r.text())'
-                        f'.then((s) => {{ {back} }}); }}, 50); }});</script>')
+                        f'.then((s) => {{ {back} }}); }});</script>')
                  for name, back in (("late", "f.value = s;"), ("never", ""))}
 
         class Page(BaseHTTPRequestHandler):
-            def log_message(self, *_a):
+            def log_message(self, format, *args):  # noqa: A002 — (BaseHTTPRequestHandler's own name for it)
                 pass
 
             def _send(self, body: str, kind: str = "text/plain") -> None:
@@ -4766,15 +4767,19 @@ class TemplateTests(unittest.TestCase):
                          ['"Name", on a reload lost what was typed, on never', '"Name", while the page updated lost what was typed, on never'])
 
     def test_the_page_checks_wait_for_a_busy_computer(self):
-        """A page is given NAV_MOST (90 s, or the plan's nav_wait) to load and reload, not Playwright's half a minute, and
-        the pages checked at once by default are the cores not already busy (the computer's load), from 1 to 6."""
+        """A page is given NAV_MOST (90 s, or the plan's nav_wait) to load and reload, not Playwright's half a minute; it's
+        taken as there once its HTML is read (never a load event left waiting on a busy computer), drawn() then waiting
+        for its requests to be answered (SETTLE_MOST at most); and the pages checked at once by default are the cores not
+        already busy (the computer's load), from 1 to 6."""
         from callboard import templates
         js = _read(os.path.join(templates.spec("pagechecks")["source"], "pagechecks.js"), encoding="utf-8")
         self.assertIn("const NAV_MOST = 90000;", js)
         self.assertIn("ctx.setDefaultNavigationTimeout(navWait);", js)
         self.assertIn('const navWait = Number(plan.nav_wait) || NAV_MOST;', js)
         self.assertIn("waitForSelector(plan.wait_for, { timeout: navWait })", js)
-        self.assertIn("free = cores - Math.round(require(\"os\").loadavg()[0])", js)
+        self.assertNotRegex(js, r"\.(reload|goto)\((?:[^()]|\([^()]*\))*?\)(?<!SHOWN\))")   # (every load and reload: SHOWN's)
+        self.assertIn("await settled(p, SETTLE_MOST);", js)
+        self.assertIn("free = cores - Math.round(require(\"os\").loadavg()[0] || 0)", js)
 
     def test_the_page_checks_are_a_test_a_page(self):
         """Each page the project's pagechecks.json names is a test of its own in the project's suite (test_page_<n>_<page>),
@@ -20865,6 +20870,85 @@ class WardrobeLooksTests(unittest.TestCase):
         self.assertEqual([len(g["pairs"]) for g in style.sort_looks(items, shots, False)["seen"]], [2, 1, 1])   # (with no Before, drawn at all is seen)
         self.assertEqual((style._overlap(None, clip(0, 0, 1, 1)), style._overlap(clip(0, 0, 10, 10), clip(20, 20, 5, 5)), style._overlap(clip(0, 0, 10, 10), clip(5, 0, 10, 10))),
                          (0.0, 0.0, 0.5))
+
+    def test_looks_that_change_together_are_one_group(self):
+        """Wardrobe's change groups: every look linked to another by what its code says, or by the same pictures, is one
+        group; each kind of link, and a look linked to none alone."""
+        from callboard import style
+
+        def it(n, state, look, was=None, now=None):
+            return {"id": n, "state": state, "look": look, "was": was, "now": now}
+        items = [it(0, "new", 'css :root[data-mode="dark"]', now="--a:#111;--z:#222"),            # (defines --a)
+                 it(1, "changed", "css .x", "color:red", "color:var(--a)"),                      # (uses it)
+                 it(2, "gone", 'css :root[data-mode="dark"] .y', was="color:#111"),              # (in its context)
+                 it(3, "changed", "css .s", "margin:0", "margin:1px"),
+                 it(4, "changed", "css @media (max-width:600px) | .s", "margin:0", "margin:2px"),  # (.s in another context)
+                 it(5, "gone", "css .old", was="color:red;padding:1px"),
+                 it(6, "new", "css .new", now="color:red;padding:1px"),                          # (.old moved)
+                 it(7, "changed", "css .p", "color:red", "color:var(--b)"),
+                 it(8, "changed", "css .q", "color:blue", "color:var(--b)"),                     # (both start using --b)
+                 it(9, "changed", "css .m", "color:red", "color:var(--c)"),
+                 it(10, "changed", "css .n", "color:blue", "color:var(--d)"),                    # (--c and --d: one approved rule's)
+                 it(11, "changed", "theme classic/dark ink", "#000", "#111"),
+                 it(12, "changed", "css .t", "color:var(--ink)", "color:var(--ink);padding:0"),  # (reads the theme's colour)
+                 it(13, "changed", "css .lone", "color:red", "color:blue"),
+                 it(14, "changed", "css .u", "top:0", "top:1px"),
+                 it(15, "changed", "css .v", "left:0", "left:1px")]                              # (14 and 15: the same pictures)
+        approved = {"css html": "--c:#333;--d:#444", "css .unrelated": "color:var(--b)"}
+        groups = style.change_groups(items, [{"items": [items[14], items[15]]}], approved)
+        self.assertEqual(sorted(sorted(i["id"] for i in g["items"]) for g in groups),
+                         [[0, 1, 2], [3, 4], [5, 6], [7, 8], [9, 10], [11, 12], [13], [14, 15]])
+        by = {g["items"][0]["id"]: g for g in groups}
+        self.assertEqual((by[0]["variables"], by[0]["selectors"], by[3]["selectors"], by[5]["moved"], by[14]["pictures"], by[13]["pictures"]),
+                         (["--a"], [':root[data-mode="dark"]'], [".s"], 1, True, False))
+        self.assertEqual((by[9]["variables"], by[11]["variables"]), (["--c", "--d"], ["--ink"]))
+        self.assertEqual([len(g["items"]) for g in style.change_groups(items)][4], 1)   # (with no guide, --c and --d link nothing)
+        self.assertIn("the variable <code>--a</code>", style._links_said(by[0]))
+        self.assertEqual(style._links_said(by[14]), "Linked by the same pictures.")
+
+    def test_a_group_is_approved_whole_never_in_part(self):
+        """review approves a change group whole: asked for a part, the part is refused, saying why; a look of it the guide
+        has already (approved before) needn't be asked for again."""
+        from callboard import style
+        items = [{"id": 0, "state": "new", "look": "css :root", "was": None, "now": "--a:#111"},
+                 {"id": 1, "state": "changed", "look": "css .x", "was": "color:red", "now": "color:var(--a)"},
+                 {"id": 2, "state": "gone", "look": "css .y", "was": "color:blue", "now": None},
+                 {"id": 3, "state": "changed", "look": "css .lone", "was": "top:0", "now": "top:1px"}]
+        approved = {"css .x": "color:red", "css .y": "color:blue", "css .lone": "top:0"}
+        keep, refused = style.whole_groups(items, [1, 3], approved)
+        self.assertEqual((keep, list(refused)), ([3], [1]))
+        self.assertIn("approve the group whole", refused[1])
+        self.assertEqual(style.whole_groups(items, [0, 1, 2], approved), ([0, 1, 2], {}))
+        self.assertEqual(style.whole_groups(items, [1], {**approved, "css :root": "--a:#111"}), ([1], {}))   # (0 approved before)
+
+    def test_the_review_page_shows_a_group_as_one_card_with_one_approve(self):
+        """A change group is one card, first, with one Approve for all its looks: its pictures' cards and its looks judged
+        by their code inside it with no Approve of their own; one still being drawn keeps it waiting. A look alone is its
+        card as before, and a group that is one card of pictures is that card, held to having its pictures seen."""
+        from callboard import style
+        sel = {"how": "selector"}
+        items = [{"id": 0, "state": "changed", "look": "css .x", "was": "color:red", "now": "color:var(--a)", "find": sel},
+                 {"id": 1, "state": "new", "look": "css :root", "was": None, "now": "--a:#111", "find": {"how": "code"}},
+                 {"id": 2, "state": "changed", "look": "css .lone", "was": "top:0", "now": "top:1px", "find": sel},
+                 {"id": 3, "state": "changed", "look": "css .u", "was": "top:0", "now": "top:2px", "find": sel},
+                 {"id": 4, "state": "changed", "look": "css .v", "was": "left:0", "now": "left:2px", "find": sel}]
+        pair = lambda n: [{"label": "Light · home", "before": f"{n}b.png", "after": f"{n}a.png"}]
+        shots = {"0": pair(0), "2": pair(2), "3": pair(3), "4": pair(3)}   # (3 and 4: the same pictures)
+        html, counts = style.page_html(items, shots, "fp", None, True, None, approved={})
+        self.assertLess(html.index("<h2>Changed together</h2>"), html.index("<h2>Changed on screen</h2>"))
+        self.assertIn('<section class="change group" data-ids="0,1"', html)
+        self.assertIn("2 looks that change together", html)
+        self.assertIn('<section class="change group" data-ids="3,4"', html)   # (one card of pictures: itself, a group)
+        self.assertIn('<section class="change" data-ids="2"', html)
+        self.assertEqual(len(re.findall(r'data-ids="0,1"', html)), 3)   # (the card and its two Approve buttons, top and foot)
+        self.assertNotIn('data-ids="0"', html)
+        self.assertNotIn('data-ids="1"', html)
+        self.assertNotIn("<h2>Not drawn on the demo pages</h2>", html)   # (1 is judged by its code in its group's card)
+        self.assertEqual(counts, {"seen": 4, "code": 1, "same": 0})
+        waiting = style.page_html(items[:1], {"0": pair(0)}, "fp", None, True, None, total=2, waiting=[items[1]], making="1 of 2", approved={})[0]
+        self.assertIn('data-ids="0" data-wait="1"', waiting)
+        self.assertIn("more of its looks are still being drawn", waiting)
+        self.assertIn(".change.group", style._JS)   # (its Approve waits on each picture having been on screen)
 
     @unittest.skipUnless(shutil.which("node"), "no node here")
     def test_the_review_page_read_again_hands_its_policy_only_its_main(self):

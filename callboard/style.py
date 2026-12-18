@@ -101,8 +101,8 @@ files, or --before's, over it). The Before's pages take everything from the Befo
 sides are given alike. It takes the
 pictures with Playwright (callboard/style-sample.js), with the progress bar the tools share (callboard/progress.py):
 each look Before and After, cropped alike and compared pixel for pixel. It writes the sample's index.html (open it in a
-browser): what changed on screen side by side, what's judged by its code, and, folded away, what drew the same; and
-sample.json.
+browser): first the looks that change together (change groups: one card, one Approve, approved whole), then what
+changed on screen side by side, what's judged by its code, and, folded away, what drew the same; and sample.json.
 """
 
 import ast
@@ -1753,11 +1753,78 @@ def _answers(url: str) -> bool:
     return False
 
 
-def sample(out: str = SAMPLE, before: str | None = None, live=None, stop=None) -> int:
+CACHE_DAYS = 14        # (pictures kept for the next sample, unused this long: pruned)
+CLOCK_DAYS = 30        # (the moment every page sees, kept this long so kept pictures still fit; then a new one)
+
+
+def cache_folder(out: str = SAMPLE) -> str:
+    """Where pictures are kept from one sample to the next (style-sample.js keyOf): ``out``/cache."""
+    return os.path.join(out, "cache")
+
+
+def sample_clock(cache: str, now: float | None = None) -> int:
+    """The moment every page of the sample sees (plan.time, in ms): the one kept with the cache while it's under
+    CLOCK_DAYS old, so pictures kept from before were drawn at the same moment as those taken now; else now, kept."""
+    now = time.time() if now is None else now
+    path = os.path.join(cache, "clock.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            at = int(json.load(f)["time"])
+        if 0 <= now * 1000 - at < CLOCK_DAYS * 86400 * 1000:
+            return at
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    at = int(now * 1000)
+    os.makedirs(cache, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"time": at}, f)
+    return at
+
+
+def cache_key(plan: dict) -> str:
+    """What every kept picture's key starts with: the tools that draw it (MADE_WITH, by their bytes) and the plan's
+    settings that change how a page is drawn (its looks, scenes, theme store, data, parts, what an undrawn page says,
+    and the moment). Its pages, items and demos' addresses aren't in it: each picture's own key says its page and look,
+    and every answer the page was given."""
+    h = hashlib.sha256(json.dumps({k: plan.get(k) for k in ("looks", "first", "store", "data", "opens", "scenes", "not_drawn", "time")},
+                                  sort_keys=True).encode())
+    for path in MADE_WITH:
+        try:
+            with open(path, "rb") as f:
+                h.update(hashlib.sha256(f.read()).digest())
+        except OSError:
+            h.update(b"-")
+    return h.hexdigest()
+
+
+def prune_cache(cache: str, days: float = CACHE_DAYS, now: float | None = None) -> int:
+    """Kept pictures unused for ``days``, removed (each use touches them: style-sample.js kept). How many files went."""
+    now = time.time() if now is None else now
+    gone = 0
+    try:
+        names = os.listdir(cache)
+    except OSError:
+        return 0
+    for f in names:
+        if f == "clock.json":
+            continue
+        path = os.path.join(cache, f)
+        try:
+            if now - os.path.getmtime(path) > days * 86400:
+                os.remove(path)
+                gone += 1
+        except OSError:
+            pass
+    return gone
+
+
+def sample(out: str = SAMPLE, before: str | None = None, live=None, stop=None, accept: bool = True) -> int:
     """Each look that differs from the guide, photographed before (as approved) and after (now) on the demo's pages, in
     each theme and mode, side by side; the looks that come out the same are set aside. It's made in a folder of its own
     (out/making) and only replaces the last sample once it's done: one that fails leaves the last one as it was.
-    ``live`` is told as it goes (review's page, open while it's made: _sample); ``stop`` set stops it."""
+    ``live`` is told as it goes (review's page, open while it's made: _sample); ``stop`` set stops it. ``accept`` False
+    (prepare: run by agents, never an approval): what drew exactly the same is held for the review to take in
+    (sample.json's held), not written into the guide here."""
     import fcntl
     os.makedirs(out, exist_ok=True)
     lock = open(os.path.join(out, ".sampling"), "w")  # noqa: SIM115 — (held while it's made: one sample at a time)
@@ -1775,7 +1842,7 @@ def sample(out: str = SAMPLE, before: str | None = None, live=None, stop=None) -
     os.makedirs(work)
     try:
         started = made_from(before)
-        rc = _sample(work, before, out, live, stop)
+        rc = _sample(work, before, out, live, stop, accept)
         if rc == 0 and failed_captures(work) and made_from(before) != started and not (stop is not None and stop.is_set()):
             # (pictures that didn't draw, and the code changed while they were taken — a script the security policy
             # blocked, marked safe meanwhile: taken once more, before anyone is asked to approve what they show)
@@ -1783,7 +1850,7 @@ def sample(out: str = SAMPLE, before: str | None = None, live=None, stop=None) -
                   "making it once more.", flush=True)
             shutil.rmtree(work, ignore_errors=True)
             os.makedirs(work)
-            rc = _sample(work, before, out, live, stop)
+            rc = _sample(work, before, out, live, stop, accept)
         if rc == 0 and os.path.exists(os.path.join(work, "index.html")):
             for f in os.listdir(out):
                 if f.endswith(".png") or f in ("index.html", "sample.json", "plan.json"):
@@ -1808,7 +1875,7 @@ def failed_captures(folder: str) -> int:
         return 0
 
 
-def _sample(out: str, before: str | None, shown: str, live=None, stop=None) -> int:
+def _sample(out: str, before: str | None, shown: str, live=None, stop=None, accept: bool = True) -> int:
     """The sample, made in ``out``. ``live(state)``, if given, is told what's known as it goes — {"items", "shots", "done"
     (the ids of the looks with all their pictures), "off", "compared", "source", "fingerprint", "folder" (where their
     pictures are)} — once the looks are known (no pictures yet), then each time more of them have all their pictures."""
@@ -1911,7 +1978,9 @@ def _sample(out: str, before: str | None, shown: str, live=None, stop=None) -> i
                     "scenes": SCENES,
                     "not_drawn": list(NOT_DRAWN),
                     "items": items, "after": demos[0][1], "before": demos[1][1] if tree else None,
-                    "time": int(time.time() * 1000)}   # (both sides see the same moment: "3 min ago" reads alike)
+                    "time": sample_clock(cache_folder(shown)),   # (both sides see the same moment: "3 min ago" reads alike; kept, so kept pictures fit)
+                    "cache": cache_folder(shown)}
+            plan["cache_key"] = cache_key(plan)
             with open(os.path.join(out, "plan.json"), "w", encoding="utf-8") as f:
                 json.dump(plan, f, ensure_ascii=False)
             pool: list = []
@@ -1925,11 +1994,14 @@ def _sample(out: str, before: str | None, shown: str, live=None, stop=None) -> i
     # a look that drew exactly the same Before and After, in every theme and mode on every page that draws it, changes
     # nothing anyone sees: it goes into the guide here, with no approval asked (the maintainer's rule); what changed what's
     # drawn, or isn't drawn on the demo pages, still waits for the review
-    if src:
+    held: list = []
+    if src and accept:
         accepted = accept_same(items, shots, looks())
         if accepted:
             print(f"  {len(accepted)} look{'s' if len(accepted) != 1 else ''} drew exactly the same before and after: "
                   "into the style guide, no approval needed.")
+    elif src:   # (prepare: never written into the guide here — the review takes them in as it opens: take_held)
+        held = same_ids(items, shots)
     counts = _page(out, items, shots, fp, off, bool(src), source)
     # (the pictures of what differs only: a pair the same before and after isn't shown, so isn't kept)
     files = kept_pictures(shots, bool(src))
@@ -1940,14 +2012,18 @@ def _sample(out: str, before: str | None, shown: str, live=None, stop=None) -> i
         json.dump({"fingerprint": fp, "made_from": inputs, "made": datetime.datetime.now().isoformat(timespec="seconds"), "looks": count,
                    "workers": pool[0] if pool else None, "took": round(time.time() - started),
                    "seen": counts["seen"], "code": counts["code"], "same": counts["same"], "failed": counts.get("failed", 0), "shots": sorted(files),
+                   "held": held, "kept": KEPT[0], "taken": KEPT[1],
                    "items": [{k: it[k] for k in ("id", "state", "look", "was", "now")} for it in items]}, f, indent=1)
     os.remove(os.path.join(out, "plan.json"))
+    prune_cache(cache_folder(shown))
     if feeding() and pool:   # (on callboard's board: its block's bar, full, says how the sample was made)
         steps.workers = pool[0]
         steps.finished = f"{count} look{'s' if count != 1 else ''} · sample made with {pool[0]} worker{'s' if pool[0] != 1 else ''}"
         steps.clear()
     where = os.path.relpath(os.path.join(shown, "index.html"), os.getcwd())
     print(f"The sample of {count} look{'s' if count != 1 else ''}: {where}")
+    if KEPT[0]:
+        print(f"  {KEPT[0]} look{'s' if KEPT[0] != 1 else ''}' pictures kept from before (nothing that draws them changed), {KEPT[1]} taken now.")
     if src:
         print(f"  {counts['seen']} changed what's drawn, {counts['code']} aren't drawn on the demo pages (judge by the code), "
               f"{counts['same']} drew exactly the same before and after.")
@@ -1976,6 +2052,7 @@ def _no_playwright() -> str:
     return "" if got.returncode == 0 else (got.stderr.strip().splitlines() or ["it isn't found"])[0]
 
 
+KEPT = [0, 0]   # (the last sample's looks on pages: pictures kept from before, and taken — style-sample.js keyOf)
 MOVED: list[Any] = [0.0, ""]   # (when the sample last moved, and what it was doing: review's /live says how long it's been quiet)
 
 
@@ -1989,6 +2066,7 @@ def _pictures(out: str, waiting: Progress | None = None, workers: list | None = 
     pages added to its count once it knows how many, one bar filled once): {item id: [pair, ...]}, or None.
     ``partial(shots, done)`` is told each time more looks have all their pictures (review shows them as they come);
     ``stop`` set (review's page closed while it's made) stops it: None."""
+    KEPT[0] = KEPT[1] = 0
     node = subprocess.Popen(["node", os.path.join(HERE, "style-sample.js"), out],
                             cwd=ROOT, env=dict(os.environ, NODE_PATH=_node_path()), stdout=subprocess.PIPE, text=True)
     bar, shots, before = None, {}, 0
@@ -1998,7 +2076,10 @@ def _pictures(out: str, waiting: Progress | None = None, workers: list | None = 
             break
         msg = json.loads(line)
         _moved("taking the pictures" + (f": {msg['page']}" if msg.get("page") else ""))
-        if msg.get("partial") is not None:
+        if msg.get("kept") is not None:   # (a page's looks: how many had their pictures kept from before)
+            KEPT[0] += int(msg["kept"])
+            KEPT[1] += int(msg.get("taken") or 0)
+        elif msg.get("partial") is not None:
             if partial:
                 partial(msg["partial"]["shots"], {int(i) for i in msg["partial"]["done"]})
         elif msg.get("total") is not None:   # (it says again once it knows which pages it needs in each look)
@@ -2129,7 +2210,180 @@ def one_spot(groups: list, enough: float = 0.5) -> list:
     return out
 
 
+# ------------------------------------------------------------------ change groups
+# Looks that change together are reviewed, and approved, together: a change group is every look linked to another by
+# what its code says — a custom property one defines (a rule's --x:, a theme's colour) and another uses (var(--x)),
+# variables one approved rule defines that several start using,
+# a variable several start using, the same selector in another context (.x and :root[data-mode="dark"] .x, or under
+# an @media) or a rule in a context and the context's own rule (:root[data-mode="dark"]), a rule gone whose
+# declarations are a new rule's (moved) — or by the sample's pictures (looks that changed the same pictures: one card,
+# sort_looks). Each set of looks so linked is one group, so a look is in exactly one; a group is approved whole, never
+# a look of it alone (review refuses a part: whole_groups), and its Approve waits until each of its pictures was seen.
+_DEFINES = re.compile(r"(?:^|[;{‖])\s*(--[\w-]+)\s*:")
+_USES = re.compile(r"var\(\s*(--[\w-]+)")
+_CONTEXT = re.compile(r"^(?:(?::root|html|body)?(?:\[[^\]]+\])+\s*>?\s*|(?::root|html)\s+)(?=\S)")
+
+
+def look_defines(look: str, value) -> set:
+    """The custom properties a look sets: a rule's --x: declarations, or a theme's colour (theme <id>/<mode> <name>: --<name>)."""
+    kind, _, rest = look.partition(" ")
+    if kind == "theme":
+        head, _, name = rest.rpartition(" ")
+        return {"--" + name} if "/" in head and re.fullmatch(r"[\w-]+", name or "") else set()
+    return set(_DEFINES.findall(str(value or ""))) if kind in ("css", "inline") else set()
+
+
+def look_uses(value) -> set:
+    """The custom properties a look's value reads (var(--x))."""
+    return set(_USES.findall(str(value or "")))
+
+
+def _selector_list(look: str) -> list[str]:
+    kind, _, rest = look.partition(" ")
+    if kind != "css":
+        return []
+    sel = rest.rpartition(" | ")[2] if " | " in rest else rest
+    return [] if sel.startswith("@") else [p.strip() for p in _top_split(sel, ",") if p.strip() and p != ","]
+
+
+def look_selectors(look: str) -> set:
+    """A css look's selectors without their context: each of its list, with what puts it in a theme or mode before it
+    (:root[data-mode="dark"] .x: .x) left off, its @media or other at-rule left off too. No css: none."""
+    return {_CONTEXT.sub("", p) for p in _selector_list(look)}
+
+
+def look_contexts(look: str) -> set:
+    """What puts a css look's selectors in a theme or mode (:root[data-mode="dark"] .x: :root[data-mode="dark"])."""
+    return {m.group(0).strip().rstrip(">").strip() for m in map(_CONTEXT.match, _selector_list(look)) if m}
+
+
+def change_groups(items: list, cards: list | None = None, approved: dict | None = None) -> list[dict]:
+    """The looks of a sample in change groups (see above): [{"items": [item], "variables": [the custom properties that
+    link them], "selectors": [the selectors written in more than one context], "moved": rules moved, "pictures": linked
+    by the pictures}], in the order of their first look. ``cards``: sort_looks' "seen" groups, whose looks changed the
+    same pictures. ``approved``: the guide's looks, for the variables a rule there defines (html's --side-dim): the looks
+    that start using variables one approved rule defines are one change of it too. A look linked to none is a group of
+    its own."""
+    ids = [it["id"] for it in items]
+    parent = {i: i for i in ids}
+
+    def top(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def join(a, b):
+        parent[top(a)] = top(b)
+    defs: dict = {}
+    sels: dict = {}
+    moved: dict = {}
+    for it in items:
+        for v in (it.get("was"), it.get("now")):
+            for d in look_defines(it["look"], v):
+                defs.setdefault(d, set()).add(it["id"])
+        for s in look_selectors(it["look"]):
+            sels.setdefault(s, set()).add(it["id"])
+        value = it.get("now") if it["state"] == "new" else it.get("was") if it["state"] == "gone" else None
+        if it["look"].startswith("css ") and value:
+            moved.setdefault(value, {"new": set(), "gone": set()})[it["state"]].add(it["id"])
+    variables: dict = {}
+    adopted: dict = {}
+    for it in items:
+        for u in look_uses(it.get("now")) - look_uses(it.get("was")):   # (a variable it starts using: one change, the others that do too)
+            adopted.setdefault(u, set()).add(it["id"])
+        for v in (it.get("was"), it.get("now")):
+            for u in look_uses(v):
+                for d in defs.get(u, ()):
+                    if d != it["id"]:
+                        join(it["id"], d)
+                        variables.setdefault(it["id"], set()).add(u)
+                        variables.setdefault(d, set()).add(u)
+    blocks: dict = {}
+    for look, value in (approved or {}).items():   # (an approved rule that defines what they start using: one block)
+        for d in look_defines(look, value) & set(adopted):
+            blocks.setdefault(look, set()).update(adopted[d])
+            for i in adopted[d]:
+                variables.setdefault(i, set()).add(d)
+    for got in blocks.values():
+        first = min(got)
+        for i in got:
+            join(i, first)
+    for u, got in adopted.items():
+        if len(got) > 1:
+            first = min(got)
+            for i in got:
+                join(i, first)
+                variables.setdefault(i, set()).add(u)
+    selectors: dict = {}
+    for it in items:   # (a rule in a theme's or mode's context, and that context's own rule: one block of the theme)
+        for c in look_contexts(it["look"]):
+            sels.setdefault(c, set()).add(it["id"])
+    for s, got in sels.items():
+        if len(got) > 1:
+            first = min(got)
+            for i in got:
+                join(i, first)
+                selectors.setdefault(i, set()).add(s)
+    moves: dict = {}
+    for pair in moved.values():
+        if pair["new"] and pair["gone"]:
+            first = min(pair["new"])
+            for i in pair["new"] | pair["gone"]:
+                join(i, first)
+            moves.update(dict.fromkeys(pair["new"], 1))   # (counted once, by the rule it's now)
+    pictured: set = set()
+    for card in cards or []:
+        got = [it["id"] for it in card["items"] if it["id"] in parent]
+        for i in got[1:]:
+            join(i, got[0])
+        if len(got) > 1:
+            pictured.update(got)
+    out: dict = {}
+    for it in items:
+        g = out.setdefault(top(it["id"]), {"items": [], "variables": set(), "selectors": set(), "moved": 0, "pictures": False})
+        g["items"].append(it)
+        g["variables"] |= variables.get(it["id"], set())
+        g["selectors"] |= selectors.get(it["id"], set())
+        g["moved"] += moves.get(it["id"], 0)
+        g["pictures"] = g["pictures"] or it["id"] in pictured
+    return [dict(g, variables=sorted(g["variables"]), selectors=sorted(g["selectors"])) for g in out.values()]
+
+
+def whole_groups(items: list, ids, approved: dict) -> tuple[list, dict]:
+    """Of the looks asked to be approved (``ids``), the ones whose change group is asked for whole: every look of it the
+    guide (``approved``) doesn't have as the sample shows it yet. (those ids, {refused id: why}) — a group is seen, and
+    approved, together, never in part."""
+    def waits(it):
+        return it["look"] in approved if it["state"] == "gone" else approved.get(it["look"]) != it["now"]
+    asked = set(ids)
+    keep, refused = [], {}
+    in_group = {it["id"]: g for g in change_groups(items, approved=approved) for it in g["items"]}
+    for i in ids:
+        g = in_group.get(i)
+        rest = [it["id"] for it in g["items"] if waits(it) and it["id"] not in asked] if g else []
+        if g and rest:
+            refused[i] = f"part of a group of {len(g['items'])} looks that change together: approve the group whole"
+        else:
+            keep.append(i)
+    return keep, refused
+
+
 _LOOK_OF = {"new": "New", "changed": "Changed", "gone": "Gone"}
+
+# (a group's card: how many of its pictures have been on screen, filled in by the page — its Approve waits on all of them)
+_SEEN = '<p class="px seen" role="status"></p>'
+
+
+def _links_said(g: dict) -> str:
+    """What links a change group's looks, in words."""
+    def some(xs, n=4):
+        return ", ".join(f"<code>{_esc(x)}</code>" for x in xs[:n]) + (f" and {len(xs) - n} more" if len(xs) > n else "")
+    said = ([f"the variable{'s' if len(g['variables']) != 1 else ''} {some(g['variables'])}"] if g["variables"] else []) + \
+        ([f"{some(g['selectors'])} written in more than one context"] if g["selectors"] else []) + \
+        ([f"{g['moved']} rule{'s' if g['moved'] != 1 else ''} moved"] if g["moved"] else []) + \
+        (["the same pictures"] if g["pictures"] else [])
+    return "Linked by " + ("; ".join(said) if said else "their code") + "."
 
 
 def _ids(items) -> str:
@@ -2301,26 +2555,38 @@ def _page(out: str, items: list, shots: dict, fp: str, off: dict | None, compare
     return counts
 
 
-def _section(tag: str, cls: str, ids: str, inner: str) -> str:
+def _section(tag: str, cls: str, ids: str | None, inner: str, attrs: str = "") -> str:
     """A change on the review page: data-v, what it shows (all but its number), so a page drawn again while the sample is
-    made keeps each change that's the same as it was, as the maintainer has it (its view, its slider: the page's merge)."""
-    v = hashlib.sha256(re.sub(r'<span class="num">\d+</span>', "", inner).encode()).hexdigest()[:12]
-    return f'<{tag} class="{cls}" data-ids="{ids}" data-v="{v}">{inner}</{tag}>'
+    made keeps each change that's the same as it was, as the maintainer has it (its view, its slider: the page's merge).
+    ``ids`` None: a part of a group's card, approved with it (no data-ids of its own)."""
+    v = hashlib.sha256(re.sub(r'<span class="num">\d+</span>', "", inner + attrs).encode()).hexdigest()[:12]
+    own = f' data-ids="{ids}"' if ids is not None else ""
+    return f'<{tag} class="{cls}"{own}{attrs} data-v="{v}">{inner}</{tag}>'
 
 
 def page_html(items: list, shots: dict, fp: str, off: dict | None, compared: bool, source: str | None,
               making: str | None = None, total: int | None = None, stuck: bool = False, waiting: list | None = None,
-              redraw: bool = False) -> tuple[str, dict]:
+              redraw: bool = False, approved: dict | None = None) -> tuple[str, dict]:
     """The review page: what changed on screen, Before and After side by side; then what can only be judged by its
     code; then, folded away, what drew the same. While the sample is made (review), ``items`` are the looks with all
     their pictures so far, of ``total``, and ``making`` says how it's going (``stuck``: it couldn't be made);
     ``waiting``, the looks still to come ({"state", "look"}): each named on the page from the start, a drawing drawn
     (_drawn), so it's plain what's coming before its pictures are. ``redraw``: the page can make its sample again (review's
-    Re-draw button, off while it's made)."""
+    Re-draw button, off while it's made). Looks that change together (change_groups; ``approved``, the guide's looks,
+    read where not given) are one card with one Approve, at the top: its pictures' cards, its looks judged by their code
+    and those that drew the same, in it."""
     s = sort_looks(items, shots, compared)
     seen_looks = sum(len(g["items"]) for g in s["seen"])
+    if approved is None:
+        approved = load_guide()["looks"] if os.path.exists(GUIDE) else {}
+    groups = [g for g in change_groups(items + [w for w in waiting or [] if "id" in w], s["seen"], approved) if len(g["items"]) > 1]
+    group_of = {it["id"]: n for n, g in enumerate(groups) for it in g["items"]}
+    inside: dict = {}   # (each group's cards, its looks judged by their code, those that drew the same)
     parts = []
     for n, g in enumerate(s["seen"], 1):
+        gi = group_of.get(g["items"][0]["id"])
+        alone = gi is not None and {it["id"] for it in groups[gi]["items"]} == {it["id"] for it in g["items"]}
+        how = "own" if gi is None else "group" if alone else "inner"   # (inner: in its group's card, with no Approve of its own)
         title = (_name(g["items"][0]) if len(g["items"]) == 1 else
                  f'{len(g["items"])} looks seen across whole pages (decorations, theme colours, fonts)'
                  if all(it["find"]["how"] == "pages" for it in g["items"]) else
@@ -2384,13 +2650,46 @@ def page_html(items: list, shots: dict, fp: str, off: dict | None, compared: boo
                         f'{diffview}{slider}{switch}</div>')
         alike = f'<p class="alike">The same before and after in: {_esc(", ".join(g["alike"]))}.</p>' if g["alike"] else ""
         looks_list = "".join(f'<details class="look"><summary>{_name(it)}</summary>{_code(it)}</details>' for it in g["items"])
-        parts.append(_section("section", "change", _ids(g["items"]), f'<h3><span class="num">{n}</span>{title}{_ok(g["items"])}</h3>{"".join(rows)}{alike}'
-                              f'<details class="why"><summary>What changed in the code ({len(g["items"])})</summary>{looks_list}</details>'
-                              # (its Approve again at its foot: once its pictures are looked over, no scrolling back up)
-                              f'<div class="okfoot">{_ok(g["items"])}</div>'))
-    code = "".join(_section("section", "change", str(it["id"]), f'<h3>{_name(it)}{_ok([it])}</h3>{_code(it)}') for it in s["code"])
+        ok = _ok(g["items"]) if how != "inner" else ""
+        inner = (f'<h3><span class="num">{n}</span>{title}{ok}</h3>{_SEEN if how == "group" else ""}{"".join(rows)}{alike}'
+                 f'<details class="why"><summary>What changed in the code ({len(g["items"])})</summary>{looks_list}</details>'
+                 # (its Approve again at its foot: once its pictures are looked over, no scrolling back up)
+                 + (f'<div class="okfoot">{ok}</div>' if ok else ""))
+        if how == "inner":
+            inside.setdefault(gi, {"cards": [], "code": [], "same": []})["cards"].append(_section("div", "change", None, inner))
+        else:
+            parts.append(_section("section", "change group" if how == "group" else "change", _ids(g["items"]), inner))
+    for it in s["code"]:
+        if it["id"] in group_of:
+            inside.setdefault(group_of[it["id"]], {"cards": [], "code": [], "same": []})["code"].append(
+                _section("div", "change", None, f'<h3>{_name(it)}</h3>{_code(it)}'))
+    for it in s["same"]:
+        if it["id"] in group_of:
+            inside.setdefault(group_of[it["id"]], {"cards": [], "code": [], "same": []})["same"].append(
+                f'<details class="look"><summary>{_name(it)}</summary>{_code(it)}</details>')
+    code = "".join(_section("section", "change", str(it["id"]), f'<h3>{_name(it)}{_ok([it])}</h3>{_code(it)}')
+                   for it in s["code"] if it["id"] not in group_of)
+    same_items = [it for it in s["same"] if it["id"] not in group_of]
     same = "".join(_section("section", "change", str(it["id"]), f'<h3>{_name(it)} <span class="px">No visible change</span>{_ok([it])}</h3>'
-                            f'<details class="why"><summary>What changed in the code</summary>{_code(it)}</details>') for it in s["same"])
+                            f'<details class="why"><summary>What changed in the code</summary>{_code(it)}</details>') for it in same_items)
+    shown = {it["id"] for it in items}
+    together = []
+    for gi, got in sorted(inside.items()):
+        g = groups[gi]
+        present = [it for it in g["items"] if it["id"] in shown]
+        if not present:   # (all of it still being drawn: named below, with the rest coming)
+            continue
+        wait = len(g["items"]) - len(present)
+        ok = _ok(present, f"Approve these {len(g['items'])}")
+        body = (f'<h3>{len(g["items"])} looks that change together{ok}</h3><p class="none">{_links_said(g)}</p>{_SEEN}'
+                + "".join(got["cards"]) +
+                (f'<p class="none">Not drawn on the demo pages: judge these {len(got["code"])} by their code.</p>' + "".join(got["code"])
+                 if got["code"] else "") +
+                (f'<details class="why"><summary>{len(got["same"])} drew exactly the same before and after</summary>{"".join(got["same"])}</details>'
+                 if got["same"] else "") +
+                (f'<p class="px warn">{wait} more of its looks are still being drawn: it can be approved once they are.</p>' if wait else "") +
+                f'<div class="okfoot">{ok}</div>')
+        together.append(_section("section", "change group", _ids(present), body, f' data-wait="{wait}"' if wait else ""))
     note = ""
     if not compared:
         note = ('<p class="warn">There\'s no Before to compare with, so this shows each look as it is now. approve keeps '
@@ -2426,12 +2725,15 @@ def page_html(items: list, shots: dict, fp: str, off: dict | None, compared: boo
     body = (_top(redraw, bool(making) and not stuck) +   # (its logo, callboard/devpage.py; Re-draw at the right)
             (f'<p class="making{" stuck" if stuck else ""}" role="status">{_esc(making)}</p>' if making else "") + summary + note +
             _REVIEW_BAR.replace('<div class="bar">', f'<div class="bar" data-all="{total}">', 1) +
+            (f'<div class="part"><h2>Changed together</h2><p class="none">Each card is one change: its looks depend on one '
+             'another, so they are seen, and approved, together. Its Approve waits until each of its pictures has been '
+             f'on screen.</p>{"".join(together)}</div>' if together else "") +
             (f"<div class=\"part\"><h2>Changed on screen</h2>{''.join(parts)}</div>" if parts else
-             ("<h2>Changed on screen</h2><p class=\"none\">Nothing on the demo pages looks different.</p>" if compared and not making else "")) +
+             ("<h2>Changed on screen</h2><p class=\"none\">Nothing on the demo pages looks different.</p>" if compared and not making and not together else "")) +
             (f"<div class=\"part\"><h2>Not drawn on the demo pages</h2><p class=\"none\">These only show in a state the demo doesn't open in "
              f"(a hover, a print, an animation). Before and After are their code.</p>{code}</div>" if code else "") +
-            ("<div class=\"part\"><h2>No visible change</h2>" + _section("div", "change bare", _ids(s['same']),
-             f"{_ok(s['same'], 'Approve these ' + str(len(s['same'])))}<details class=\"same\"><summary>{len(s['same'])} look{'s' if len(s['same']) != 1 else ''} "
+            ("<div class=\"part\"><h2>No visible change</h2>" + _section("div", "change bare", _ids(same_items),
+             f"{_ok(same_items, 'Approve these ' + str(len(same_items)))}<details class=\"same\"><summary>{len(same_items)} look{'s' if len(same_items) != 1 else ''} "
              "whose code changed but which drew exactly the same, pixel for pixel, everywhere they're seen: nothing to "
              f"look at, so no pictures.</summary>{same}</details>") + "</div>" if same else "") +
             coming +
@@ -2651,7 +2953,7 @@ _JS = ("var R=window.REVIEW;"
        "function ready(){if(R){document.querySelectorAll('.ok,.online').forEach(function(x){x.hidden=false});"
        "var o=document.querySelector('.offline');if(o)o.hidden=true;}"
        "document.querySelectorAll('details.same').forEach(function(d){d.open=true;});"
-       "if(still)document.querySelectorAll('.flp').forEach(function(sw){sw.classList.add('still');});}"
+       "if(still)document.querySelectorAll('.flp').forEach(function(sw){sw.classList.add('still');});groups();}"
        "function redraw(html){var main=document.querySelector('main'),got=new DOMParser().parseFromString(tt(mainOf(html)),'text/html').querySelector('main');"
        "if(!main||!got)return;var fresh=document.importNode(got,true),was={},anchor=null,top=0;"
        "main.querySelectorAll('[data-v]').forEach(function(c){was[c.dataset.v]=c;"
@@ -2671,6 +2973,21 @@ _JS = ("var R=window.REVIEW;"
        # (and gives up once nothing has moved for R.wait seconds — the sample quiet, or what's new not drawn, or the server
        # not answering: it says so where the spinner was, in the same words' red (.making.stuck), and sends what its
        # browser saw to the server, which says it on the terminal: devpage.trace)
+       # (a group's card: its Approve waits until each of its pictures has been on screen — half of it, or half the
+       # window for one taller — counted by the picture, so a page drawn again keeps what was seen; with nothing to watch
+       # them by, each is taken as seen. One of its looks still being drawn (data-wait) keeps it waiting too)
+       "var SEEN={},IO=window.IntersectionObserver?new IntersectionObserver(function(es){es.forEach(function(e){"
+       "var r=e.intersectionRect.height,h=e.boundingClientRect.height;if(e.isIntersecting&&r>=Math.min(h,window.innerHeight)*0.5){"
+       "SEEN[pk(e.target)]=1;IO.unobserve(e.target);}});groups();},{threshold:[0,0.25,0.5,0.75,1]}):null;"
+       "function pk(p){var i=p.querySelector('img');return i?i.getAttribute('src'):p.textContent;}"
+       "function groups(){document.querySelectorAll('.change.group').forEach(function(g){"
+       "var ps=[].slice.call(g.querySelectorAll('.pair')),w=Number(g.dataset.wait||0);"
+       "ps.forEach(function(p){if(!IO)SEEN[pk(p)]=1;else if(!SEEN[pk(p)]&&!p.dataset.io){p.dataset.io='1';IO.observe(p);}});"
+       "var n=ps.filter(function(p){return SEEN[pk(p)]}).length,t=g.querySelector('.seen');"
+       "if(t)t.textContent=w?'':ps.length?(n<ps.length?'Seen '+n+' of '+ps.length+' pictures: look at each to approve.':'Every picture seen.'):'';"
+       "if(g.classList.contains('stale'))return;"
+       "g.querySelectorAll('.ok').forEach(function(k){k.disabled=!!w||n<ps.length;});});}"
+       "groups();"
        "var V=R&&R.v||0,WAIT=(R&&R.wait||90)*1000,LAST=Date.now(),WANT='the sample';"
        "function giveUp(){var m=document.querySelector('.making');if(m){m.classList.add('stuck');"
        "m.textContent='Stopped waiting: nothing came for '+Math.round(WAIT/1000)+' s from '+WANT+'. What the page saw is in the terminal "
@@ -2783,12 +3100,27 @@ def stills_show(item: dict) -> bool:
     return not UNSEEN_PROPS.search(text)
 
 
+def same_ids(items: list, shots: dict) -> list:
+    """The looks accept_same would take in: drew exactly the same Before and After everywhere, and a still shows them."""
+    return [it["id"] for it in sort_looks(items, shots, True)["same"] if stills_show(it)]
+
+
+def take_held(made: dict, guide_path: str = GUIDE, keep=None) -> list:
+    """What a prepared sample held back (sample.json's held: drew exactly the same, never written in by prepare, which
+    agents run), into the guide as accept_same would have — by the review, the maintainer's own, as it opens. The ids
+    taken in: each only if it still differs from the guide just as the sample showed it."""
+    held = [i for i in made.get("held") or [] if isinstance(i, int)]
+    if not held or "items" not in made:
+        return []
+    return approve_looks(made["items"], held, looks(), guide_path, keep, on="drew the same")[0]
+
+
 def accept_same(items: list, shots: dict, now: dict, guide_path: str = GUIDE, keep=None) -> list:
     """The looks a sample photographed that drew exactly the same Before and After everywhere (sort_looks's "same"):
     into the guide with no approval asked, as the maintainer ruled — they change nothing anyone sees. Not a look drawn on
     no demo page (sort_looks's "code"), nor one whose change a still picture can't show (stills_show): those still wait
     for the maintainer. The ids taken in."""
-    same = [it["id"] for it in sort_looks(items, shots, True)["same"] if stills_show(it)]
+    same = same_ids(items, shots)
     return approve_looks(items, same, now, guide_path, keep, on="drew the same")[0] if same else []
 
 
@@ -2928,6 +3260,10 @@ def review(out: str = SAMPLE, terminal: str = "screen", open_browser: bool = Tru
             return 1
         if redraw is not None:   # (the sample's own page, with the Re-draw button: drawn here as page_html draws it)
             page = _with_redraw(page)
+        taken = take_held(made, guide_path)   # (a prepared sample's: what drew the same, taken in now — left off the page)
+        if taken:
+            print(f"  {len(taken)} look{'s' if len(taken) != 1 else ''} drew exactly the same before and after: "
+                  "into the style guide, no approval needed.")
     else:   # (the page at once, the sample on its way: the looks that wait named on it from the start)
         cur_waiting, made, page = _starting("Making the sample: the demos are starting. Each change shows here as soon as its pictures are taken.", redraw is not None)
     # its pictures, as they were when it opened: a sample made again meanwhile (callboard's board, say) replaces the
@@ -2972,7 +3308,9 @@ def review(out: str = SAMPLE, terminal: str = "screen", open_browser: bool = Tru
         with lock:   # (an approval under way finishes before the page closes)
             now = looks()
             items = cur["made"]["items"]
+            ids, split = whole_groups(items, ids, load_guide(guide_path)["looks"])   # (a group whole, or none of it)
             done, refused = approve_looks(items, ids, now, guide_path)
+            refused.update(split)
             left = any(compare(load_guide(guide_path)["looks"], now).values())
         approved[0] += len(done)
         for i in done:

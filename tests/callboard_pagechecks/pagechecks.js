@@ -694,6 +694,11 @@ const MOVED = 4;   // px: more than this is a move a person sees
 const NAV_MOST = 90000;   // ms
 const QUIET_FOR = 500;   // ms
 const STREAMS = new Set(["eventsource", "websocket"]);   // (requests that stay open for good: never waited for)
+// A page loaded or reloaded is taken as there once its HTML is read (domcontentloaded), then drawn() waits for what it
+// draws (wait_for) and for its requests (its images and its first answers) to be answered, SETTLE_MOST at most: a page
+// that's slow to finish loading on a busy computer is checked, not left "couldn't be checked" by a load event it waits on.
+const SHOWN = { waitUntil: /** @type {"domcontentloaded"} */ ("domcontentloaded") };
+const SETTLE_MOST = 10000;   // ms
 const NARROW = 320;   // px: the width a page is read at with no sideways scrolling (WCAG 2.2's reflow, 1.4.10: 320 CSS px)
 const TAB_MOST = 200;   // Tab presses at most to go round a page (four times its controls, where it has more)
 const MOTION_MOST = 200;   // ms: the longest an animation or transition runs once where motion is reduced (one that repeats never is)
@@ -868,10 +873,10 @@ async function run(plan, opts = {}) {
     p.on("requestfinished", end);
     p.on("requestfailed", end);
   };
-  const settled = async (/** @type {Pw} */ p) => {
+  const settled = async (/** @type {Pw} */ p, most = navWait) => {
     const f = flight.get(p);
     if (!f) return;
-    const until = Date.now() + navWait;
+    const until = Date.now() + most;
     while (Date.now() < until && (f.n > 0 || Date.now() - f.at < QUIET_FOR)) await p.waitForTimeout(100);
   };
   const root = opts.root || process.cwd();
@@ -985,7 +990,7 @@ async function run(plan, opts = {}) {
         try { const u = new URL(url); if (!ear.changes.has(`${req.method()} ${u.pathname}`)) ear.changes.set(`${req.method()} ${u.pathname}`, { method: req.method(), url, data: req.postDataBuffer() }); } catch { /* not an address */ }
       });
     }
-    await p.goto(job.url || `${(servers[job.server] || { url: "" }).url}${job.path}`);
+    await p.goto(job.url || `${(servers[job.server] || { url: "" }).url}${job.path}`, SHOWN);
     if (sent && /^https?:$/.test(new URL(p.url()).protocol)) {   // (a page that's a file has no server to send anything)
       const origin = new URL(p.url()).origin;
       ear.origins.add(origin);
@@ -1179,6 +1184,7 @@ async function run(plan, opts = {}) {
   };
   const drawn = async (/** @type {Pw} */ p) => {
     if (plan.wait_for) await p.waitForSelector(plan.wait_for, { timeout: navWait }).catch(() => {});
+    await settled(p, SETTLE_MOST);
     await p.waitForTimeout(plan.settle || 300);
   };
   const top = (/** @type {Pw} */ p, /** @type {string} */ what, /** @type {Print} */ f) => p.evaluate((/** @type {[string, Print]} */ [w, x]) => { const el = window.__cb.find(w, x); return el ? el.getBoundingClientRect().top : null; }, [what, f]);
@@ -1340,14 +1346,14 @@ async function run(plan, opts = {}) {
       const url = p.url();
       let tab = await p.evaluate(() => { const tabs = [...document.querySelectorAll('[role="tab"]')].filter(window.__cb.shown); const t = tabs.find((x) => x.getAttribute("aria-selected") !== "true" && !x.hasAttribute("href")); if (!t) return null; t.click(); return { w: window.__cb.words(t), k: window.__cb.key(t) }; });
       await p.waitForTimeout(300);
-      if (p.url() !== url) { await p.goto(url); await drawn(p); tab = null; }
+      if (p.url() !== url) { await p.goto(url, SHOWN); await drawn(p); tab = null; }
       const f = (await p.evaluate(() => window.__cb.list("toggle").filter((/** @type {Print} */ x) => { const el = window.__cb.find("toggle", x); return !window.__cb.open(el) && !window.__cb.passing(el); })))[0];
       if (f) await p.evaluate((/** @type {[Print]} */ [x]) => window.__cb.find("toggle", x).click(), [f]);
       await p.waitForTimeout(300);
       const y = await p.evaluate(() => { const y = Math.floor(((document.scrollingElement || document.documentElement).scrollHeight - innerHeight) / 2); scrollTo(0, y); return scrollY; });
       await p.waitForTimeout(300);
       await settled(p);   // (a tab picked that the server keeps: kept before the reload asks for the page again)
-      await p.reload();
+      await p.reload(SHOWN);
       await drawn(p);
       if (f && !(await p.evaluate((/** @type {[Print]} */ [x]) => { const el = window.__cb.find("toggle", x); return !!el && window.__cb.open(el); }, [f]))) say("survives_reload", `${name(f)}, opened`, label);
       // (found again by its data- attributes, else its words: a count beside its name can change meanwhile)
@@ -1384,7 +1390,7 @@ async function run(plan, opts = {}) {
       await settled(p);   // (its saves answered, and the page drawn again from them: on a busy computer, after live)
       const kept = (/** @type {Print} */ f, /** @type {string} */ text) => p.evaluate((/** @type {[Print, string]} */ [x, t]) => { const el = window.__cb.find("type", x); return !!el && el.value === t; }, [f, text]);
       for (const [f, text] of typed) if (!(await kept(f, text))) say("keeps_typing", `${name(f)}, while the page updated`, label);
-      await p.reload();
+      await p.reload(SHOWN);
       await drawn(p);
       await settled(p);   // (what the page asks for once it's drawn — its settings — answered, and drawn into its fields)
       for (const [f, text] of typed) if (!(await kept(f, text))) say("keeps_typing", `${name(f)}, on a reload`, label);
@@ -1413,10 +1419,10 @@ async function run(plan, opts = {}) {
       const mine = table ? table.filter((r) => r.method === "GET" && r.path === at.pathname).flatMap((r) => r.query).filter((f) => { const m = /^text (\d+)$/.exec(f.kind); return m && Number(m[1]) >= mark.length; }).map((f) => f.name) : ["cbinj", "q"];
       if (mine.length) {
         for (const f of mine) at.searchParams.set(f, mark);
-        const res = await p.goto(at.href).catch(() => null);
+        const res = await p.goto(at.href, SHOWN).catch(() => null);
         await drawn(p).catch(() => {});
         await look(", with it in the address", names);
-        if (!res || res.status() >= 400) { await p.goto(was).catch(() => {}); await drawn(p); }
+        if (!res || res.status() >= 400) { await p.goto(was, SHOWN).catch(() => {}); await drawn(p); }
       }
       // (and typed in, on the page as it is now, its address and all — a page drawn once more is a page's worth of work: each field that takes words — a number, an address or a date takes none of it)
       const fields = (await p.evaluate(() => window.__cb.list("type").filter((/** @type {Print} */ x) => { const e = window.__cb.find("type", x); return e && (e.tagName === "TEXTAREA" || /^(text|search|)$/.test(e.getAttribute("type") || "")); }))).slice(0, 200);   // (every one: they're filled together, and looked at once)
@@ -1430,7 +1436,7 @@ async function run(plan, opts = {}) {
       await p.waitForTimeout(live);
       await settled(p);
       await look(", while the page updated", names);
-      await p.reload().catch(() => {});
+      await p.reload(SHOWN).catch(() => {});
       await drawn(p);
       await settled(p);
       await look(", on a reload", names);
@@ -1556,7 +1562,7 @@ async function run(plan, opts = {}) {
     async focus_visible(/** @type {Pw} */ p, /** @type {string} */ label) { await tabbed(p, label, "focus_visible"); },
     async narrow_fits(/** @type {Pw} */ p, /** @type {string} */ label) {
       await p.setViewportSize({ width: NARROW, height: 640 });
-      await p.reload();
+      await p.reload(SHOWN);
       await drawn(p);
       for (const [what, by] of await p.evaluate((/** @type {number} */ w) => {
         const C = window.__cb, out = /** @type {Array<[string, number]>} */ ([]);
@@ -1570,7 +1576,7 @@ async function run(plan, opts = {}) {
     },
     async motion_reduced(/** @type {Pw} */ p, /** @type {string} */ label) {
       await p.emulateMedia({ reducedMotion: "reduce" });
-      await p.reload();
+      await p.reload(SHOWN);
       await drawn(p);
       const seen = new Map();
       const look = async () => { for (const [k, v] of await p.evaluate((/** @type {number} */ most) => document.getAnimations().map((a) => {
@@ -2364,7 +2370,7 @@ async function run(plan, opts = {}) {
       if (!/^https?:$/.test(new URL(p.url()).protocol)) return;
       const at = new URL(p.url()), own = /** @type {Record<string, string>} */ ({});
       p.on("request", (/** @type {Pw} */ r) => { if (new URL(r.url()).origin === at.origin) for (const [k, v] of Object.entries(r.headers())) if (/^x-/i.test(k)) own[k] = v; });
-      await p.reload().catch(() => {});
+      await p.reload(SHOWN).catch(() => {});
       await p.waitForTimeout(Math.min(live, 3000));
       const cookie = (await ctx.cookies(at.origin).catch(() => [])).map((/** @type {{ name: string, value: string }} */ c) => `${c.name}=${c.value}`).join("; ");
       const way = wire(at);
@@ -2538,7 +2544,7 @@ async function run(plan, opts = {}) {
       const own = /** @type {Record<string, string>} */ ({});
       if (["outside_files_kept", "no_fetch_on_read", "no_command_on_read", "no_open_redirect", "text_stays_text"].some((c) => want.has(c)) && /^https?:$/.test(new URL(p.url()).protocol)) {
         p.on("request", (/** @type {Pw} */ r) => { if (new URL(r.url()).origin === at) for (const [k, v] of Object.entries(r.headers())) if (/^x-/i.test(k)) own[k] = v; });
-        await p.reload().catch(() => {});
+        await p.reload(SHOWN).catch(() => {});
         await p.waitForTimeout(Math.min(live, 3000));
       }
       await reach(s, at, ctx, label, count, own);
@@ -2592,7 +2598,7 @@ async function run(plan, opts = {}) {
   const jobs = /** @type {Job[]} */ (plan.pages || []);
   // (by default, the cores not already busy: a computer running other projects' tests too checks fewer pages at once,
   // so each page's loads and saves aren't starved for half a minute)
-  const cores = require("os").cpus().length, free = cores - Math.round(require("os").loadavg()[0]);
+  const cores = require("os").cpus().length, free = cores - Math.round(require("os").loadavg()[0] || 0);
   const workers = Math.max(1, Math.floor(Number(process.env.PAGECHECKS_WORKERS || plan.workers) || Math.min(6, Math.max(2, cores), Math.max(1, free))));
   // How many of them now: what runs it may say so as it goes, in the file PAGECHECKS_PAGES_FILE (the copy's tests: the
   // pages borrowed of the computer's workers — more as the rest of the run's workers are done, fewer as the pages run

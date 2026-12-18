@@ -25,6 +25,7 @@
 const cli = require("./cli.js");
 cli.front(process.argv.slice(2), "node callboard/style-sample.js", "The style sample's pictures (callboard/style.py sample runs this; not run by hand).",
   ["node callboard/style-sample.js <out dir>     # reads <out dir>/plan.json (callboard/style.py writes it)"]);
+const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -151,7 +152,7 @@ const NOT_DRAWN = plan.not_drawn || [];   // ([style] not_drawn: what a page say
 const ANSWERS = new Map();   // the app's data, as first answered: every page of the sample is given the same (still.js)
 // job: the task it's for (queue), which closes the context should the task be given up, and is told the step it's at.
 /** @param {any} browser @param {Look} look @param {string} page @param {number} width @param {string} side @param {Record<string, unknown> | null} [media] @param {Job} [job] @param {boolean} [again]
- * @returns {Promise<{ ctx: any, p: any, failed: string }>} */
+ * @returns {Promise<{ ctx: any, p: any, failed: string, loaded?: Array<Promise<[string, string | null]>> }>} */
 async function open(browser, look, page, width, side, media, job, again) {
   if (job) { job.side = side; job.step = "opening " + pageName(page) + ", " + sideName(side); }
   const ctx = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 2, colorScheme: look.mode, ...(media || {}) });
@@ -160,7 +161,7 @@ async function open(browser, look, page, width, side, media, job, again) {
   catch (e) { await ctx.close().catch(() => {}); throw e; }   // (a page that didn't open: its context not left open)
 }
 /** @param {any} browser @param {any} ctx @param {Look} look @param {string} page @param {number} width @param {string} side @param {Record<string, unknown> | null} [media] @param {Job} [job] @param {boolean} [again]
- * @returns {Promise<{ ctx: any, p: any, failed: string }>} */
+ * @returns {Promise<{ ctx: any, p: any, failed: string, loaded?: Array<Promise<[string, string | null]>> }>} */
 async function drawnIn(browser, ctx, look, page, width, side, media, job, again) {
   await ctx.clock.setFixedTime(plan.time);
   // the theme, put on as the app keeps it ([style] theme_store: its localStorage key); with none, the browser's light or dark alone
@@ -183,6 +184,9 @@ async function drawnIn(browser, ctx, look, page, width, side, media, job, again)
   });
   const p = await ctx.newPage();
   p.on("dialog", (/** @type {any} */ d) => d.dismiss().catch(() => {}));   // (an alert or confirm the page opens: shut, never left to hold the page)
+  /** @type {Array<Promise<[string, string | null]>>} */
+  const loaded = [];   // (everything the page was given, by its content: what its pictures are kept under — keyOf)
+  if (CACHE) p.on("response", (/** @type {any} */ r) => { loaded.push(heard(r)); });
   await p.goto(plan.after + "/" + pageOf(page));
   await p.waitForTimeout(again ? WAIT * 3 : WAIT);
   await settle(p);
@@ -196,7 +200,92 @@ async function drawnIn(browser, ctx, look, page, width, side, media, job, again)
     await ctx.close().catch(() => {});
     return open(browser, look, page, width, side, media, job, true);
   }
-  return { ctx, p, failed: stuck ? (side === "before" ? "Before: " : "After: ") + stuck : "" };
+  return { ctx, p, failed: stuck ? (side === "before" ? "Before: " : "After: ") + stuck : "", loaded };
+}
+// The pictures kept from one sample to the next (plan.cache: the folder; callboard/style.py prepare). A look's pictures on
+// a page, in a theme, at a width, are kept under a key made of everything that drew them: the look as it is (state,
+// was, now, where it's found), the page, theme, mode, width and media, the tools and settings that draw it (plan.cache_key:
+// callboard/style.py, the moment the pages see among them), the browser, and every answer each side's page was given as
+// it opened (its pages, scripts, styles, fonts, images and data, each by its SHA-256). Anything that changes any of them
+// changes the key, so a picture is never shown for a page that would now draw otherwise. A page that went on to load
+// more once open (a hover's image, say), or whose answers couldn't all be read, or that didn't finish drawing, isn't kept.
+const CACHE = plan.cache || "";
+let BROWSER = "";   // (the browser's version: part of every key)
+const sha = (/** @type {string | Buffer} */ x) => crypto.createHash("sha256").update(x).digest("hex");
+// One answer the page was given: [what was asked, its content's SHA-256] (null: it couldn't be read, so the page isn't kept).
+/** @param {any} r @returns {Promise<[string, string | null]>} */
+async function heard(r) {
+  let asked = String(r.url());
+  try { const u = new URL(asked); if (u.origin === AFTER) asked = u.pathname + u.search; } catch { /* as it is */ }
+  asked = r.request().method() + " " + asked + " " + r.status();
+  if (r.status() >= 300 && r.status() < 400) return [asked, "to " + (r.headers().location || "")];
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
+  const late = new Promise((ok) => { timer = setTimeout(() => ok(null), 3000); });   // (a stream that never ends: not read)
+  try { const b = await Promise.race([r.body(), late]); return [asked, b ? sha(b) : null]; }
+  catch { return [asked, null]; }
+  finally { clearTimeout(timer); }
+}
+// The key of a page's pictures as both sides opened it, and how many answers it took; null if it can't be kept.
+/** @param {Record<string, any>} opened @param {Look} look @param {string} pg @param {string} key @returns {Promise<{ key: string, counts: Record<string, number> } | null>} */
+async function pageKey(opened, look, pg, key) {
+  /** @type {Record<string, string[]>} */
+  const given = {};
+  /** @type {Record<string, number>} */
+  const counts = {};
+  for (const side of SIDES) {
+    const o = opened[side];
+    if (!o || !o.loaded) return null;
+    const got = await Promise.all([...o.loaded]);
+    if (got.some(([, h]) => h === null)) return null;
+    counts[side] = got.length;
+    given[side] = got.map(([a, h]) => a + " " + h).sort();
+  }
+  return { key: sha(JSON.stringify([plan.cache_key, BROWSER, look.theme, look.mode, pg, key, given])), counts };
+}
+// Whether either side was given more once its key was taken (something its looks' states or a scroll loaded).
+/** @param {Record<string, any>} opened @param {Record<string, number>} counts */
+const loadedMore = (opened, counts) => SIDES.some((sd) => !opened[sd] || opened[sd].loaded.length !== counts[sd]);
+/** @param {string} page @param {any} it */
+const itemKey = (page, it) => sha(JSON.stringify([page, it.state, it.look, it.was, it.now, it.side, it.find]));
+// A look's kept pictures, put in this sample under its own number: its entries ({label, part, pair}), or null.
+/** @param {string} page @param {any} it @returns {any[] | null} */
+function kept(page, it) {
+  const k = itemKey(page, it);
+  let e;
+  try { e = JSON.parse(fs.readFileSync(path.join(CACHE, k + ".json"), "utf-8")); } catch { return null; }
+  const from = "look" + e.id + "-", to = "look" + it.id + "-";
+  try {
+    for (const [name, file] of Object.entries(/** @type {Record<string, string>} */ (e.files))) {
+      fs.copyFileSync(path.join(CACHE, file), path.join(OUT, to + name.slice(from.length)));
+      const now = new Date();
+      fs.utimesSync(path.join(CACHE, file), now, now);   // (used: kept longer — callboard/style.py prunes what's long unused)
+    }
+    const now = new Date();
+    fs.utimesSync(path.join(CACHE, k + ".json"), now, now);
+  } catch { return null; }   // (a picture of it gone: taken again)
+  const renamed = (/** @type {unknown} */ f) => (typeof f === "string" && f.startsWith(from) ? to + f.slice(from.length) : f);
+  return e.got.map((/** @type {any} */ x) => ({ ...x, pair: { ...x.pair, before: renamed(x.pair.before), after: renamed(x.pair.after), diff: renamed(x.pair.diff) } }));
+}
+// A look's pictures on this page, kept for the next sample: only a fair capture of every one of them.
+/** @param {string} page @param {any} it @param {any[]} got */
+function keep(page, it, got) {
+  if (!got.length || got.some((x) => x.error || !x.pair || x.pair.error || x.pair.failed)) return;
+  const k = itemKey(page, it);
+  /** @type {Record<string, string>} */
+  const files = {};
+  try {
+    fs.mkdirSync(CACHE, { recursive: true });
+    for (const x of got) for (const f of [x.pair.before, x.pair.after, x.pair.diff]) {
+      if (typeof f !== "string" || files[f]) continue;
+      const file = k + "-" + Object.keys(files).length + ".png";
+      fs.copyFileSync(path.join(OUT, f), path.join(CACHE, file));
+      files[f] = file;
+    }
+    const tmp = path.join(CACHE, k + ".json." + process.pid);
+    fs.writeFileSync(tmp, JSON.stringify({ id: it.id, files, got: got.map((x) => ({ label: x.label, part: x.part, pair: x.pair })) }));
+    fs.renameSync(tmp, path.join(CACHE, k + ".json"));
+  } catch { /* not kept: taken again next time */ }
 }
 // What kept a page's pictures from being fair, of the sides given ({side: {failed}}): {side: why}, or null.
 /** @param {Record<string, { failed?: string } | null | undefined>} opened @returns {Record<string, string> | null} */
@@ -633,6 +722,7 @@ async function drained() {
 
 (async () => {
   const browser = bounded(await chromium.launch());
+  BROWSER = String(browser.version());
   judge = await browser.newPage();
   /** @type {any[]} */
   const all = plan.items;
@@ -789,6 +879,12 @@ async function drained() {
       } catch (e) {
         for (const it of list) got.push({ it, pg, g: {}, label: "", part: "", error: "the page didn't open: " + why(e) });
       }
+      // (pictures kept from a sample before, taken of this page as it opened just now: used as they are — keyOf)
+      job.step = "looking for its pictures kept from before";
+      const pk = CACHE && !got.length && !lookFailed ? await pageKey(open_, look, pg, key) : null;
+      /** @type {Map<any, any[]>} */
+      const hits = new Map();
+      if (pk) for (const it of list) { const e = kept(pk.key, it); if (e) hits.set(it, e.map((x) => ({ it, pg, g: {}, ...x, restored: true }))); }
       /** @param {any} it @param {any} p @param {Record<string, any>} g @param {string} named @param {Record<string, unknown> | null} opts @param {number | null} frameAt */
       async function showsIt(it, p, g, named, opts, frameAt) {   // a stylesheet's look: photographed again without it; the same picture means this spot doesn't show it (false; null: its rule not found to take off)
         if (!(await rule(p, it.look, true))) return null;   // (its rule not found on the page to take off: nothing proves the picture shows it)
@@ -840,17 +936,23 @@ async function drained() {
           got.push({ it, pg, g: {}, label: "", part: "", error: why(e) });
         }
       }
-      for (const it of got.length ? [] : list) await shootItem(it);
+      for (const it of got.length ? [] : list) if (!hits.has(it)) await shootItem(it);
+      const fresh = !!pk && !loadedMore(open_, pk.counts);   // (nothing more loaded since its key was taken: keepable)
       for (const side of SIDES) { const o = open_[side]; if (o) await o.ctx.close().catch(() => {}); }
       if (job.dead) return;
       job.step = "comparing its pictures";
       say({ page: lookName(look) + ": " + pg, busy: busy });
       for (const x of got) {
+        if (x.restored) continue;
         x.pair = x.error ? { label: lookName(look) + " · " + pageName(pg), before: null, after: null, same: false, error: x.error } : x.g.before || x.g.after ? await pair(lookName(look) + " · " + pageName(pg) + x.label, x.g.before || null, x.g.after || null, "look" + x.it.id + "-" + tag + x.part, x.g.clip, x.g.aligned, x.caught, lookFailed, x.g.placed) : null;
         // (its rule taken off, the After drew the same: on this page it's drawn, but another rule wins over it here —
         // said on its card, so a rule that changes nothing isn't taken for one that's simply not on the page)
         if (x.pair && x.shows === false) x.pair.unseen = true;
       }
+      if (pk && fresh) for (const it of list) if (!hits.has(it)) keep(pk.key, it, got.filter((x) => x.it === it));
+      for (const [, entries] of hits) got.push(...entries);
+      got.sort((a, b) => list.indexOf(a.it) - list.indexOf(b.it));   // (in the order asked for, kept or taken: the same sample either way)
+      say({ kept: hits.size, taken: list.length - hits.size });
       if (!job.dead) finish(got);
     }, (e) => {   // (given up: each of its looks says why, on its own card)
       say({ page: lookName(look) + ": " + pg, busy: busy });
