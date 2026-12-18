@@ -84,12 +84,15 @@ def standards_on(rules) -> list[str]:
 
 
 def standard_rules(rules, package: dict) -> dict:
-    """What the standards that are on add to ESLint's own settings for the run: {"eslint": {"rules", "plugins"}}, each
-    rule one the project's own settings (``package``'s) don't set already."""
+    """What the standards that are on add to ESLint's and Stylelint's own settings for the run: {"eslint": {"rules",
+    "plugins"}, "stylelint": {"rules"}}, each rule one the project's own settings (``package``'s) don't set already."""
     on = standards_on(rules)
-    own = (package.get("eslint") or {}).get("rules") or {}
-    return {"eslint": {"rules": standards.rules_of(on, "eslint", own), "plugins": standards.eslint_plugins(on),
-                       **({"typed": True} if standards.eslint_typed(on) else {})}}
+
+    def own(tool: str) -> dict:
+        return (package.get(tool) or {}).get("rules") or {}
+    return {"eslint": {"rules": standards.rules_of(on, "eslint", own("eslint")), "plugins": standards.eslint_plugins(on),
+                       **({"typed": True} if standards.eslint_typed(on) else {})},
+            "stylelint": {"rules": standards.rules_of(on, "stylelint", own("stylelint"))}}
 
 
 def inline(rules) -> bool:

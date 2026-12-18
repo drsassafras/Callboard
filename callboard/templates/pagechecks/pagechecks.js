@@ -118,7 +118,8 @@ async function startServer(name, spec, root, guard = {}) {
 
 // How each page behaves for the person using it, drawn in Chromium by Playwright as axe-core's are (the same "a11y":
 // its servers, pages, wait_for and settle), each check on a fresh copy of the page. Every check runs but the job's "skip"
-// (and only its "probes", where it names some). "a11y" may also say "live_wait" (ms: how long the page's own updates are waited for; 4000) and
+// (and only its "probes", where it names some). "a11y" may also say "live_wait" (ms: how long the page's own updates are waited for; 4000),
+// "nav_wait" (ms: the longest a page is given to load, or to be drawn again after a reload; NAV_MOST) and
 // "settings" ({"row", "info", "revert"}: selectors for a setting's row and its buttons where the page's own don't match
 // the usual words; "default_ok": texts a setting's row may say "default" in).
 //
@@ -686,6 +687,13 @@ const SOURCE_KIND = { script: "script", stylesheet: "style", image: "img", font:
 /** @type {Record<string, string>} */
 const PROBE_SEVERITY = { info_buttons: "warning", info_popovers: "warning", revert_buttons: "warning", no_default_words: "warning", nothing_spare: "warning", signin_said: "warning" };
 const MOVED = 4;   // px: more than this is a move a person sees
+// A busy computer (several projects' tests at once) is waited out, never mistaken for a page that's wrong: a page is given
+// NAV_MOST to load or reload (half a minute wasn't enough at a load of over a hundred), and what a page keeps is looked at
+// once its own requests are answered (settled: none in flight for QUIET_FOR), not at a fixed moment that a slow save hadn't
+// reached yet. A page that never keeps what's typed is said as before: settled is waited for, never taken as a pass.
+const NAV_MOST = 90000;   // ms
+const QUIET_FOR = 500;   // ms
+const STREAMS = new Set(["eventsource", "websocket"]);   // (requests that stay open for good: never waited for)
 const NARROW = 320;   // px: the width a page is read at with no sideways scrolling (WCAG 2.2's reflow, 1.4.10: 320 CSS px)
 const TAB_MOST = 200;   // Tab presses at most to go round a page (four times its controls, where it has more)
 const MOTION_MOST = 200;   // ms: the longest an animation or transition runs once where motion is reduced (one that repeats never is)
@@ -846,6 +854,26 @@ async function run(plan, opts = {}) {
   const skip = new Set([...(opts.skip || []), ...(plan.skip || [])]);
   const want = new Set((opts.probes || plan.probes || Object.keys(PROBE_SAYS)).filter((/** @type {string} */ name) => !skip.has(name)));
   const live = Number(plan.live_wait) || 4000;
+  const navWait = Number(plan.nav_wait) || NAV_MOST;
+  // (each page's own requests in flight, and when one last started or ended: settled() waits for none for QUIET_FOR, at
+  // most navWait — a page that keeps a request open for good is looked at then, as it was before)
+  /** @type {WeakMap<Pw, { n: number, at: number }>} */
+  const flight = new WeakMap();
+  const track = (/** @type {Pw} */ p) => {
+    if (flight.has(p)) return;
+    const f = { n: 0, at: Date.now() };
+    flight.set(p, f);
+    const end = (/** @type {Pw} */ r) => { if (STREAMS.has(r.resourceType())) return; f.n = Math.max(0, f.n - 1); f.at = Date.now(); };
+    p.on("request", (/** @type {Pw} */ r) => { if (STREAMS.has(r.resourceType())) return; f.n++; f.at = Date.now(); });
+    p.on("requestfinished", end);
+    p.on("requestfailed", end);
+  };
+  const settled = async (/** @type {Pw} */ p) => {
+    const f = flight.get(p);
+    if (!f) return;
+    const until = Date.now() + navWait;
+    while (Date.now() < until && (f.n > 0 || Date.now() - f.at < QUIET_FOR)) await p.waitForTimeout(100);
+  };
   const root = opts.root || process.cwd();
   if (!(plan.pages || []).length) return { pages: 0, findings: [] };   // (no page named: nothing to draw, no browser started)
   const { chromium } = opts.playwright || require("playwright");
@@ -934,7 +962,10 @@ async function run(plan, opts = {}) {
         } catch { /* none */ }
       });
     }
+    ctx.setDefaultNavigationTimeout(navWait);   // (every load and reload of the page: a busy computer's, waited for)
+    ctx.on("page", track);
     const p = await ctx.newPage();
+    track(p);
     p.on("dialog", (/** @type {Pw} */ d) => d.dismiss().catch(() => {}));
     if (dated) p.on("console", (/** @type {Pw} */ m) => { const t = m.text(); if (/^\[Deprecation\]/.test(t)) ear.deprecated.set(`deprecation: ${t.replace(/^\[Deprecation\]\s*/, "").slice(0, 200)}`, true); });
     // (a script refused by the page's Integrity-Policy, or one whose integrity hash isn't its file's: the browser fails the request)
@@ -1147,7 +1178,7 @@ async function run(plan, opts = {}) {
     heardOf.delete(job);
   };
   const drawn = async (/** @type {Pw} */ p) => {
-    if (plan.wait_for) await p.waitForSelector(plan.wait_for, { timeout: 30000 }).catch(() => {});
+    if (plan.wait_for) await p.waitForSelector(plan.wait_for, { timeout: navWait }).catch(() => {});
     await p.waitForTimeout(plan.settle || 300);
   };
   const top = (/** @type {Pw} */ p, /** @type {string} */ what, /** @type {Print} */ f) => p.evaluate((/** @type {[string, Print]} */ [w, x]) => { const el = window.__cb.find(w, x); return el ? el.getBoundingClientRect().top : null; }, [what, f]);
@@ -1315,6 +1346,7 @@ async function run(plan, opts = {}) {
       await p.waitForTimeout(300);
       const y = await p.evaluate(() => { const y = Math.floor(((document.scrollingElement || document.documentElement).scrollHeight - innerHeight) / 2); scrollTo(0, y); return scrollY; });
       await p.waitForTimeout(300);
+      await settled(p);   // (a tab picked that the server keeps: kept before the reload asks for the page again)
       await p.reload();
       await drawn(p);
       if (f && !(await p.evaluate((/** @type {[Print]} */ [x]) => { const el = window.__cb.find("toggle", x); return !!el && window.__cb.open(el); }, [f]))) say("survives_reload", `${name(f)}, opened`, label);
@@ -1349,10 +1381,12 @@ async function run(plan, opts = {}) {
         typed.push([f, text]);
       }
       await p.waitForTimeout(live);
+      await settled(p);   // (its saves answered, and the page drawn again from them: on a busy computer, after live)
       const kept = (/** @type {Print} */ f, /** @type {string} */ text) => p.evaluate((/** @type {[Print, string]} */ [x, t]) => { const el = window.__cb.find("type", x); return !!el && el.value === t; }, [f, text]);
       for (const [f, text] of typed) if (!(await kept(f, text))) say("keeps_typing", `${name(f)}, while the page updated`, label);
       await p.reload();
       await drawn(p);
+      await settled(p);   // (what the page asks for once it's drawn — its settings — answered, and drawn into its fields)
       for (const [f, text] of typed) if (!(await kept(f, text))) say("keeps_typing", `${name(f)}, on a reload`, label);
     },
     async text_stays_text(/** @type {Pw} */ p, /** @type {string} */ label, /** @type {unknown} */ _fresh, /** @type {() => Route[] | null} */ tables) {
@@ -1394,9 +1428,11 @@ async function run(plan, opts = {}) {
       }
       injected.set(label, fields.length);   // (how many fields took it: said with what was heard of the page)
       await p.waitForTimeout(live);
+      await settled(p);
       await look(", while the page updated", names);
       await p.reload().catch(() => {});
       await drawn(p);
+      await settled(p);
       await look(", on a reload", names);
     },
     async no_script_urls(/** @type {Pw} */ p, /** @type {string} */ label) {
@@ -2548,13 +2584,16 @@ async function run(plan, opts = {}) {
   // page's findings don't hang on which pages were checked before it. On its own page its checks run one after another,
   // each on a fresh copy of the page, as a person would use it. Most of a check's time is waiting (the page's settle, its
   // own updates), so several pages are checked at once in the one browser: PAGECHECKS_WORKERS, else the plan's
-  // "workers", else as many as the machine has cores, from 2 to 6 (1: one page after another). Not too many: each page
+  // "workers", else as many as the machine has cores not already busy (its load), from 1 to 6 (1: one page after another). Not too many: each page
   // draws and updates itself the while, and the machine may be running the rest of the tests at the same time.
   // A page that can't be checked (an error, a page that never loads in time on a machine that's busy) fails that page
   // alone: said with its page, as its findings would be, and the pages after it are checked all the same; the run as a
   // whole fails at the end, naming every page it couldn't check.
   const jobs = /** @type {Job[]} */ (plan.pages || []);
-  const workers = Math.max(1, Math.floor(Number(process.env.PAGECHECKS_WORKERS || plan.workers) || Math.min(6, Math.max(2, require("os").cpus().length))));
+  // (by default, the cores not already busy: a computer running other projects' tests too checks fewer pages at once,
+  // so each page's loads and saves aren't starved for half a minute)
+  const cores = require("os").cpus().length, free = cores - Math.round(require("os").loadavg()[0]);
+  const workers = Math.max(1, Math.floor(Number(process.env.PAGECHECKS_WORKERS || plan.workers) || Math.min(6, Math.max(2, cores), Math.max(1, free))));
   // How many of them now: what runs it may say so as it goes, in the file PAGECHECKS_PAGES_FILE (the copy's tests: the
   // pages borrowed of the computer's workers — more as the rest of the run's workers are done, fewer as the pages run
   // out), read as each page is started and every second: a page is started while there are fewer at work than it says,

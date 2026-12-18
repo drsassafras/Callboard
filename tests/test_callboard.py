@@ -4703,6 +4703,79 @@ class TemplateTests(unittest.TestCase):
         self.assertEqual([(f["code"], f["message"]) for f in said["findings"]],
                          [("survives_reload", "the place scrolled to was lost on a reload, on never")])
 
+    def test_what_is_typed_is_looked_at_once_its_save_is_answered(self):
+        """keeps_typing looks at a field once the page's own requests are answered (its save, slow on a busy computer),
+        not at a fixed moment: a page that shows what's saved only once its save comes back, later than live_wait, passes;
+        one that never puts it back is still said, while the page updated and on a reload."""
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        from callboard import checks, templates
+        root = tempfile.mkdtemp(dir=TMP)
+        js = os.path.join(templates.spec("pagechecks")["source"], "pagechecks.js")
+        saved: dict[str, str] = {}
+        pages = {name: ('<!doctype html><title>t</title><main><h1>t</h1><input id="v" type="text" aria-label="Name"></main><script>'
+                        'const f = document.getElementById("v"), at = "/" + location.pathname.split("/").pop();'
+                        'fetch(at + "/value").then((r) => r.text()).then((t) => { f.value = t; });'
+                        'let t = 0; f.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => {'
+                        # (the page drawn again while its save is under way: empty, as a stale answer would draw it)
+                        'const v = f.value; f.value = ""; fetch(at + "/save", { method: "POST", body: v }).then((r) => r.text())'
+                        f'.then((s) => {{ {back} }}); }}, 50); }});</script>')
+                 for name, back in (("late", "f.value = s;"), ("never", ""))}
+
+        class Page(BaseHTTPRequestHandler):
+            def log_message(self, *_a):
+                pass
+
+            def _send(self, body: str, kind: str = "text/plain") -> None:
+                data = body.encode()
+                self.send_response(200)
+                self.send_header("Content-Type", kind)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                name, _, rest = self.path.strip("/").partition("/")
+                self._send(saved.get(name, "") if rest == "value" else pages.get(name, ""), "text/plain" if rest else "text/html")
+
+            def do_POST(self):
+                name = self.path.strip("/").partition("/")[0]
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+                time.sleep(1.5)   # (a save on a busy computer: longer than live_wait)
+                if name == "late":   # (the page that never shows it back never had it saved either)
+                    saved[name] = body
+                self._send(body)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Page)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        plan = os.path.join(root, "plan.json")
+        with open(plan, "w", encoding="utf-8") as fh:
+            json.dump({"pages": [{"url": f"{base}/{n}", "label": n} for n in pages], "probes": ["keeps_typing"], "live_wait": 200}, fh)
+        env, folder = dict(os.environ), checks.packages("pages")[0]
+        if folder:   # (callboard's pinned Playwright; else NODE_PATH's)
+            env["NODE_PATH"] = os.pathsep.join(p for p in (os.path.join(folder, "node_modules"), env.get("NODE_PATH", "")) if p)
+        run = subprocess.run(["node", js, plan, "--json"], capture_output=True, text=True, timeout=300, env=env, cwd=root)
+        said = json.loads(run.stdout)
+        if "error" in said:
+            self.skipTest(f"the page checks couldn't run here: {said}")
+        # (looked at after live_wait alone, it said both: "late" before its save came back)
+        self.assertEqual(sorted(f["message"] for f in said["findings"]),
+                         ['"Name", on a reload lost what was typed, on never', '"Name", while the page updated lost what was typed, on never'])
+
+    def test_the_page_checks_wait_for_a_busy_computer(self):
+        """A page is given NAV_MOST (90 s, or the plan's nav_wait) to load and reload, not Playwright's half a minute, and
+        the pages checked at once by default are the cores not already busy (the computer's load), from 1 to 6."""
+        from callboard import templates
+        js = _read(os.path.join(templates.spec("pagechecks")["source"], "pagechecks.js"), encoding="utf-8")
+        self.assertIn("const NAV_MOST = 90000;", js)
+        self.assertIn("ctx.setDefaultNavigationTimeout(navWait);", js)
+        self.assertIn('const navWait = Number(plan.nav_wait) || NAV_MOST;', js)
+        self.assertIn("waitForSelector(plan.wait_for, { timeout: navWait })", js)
+        self.assertIn("free = cores - Math.round(require(\"os\").loadavg()[0])", js)
+
     def test_the_page_checks_are_a_test_a_page(self):
         """Each page the project's pagechecks.json names is a test of its own in the project's suite (test_page_<n>_<page>),
         every check of the template's own list (the same as pagechecks.js's) run on it; a check left out with its reason
@@ -8958,6 +9031,35 @@ class WebCheckTests(unittest.TestCase):
             self.assertEqual(said, [("web/a.js", "2", "no-floating-promises"), ("web/a.js", "5", "no-misused-promises"),
                                     ("web/index.html", "5", "no-floating-promises")] if on else [], got.stdout + got.stderr)
 
+    def test_a_colour_written_out_in_a_rule_is_said_where_css_colour_variables_is_on(self):
+        """[dhtml] css_colour_variables (standards.toml's, a toggle of DHTML's): Stylelint says a colour written out in a
+        rule — #hex, rgb() and the like, a named colour — wherever in the value it is (a border's, a shadow's, a
+        gradient's), and lets by a custom property's own value (where the colours are named) and a rule that uses one,
+        with color-mix() of them, and the keywords that are no colour (transparent, currentColor, inherit). Off, nothing
+        is said."""
+        from callboard import checks
+        needs(command="node")()
+        toml = ('[config]\nversion = 2\n\n[integrations.dhtml]\ntitle = "DHTML"\nkind = "checks"\ncmd = "callboard tool webcheck"\n\n'
+                '[dhtml]\ncss_colour_variables = {on}\nhtmlvalidate = false\neslint = false\ntypescript = false\n\n'
+                '[dhtml.dev]\nerrors = "fail"\nwarnings = "warn"\ninformation = "info"\n')
+        css = (':root { --ink: #1B1F1D; --shade: rgb(0 0 0 / 25%); --paper: white; }\n'
+               'a { color: #fff; }\n'
+               'b { border: 1px solid var(--ink); box-shadow: 0 1px 2px var(--shade); }\n'
+               'i { box-shadow: 0 1px 2px rgb(0 0 0 / 25%); }\n'
+               'u { background: linear-gradient(var(--ink), #FFF); }\n'
+               's { color: white; }\n'
+               'em { background: color-mix(in srgb, var(--ink) 20%, transparent); color: currentColor; fill: inherit; }\n'
+               'p { --tint: hsl(10 50% 50%); }\n')
+        page = '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>T</title><link rel="stylesheet" href="a.css"></head><body><p>hi</p></body></html>\n'
+        for on in (True, False):
+            folder = self.project(**{"callboard.toml": toml.replace("{on}", str(on).lower()), "web__a.css": css, "web__index.html": page})
+            cache = os.path.join(checks.home.cache(folder), "tools")
+            needs(tool="stylelint", cache=cache)()
+            got = subprocess.run([sys.executable, os.path.join(DEVLIB, "webcheck.py")], cwd=folder, capture_output=True, text=True, timeout=300,
+                                 env={k: v for k, v in os.environ.items() if not k.startswith("CALLBOARD_")} | {"CALLBOARD_CONFIG": os.path.join(folder, "callboard.toml")})
+            said = re.findall(r"web/a\.css:(\d+):\d+ - error: .*\(Stylelint declaration-property-value-disallowed-list\)", got.stdout)
+            self.assertEqual(said, ["2", "4", "5", "6"] if on else [], got.stdout + got.stderr)
+
     def test_html_set_only_through_the_pages_policy_where_its_standard_is_on(self):
         """[dhtml] html_through_policy (standards.toml's, a toggle of DHTML's): ESLint, with eslint-plugin-no-unsanitized
         pinned beside it, says a string set as HTML that doesn't come from the page's policy (trusted(), PCI18N.html())
@@ -9455,7 +9557,8 @@ class StandardsTests(unittest.TestCase):
         self.assertIn("inline_scripts", web)
         for key, st in web.items():
             self.assertTrue(st["title"] and st.get("source") and not st.get("pep") and st["about"] and st["why"], key)
-            self.assertTrue(st.get("inline") or st.get("drawn") or st.get("eslint"), f"{key}: held by something webcheck.js does")
+            self.assertTrue(st.get("inline") or st.get("drawn") or st.get("eslint") or st.get("stylelint"), f"{key}: held by something webcheck.js does")
+            self.assertTrue(all(isinstance(r, str) and isinstance(o, list) for r, o in (st.get("stylelint") or {}).items()), key)   # (Stylelint's: a rule's options, as it takes them)
             self.assertTrue(all(isinstance(r, str) and (lvl in ("error", "warn") or (isinstance(lvl, list) and lvl[0] == "error"))
                                 for r, lvl in (st.get("eslint") or {}).items()), key)   # (rules at a level, or a list of the level and its options)
             plugins = st.get("eslint_plugins") or {}   # (each rule a plugin's is from a plugin it names, pinned beside ESLint)
@@ -20810,6 +20913,11 @@ class WardrobeLooksTests(unittest.TestCase):
                                        "fp", None, True, None)
         self.assertEqual(counts, {"seen": 1, "code": 0, "same": 0})
         self.assertIn("Changes nothing here: with this rule taken off the After draws the same, so another rule wins over it", html)
+        # (every picture the page shows is one the sample keeps: an unseen rule's alike pair too, never a broken picture)
+        shots = {"5": [{"label": "Light · home", "before": "5b.png", "after": "5a.png", "same": True, "unseen": True}],
+                 "6": [{"label": "Light · home", "before": "6b.png", "after": "6a.png", "same": True}]}
+        html, _ = style.page_html(items[5:7], shots, "fp", None, True, None)
+        self.assertEqual((set(re.findall(r'src="([^"]+\.png)"', html)), style.kept_pictures(shots, True)), ({"5b.png", "5a.png"}, {"5b.png", "5a.png"}))
         with mock.patch.object(style, "DRAWS", {"decor.js": "node draws.js"}):
             html, _ = style.page_html(items[:1], {}, "fp", {"new": {"mark decor.js draws | body": "1"}, "changed": {}, "gone": {"mark decor.js draw": "x"}}, True, "git")
         self.assertIn("The Before matches the style guide in every look but the decoration script's 2", html)
@@ -25731,17 +25839,22 @@ class WebCheckEdgeTests(unittest.TestCase):
                 self.assertEqual(std["eslint"]["plugins"], {"regexp": "eslint-plugin-regexp"})
                 self.assertNotIn("typed", std["eslint"])   # (none of its rules reads the scripts' types)
             else:
-                self.assertEqual(std, {"eslint": {"rules": {}, "plugins": {}}})
+                self.assertEqual(std, {"eslint": {"rules": {}, "plugins": {}}, "stylelint": {"rules": {}}})
         folder = self.project('[dhtml]\nfolders = ["web"]\njs_promises = true\n\n', **{"web/a.js": "export const a = 1;\n"})
         self.web(folder)
         self.assertTrue(self.jobs["eslint"]["standards"]["eslint"]["typed"])   # (js_promises: typescript-eslint's parser, with the scripts' types)
+        own = '{"stylelint": {"rules": {"color-no-invalid-hex": true}}}'   # (Stylelint's: the colours one, beside the project's own rules)
+        folder = self.project('[dhtml]\nfolders = ["web"]\ncss_colour_variables = true\n\n', **{"package.json": own, "web/a.css": "a { color: var(--ink); }\n"})
+        self.web(folder)
+        said = self.jobs["stylelint"]["standards"]["stylelint"]["rules"]
+        self.assertEqual(list(said), ["declaration-property-value-disallowed-list"])
 
     def test_with_no_rules_no_standard_is_on(self):
         """A run with no rules to read (no callboard.toml's [dhtml]): no standard is on, so none adds a rule, a plugin or
         a page's own script to ESLint's."""
         from callboard import webcheck
         self.assertEqual(webcheck.standards_on(None), [])
-        self.assertEqual(webcheck.standard_rules(None, {}), {"eslint": {"rules": {}, "plugins": {}}})
+        self.assertEqual(webcheck.standard_rules(None, {}), {"eslint": {"rules": {}, "plugins": {}}, "stylelint": {"rules": {}}})
         self.assertFalse(webcheck.inline(None))
 
     def test_a_run_waiting_its_turn_shows_the_other_runs_bar_as_it_goes(self):

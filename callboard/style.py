@@ -1932,8 +1932,7 @@ def _sample(out: str, before: str | None, shown: str, live=None, stop=None) -> i
                   "into the style guide, no approval needed.")
     counts = _page(out, items, shots, fp, off, bool(src), source)
     # (the pictures of what differs only: a pair the same before and after isn't shown, so isn't kept)
-    files = {p for ps in shots.values() for pair in ps if not (src and pair.get("same"))
-             for p in (pair.get("before"), pair.get("after"), pair.get("diff")) if p}
+    files = kept_pictures(shots, bool(src))
     for f in os.listdir(out):
         if f.endswith(".png") and f not in files:
             os.remove(os.path.join(out, f))
@@ -2042,6 +2041,20 @@ def _esc(s) -> str:
     return (str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;"))
 
 
+def pair_shown(pair: dict, compared: bool) -> bool:
+    """A pair of pictures the review page shows: one that differs (with no Before, any drawn at all). A rule drawn on the
+    page that another wins over (unseen: taken off, the same picture) is shown, and said, even where Before and After
+    came out alike: what's to judge is that it changes nothing."""
+    return not (compared and pair.get("same")) or bool(pair.get("unseen"))
+
+
+def kept_pictures(shots: dict, compared: bool) -> set:
+    """The picture files the review page shows (pair_shown): the sample keeps these, and only these, so no picture on the
+    page is one the sample took away."""
+    return {f for ps in shots.values() for pair in ps if pair_shown(pair, compared)
+            for f in (pair.get("before"), pair.get("after"), pair.get("diff")) if f}
+
+
 def sort_looks(items: list, shots: dict, compared: bool) -> dict:
     """The looks by what the maintainer has to do with them: {"seen": [group], "code": [item], "same": [item]}.
     seen: drawn otherwise somewhere (or, with no Before, drawn at all), each group the looks that changed the same
@@ -2052,9 +2065,7 @@ def sort_looks(items: list, shots: dict, compared: bool) -> dict:
         if not pairs:
             code.append(it)
             continue
-        # (a rule drawn on the page that another wins over — unseen: taken off, the same picture — is shown, and said, even
-        # where Before and After came out alike: what's to judge is that it changes nothing)
-        differ = [p for p in pairs if not (compared and p.get("same")) or p.get("unseen")]
+        differ = [p for p in pairs if pair_shown(p, compared)]
         if not differ:   # (a picture that couldn't show what it was for — a state not put on, nothing moving — isn't "the same")
             (same if all(p.get("caught") is not False for p in pairs) else code).append(it)
             continue

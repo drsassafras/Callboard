@@ -32,6 +32,8 @@
 #             the project's own eslint settings for the run; a rule those already set is left as they set it
 #   eslint_plugins   the ESLint plugins its rules are from ({prefix = "npm package"}: "regexp/…" is eslint-plugin-regexp's),
 #             installed beside ESLint (callboard/tools.toml's [eslint.with]; a project's own install of ESLint keeps them too)
+#   stylelint (DHTML's) Stylelint's rules it turns on ({rule = [options]}, or [options, {secondary}] as Stylelint takes
+#             them), laid over the project's own stylelint settings for the run; a rule those already set is left as they set it
 #
 # Order is the page's.
 
@@ -257,3 +259,13 @@ on = false
 tool = "webcheck"
 needs = ["HTML"]
 drawn = true
+
+[css_colour_variables]
+title = "Colours only through variables"
+source = "Stylelint's own rules"
+about = "No colour written out in a stylesheet's rule (#hex, rgb(), hsl(), oklch()…, or a named colour such as white): each one only as a custom property (var(--ok)), its value set where the variables are"
+why = "A colour written out in a rule stays the same in every theme and mode: a page that ignores the theme it wears, or a dark mode with a light patch. Named once as a variable, it's set in one place and each theme can give it its own."
+on = false
+tool = "webcheck"
+needs = ["CSS", "HTML"]
+stylelint = { declaration-property-value-disallowed-list = [{ "/^(?!--)/" = ["/#[0-9a-f]{3,8}\\b/i", "/\\b(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\\(/i", "/(^|[\\s,(])(lightgoldenrodyellow|mediumspringgreen|mediumaquamarine|mediumslateblue|mediumturquoise|mediumvioletred|blanchedalmond|cornflowerblue|darkolivegreen|lightslategray|lightslategrey|lightsteelblue|mediumseagreen|darkgoldenrod|darkslateblue|darkslategray|darkslategrey|darkturquoise|lavenderblush|lightseagreen|palegoldenrod|paleturquoise|palevioletred|rebeccapurple|antiquewhite|darkseagreen|lemonchiffon|lightskyblue|mediumorchid|mediumpurple|midnightblue|darkmagenta|deepskyblue|floralwhite|forestgreen|greenyellow|lightsalmon|lightyellow|navajowhite|saddlebrown|springgreen|yellowgreen|aquamarine|blueviolet|chartreuse|darkorange|darkorchid|darksalmon|darkviolet|dodgerblue|ghostwhite|lightcoral|lightgreen|mediumblue|papayawhip|powderblue|sandybrown|whitesmoke|aliceblue|burlywood|cadetblue|chocolate|darkgreen|darkkhaki|firebrick|gainsboro|goldenrod|indianred|lawngreen|lightblue|lightcyan|lightgray|lightgrey|lightpink|limegreen|mintcream|mistyrose|olivedrab|orangered|palegreen|peachpuff|rosybrown|royalblue|slateblue|slategray|slategrey|steelblue|turquoise|cornsilk|darkblue|darkcyan|darkgray|darkgrey|deeppink|honeydew|lavender|moccasin|seagreen|seashell|crimson|darkred|dimgray|dimgrey|fuchsia|hotpink|magenta|oldlace|skyblue|thistle|bisque|indigo|maroon|orange|orchid|purple|salmon|sienna|silver|tomato|violet|yellow|azure|beige|black|brown|coral|green|ivory|khaki|linen|olive|wheat|white|aqua|blue|cyan|gold|gray|grey|lime|navy|peru|pink|plum|snow|teal|red|tan)(?=$|[\\s,)])/i"] }, { message = "A colour written out in a rule (%s: %s): name it as a custom property (--name) and use it as var(--name)" }] }

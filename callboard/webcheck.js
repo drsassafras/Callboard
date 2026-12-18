@@ -11,11 +11,13 @@
 // page's by its MDN path (html.…), a script's as js.<what the script asks for>),
 // "settings" (the tool's own, from the project's package.json), "inline" (ESLint reads each page's own script too),
 // "drawn" (html-validate reads each of the "a11y" pages as Chromium draws it too, by the Playwright in "drawer"),
-// "standards" (the rules the standards that are on lay over ESLint's own: {"eslint": {"rules", "plugins"}}), and for TypeScript "tsconfig", for axe-core "a11y".
+// "standards" (the rules the standards that are on lay over ESLint's and Stylelint's own: {"eslint": {"rules",
+// "plugins"}, "stylelint": {"rules"}}), and for TypeScript "tsconfig", for axe-core "a11y".
 // What it prints: one JSON object, {"version", "findings": [{"path", "line", "col", "severity", "message", "code"}]}
 // or {"error": why it couldn't run}. Nothing here decides what a finding is held as: callboard.toml's rules do.
 //
-// Stylelint reads the CSS twice: as written (the project's "stylelint" settings, else its recommended checks) and as the
+// Stylelint reads the CSS twice: as written (the project's "stylelint" settings, else its recommended checks, and the
+// rules of the standards that are on: css_colour_variables) and as the
 // oldest targets get it (stylelint-no-unsupported-browser-features, caniuse's data, on what postcss-preset-env makes
 // for them: a newer feature it rewrites for them is one the CSS can use). ESLint reads the scripts (its recommended
 // checks; no feature a target lacks: eslint-plugin-compat), and with "inline" the script in each page's <script> tags,
@@ -110,6 +112,9 @@ async function stylelint() {
   // (the project's settings; where they name neither a set to start from nor rules of their own, its recommended checks)
   const said = JOB.settings.stylelint || {};
   const config = said.extends || said.rules ? { ...said } : { ...said, extends: ["stylelint-config-recommended"] };
+  // (the rules the standards that are on add: under the project's own, which hold as it set them)
+  const std = (JOB.standards || {}).stylelint || {};
+  config.rules = { ...(std.rules || {}), ...(said.rules || {}) };
   // (its globs of files to skip are the project's, read from the project's folder: Stylelint would read them from where
   // its settings are based, the packages' folder)
   const root = JOB.root && fs.existsSync(JOB.root) ? fs.realpathSync(JOB.root) : "";
