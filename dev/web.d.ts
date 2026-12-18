@@ -40,6 +40,6 @@ interface Document { getElementById(elementId: string): Field | null; }
 // aren't fetched with TypeScript, so what it hands back is read as it comes
 declare module "playwright";
 // axe-core, which webcheck.js puts in each page it checks for accessibility: its run, and what it hands back as webcheck.js reads it
-declare var axe: { run(context: Document, options: unknown): Promise<{ violations: { id: string, impact: string, help: string, nodes: { target: string[] }[] }[] }> };
+declare var axe: { run(context: Document | { include: Element[] }, options: unknown): Promise<{ violations: { id: string, impact: string, help: string, nodes: { target: string[] }[] }[] }> };
 // What the dev UI's API answers (/api/view, /api/config…), read field by field as each page needs it
 type Row = Record<string, any>;

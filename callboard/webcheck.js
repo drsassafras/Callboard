@@ -552,6 +552,41 @@ async function drawEach(plan, visit) {
 // (the pages a finding is on: the first three by name, the rest counted)
 const shownPages = (/** @type {string[]} */ where) => where.slice(0, 3).join(", ") + (where.length > 3 ? ` and ${where.length - 3} more` : "");
 
+// The parts of a page drawn only once they're opened (axe's "opened": a bubble, a drop-down list, a menu, a folded
+// section): each control that opens one — the page checks' togglers (their template's inPage: aria-expanded, a
+// <details>' summary), found the same way — opened in turn, what it opened checked (the element it controls, the
+// <details> it opens, else what appeared beside it), then closed again. At most OPENED_MOST a page. [[what, violations]]
+const OPENED_MOST = 40;
+/** @param {any} p @returns {Promise<Array<[string, { id: string, impact: string, help: string, nodes: string[] }[]]>>} */
+async function opened(p) {
+  const { inPage } = require(path.join(__dirname, "templates", "pagechecks", "pagechecks.js"));
+  await p.evaluate(inPage, []);
+  /** @type {Array<{ tag: string, w: string, k: string, n?: number }>} */
+  const closed = await p.evaluate(() => window.__cb.list("toggle").filter((/** @type {any} */ f) => !window.__cb.open(window.__cb.find("toggle", f))));
+  /** @type {Array<[string, { id: string, impact: string, help: string, nodes: string[] }[]]>} */
+  const out = [];
+  for (const f of closed.slice(0, OPENED_MOST)) {
+    const opener = await p.evaluate((/** @type {[{ tag: string, w: string, k: string, n?: number }]} */ [x]) => { const el = window.__cb.find("toggle", x); if (!el) return false; el.click(); return true; }, [f]);
+    if (!opener) continue;
+    await p.waitForTimeout(250);   // (what it opens drawn, and its decorations painted)
+    const got = await p.evaluate(async (/** @type {[{ tag: string, w: string, k: string, n?: number }, unknown]} */ [x, opts]) => {
+      const el = window.__cb.find("toggle", x);
+      if (!el || !window.__cb.open(el)) return null;
+      const ctl = el.getAttribute("aria-controls"), by = ctl ? globalThis.document.getElementById(ctl) : null;
+      const near = [el.nextElementSibling, el.parentElement && el.parentElement.querySelector("[role=listbox], [role=menu], [role=dialog]")];
+      const part = el.tagName === "SUMMARY" ? el.parentElement : by && window.__cb.shown(by) ? by : near.find((n) => n && window.__cb.shown(n)) || null;
+      if (!part) return null;
+      return (await globalThis.axe.run({ include: [part] }, opts)).violations
+        .map((v) => ({ id: v.id, impact: v.impact, help: v.help, nodes: v.nodes.map((n) => n.target.join(" ")) }));
+    }, [f, axeOptions()]);
+    if (got) out.push([f.w || f.tag.toLowerCase(), got]);
+    // (closed again as it was opened, and Escape for a bubble or list that closes that way)
+    await p.evaluate((/** @type {[{ tag: string, w: string, k: string, n?: number }]} */ [x]) => { const el = window.__cb.find("toggle", x); if (el && window.__cb.open(el)) el.click(); }, [f]);
+    await p.keyboard.press("Escape").catch(() => {});
+  }
+  return out;
+}
+
 async function axe() {
   const source = fs.readFileSync(from.resolve("axe-core/axe.min.js"), "utf8");
   /** @type {Map<string, { id: string, el: string, impact: string, help: string, where: string[] }>} */
@@ -562,12 +597,16 @@ async function axe() {
     /** @type {{ id: string, impact: string, help: string, nodes: string[] }[]} */
     const said = await p.evaluate(async (/** @type {unknown} */ opts) => (await globalThis.axe.run(globalThis.document, opts)).violations
       .map((v) => ({ id: v.id, impact: v.impact, help: v.help, nodes: v.nodes.map((n) => n.target.join(" ")) })), axeOptions());
-    for (const v of said) for (const el of v.nodes) {
-      const key = `${v.id}\t${el}`;
-      let one = found.get(key);
-      if (!one) found.set(key, one = { id: v.id, el, impact: v.impact, help: v.help, where: [] });
-      one.where.push(label);
-    }
+    const keep = (/** @type {{ id: string, impact: string, help: string, nodes: string[] }[]} */ violations, /** @type {string} */ where) => {
+      for (const v of violations) for (const el of v.nodes) {
+        const key = `${v.id}\t${el}`;
+        let one = found.get(key);
+        if (!one) found.set(key, one = { id: v.id, el, impact: v.impact, help: v.help, where: [] });
+        one.where.push(where);
+      }
+    };
+    keep(said, label);
+    if ((JOB.axe || {}).opened) for (const [what, violations] of await opened(p)) keep(violations, `${label} · ${what} opened`);
   });
   if (got.error) return { version: versionOf("axe-core"), error: got.error };
   const list = [...found.values()].sort((a, b) => a.id.localeCompare(b.id) || a.el.localeCompare(b.el));

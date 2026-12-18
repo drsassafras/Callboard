@@ -116,6 +116,10 @@ OPTIONS: dict[str, list[dict]] = {
          "info": "Which accessibility standard the pages are held to. WCAG A is the minimum level; AA includes A and is what most laws and "
                  "policies ask for; WCAG 2.2 AA adds the newest criteria. All rules runs every standard rule axe-core has, its own best-practice "
                  "advice among them, and is what runs when nothing is set. It's axe-core's \"runOnly\", by tag."},
+        {"name": "axe_opened", "key": "opened", "label": "Opened parts too", "sub": "each bubble, menu and section a page opens", "kind": "toggle", "rule": "toggle",
+         "info": "Checks what a page shows only once it's opened as well: each info bubble, drop-down list, menu and folded section. "
+                 "On each page, every control that opens something (one marked aria-expanded, or a <details>' summary) is opened in "
+                 "turn, what it opened is checked, and it's closed again. Unset, only each page as it's first drawn is checked."},
         {"name": "axe_skip", "key": "skip", "label": "Rules to leave out", "sub": "axe-core's rule ids", "kind": "list", "rule": "skips",
          "info": "Rules axe-core doesn't run, by id (color-contrast, region). Each finding names its rule. "
                  "It's axe-core's \"rules\", each set to enabled: false."},
