@@ -79,23 +79,64 @@ const answerOf = (/** @type {Scene | undefined} */ scene, /** @type {URL} */ u) 
 // done, else why not (what a step had nothing to act on), and the pictures say so (failed) rather than compare a page
 // that isn't the scene.
 /** @param {any} p @param {Scene} scene */
-async function act(p, scene) {
+/** @param {any} p @param {Scene} scene @param {Job} [job] */
+async function act(p, scene, job) {
   for (const s of scene.steps) {
     if (s.do !== "click" && s.do !== "fill") continue;
+    const step = "the scene's step \"" + s.do + " " + s.target + "\"";
+    if (job) job.step = step;
     const el = p.locator(s.target).first();
     try {
       if (s.do === "click") await el.click({ timeout: WAIT });
       else await el.fill(s.text || "", { timeout: WAIT });
     } catch {
-      return "the scene's step \"" + s.do + " " + s.target + "\" had nothing to " + (s.do === "click" ? "click" : "fill in");
+      return step + " had nothing to " + (s.do === "click" ? "click" : "fill in");
     }
-    await p.waitForTimeout(WAIT / 4);
-    await settle(p);
+    // (what the step started, drawn: a page that stops answering after it — a dialog it opened, a wait that never
+    // ends — is a step that couldn't be done, not a sample that waits for ever: STEP)
+    try {
+      await p.waitForTimeout(WAIT / 4);
+      await settle(p);
+    } catch (e) {
+      return step + " left the page not answering: " + why(e);
+    }
   }
   return "";
 }
 const WAIT = 2000;   // the page's first draw and its decorations (a decoration script paints on the next frames)
+// Nothing waits for ever. STEP: the longest any one call to the browser may take (a page, its context, its devtools
+// session: bounded) — beyond Playwright's own limits (a page opened, 30 s; a picture, 15 s), which some of its waits
+// haven't (a script run in the page, a context closed): one that doesn't answer in that time is an error, said on the
+// look it was for. TASK: the longest one task of the queue may take (a page looked through, a look's pictures, a whole
+// page, a file), for each look it photographs: one past it is given up — its pictures say why, at which step — and the
+// queue goes on to the next (queue). A test gives less of both (plan.step_ms, plan.task_ms).
+const STEP = plan.step_ms || 60000;
+const TASK = plan.task_ms || 3 * 60000;
+const why = (/** @type {unknown} */ e) => (String(e instanceof Error ? e.message : e).split("\n")[0] || "").slice(0, 300);
+/** @typedef {{ ctxs: Set<any>, step: string, side: string, dead: boolean }} Job */
+// (Playwright's objects whose calls are bounded, and what they give back bounded too: a context's pages, a page's context)
+const BOUNDED = ["Browser", "BrowserContext", "Page", "CDPSession"];
+/** @param {any} obj @returns {any} */
+function bounded(obj) {
+  const kind = obj && typeof obj === "object" && obj.constructor ? obj.constructor.name : "";
+  if (!BOUNDED.includes(kind)) return obj;
+  return new Proxy(obj, {
+    get(t, k) {
+      const v = Reflect.get(t, k);
+      if (typeof v !== "function" || typeof k !== "string") return v;
+      return (/** @type {unknown[]} */ ...a) => {
+        const r = v.apply(t, a);
+        if (!r || typeof r.then !== "function") return bounded(r);
+        /** @type {ReturnType<typeof setTimeout> | undefined} */
+        let timer;
+        const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error(`the browser didn't answer within ${STEP / 1000} s (${kind}.${k})`)), STEP); });
+        return Promise.race([r, late]).then(bounded).finally(() => clearTimeout(timer));
+      };
+    },
+  });
+}
 const SIDES = plan.before ? ["before", "after"] : ["after"];
+const sideName = (/** @type {string} */ side) => (side === "before" ? "Before" : "After");
 const AFTER = new URL(plan.after).origin;
 const NOT_DRAWN = plan.not_drawn || [];   // ([style] not_drawn: what a page says before it's drawn, "Loading…")
 
@@ -108,10 +149,19 @@ const NOT_DRAWN = plan.not_drawn || [];   // ([style] not_drawn: what a page say
 // failed}: failed, why the page didn't finish drawing (still.js unfinished), when it still hadn't the second time it
 // was opened ("" when it had).
 const ANSWERS = new Map();   // the app's data, as first answered: every page of the sample is given the same (still.js)
-/** @param {any} browser @param {Look} look @param {string} page @param {number} width @param {string} side @param {Record<string, unknown> | null} [media] @param {boolean} [again]
+// job: the task it's for (queue), which closes the context should the task be given up, and is told the step it's at.
+/** @param {any} browser @param {Look} look @param {string} page @param {number} width @param {string} side @param {Record<string, unknown> | null} [media] @param {Job} [job] @param {boolean} [again]
  * @returns {Promise<{ ctx: any, p: any, failed: string }>} */
-async function open(browser, look, page, width, side, media, again) {
+async function open(browser, look, page, width, side, media, job, again) {
+  if (job) { job.side = side; job.step = "opening " + pageName(page) + ", " + sideName(side); }
   const ctx = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 2, colorScheme: look.mode, ...(media || {}) });
+  if (job) job.ctxs.add(ctx);
+  try { return await drawnIn(browser, ctx, look, page, width, side, media, job, again); }
+  catch (e) { await ctx.close().catch(() => {}); throw e; }   // (a page that didn't open: its context not left open)
+}
+/** @param {any} browser @param {any} ctx @param {Look} look @param {string} page @param {number} width @param {string} side @param {Record<string, unknown> | null} [media] @param {Job} [job] @param {boolean} [again]
+ * @returns {Promise<{ ctx: any, p: any, failed: string }>} */
+async function drawnIn(browser, ctx, look, page, width, side, media, job, again) {
   await ctx.clock.setFixedTime(plan.time);
   // the theme, put on as the app keeps it ([style] theme_store: its localStorage key); with none, the browser's light or dark alone
   if (plan.store) await ctx.addInitScript((/** @type {[string, Look]} */ [key, o]) => { try { localStorage.setItem(key, JSON.stringify(o)); } catch { /* none */ } }, [plan.store, { theme: look.theme, mode: look.mode }]);
@@ -132,6 +182,7 @@ async function open(browser, look, page, width, side, media, again) {
     return isData(req) ? data(route) : route.continue();
   });
   const p = await ctx.newPage();
+  p.on("dialog", (/** @type {any} */ d) => d.dismiss().catch(() => {}));   // (an alert or confirm the page opens: shut, never left to hold the page)
   await p.goto(plan.after + "/" + pageOf(page));
   await p.waitForTimeout(again ? WAIT * 3 : WAIT);
   await settle(p);
@@ -139,11 +190,11 @@ async function open(browser, look, page, width, side, media, again) {
   // (a scene: its steps done on the page once it's drawn. A step with nothing to act on in the Before — the approved app
   // hasn't the button a new look's scene presses — isn't a capture that failed: the Before is the app as approved, and
   // the look, not on it, is pictured round the same part of its page; in the After it is, and said)
-  const missed = scene ? await act(p, scene) : "";
+  const missed = scene ? await act(p, scene, job) : "";
   const stuck = failed || (side === "before" ? "" : missed);
   if (stuck && !again) {   // (once more, given longer: a page caught before it was drawn, or a policy changed meanwhile)
-    await ctx.close();
-    return open(browser, look, page, width, side, media, true);
+    await ctx.close().catch(() => {});
+    return open(browser, look, page, width, side, media, job, true);
   }
   return { ctx, p, failed: stuck ? (side === "before" ? "Before: " : "After: ") + stuck : "" };
 }
@@ -538,14 +589,19 @@ async function drawFile(browser, file, out) {
 // those ranked alike, the first queued), and a task can queue more (a page looked through: its pictures). The sample
 // is the same however they're shared out: each task keeps its result in its own place.
 const WORKERS = Math.max(1, Math.min(8, os.cpus().length));
-/** @type {{ rank: number, seq: number, fn: () => Promise<void> }[]} */
+/** @typedef {{ rank: number, seq: number, fn: (job: Job) => Promise<void>, lost: (why: string, job: Job) => void, limit: number }} Task */
+/** @type {Task[]} */
 const tasks = [];
 /** @type {Array<(v?: unknown) => void>} */
 const idle = [];   // (workers waiting for a task to be queued, or for the last to finish)
 let busy = 0, seq = 0, failed = /** @type {unknown} */ (null);   // (busy: the workers on a task now — said with each page done, for the bar's "5/8 workers")
 const wake = () => { for (let w = idle.shift(); w; w = idle.shift()) w(); };
-/** @param {number} rank @param {() => Promise<void>} fn */
-function queue(rank, fn) { tasks.push({ rank, seq: seq++, fn }); wake(); }
+// A task that throws, or takes longer than its limit (TASK, for each look it photographs), is given up: its contexts
+// closed, lost(why) says so in its place (its pictures: "couldn't be photographed", at which step), and the queue goes
+// on to the next — one page that hangs never holds up the sample. (job.dead: given up — what it does after, if
+// anything, isn't kept.)
+/** @param {number} rank @param {(job: Job) => Promise<void>} fn @param {(why: string, job: Job) => void} lost @param {number} [looks] */
+function queue(rank, fn, lost, looks) { tasks.push({ rank, seq: seq++, fn, lost, limit: TASK * Math.max(1, looks || 1) }); wake(); }
 async function drained() {
   const worker = async () => {
     for (;;) {
@@ -556,9 +612,19 @@ async function drained() {
         continue;
       }
       tasks.sort((a, b) => a.rank - b.rank || a.seq - b.seq);
-      const t = /** @type {{ fn: () => Promise<void> }} */ (tasks.shift());   // (there's one: tasks.length, above)
+      const t = /** @type {Task} */ (tasks.shift());   // (there's one: tasks.length, above)
+      /** @type {Job} */
+      const job = { ctxs: new Set(), step: "starting", side: "", dead: false };
+      /** @type {ReturnType<typeof setTimeout> | undefined} */
+      let timer;
       busy++;
-      try { await t.fn(); } catch (e) { failed = failed || e; } finally { busy--; wake(); }
+      try {
+        await Promise.race([t.fn(job), new Promise((_, no) => { timer = setTimeout(() => no(new Error(`it didn't finish within ${Math.round(t.limit / 1000)} s`)), t.limit); })]);
+      } catch (e) {
+        job.dead = true;
+        await Promise.all([...job.ctxs].map((c) => c.close().catch(() => {})));   // (bounded: STEP)
+        try { t.lost(why(e) + " (" + job.step + ")", job); } catch (e2) { failed = failed || e2; }
+      } finally { clearTimeout(timer); busy--; wake(); }
     }
   };
   await Promise.all(Array.from({ length: WORKERS }, worker));
@@ -566,7 +632,7 @@ async function drained() {
 }
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = bounded(await chromium.launch());
   judge = await browser.newPage();
   /** @type {any[]} */
   const all = plan.items;
@@ -611,7 +677,7 @@ async function drained() {
   const drawn = new Array(images.length);
   /** @type {Array<{ look: Look, got: any[] } | null>} */
   const shot = [];
-  /** @type {Array<{ look: Look, pg: string, after: string, pair: any } | null>} */
+  /** @type {Array<{ look: Look, pg: string, after: string | null, pair: any } | null>} */
   const fixed = [];
   /** @param {Set<string>} only */
   function assemble(only) {
@@ -645,14 +711,24 @@ async function drained() {
   // its page is taken: those on one page that changed the same spot are one change on the review page (callboard/style.py
   // one_spot), so none is drawn again as another arrives. However they're shared out, the pictures come out the same,
   // in the same order (assemble).
-  images.forEach((im, i) => queue(-1, async () => {
-    const tag = "look" + im.id + "-file";
-    const before = await drawFile(browser, im.find.files.before, tag + "-before.png"), after = await drawFile(browser, im.find.files.after, tag + "-after.png");
+  images.forEach((im, i) => {
     const label = "the file " + im.find.path + (im.find.instead ? " (Before: " + im.find.instead + ", which it stands in for)" : "");
-    drawn[i] = { im, pair: before || after ? await pair(label, before, after, tag) : null };
-    done.add(im.id);
-    tell();
-  }));
+    queue(-1, async (job) => {
+      const tag = "look" + im.id + "-file";
+      job.step = "drawing the file";
+      const before = await drawFile(browser, im.find.files.before, tag + "-before.png"), after = await drawFile(browser, im.find.files.after, tag + "-after.png");
+      job.step = "comparing its pictures";
+      const got = before || after ? await pair(label, before, after, tag) : null;
+      if (job.dead) return;
+      drawn[i] = { im, pair: got };
+      done.add(im.id);
+      tell();
+    }, (e) => {
+      drawn[i] = { im, pair: { label, before: null, after: null, same: false, error: e } };
+      done.add(im.id);
+      tell();
+    });
+  });
   // Where each look is: the first page (in the first theme: plan.first) that draws it, after (or, for a look that's gone, before) —
   // known for a page once it and every page before it have been looked through (settled)
   /** @type {Array<Record<string, string[]>>} */
@@ -686,7 +762,18 @@ async function drained() {
     waiting[pg] = (waiting[pg] || 0) + 1;
     const n = shot.length;
     shot.push(null);
-    queue(at, async () => {
+    // (its pictures in place, and the looks done once every look of the page is: as taken, or as given up)
+    /** @param {any[]} got */
+    const finish = (got) => {
+      shot[n] = { look, got };
+      waiting[pg] = (waiting[pg] || 1) - 1;
+      if (!waiting[pg]) {
+        for (const x of got) done.add(x.it.id);
+        for (const it of items) if (where[it.id] === pg) done.add(it.id);
+        tell();
+      }
+    };
+    queue(at, async (job) => {
       const [, width, ...rest] = key.split(" ");
       const media = JSON.parse(rest.join(" "));
       /** @type {Record<string, { ctx: any, p: any, failed: string }>} */
@@ -695,17 +782,16 @@ async function drained() {
       const got = [];
       // (a look that can't be photographed — its page didn't open, or something on it threw — is said on that look alone,
       // error: why; every other look goes on: the sample isn't lost for one)
-      const why = (/** @type {unknown} */ e) => (String(e instanceof Error ? e.message : e).split("\n")[0] || "").slice(0, 300);
       let lookFailed = /** @type {Record<string, any>|null} */ (null);
       try {
-        for (const side of SIDES) open_[side] = await open(browser, look, pg, Number(width), side, media);
+        for (const side of SIDES) open_[side] = await open(browser, look, pg, Number(width), side, media, job);
         lookFailed = failures(open_);
       } catch (e) {
         for (const it of list) got.push({ it, pg, g: {}, label: "", part: "", error: "the page didn't open: " + why(e) });
       }
       /** @param {any} it @param {any} p @param {Record<string, any>} g @param {string} named @param {Record<string, unknown> | null} opts @param {number | null} frameAt */
-      async function showsIt(it, p, g, named, opts, frameAt) {   // a stylesheet's look: photographed again without it; the same picture means this spot doesn't show it
-        if (!(await rule(p, it.look, true))) return false;   // (its rule not found on the page to take off: nothing proves the picture shows it)
+      async function showsIt(it, p, g, named, opts, frameAt) {   // a stylesheet's look: photographed again without it; the same picture means this spot doesn't show it (false; null: its rule not found to take off)
+        if (!(await rule(p, it.look, true))) return null;   // (its rule not found on the page to take off: nothing proves the picture shows it)
         if (frameAt !== null) await seek(p, frameAt);
         const bare = "look" + it.id + "-" + named + "-bare.png";
         let took = true;   // (the same crop as the After's, so the two line up pixel for pixel)
@@ -720,6 +806,7 @@ async function drained() {
       // (each of its looks: photographed on both sides, then said)
       /** @param {any} it */
       async function shootItem(it) {
+        job.step = "photographing " + it.look + " on " + pageName(pg);
         try {
           const ss = /** @type {Record<string, any>} */ (Object.fromEntries(SIDES.map((sd) => [sd, null])));
           let caught = true, opened = /** @type {{ id: string | null, index: number } | null} */ (null);
@@ -744,7 +831,7 @@ async function drained() {
             const g = await shoot(ss, (/** @type {string} */ side) => "look" + it.id + "-" + tag + part + "-" + side + ".png", opts);
             const label = (states ? " · " + states : "") + (frameAt === null ? "" : " · " + Math.round(frameAt * 100) + "% through");
             const shows = !(it.look.startsWith("css ") && g.after && ss.after && ss.after.box) || await showsIt(it, ss.after.p, g, tag + part, opts, frameAt);
-            got.push({ it, pg, g, label, part, caught: caught && shows && (frameAt === null || moving > 0) });
+            got.push({ it, pg, g, label, part, caught: caught && !!shows && (frameAt === null || moving > 0), shows });
           }
           for (const side of SIDES) await force(ss[side].p, it.find, false);
           if (opened) for (const side of SIDES) await shut(ss[side].p);
@@ -755,23 +842,33 @@ async function drained() {
       }
       for (const it of got.length ? [] : list) await shootItem(it);
       for (const side of SIDES) { const o = open_[side]; if (o) await o.ctx.close().catch(() => {}); }
+      if (job.dead) return;
+      job.step = "comparing its pictures";
       say({ page: lookName(look) + ": " + pg, busy: busy });
       for (const x of got) {
         x.pair = x.error ? { label: lookName(look) + " · " + pageName(pg), before: null, after: null, same: false, error: x.error } : x.g.before || x.g.after ? await pair(lookName(look) + " · " + pageName(pg) + x.label, x.g.before || null, x.g.after || null, "look" + x.it.id + "-" + tag + x.part, x.g.clip, x.g.aligned, x.caught, lookFailed, x.g.placed) : null;
+        // (its rule taken off, the After drew the same: on this page it's drawn, but another rule wins over it here —
+        // said on its card, so a rule that changes nothing isn't taken for one that's simply not on the page)
+        if (x.pair && x.shows === false) x.pair.unseen = true;
       }
-      shot[n] = { look, got };
-      waiting[pg] = (waiting[pg] || 1) - 1;
-      if (!waiting[pg]) {
-        for (const x of got) done.add(x.it.id);
-        for (const it of items) if (where[it.id] === pg) done.add(it.id);
-        tell();
-      }
-    });
+      if (!job.dead) finish(got);
+    }, (e) => {   // (given up: each of its looks says why, on its own card)
+      say({ page: lookName(look) + ": " + pg, busy: busy });
+      finish(list.map((it) => ({ it, pair: { label: lookName(look) + " · " + pageName(pg), before: null, after: null, same: false, error: e } })));
+    }, list.length);
   }
   if (!items.length) drain();
   for (const side of sides) {
-    planPages.forEach((pg, at) => queue(at + 0.5, async () => {
-      const { ctx, p } = await open(browser, first, pg, 1280, side);
+    // (a page that couldn't be looked through, there: none of the looks found on it, so the pages after it go on)
+    /** @param {number} at @param {string[]} ids */
+    const looked = (at, ids) => {
+      say({ page: "finding the looks: " + planPages[at] + (side === "before" ? " (before)" : ""), busy: busy });
+      /** @type {Record<string, string[]>} */ (found[at])[side] = ids;   // (one for each page)
+      drain();
+    };
+    planPages.forEach((pg, at) => queue(at + 0.5, async (job) => {
+      const { ctx, p } = await open(browser, first, pg, 1280, side, null, job);
+      job.step = "finding the looks on " + pageName(pg) + ", " + sideName(side);
       /** @type {string[]} */
       const ids = [];
       for (const it of items) {
@@ -780,11 +877,9 @@ async function drained() {
         if (there) ids.push(it.id);
         if (typeof there === "object") await shut(p);
       }
-      await ctx.close();
-      say({ page: "finding the looks: " + pg + (side === "before" ? " (before)" : ""), busy: busy });
-      /** @type {Record<string, string[]>} */ (found[at])[side] = ids;   // (one for each page)
-      drain();
-    }));
+      await ctx.close().catch(() => {});
+      if (!job.dead) looked(at, ids);
+    }, () => looked(at, [])));
   }
   // Each look seen on whole pages: the page Before (the approved app, whole) and After, once for all of them.
   for (const look of looks) {
@@ -793,30 +888,40 @@ async function drained() {
     for (const pg of /** @type {string[]} */ (plan.fixed)) {
       const n = fixed.length;
       fixed.push(null);
-      queue(Infinity, async () => {
-        const file = (/** @type {string} */ side) => "page-" + pg + "-" + tag + "-" + side + ".png";
-        const after = file("after");
-        let ctx, p, openFailed;
-        ({ ctx, p, failed: openFailed } = await open(browser, look, pg, 1280, "after"));
-        const afterFailed = openFailed;
-        await p.screenshot({ ...SHOT, path: path.join(OUT, after) });
-        await ctx.close();
+      const file = (/** @type {string} */ side) => "page-" + pg + "-" + tag + "-" + side + ".png";
+      // (one side's whole page: its picture, or null and why — a page that didn't open is a capture that failed)
+      /** @param {Job} job @param {string} side @returns {Promise<{ at: string | null, failed: string }>} */
+      const whole = async (job, side) => {
+        let o;
+        try { o = await open(browser, look, pg, 1280, side, null, job); }
+        catch (e) { return { at: null, failed: sideName(side) + ": the page didn't open: " + why(e) }; }
+        job.step = "photographing " + pageName(pg) + ", " + sideName(side);
+        const name = file(side);
+        let at = /** @type {string | null} */ (name);
+        try { await o.p.screenshot({ ...SHOT, path: path.join(OUT, name), timeout: 15000 }); } catch { at = null; }   // (it couldn't draw)
+        await o.ctx.close().catch(() => {});
+        return { at, failed: o.failed };
+      };
+      queue(Infinity, async (job) => {
+        const after = await whole(job, "after");
         /** @type {Record<string, unknown>} */
         let fixedPair;
-        if (!plan.before) fixedPair = { before: null, same: false, diff: null, ...(afterFailed ? { failed: { after: afterFailed } } : {}) };
+        if (!plan.before) fixedPair = { before: null, same: false, diff: null, ...(after.failed ? { failed: { after: after.failed } } : {}) };
         else {
-          const beforeAt = file("before");
-          let before = /** @type {string|null} */ (beforeAt);
-          ({ ctx, p, failed: openFailed } = await open(browser, look, pg, 1280, "before"));
-          try { await p.screenshot({ ...SHOT, path: path.join(OUT, beforeAt), timeout: 15000 }); } catch { before = null; }   // (it couldn't draw)
-          await ctx.close();
-          const bad = failures({ before: { failed: openFailed }, after: { failed: afterFailed } });
+          const before = await whole(job, "before");
+          const bad = failures({ before: { failed: before.failed }, after: { failed: after.failed } });
+          job.step = "comparing its pictures";
           /** @type {{ same: boolean, diff?: string, px?: number, areas?: number }} */
-          const c = bad ? { same: false } : await compared(before, after, file("diff"));
-          fixedPair = { before, same: c.same, diff: c.diff || null, px: c.px || 0, areas: c.areas || 0, ...(bad ? { failed: bad } : {}) };
+          const c = bad ? { same: false } : await compared(before.at, after.at, file("diff"));
+          fixedPair = { before: before.at, same: c.same, diff: c.diff || null, px: c.px || 0, areas: c.areas || 0, ...(bad ? { failed: bad } : {}) };
         }
+        if (job.dead) return;
         say({ page: lookName(look) + ": " + pg, busy: busy });
-        fixed[n] = { look, pg, after, pair: fixedPair };
+        fixed[n] = { look, pg, after: after.at, pair: fixedPair };
+      }, (e, job) => {   // (given up: the page's pictures say why, as a capture that failed)
+        say({ page: lookName(look) + ": " + pg, busy: busy });
+        const side = job.side || "after";
+        fixed[n] = { look, pg, after: null, pair: { before: null, same: false, diff: null, failed: { [side]: sideName(side) + ": " + e } } };
       });
     }
   }

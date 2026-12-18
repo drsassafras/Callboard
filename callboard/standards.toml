@@ -215,6 +215,18 @@ needs = ["JavaScript", "HTML"]
 eslint = { array-callback-return = "error", no-promise-executor-return = "error", consistent-return = "error", no-unmodified-loop-condition = "error", no-sequences = "error", no-unused-expressions = "error", no-useless-return = "error", no-self-compare = "error", no-template-curly-in-string = "error", no-constructor-return = "error", no-unreachable-loop = "error", no-eval = "error", no-implied-eval = "error", no-new-func = "error", no-throw-literal = "error", radix = "error", "regexp/no-dupe-characters-character-class" = "error", "regexp/no-empty-alternative" = "error", "regexp/no-super-linear-backtracking" = "error", "regexp/no-obscure-range" = "error", "regexp/no-dupe-disjunctions" = "error", "regexp/no-empty-character-class" = "error", "regexp/no-invalid-regexp" = "error", "regexp/no-useless-backreference" = "error", "regexp/no-misleading-capturing-group" = "error", "regexp/no-potentially-useless-backreference" = "error" }
 eslint_plugins = { regexp = "eslint-plugin-regexp" }
 
+[js_promises]
+title = "Promises waited for or caught"
+source = "typescript-eslint"
+about = "A promise nobody waits for or catches (a call to an async function left on its own), or one handed where nothing waits for it (an async function as a click handler that expects nothing back, a promise in an if)"
+why = "A promise left on its own fails without a word: its error is never said, and what comes after it runs before it's done. Read with the scripts' types (the project's jsconfig.json), so a call is known to give a promise wherever it's written."
+on = false
+tool = "webcheck"
+needs = ["JavaScript", "HTML"]
+eslint = { "@typescript-eslint/no-floating-promises" = "error", "@typescript-eslint/no-misused-promises" = "error" }
+eslint_plugins = { "@typescript-eslint" = "@typescript-eslint/eslint-plugin" }
+eslint_typed = true
+
 [js_complexity]
 title = "Complexity cap for scripts"
 source = "ESLint's own rules"

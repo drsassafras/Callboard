@@ -8877,6 +8877,30 @@ class WebCheckTests(unittest.TestCase):
             for what in said:
                 (self.assertIn if on else self.assertNotIn)(what, got.stdout, got.stdout + got.stderr)
 
+    def test_a_promise_nobody_waits_for_is_said_where_js_promises_is_on(self):
+        """[dhtml] js_promises (standards.toml's, a toggle of DHTML's): ESLint, with typescript-eslint's parser and plugin
+        at their pin (tools.toml's [tseslint], with the TypeScript they read), reads the scripts with the project's
+        jsconfig.json and says a promise left on its own and one handed where nothing waits for it — in a script the
+        jsconfig names, and in a page's own script; one marked as left (void) or caught is let by. Off, nothing is said."""
+        from callboard import checks
+        needs(command="node")()
+        toml = ('[config]\nversion = 2\n\n[integrations.dhtml]\ntitle = "DHTML"\nkind = "checks"\ncmd = "callboard tool webcheck"\n\n'
+                '[dhtml]\njs_promises = {on}\ninline_scripts = true\nhtmlvalidate = false\ntypescript = false\n\n[dhtml.dev]\nerrors = "fail"\nwarnings = "warn"\ninformation = "info"\n')
+        js = ('async function save() { return 1; }\nsave();\nvoid save();\nsave().catch(() => 0);\nif (save()) globalThis.x = 1;\n'
+              'globalThis.y = save;\n')
+        page = ('<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>T</title></head><body><p>hi</p>\n'
+                '<script>\nasync function ask() { return 2; }\nask();\n</script></body></html>\n')
+        jsconfig = '{"compilerOptions": {"allowJs": true, "checkJs": true, "noEmit": true, "strict": true}, "include": ["web/*.js"]}\n'
+        for on in (True, False):
+            folder = self.project(**{"callboard.toml": toml.replace("{on}", str(on).lower()), "web__a.js": js, "web__index.html": page, "jsconfig.json": jsconfig})
+            cache = os.path.join(checks.home.cache(folder), "tools")
+            needs(tool="eslint,tseslint" if on else "eslint", cache=cache)()
+            got = subprocess.run([sys.executable, os.path.join(DEVLIB, "webcheck.py")], cwd=folder, capture_output=True, text=True, timeout=300,
+                                 env={k: v for k, v in os.environ.items() if not k.startswith("CALLBOARD_")} | {"CALLBOARD_CONFIG": os.path.join(folder, "callboard.toml")})
+            said = re.findall(r"(web/\w+\.\w+):(\d+):\d+ - error: .*\(ESLint @typescript-eslint/([\w-]+)\)", got.stdout)
+            self.assertEqual(said, [("web/a.js", "2", "no-floating-promises"), ("web/a.js", "5", "no-misused-promises"),
+                                    ("web/index.html", "5", "no-floating-promises")] if on else [], got.stdout + got.stderr)
+
     def test_html_set_only_through_the_pages_policy_where_its_standard_is_on(self):
         """[dhtml] html_through_policy (standards.toml's, a toggle of DHTML's): ESLint, with eslint-plugin-no-unsanitized
         pinned beside it, says a string set as HTML that doesn't come from the page's policy (trusted(), PCI18N.html())
@@ -9379,7 +9403,7 @@ class StandardsTests(unittest.TestCase):
                                 for r, lvl in (st.get("eslint") or {}).items()), key)   # (rules at a level, or a list of the level and its options)
             plugins = st.get("eslint_plugins") or {}   # (each rule a plugin's is from a plugin it names, pinned beside ESLint)
             self.assertTrue(all(r.split("/")[0] in plugins for r in st.get("eslint") or {} if "/" in r), key)
-            self.assertTrue(all(pkg in checks.tools()["eslint"]["with"] for pkg in plugins.values()), key)
+            self.assertTrue(all(pkg in checks.tools()["tseslint" if st.get("eslint_typed") else "eslint"]["with"] for pkg in plugins.values()), key)
             self.assertFalse(st.get("ruff") or st.get("pyright") or st.get("check"), key)   # (none of Code Validation's)
             s = checks.SCHEMA.settings[key]
             self.assertEqual((s.kind, s.tool, s.on), ("toggle", "webcheck", bool(st.get("on"))), key)
@@ -9419,6 +9443,11 @@ class StandardsTests(unittest.TestCase):
         self.assertEqual(policy["no-unsanitized/property"], ["error", {"escape": {"methods": ["trusted", "PCI18N.html"]}}])
         self.assertEqual(policy["no-unsanitized/method"], policy["no-unsanitized/property"])
         self.assertEqual(standards.pyright_rules(["likely_bugs"], {}), standards.rules_of(["likely_bugs"], "pyright", {}))
+        promises = standards.rules_of(["js_promises"], "eslint", {})   # (read with the scripts' types: typescript-eslint's)
+        self.assertEqual(promises, {"@typescript-eslint/no-floating-promises": "error", "@typescript-eslint/no-misused-promises": "error"})
+        self.assertEqual(standards.eslint_plugins(["js_promises"]), {"@typescript-eslint": "@typescript-eslint/eslint-plugin"})
+        self.assertTrue(standards.eslint_typed(["js_conventions", "js_promises"]))
+        self.assertFalse(standards.eslint_typed(["js_conventions", "js_likely_bugs"]))
 
     def test_ruff_is_told_the_standards_rules_beside_the_projects_own(self):
         from callboard import standards
@@ -9664,10 +9693,11 @@ class CatalogTests(unittest.TestCase):
             fh.write("{}")
         self.assertTrue(catalog.tool_pins(repo)["stylelint"]["fetched"])
         entry = next(e for e in catalog.entries(policy.Config(os.path.join(repo, "callboard.toml"), local=False), repo) if e["catalog"] == "dhtml")
-        self.assertEqual([t["id"] for t in entry["tools"]], ["stylelint", "eslint", "typescript", "htmlvalidate", "axe", "pages", "caniuse"])
+        self.assertEqual([t["id"] for t in entry["tools"]], ["stylelint", "eslint", "tseslint", "typescript", "htmlvalidate", "axe", "pages", "caniuse"])
         self.assertEqual({t["id"]: (t["option"], t["default"]) for t in entry["tools"]},
-                         {"stylelint": ("stylelint", True), "eslint": ("eslint", True), "typescript": ("typescript", True), "htmlvalidate": ("htmlvalidate", True), "axe": ("axe", False), "pages": ("pages", False),
-                          "caniuse": ("", True)})   # (the browser data: no tick box of its own, installed beside the tools that read it)
+                         {"stylelint": ("stylelint", True), "eslint": ("eslint", True), "tseslint": ("", True), "typescript": ("typescript", True), "htmlvalidate": ("htmlvalidate", True), "axe": ("axe", False), "pages": ("pages", False),
+                          "caniuse": ("", True)})   # (the browser data: no tick box of its own, installed beside the tools that read it; typescript-eslint the same, fetched where a standard reads the scripts' types)
+        self.assertFalse(next(t for t in entry["tools"] if t["id"] == "tseslint")["used"])   # (no standard that reads the scripts' types is on)
 
     def test_one_list_of_the_catalogue_and_the_projects_own(self):
         from callboard import catalog, policy
@@ -12908,7 +12938,7 @@ const doc = (...els) => ({ body: { querySelectorAll: () => els } });
             ["Uncaught SyntaxError: Unexpected end of input (app.js:4644)"]])
         # (style-sample.js asks it of every page it opens, opens one that hasn't finished once more, and compares none that still hasn't)
         js = _read(os.path.join(DEVLIB, "style-sample.js"), encoding="utf-8")
-        for bit in ("await watch(ctx);", "const failed = await unfinished(p, NOT_DRAWN);", "return open(browser, look, page, width, side, media, true);", 'if (side === "before" && !ofData(req)) {',
+        for bit in ("await watch(ctx);", "const failed = await unfinished(p, NOT_DRAWN);", "return open(browser, look, page, width, side, media, job, true);", 'if (side === "before" && !ofData(req)) {',
                     'const c = sideFailed ? { same: false } : await compared(before, after, tag + "-diff.png");', "plan.not_drawn"):
             self.assertIn(bit, js, bit)
 
@@ -12976,6 +13006,85 @@ console.log(JSON.stringify([
         js = _read(os.path.join(DEVLIB, "style-sample.js"), encoding="utf-8")
         for bit in ("if (there === true) await frame(p, MAX_H - 2 * PAD);", 'await frame(ss[sd].p, MAX_H - 2 * PAD, "data-style-anchor", "data-style-part");',
                     'one.part = await box(s.p, "data-style-anchor", "data-style-part");'):
+            self.assertIn(bit, js, bit)
+
+    def test_a_page_that_stops_answering_never_holds_up_the_sample(self):
+        """Nothing in the sample waits for ever (style-sample.js run on a Playwright stood in for, whose pages hang): a
+        call to the browser that doesn't answer within its limit (plan.step_ms) is an error, and a scene's step that
+        leaves the page not answering is one that couldn't be done — on the Before not a failure, the page pictured as
+        it is; on the After a capture that failed. A task that takes longer than its limit (plan.task_ms) is given up,
+        said at which step on the look's pictures, a page that couldn't be looked through counts as found-nothing, and
+        the queue goes on to the next: the sample finishes, with every look's pictures said."""
+        if not shutil.which("node"):
+            self.skipTest("no node here")
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        stub = r"""
+const fs = require("fs");
+const never = () => new Promise(() => {});
+class Page {
+  constructor(ctx) { this.ctx = ctx; this.url = ""; this.clicked = false; }
+  on() { return this; }
+  async goto(url) { this.url = url; }
+  async waitForTimeout() {}
+  evaluate() { return this.clicked ? never() : Promise.resolve(undefined); }   // (a click leaves the page not answering)
+  locator(sel) {
+    const pg = this;
+    return { first: () => ({ click: async () => { if (sel === "#never") await never(); pg.clicked = true; }, fill: async () => {} }) };
+  }
+  async screenshot(o) { fs.writeFileSync(o.path, "png"); }
+  context() { return this.ctx; }
+  async close() {}
+}
+class BrowserContext {
+  constructor() { this.clock = { setFixedTime: async () => {} }; }
+  async addInitScript() {}
+  async route() {}
+  async newPage() { return new Page(this); }
+  async close() {}
+}
+class Browser {
+  async newContext() { return new BrowserContext(); }
+  async newPage() { return new Page(new BrowserContext()); }
+  async close() {}
+}
+module.exports = { chromium: { launch: async () => new Browser() } };
+"""
+        _write(folder, "pw/node_modules/playwright/index.js", stub)
+        steps = lambda target: [{"do": "click", "target": target}]
+        plan = {"after": "http://127.0.0.1:1", "before": "http://127.0.0.1:2", "time": 0, "data": "/api", "first": "classic/light",
+                "looks": [{"theme": "classic", "mode": "light", "name": "Classic light"}], "pages": ["slow"], "fixed": ["slow", "authenticator"],
+                "scenes": {"slow": {"page": "system", "steps": steps("#never")}, "authenticator": {"page": "system", "steps": steps("#go")}},
+                "items": [{"id": 1, "look": "page x", "side": "after", "find": {"how": "pages"}},
+                          {"id": 2, "look": "css .a", "side": "after", "find": {"how": "selector", "selectors": [".a"]}}],
+                "packages": os.path.join(folder, "pw"), "step_ms": 300, "task_ms": 2000}
+        _write(folder, "out/plan.json", json.dumps(plan))
+        got = subprocess.run(["node", os.path.join(DEVLIB, "style-sample.js"), os.path.join(folder, "out")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        lines = [json.loads(x) for x in got.stdout.splitlines()]
+        self.assertIn("finding the looks: slow", [x.get("page") for x in lines])   # (given up: found nothing there, and the pages after it go on)
+        slow, scene = lines[-1]["shots"]["1"]
+        self.assertEqual((slow["label"], slow["before"], slow["after"]), ("Classic light · /slow", None, None))
+        self.assertEqual(slow["failed"], {"after": 'After: it didn\'t finish within 2 s (the scene\'s step "click #never")'})
+        self.assertEqual((scene["before"], scene["after"]), ("page-authenticator-classic-light-before.png", "page-authenticator-classic-light-after.png"))
+        self.assertEqual(scene["failed"], {"after": 'After: the scene\'s step "click #go" left the page not answering: '
+                                                    "the browser didn't answer within 0.3 s (Page.evaluate)"})   # (the Before: pictured as it is)
+        self.assertNotIn("2", lines[-1]["shots"])
+
+    def test_a_look_given_up_says_why_on_its_card_and_a_whole_page_as_a_capture_that_failed(self):
+        """What the sample gave up on (style-sample.js queue: past its time, at a step) is said where it would have been
+        pictured: a look's own card says it couldn't be photographed and why, a whole page that it's a capture that
+        failed, not a change in the look; the rest drawn as usual."""
+        from callboard import style
+        item = lambda n, how: {"id": n, "state": "new", "look": f"css .x{n}", "was": None, "now": "a", "find": {"how": how}}
+        late = "it didn't finish within 180 s (the scene's step \"click #go\")"
+        shots = {"0": [{"label": "Classic light · /system", "before": None, "after": None, "same": False, "error": late}],
+                 "1": [{"label": "Classic light · /tools", "before": None, "after": None, "same": False, "diff": None, "failed": {"after": "After: " + late}}]}
+        html = style.page_html([item(0, "selector"), item(1, "pages")], shots, "fp", None, True, None)[0]
+        self.assertIn("Couldn't be photographed: " + style._esc(late), html)
+        self.assertIn("Capture failed, not a change in the look: " + style._esc("After: " + late), html)
+        js = _read(os.path.join(DEVLIB, "style-sample.js"), encoding="utf-8")
+        for bit in ('const browser = bounded(await chromium.launch());', 'p.on("dialog", (/** @type {any} */ d) => d.dismiss().catch(() => {}));',
+                    "}, () => looked(at, [])));", "}, list.length);"):
             self.assertIn(bit, js, bit)
 
 class CVETests(unittest.TestCase):
@@ -16495,7 +16604,7 @@ class TourTests(unittest.TestCase):
         css = _read(os.path.join(DEVLIB, "devui.css"), encoding="utf-8")
         one = html[html.index("function tourPanel("):html.index("const REMOTE_NAME")]
         self.assertIn("if (DRAFT.tour ? DRAFT.tour.remotes : (T.remotes || []).length) return tourRemotes(e);", one)
-        self.assertIn("tourAddCard(ro, () => { tourSplit(T, draft); tourStore(); render(); })", one)   # (the one it had, named and saved at once: its light stays)
+        self.assertIn("tourAddCard(ro, () => { tourSplit(T, draft); void tourStore(); render(); })", one)   # (the one it had, named and saved at once: its light stays)
         cards = html[html.index("function tourRemotes("):html.index("\n}\n", html.index("function tourRemotes("))]
         # (each setting's row is the settings drawer's, a remote's own: all the panel draws by hand is what a push runs)
         self.assertEqual(cards.count('h("div", {class: "row"}'), cards.count('class: "det mono"'))
@@ -20595,6 +20704,15 @@ class WardrobeLooksTests(unittest.TestCase):
                      "2 looks seen across whole pages", "2 looks that change the same pictures", "The Before (the approved files in git) differs from the style guide in 1 look,",
                      '.sw[data-c="#012"]{background:#012}', "(not there)", "(as named)", "Approve these 1", "<b>5</b> looks changed what you see (5 pictures to compare)", "Fingerprint fp1"):
             self.assertIn(part, html, part)
+        # (no Before at all isn't a new look: said as what it is; a rule on the page that another wins over — taken off,
+        # the same picture — is shown with that said, even where Before and After came out alike)
+        html, _ = style.page_html(items[5:6], {"5": [{"label": "Light · home", "after": "5a.png"}]}, "fp", None, False, None)
+        self.assertIn("No Before to compare with", html)
+        self.assertNotIn("Not in the app before", html)
+        html, counts = style.page_html(items[5:6], {"5": [{"label": "Light · home", "before": "5b.png", "after": "5a.png", "same": True, "caught": False, "unseen": True}]},
+                                       "fp", None, True, None)
+        self.assertEqual(counts, {"seen": 1, "code": 0, "same": 0})
+        self.assertIn("Changes nothing here: with this rule taken off the After draws the same, so another rule wins over it", html)
         with mock.patch.object(style, "DRAWS", {"decor.js": "node draws.js"}):
             html, _ = style.page_html(items[:1], {}, "fp", {"new": {"mark decor.js draws | body": "1"}, "changed": {}, "gone": {"mark decor.js draw": "x"}}, True, "git")
         self.assertIn("The Before matches the style guide in every look but the decoration script's 2", html)
@@ -21370,6 +21488,25 @@ class WardrobeEdgeTests(unittest.TestCase):
         rc, out, plans = self.sampled(folder, style)
         self.assertEqual(rc, 0, out)
         self.assertIn("No Before: style-guide.json's files has 'app/__init__.py'", out)
+
+    def test_a_kept_file_never_committed_as_approved_still_gives_the_before(self):
+        """A look file approved, then changed (a look with it) before it was committed: the guide keeps its approved blob,
+        which git still has, but no commit has it. The Before is that blob put over the last commit, said, not no Before
+        at all: a new look's Before is then the page as it was, without it."""
+        folder, style = self.app()
+        with self.at(folder, style):
+            style.write_guide(style.looks(), {"date": "2026-01-01", "on": "test"})
+            style.keep_approved()
+        self.changed(folder)
+        _git_in(folder, "add", "-A")
+        _git_in(folder, "commit", "-q", "-m", "approved, and changed before it was committed")
+        with self.at(folder, style):
+            self.assertTrue(any(style.STALE_FILE in p for p in style.files_problems(style.load_guide())))
+        rc, out, plans = self.sampled(folder, style)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("The Before is the approved files as git here keeps them, put over the last commit: 2 weren't committed as approved (app/themes.py as ", out)
+        self.assertNotIn("No Before", out)
+        self.assertIsNotNone(plans[0]["before"])
 
     def test_one_sample_is_made_at_a_time(self):
         import fcntl
@@ -25390,8 +25527,12 @@ class WebCheckEdgeTests(unittest.TestCase):
                 self.assertEqual(std["eslint"]["rules"]["no-promise-executor-return"], "error")
                 self.assertNotIn("radix", std["eslint"]["rules"])
                 self.assertEqual(std["eslint"]["plugins"], {"regexp": "eslint-plugin-regexp"})
+                self.assertNotIn("typed", std["eslint"])   # (none of its rules reads the scripts' types)
             else:
                 self.assertEqual(std, {"eslint": {"rules": {}, "plugins": {}}})
+        folder = self.project('[dhtml]\nfolders = ["web"]\njs_promises = true\n\n', **{"web/a.js": "export const a = 1;\n"})
+        self.web(folder)
+        self.assertTrue(self.jobs["eslint"]["standards"]["eslint"]["typed"])   # (js_promises: typescript-eslint's parser, with the scripts' types)
 
     def test_with_no_rules_no_standard_is_on(self):
         """A run with no rules to read (no callboard.toml's [dhtml]): no standard is on, so none adds a rule, a plugin or

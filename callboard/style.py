@@ -1840,9 +1840,17 @@ def _sample(out: str, before: str | None, shown: str, live=None, stop=None) -> i
         print(f"  {problem}", file=sys.stderr)
     kept = (load_guide().get("files") if os.path.exists(GUIDE) else None) or None
     held = files_problems(load_guide()) if kept and not before else []
-    if held:   # (code the Before would run that isn't as approved: none of it)
-        print(f"  No Before: {held[0]}", file=sys.stderr)
+    # (a kept file changed after it was approved and never committed as it was approved — STALE_FILE — is still the
+    # approved code, if git here has its blob: the Before is that, put over HEAD (before_tree), not none at all; anything
+    # else wrong with the files means code the Before would run that isn't as approved: none of it)
+    stale = [p for p in held if STALE_FILE in p]
+    if len(stale) < len(held):
+        print(f"  No Before: {next(p for p in held if STALE_FILE not in p)}", file=sys.stderr)
         kept = None
+    elif stale:
+        print(f"  The Before is the approved files as git here keeps them, put over the last commit: {len(stale)} "
+              f"{'weren' if len(stale) != 1 else 'wasn'}'t committed as approved ({stale[0].split(' files has ', 1)[1].split(',', 1)[0]}"
+              f"{' …' if len(stale) > 1 else ''}).", file=sys.stderr)
     src = before or kept
     if not before and kept:   # (all of them out of git, or no Before: one missing would make a Before that isn't the approved app)
         with tempfile.TemporaryDirectory() as probe:
@@ -2044,7 +2052,9 @@ def sort_looks(items: list, shots: dict, compared: bool) -> dict:
         if not pairs:
             code.append(it)
             continue
-        differ = [p for p in pairs if not (compared and p.get("same"))]
+        # (a rule drawn on the page that another wins over — unseen: taken off, the same picture — is shown, and said, even
+        # where Before and After came out alike: what's to judge is that it changes nothing)
+        differ = [p for p in pairs if not (compared and p.get("same")) or p.get("unseen")]
         if not differ:   # (a picture that couldn't show what it was for — a state not put on, nothing moving — isn't "the same")
             (same if all(p.get("caught") is not False for p in pairs) else code).append(it)
             continue
@@ -2308,7 +2318,9 @@ def page_html(items: list, shots: dict, fp: str, off: dict | None, compared: boo
         for p in g["pairs"]:
             def img(f, what):
                 if not f:
-                    return f'<div class="nopic">{"Not in the app before" if what == "Before" else "Gone from the app now"}</div>'
+                    # (no Before at all — nothing approved to run — isn't the look being new: said so, not "not in the app")
+                    return (f'<div class="nopic">{"No Before to compare with" if not compared else "Not in the app before"}</div>'
+                            if what == "Before" else '<div class="nopic">Gone from the app now</div>')
                 return f'<a href="{_esc(f)}" target="_blank"><img src="{_esc(f)}" alt="{what}" loading="lazy"></a>'
             if p.get("error") and not p.get("before") and not p.get("after"):
                 rows.append(f'<div class="pair"><div class="where">{_esc(p["label"])}</div><div class="nopic err">'
@@ -2346,6 +2358,10 @@ def page_html(items: list, shots: dict, fp: str, off: dict | None, compared: boo
             # (the crops couldn't be put round the look at the same spot on both sides: callboard/style-sample.js shoot)
             px += ('<span class="px warn">Not lined up: the look isn\'t at the same spot in Before and After, so the '
                    'difference may be only where it was cropped</span>') if p.get("aligned") is False else ""
+            # (the look on the page, but drawn the same with its rule taken off: another rule wins over it here —
+            # callboard/style-sample.js showsIt)
+            px += ('<span class="px warn">Changes nothing here: with this rule taken off the After draws the same, so '
+                   'another rule wins over it (one later in the stylesheet, or more specific)</span>') if p.get("unseen") else ""
             # (a side the look isn't on: cropped round the same part of its page, found by what's round the look on
             # both sides: callboard/style-sample.js anchor)
             px += "".join(f'<span class="px">Not in the {"Before" if sd == "before" else "After"}: this is the same part of the page there</span>'

@@ -57,7 +57,7 @@ def _own_packages(root: str) -> dict[str, tuple[str, str]]:
 # The tools of an entry that read a part found here (callboard/install.py's evidence, by what it's called) without a
 # tick box of that part's own: which of an entry's pinned tools have something to run on in this project.
 READS = {"types": {"Python": ("pyright", "ruff", "mypy")},
-         "dhtml": {"JavaScript": ("typescript",), "HTML": ("axe", "pages")},
+         "dhtml": {"JavaScript": ("typescript", "tseslint"), "HTML": ("axe", "pages")},
          "build": {"shell": ("shellcheck",), "workflows": ("actionlint",), "Docker": ("hadolint",)}}
 
 # What each tool with no toggle of its own can be applied to, by the part found here it checks (its kind of file): a tool
@@ -344,6 +344,10 @@ def _entry(e: dict, cid: str, i: dict | None, here: dict[str, list[dict]], pins:
     used = {t["id"] for t in tools if reads is None or t["id"] in parts or any(t["id"] in ids for what, ids in reads.items() if what in parts)}
     if "typescript" in used and not glob.glob(os.path.join(root, "[jt]sconfig.json")) + glob.glob(os.path.join(root, "*", "[jt]sconfig.json")):
         used.discard("typescript")   # (run where the project keeps a jsconfig.json or tsconfig.json)
+    if "tseslint" in used:   # (fetched where a standard whose rules read the scripts' types is on: js_promises)
+        from callboard import standards
+        if rules is None or not standards.eslint_typed([k for k in standards.catalog("webcheck") if k in rules.schema.settings and rules.on(k, root)]):
+            used.discard("tseslint")
     used |= {t["id"] for t in tools if t["get"] == "beside" and used & set(t.get("beside") or [])}   # (the browser data: with the tools that read it)
     waiting = [t for t in tools if t["get"] and not t["fetched"] and t["id"] in used and (on.get(t["option"], True) if t["option"] else True)]
     to_fetch = [t["name"] for t in waiting]

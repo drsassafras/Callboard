@@ -31,7 +31,8 @@ What it reads:
     [dhtml] <standard> the rule sets of callboard/standards.toml that are DHTML's (``tool = "webcheck"``), each a toggle:
                        inline_scripts, ESLint on the script inside each page's <script> tags too; js_conventions,
                        js_likely_bugs, ESLint's rules (and a plugin's) laid over the project's own: a rule
-                       the project's own settings set holds as they set it.
+                       the project's own settings set holds as they set it; js_promises, typescript-eslint's, which
+                       read the scripts with their types (the project's jsconfig.json or tsconfig.json).
 
 CALLBOARD_WEB_TARGETS names another key of the package.json to take the targets from (a run a year ahead:
 "futureBrowserslist"); CALLBOARD_CHROMIUM a Chromium of this computer's for the accessibility check, in place of
@@ -87,7 +88,8 @@ def standard_rules(rules, package: dict) -> dict:
     rule one the project's own settings (``package``'s) don't set already."""
     on = standards_on(rules)
     own = (package.get("eslint") or {}).get("rules") or {}
-    return {"eslint": {"rules": standards.rules_of(on, "eslint", own), "plugins": standards.eslint_plugins(on)}}
+    return {"eslint": {"rules": standards.rules_of(on, "eslint", own), "plugins": standards.eslint_plugins(on),
+                       **({"typed": True} if standards.eslint_typed(on) else {})}}
 
 
 def inline(rules) -> bool:
@@ -342,7 +344,14 @@ def stylelint(job: dict) -> Outcome:
 
 
 def eslint(job: dict) -> Outcome:
-    """ESLint on the pages' scripts."""
+    """ESLint on the pages' scripts; with a standard that reads their types on (js_promises), typescript-eslint's parser
+    and plugin at their pin (``typed``: tools.toml's [tseslint], with the TypeScript they read), even where the project
+    runs its own ESLint."""
+    if ((job.get("standards") or {}).get("eslint") or {}).get("typed"):
+        where, why = checks.packages("tseslint")
+        if not where:
+            return Outcome(TOOLS["eslint"][0], "", None, f"{TOOLS['eslint'][0]} didn't run: {why}")
+        job = dict(job, typed=where)
     return tool_run("eslint", job, lambda: checks.packages("eslint"))
 
 

@@ -39,6 +39,8 @@ interface Document { getElementById(elementId: string): Field | null; }
 // Playwright, which the scripts that draw pages load where it's installed (style-sample.js, the page checks): its types
 // aren't fetched with TypeScript, so what it hands back is read as it comes
 declare module "playwright";
+// the page checks' own helpers in a page they draw (templates/pagechecks/pagechecks.js inPage), as webcheck.js reads them there
+declare var __cb: any;
 // axe-core, which webcheck.js puts in each page it checks for accessibility: its run, and what it hands back as webcheck.js reads it
 declare var axe: { run(context: Document | { include: Element[] }, options: unknown): Promise<{ violations: { id: string, impact: string, help: string, nodes: { target: string[] }[] }[] }> };
 // What the dev UI's API answers (/api/view, /api/config…), read field by field as each page needs it

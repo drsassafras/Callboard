@@ -129,7 +129,7 @@ const EDITS_EVERY = 3000;
 // and anything it answers, even an error, says it's there.
 let LOST = false, MISSES = 0;
 const LOST_AFTER = 3;
-window.pageLost = () => { poll(); };   // (callboard/devpage.py's beat not answered: the poll asks, and counts it)
+window.pageLost = () => { void poll(); };   // (callboard/devpage.py's beat not answered: the poll asks, and counts it)
 // callboard's own code changed under its server (callboard/devui.py's Code): it starts itself again on the new code, at
 // this address, once nothing started here is running. Said once while it waits; once a server on code that's current
 // answers the beat, the page reloads, so what it draws is the new code's too (not while a field is in use: the next beat).
@@ -378,7 +378,7 @@ function busy(slot) { const jobs = (VIEW && VIEW.jobs) || {}; return Object.keys
 function runBtn(label, fn, pri, slot) {   // (slot: the checks', unless it's the remote's)
   return h("button", {class: "btn" + (pri ? " pri" : ""), disabled: busy(slot || "checks") ? true : null, onclick: async (/** @type {On<MouseEvent>} */ e) => {
     e.target.disabled = true;
-    try { const got = await fn(); toast("Started: " + got.what); poll(); } catch (err) { toast(errText(err), true); e.target.disabled = false; }
+    try { const got = await fn(); toast("Started: " + got.what); void poll(); } catch (err) { toast(errText(err), true); e.target.disabled = false; }
   }}, label);
 }
 // A block whose tool serves a page of its own (devui.py's TOOL_PAGES: the Wardrobe's review page): its button, always
@@ -397,7 +397,7 @@ function pageBtn(b, pri) {
     try {
       const got = await api("/api/open-page", {id: b.id});
       toast(got.already ? "The " + got.what.replace(/^the /, "") + " was open already: opening it in a tab again" : "Opening " + got.what + " in a new tab");
-      poll();
+      void poll();
     } catch (err) { toast(errText(err), true); }
     e.target.disabled = false;
   }}, pageLabel(b));
@@ -609,11 +609,13 @@ function projTile(p) {
   else { box.textContent = initial(p.name || ""); box.style.background = monoColor(p.name || ""); }
   return box;
 }
+// (a line of the menu's that's only said, never picked: a menu holds menu items alone, so it's one that can't be chosen)
+const NOTE_ITEM = {role: "menuitem", "aria-disabled": "true"};
 /** @param {Row[]} list */
 function projRows(list) {
   const rows = list.map(p => h("a", {class: "nav kid" + (p.current ? " on" : ""), href: "#", role: "menuitem", title: p.path, "aria-current": p.current ? "true" : null,
     onclick: (/** @type {On<MouseEvent>} */ e) => { e.preventDefault(); pickProject(p); }}, h("span", {class: "icon"}, projTile(p)), p.name));
-  return list.length > 1 ? rows : [...rows, h("small", {}, "Another project is listed here once callboard has run in it.")];
+  return list.length > 1 ? rows : [...rows, h("small", NOTE_ITEM, "Another project is listed here once callboard has run in it.")];
 }
 /** @param {boolean | undefined} [open] */
 function projList(open) {
@@ -621,9 +623,9 @@ function projList(open) {
   open = open === undefined ? !!list.hidden : open;
   band.setAttribute("aria-expanded", String(open)); list.hidden = !open;
   if (!open) return;
-  list.replaceChildren(h("small", {}, "Looking for projects…"));
+  list.replaceChildren(h("small", NOTE_ITEM, "Looking for projects…"));
   api("/api/projects").then(got => { if (!list.hidden) list.replaceChildren(...projRows(got.projects || [])); },
-    err => { if (!list.hidden) list.replaceChildren(h("small", {}, "The projects couldn't be listed: " + err.message)); });
+    err => { if (!list.hidden) list.replaceChildren(h("small", NOTE_ITEM, "The projects couldn't be listed: " + err.message)); });
 }
 /** @param {Row} p */
 function pickProject(p) {
@@ -1042,7 +1044,7 @@ function webSecurityTables(d, stood) {
       catch (err) { toast(errText(err), true); }
     };
     /** @param {Row[]} ids @param {boolean} to */
-    const flip = (ids, to) => { const next = new Set(off); for (const id of ids) { if (to) next.delete(id); else next.add(id); } save(next, next.size ? why : ""); };
+    const flip = (ids, to) => { const next = new Set(off); for (const id of ids) { if (to) next.delete(id); else next.add(id); } void save(next, next.size ? why : ""); };
     const gate = () => h("button", {type: "button", class: "wsgate", title: "Puts " + roots.join(", ") + " back on", onclick: () => flip(roots, true)}, st.gate || "Needs " + roots.join(" or "));
     /** @param {Row} r @param {boolean} all */
     const check = (r, all) => { const is = live(r), ok = able(r);
@@ -2719,7 +2721,7 @@ function tourPanel(e) {
     tourLights("", tourTable(T, draft), ro, (/** @type {string} */ k, /** @type {unknown} */ v) => { draft.values[k] = v; EDITED(); render(); }),
     h("div", {class: "fields"}, ...S.drawGroup("tour", "*")),
     // (more than one place to push to: this one named, and another beside it — tourRemotes' cards from then on)
-    h("div", {class: "remotes"}, tourAddCard(ro, () => { tourSplit(T, draft); tourStore(); render(); }))));
+    h("div", {class: "remotes"}, tourAddCard(ro, () => { tourSplit(T, draft); void tourStore(); render(); }))));
   const P = T.push;
   panel.append(h("div", {class: "catsec"}, h("h3", {}, "What a push runs"),
     h("p", {class: "hint"}, "As saved. Nothing is run from here: this is what p on the board, or Push on the Hub, would do."),
@@ -2874,7 +2876,7 @@ async function tourStore(now) {
     } catch (err) { TOURSAVE.said = errText(err); }
     TOURSAVE.busy = false;
   }
-  if (TOURSAVE.again) { TOURSAVE.again = false; tourStore(); return; }
+  if (TOURSAVE.again) { TOURSAVE.again = false; void tourStore(); return; }
   // (drawn anew with what was saved — what a push runs, each card's light — unless a field is being typed in: then when it's left)
   if (TOURSAVE.stale && !tourTyping()) { TOURSAVE.stale = false; render(); return; }
   const line = document.getElementById("tour-said"), top = document.getElementById("tour-unsaved");
@@ -2932,7 +2934,7 @@ function tourRemotes(e) {
   /** @param {Row} r @param {number} i */
   const remoteCard = (r, i) => {
     const F = of(r), R = r.was ? T.remotes.find((/** @type {Row} */ x) => x.name === r.was) : null, P = R && R.push, open = TOURUI.open === i, typing = TOURUI.renaming === i && !ro;
-    const doneNaming = () => { TOURUI.renaming = -1; tourStore(); render(); };   // (the name typed: saved with it)
+    const doneNaming = () => { TOURUI.renaming = -1; void tourStore(); render(); };   // (the name typed: saved with it)
     const toggle = () => { TOURUI = {open: open ? "" : i, renaming: -1, removing: -1}; tourSoon(); render(); };
     const c = h("div", {class: "remote" + (open ? " open" : "") + (r.on ? "" : " off")});
     c.append(h("div", {class: "rhead", role: "button", tabindex: "0", "aria-expanded": String(open), onclick: toggle,
@@ -2966,7 +2968,7 @@ function tourRemotes(e) {
         // (removed at once, with no Save to hold it back: asked first, here in the card)
         ...(TOURUI.removing === i
           ? [h("span", {class: "det"}, "Remove " + r.name + " and its settings?"),
-             h("button", {class: "btn sm danger", onclick: () => { draft.remotes.splice(i, 1); if (draft.def === r.name) draft.def = ""; TOURUI = {open: "", renaming: -1, removing: -1}; tourStore(); render(); }}, "Remove it"),
+             h("button", {class: "btn sm danger", onclick: () => { draft.remotes.splice(i, 1); if (draft.def === r.name) draft.def = ""; TOURUI = {open: "", renaming: -1, removing: -1}; void tourStore(); render(); }}, "Remove it"),
              h("button", {class: "btn sm", onclick: () => { TOURUI.removing = -1; render(); }}, "Keep it")]
           : [h("button", {class: "btn sm danger", onclick: () => { TOURUI.removing = i; render(); }}, "Remove " + r.name)]))));
     return c;
@@ -4084,10 +4086,10 @@ function cfgSaidLine(file) {
   return h("p", {class: CFGSAVE.said ? "seterr" : "hint", id: "cfg-said", role: "status", "data-file": file}, CFGSAVE.said ? "Not saved: " + CFGSAVE.said : "Each change here is saved to " + file + " as you make it.");
 }
 document.addEventListener("focusout", () => setTimeout(() => {
-  if (CFGSAVE.timer) cfgFlush();   // (leaving a field: what was typed is saved now)
+  if (CFGSAVE.timer) void cfgFlush();   // (leaving a field: what was typed is saved now)
   else if (CFGSAVE.stale && !CFGSAVE.busy && !tourTyping() && WHERE === "integrations") { CFGSAVE.stale = false; render(); }
 }, 0));
-document.addEventListener("keydown", /** @param {On<KeyboardEvent>} ev */ (ev) => { if (ev.key === "Enter" && CFGSAVE.timer && ev.target.matches && ev.target.matches(".catdetail input")) cfgFlush(); });
+document.addEventListener("keydown", /** @param {On<KeyboardEvent>} ev */ (ev) => { if (ev.key === "Enter" && CFGSAVE.timer && ev.target.matches && ev.target.matches(".catdetail input")) void cfgFlush(); });
 // The Gates page, the whole picture (read only: each integration's gates are set in its panel on the Integrations page):
 // what each gate is, every integration on the board with what it's held to at each, the project's setup (the pre-push
 // hook here, GitHub, the branches, the tags), and a release's own: the change notes since the last one, the manual
@@ -4117,7 +4119,7 @@ let BADD = "";   // (the gate whose "+ Add" branch field is open)
 function stagedGates(page, g, ro, gh, local, act, tag) {
   const st = g.stage, used = g.used, fixed = ro || g.local_only || LAYER === "baseline";
   /** @param {(gate: Row) => void} change */
-  const put = (change) => { const gate = JSON.parse(JSON.stringify(st)); change(gate); BADD = ""; act("/api/stages", {gate}); };
+  const put = (change) => { const gate = JSON.parse(JSON.stringify(st)); change(gate); BADD = ""; void act("/api/stages", {gate}); };
   page.append(h("p", {class: "hint lead"}, "A gate is where the code is in its life: Dev, Stable, then Release. Each branch and each kind of tag belongs to one gate, and a push, a pull request or a tag is held to that gate's rules. The gates follow one another: each starts from the rules of the one before it, and an integration says at a gate only what changes there: stricter, looser, or off. A failure stops it; a warning is shown but never blocks."));
   // what belongs to each gate
   /** @param {string} name */
@@ -4392,8 +4394,8 @@ try {
   tryIt();
 })((KEPT.scroll || {})[WHERE]);
 pickers();
-fitLogo(); if (document.fonts) document.fonts.ready.then(fitLogo);
-showProject();
+fitLogo(); if (document.fonts) void document.fonts.ready.then(fitLogo);
+void showProject();
 drawKept();
 function drawKept() {   // (the board as the page last had it, drawn till the first poll answers)
   if (!(DRAWN && DRAWN.view && typeof DRAWN.view === "object" && Array.isArray(DRAWN.view.blocks))) return;
@@ -4402,7 +4404,7 @@ function drawKept() {   // (the board as the page last had it, drawn till the fi
   try { render(); } catch { VIEW = NOT_YET; DETAILS = {}; }   // (one kept by another callboard that can't be drawn: the poll's own)
 }
 if (window.ResizeObserver) new ResizeObserver(fitLogo).observe(sole("#logoname"));   // (a theme's font)
-poll();
+void poll();
 setInterval(poll, 1000);
 })();
 /*BEAT*/

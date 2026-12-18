@@ -8,7 +8,8 @@ the web's code to.
     uses(root, key)           where one of them is said ("" none): a toggle's default where the file doesn't set it
     ruff_args(on, root)       Ruff's arguments for the standards that are on (--extend-select, --preview…)
     pyright_rules(on, own)    pyright's rules the standards that are on turn on, those its own settings don't already set
-    rules_of(on, tool, own)   the same for any tool's rules (eslint: DHTML's); eslint_plugins(on) the plugins they're from
+    rules_of(on, tool, own)   the same for any tool's rules (eslint: DHTML's); eslint_plugins(on) the plugins they're from,
+                              eslint_typed(on) whether one reads the scripts' types
     pep440(root, cfg) …       a Standards check's findings: [(path, line, col, message, code)]
 
 A standard's toggle is on where callboard.toml doesn't say for the recommended ones (``on``: held where there's Python);
@@ -335,6 +336,13 @@ def eslint_plugins(on: list[str]) -> dict[str, str]:
     """The ESLint plugins these standards' rules are from, {prefix: npm package}."""
     cat = catalog()
     return {p: pkg for k in on for p, pkg in (cat[k].get("eslint_plugins") or {}).items()}
+
+
+def eslint_typed(on: list[str]) -> bool:
+    """Whether one of these standards' ESLint rules reads the scripts' types (``eslint_typed``: typescript-eslint's
+    parser, with the project's jsconfig.json or tsconfig.json)."""
+    cat = catalog()
+    return any(cat[k].get("eslint_typed") for k in on)
 
 
 # ---------------------------------------------------------------- the Standards check: what Ruff has no rule for

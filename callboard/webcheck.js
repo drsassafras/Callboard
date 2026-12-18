@@ -38,14 +38,20 @@ const [TOOL, JOB_FILE] = process.argv.slice(2);
 /** @type {Record<string, any> & { files?: JobFile[] }} */
 let JOB = {};
 let from = require;
+// The packages that read the scripts' types (typescript-eslint's parser and plugin): from their own folder at their pin
+// (``typed``: tools.toml's [tseslint]), with the TypeScript they read, whatever ESLint runs — a project's own install
+// may keep a TypeScript they can't (TypeScript 7 has no API of the kind they call).
+const TYPED = ["@typescript-eslint/parser", "@typescript-eslint/eslint-plugin"];
+let typedFrom = require;
 
 /** @param {string} name */
 function need(name) {
+  const typed = TYPED.includes(name);
   try {
-    return from(name);
+    return (typed ? typedFrom : from)(name);
   } catch (e) {
     if (!(e instanceof Error && "code" in e && e.code === "MODULE_NOT_FOUND")) throw e;
-    throw new Error(`${name} isn't installed in ${JOB.packages}`, { cause: e });
+    throw new Error(`${name} isn't installed in ${typed ? JOB.typed : JOB.packages}`, { cause: e });
   }
 }
 
@@ -148,8 +154,8 @@ async function stylelint() {
 // language settings and rules. A script Node runs (``node``: the patterns of those, by their #! line, and the modules
 // they load from the project) is read as Node reads it, a CommonJS module with Node's globals; the rest as a page's,
 // with the browser's.
-/** @param {string[]} [node] */
-function eslintConfig(node = []) {
+/** @param {string[]} [node] @param {{ cwd: string, linted: string[] }} [typed] */
+function eslintConfig(node = [], typed = { cwd: "", linted: [] }) {
   const own = { extends: ["@eslint/js:recommended", "eslint-plugin-compat:flat/recommended"], ecmaVersion: "latest", sourceType: "script", ...(JOB.settings.eslint || {}) };
   if (JOB.nocompat) own.extends = own.extends.filter((/** @type {string} */ name) => !name.startsWith("eslint-plugin-compat"));
   /** @type {Record<string, () => any>} */
@@ -172,6 +178,29 @@ function eslintConfig(node = []) {
       settings: { browserslistOpts: { path: JOB.packages }, lintAllEsApis: true, polyfills: graceful }, plugins, rules: { ...(std.rules || {}), ...(own.rules || {}) } },
     { ...(node.length ? { ignores: node } : {}), languageOptions: { globals: { ...globals.browser, ...(own.globals || {}) } } },
     ...(node.length ? [{ files: node, languageOptions: { sourceType: "commonjs", globals: { ...globals.node, ...(own.globals || {}) } } }] : []),
+    ...(std.typed ? [...typedParsing(typed.cwd, typed.linted),   // (a script Node runs: its top level a function's, as Node runs it)
+      ...(node.length ? [{ files: node, languageOptions: { parserOptions: { ecmaFeatures: { globalReturn: true } } } }] : [])] : []),
+  ];
+}
+
+// A rule that reads the scripts' types (a standard's ``eslint_typed``: js_promises) has typescript-eslint's parser read
+// them as TypeScript does (the TypeScript pinned beside it, the version typescript-eslint reads): the scripts the
+// project's jsconfig.json or tsconfig.json names as it names them, together; every other one linted (``linted``: a
+// script it doesn't name, a page's own script by the page's name beside ".js") with its settings, as a script of its own.
+// Each file by its pattern under ESLint's folder (``cwd``).
+/** @param {string} cwd @param {string[]} linted @returns {any[]} */
+function typedParsing(cwd, linted) {
+  if (!JOB.tsconfig) throw new Error("a standard that reads the scripts' types (js_promises) needs the project's jsconfig.json or tsconfig.json");
+  const ts = typedFrom("typescript"), config = path.resolve(JOB.tsconfig), root = path.dirname(config);
+  const read = ts.readConfigFile(config, ts.sys.readFile);
+  const named = new Set(ts.parseJsonConfigFileContent(read.config, ts.sys, root).fileNames.map((/** @type {string} */ f) => path.resolve(f)));
+  const inIt = linted.filter((f) => named.has(f)), own = linted.filter((f) => !named.has(f));
+  const parser = need("@typescript-eslint/parser");
+  return [
+    ...(inIt.length ? [{ files: inIt.map((f) => asPattern(cwd, f)), languageOptions: { parser, parserOptions: { project: config, tsconfigRootDir: root } } }] : []),
+    ...(own.length ? [{ files: own.map((f) => asPattern(cwd, f)), languageOptions: { parser, parserOptions: { tsconfigRootDir: root, projectService: {
+      defaultProject: path.basename(config), allowDefaultProject: own.map((f) => path.relative(root, f).split(path.sep).join("/")),
+      maximumDefaultProjectFileMatchCount_THIS_WILL_SLOW_DOWN_LINTING: Math.max(8, own.length) } } } }] : []),
   ];
 }
 
@@ -259,7 +288,8 @@ async function eslint() {
     const scripts = paths.filter((p) => !/\.html?$/i.test(p));
     const cwd = common(paths);
     const node = forNodeAll(scripts).map((p) => asPattern(cwd, p));
-    const linter = new ESLint({ cwd, overrideConfigFile: true, overrideConfig: eslintConfig(node), errorOnUnmatchedPattern: true });
+    const own = paths.map((p) => path.resolve(cwd, p) + (/\.html?$/i.test(p) ? ".js" : ""));   // (each file linted, a page's script by the name it's linted under)
+    const linter = new ESLint({ cwd, overrideConfigFile: true, overrideConfig: eslintConfig(node, { cwd, linted: own }), errorOnUnmatchedPattern: true });
     /** @type {any} */
     let modules = null;   // (a page's <script type="module">: read as a module, whatever the scripts' own settings say)
     for (const one of paths) {   // (a file at a time, the one linter: each said as it's done)
@@ -268,7 +298,7 @@ async function eslint() {
       const results = [];
       if (!page) results.push(...await linter.lintFiles([one]));
       for (const s of page ? pageScripts(fs.readFileSync(one, "utf8")) : []) {   // (each said as the page's: a name ESLint lints it under, the page's own beside ".js")
-        if (s.module && !modules) modules = new ESLint({ cwd, overrideConfigFile: true, overrideConfig: [...eslintConfig(), { languageOptions: { sourceType: "module" } }] });
+        if (s.module && !modules) modules = new ESLint({ cwd, overrideConfigFile: true, overrideConfig: [...eslintConfig([], { cwd, linted: own }), { languageOptions: { sourceType: "module" } }] });
         results.push(...(await (s.module ? modules : linter).lintText(s.code, { filePath: one + ".js" })).map((/** @type {any} */ r) => ({ ...r, filePath: one })));
       }
       for (const r of results) {
@@ -562,26 +592,26 @@ async function opened(p) {
   const { inPage } = require(path.join(__dirname, "templates", "pagechecks", "pagechecks.js"));
   await p.evaluate(inPage, []);
   /** @type {Array<{ tag: string, w: string, k: string, n?: number }>} */
-  const closed = await p.evaluate(() => window.__cb.list("toggle").filter((/** @type {any} */ f) => !window.__cb.open(window.__cb.find("toggle", f))));
+  const closed = await p.evaluate(() => globalThis.__cb.list("toggle").filter((/** @type {any} */ f) => !globalThis.__cb.open(globalThis.__cb.find("toggle", f))));
   /** @type {Array<[string, { id: string, impact: string, help: string, nodes: string[] }[]]>} */
   const out = [];
   for (const f of closed.slice(0, OPENED_MOST)) {
-    const opener = await p.evaluate((/** @type {[{ tag: string, w: string, k: string, n?: number }]} */ [x]) => { const el = window.__cb.find("toggle", x); if (!el) return false; el.click(); return true; }, [f]);
+    const opener = await p.evaluate((/** @type {[{ tag: string, w: string, k: string, n?: number }]} */ [x]) => { const el = globalThis.__cb.find("toggle", x); if (!el) return false; el.click(); return true; }, [f]);
     if (!opener) continue;
     await p.waitForTimeout(250);   // (what it opens drawn, and its decorations painted)
     const got = await p.evaluate(async (/** @type {[{ tag: string, w: string, k: string, n?: number }, unknown]} */ [x, opts]) => {
-      const el = window.__cb.find("toggle", x);
-      if (!el || !window.__cb.open(el)) return null;
+      const el = globalThis.__cb.find("toggle", x);
+      if (!el || !globalThis.__cb.open(el)) return null;
       const ctl = el.getAttribute("aria-controls"), by = ctl ? globalThis.document.getElementById(ctl) : null;
       const near = [el.nextElementSibling, el.parentElement && el.parentElement.querySelector("[role=listbox], [role=menu], [role=dialog]")];
-      const part = el.tagName === "SUMMARY" ? el.parentElement : by && window.__cb.shown(by) ? by : near.find((n) => n && window.__cb.shown(n)) || null;
-      if (!part) return null;
-      return (await globalThis.axe.run({ include: [part] }, opts)).violations
+      const region = el.tagName === "SUMMARY" ? el.parentElement : by && globalThis.__cb.shown(by) ? by : near.find((n) => n && globalThis.__cb.shown(n)) || null;
+      if (!region) return null;
+      return (await globalThis.axe.run({ include: [region] }, opts)).violations
         .map((v) => ({ id: v.id, impact: v.impact, help: v.help, nodes: v.nodes.map((n) => n.target.join(" ")) }));
     }, [f, axeOptions()]);
     if (got) out.push([f.w || f.tag.toLowerCase(), got]);
     // (closed again as it was opened, and Escape for a bubble or list that closes that way)
-    await p.evaluate((/** @type {[{ tag: string, w: string, k: string, n?: number }]} */ [x]) => { const el = window.__cb.find("toggle", x); if (el && window.__cb.open(el)) el.click(); }, [f]);
+    await p.evaluate((/** @type {[{ tag: string, w: string, k: string, n?: number }]} */ [x]) => { const el = globalThis.__cb.find("toggle", x); if (el && globalThis.__cb.open(el)) el.click(); }, [f]);
     await p.keyboard.press("Escape").catch(() => {});
   }
   return out;
@@ -636,6 +666,7 @@ async function main() {
   JOB = JSON.parse(fs.readFileSync(JOB_FILE, "utf8"));
   JOB.settings = JOB.settings || {};
   from = createRequire(path.join(JOB.packages, "x.js"));
+  typedFrom = createRequire(path.join(JOB.typed || JOB.packages, "x.js"));
   // The tools that read the targets themselves (eslint-plugin-compat, doiuse) read the same list, by the variable
   // Browserslist looks at first.
   // (several layers name the targets: the browsers of each, together — said one by one, so no layer's "not" takes

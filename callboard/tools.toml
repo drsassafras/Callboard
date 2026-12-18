@@ -300,6 +300,21 @@ upstream = "npm"
 "eslint-plugin-regexp" = "3.3.3"
 "eslint-plugin-no-unsanitized" = "4.1.5"
 
+# typescript-eslint: the parser and plugin a standard whose rules read the scripts' types (js_promises) has ESLint use,
+# with the TypeScript they read. A folder of their own, whatever ESLint runs: a project's own install may keep a
+# TypeScript they can't read (TypeScript 7 has no API of the kind they call). Fetched the first time such a standard is on.
+[tseslint]
+name = "typescript-eslint"
+version = "8.76.0"
+get = "npm"
+package = "@typescript-eslint/parser"
+upstream = "npm"
+how = "the parser and rules ESLint reads the scripts' types with, for a standard whose rules need them (js_promises)"
+
+[tseslint.with]
+"@typescript-eslint/eslint-plugin" = "8.76.0"
+"typescript" = "6.0.3"
+
 [typescript]
 name = "TypeScript"
 config = "jsconfig.json"
