@@ -13,19 +13,21 @@ const path = require("path");
 const { createRequire } = require("module");
 const JOB = JSON.parse(fs.readFileSync(cli.needed(process.argv.slice(2), 0, "node callboard/browsers.js", "the job file"), "utf8"));
 const browserslist = createRequire(path.join(JOB.packages, "package.json"))("browserslist");
+/** @type {Record<string, any>} */
 const out = {};
 for (const [name, layers] of Object.entries(JOB.sets)) {
   try {
     const all = new Set();
     for (const queries of layers) for (const b of browserslist(queries, { path: JOB.packages })) all.add(b);
     const browsers = [...all].sort();
+    /** @type {Record<string, number | null>} */
     const coverage = {};
     for (const region of JOB.regions) {
       try { coverage[region] = Math.round(browserslist.coverage(browsers, region || undefined) * 10) / 10; } catch { coverage[region] = null; }
     }
     out[name] = { browsers, coverage };
   } catch (e) {
-    out[name] = { browsers: [], coverage: {}, error: String(e.message || e) };
+    out[name] = { browsers: [], coverage: {}, error: e instanceof Error ? e.message : String(e) };
   }
 }
 // the usage data the shares are from: caniuse-lite as installed beside Browserslist, its version and the newest browser
@@ -45,15 +47,19 @@ try {
 // no data for}}. A version is in it only by a support statement with no flag, prefix, other name or partial
 // implementation, not removed since; a browser MDN has no data for isn't counted among the people it reaches.
 if (JOB.support) {
+  /** @type {Record<string, any>} */
   const got = {};
   try {
     const from = createRequire(path.join(JOB.packages, "package.json"));
     const bcd = from("@mdn/browser-compat-data"), agents = createRequire(from.resolve("browserslist"))("caniuse-lite").agents;
+    /** @type {Record<string, string>} */
     const BCD = { chrome: "chrome", edge: "edge", firefox: "firefox", safari: "safari", opera: "opera", ios_saf: "safari_ios",
       and_chr: "chrome_android", and_ff: "firefox_android", samsung: "samsunginternet_android", op_mob: "opera_android", android: "webview_android" };
-    const num = (v) => parseFloat(String(v).replace("≤", ""));
+    const num = (/** @type {unknown} */ v) => parseFloat(String(v).replace("≤", ""));
+    // (compat: MDN's data for a feature, read as it comes)
+    /** @param {any} compat @param {string} name @param {string} version */
     const has = (compat, name, version) => {
-      const said = compat && BCD[name] ? compat.support[BCD[name]] : undefined, v = num(String(version).split("-")[0]);
+      const bcdName = BCD[name], said = compat && bcdName ? compat.support[bcdName] : undefined, v = num(String(version).split("-")[0]);
       if (said === undefined || Number.isNaN(v)) return false;
       return /** @type {any[]} */ ([]).concat(said).some((st) => {
         if (!st || st.flags || st.prefix || st.alternative_name || st.partial_implementation) return false;
@@ -68,34 +74,40 @@ if (JOB.support) {
     for (const [id, a] of Object.entries(agents)) for (const v of Object.keys(a.usage_global || {})) every.push([id, v]);
     const targets = (out[JOB.support.targets] || {}).browsers || [];
     for (const [name, paths] of Object.entries(JOB.support.features)) {
-      const compats = paths.map((p) => (p.split(".").reduce((o, k) => (o ? o[k] : undefined), bcd) || {}).__compat);
-      if (compats.some((c) => !c)) { got[name] = { error: "MDN has no " + paths[compats.findIndex((c) => !c)] }; continue; }
-      const ok = (id, v) => compats.every((c) => has(c, id, v));
-      const known = targets.filter((t) => BCD[t.split(" ")[0]]), lacking = known.filter((t) => { const [id, v] = t.split(" "); return !ok(id, v); });
-      const share = (list) => { const by = {};
+      /** @type {any[]} */
+      const compats = /** @type {string[]} */ (paths).map((p) => (p.split(".").reduce((/** @type {any} */ o, k) => (o ? o[k] : undefined), bcd) || {}).__compat);
+      if (compats.some((c) => !c)) { got[name] = { error: "MDN has no " + /** @type {string[]} */ (paths)[compats.findIndex((c) => !c)] }; continue; }
+      const ok = (/** @type {string} */ id, /** @type {string} */ v) => compats.every((c) => has(c, id, v));
+      /** @type {string[]} */
+      const known = targets.filter((/** @type {string} */ t) => BCD[t.split(" ")[0] || ""]), lacking = known.filter((t) => { const [id = "", v = ""] = t.split(" "); return !ok(id, v); });
+      const share = (/** @type {string[]} */ list) => {
+        /** @type {Record<string, number | null>} */
+        const by = {};
         for (const region of JOB.regions) {
           try { by[region] = Math.round(browserslist.coverage(list, region || undefined) * 10) / 10; } catch { by[region] = null; }
         }
         return by; };
-      const coverage = share(every.filter(([id, v]) => ok(id, v)).map(([id, v]) => id + " " + v));
-      const without = share(every.filter(([id, v]) => BCD[id] && !ok(id, v)).map(([id, v]) => id + " " + v));
+      const coverage = share(every.filter(([id = "", v = ""]) => ok(id, v)).map(([id, v]) => id + " " + v));
+      const without = share(every.filter(([id = "", v = ""]) => BCD[id] && !ok(id, v)).map(([id, v]) => id + " " + v));
+      /** @type {Record<string, unknown>} */
       const since = {};
       for (const b of ["chrome", "edge", "firefox", "safari"]) {
         const firsts = compats.map((c) => /** @type {any[]} */ ([]).concat(c.support[b] || []).find((st) => st && !st.flags && !st.prefix && !st.alternative_name && !st.partial_implementation && !st.version_removed));
-        since[b] = firsts.every((st) => st && st.version_added) ? firsts.map((st) => st.version_added).reduce((a, x) => (x === true || num(a) >= num(x) ? a : x)) : null;
+        since[b] = firsts.every((st) => st && st.version_added) ? firsts.map((st) => st.version_added).reduce((/** @type {unknown} */ a, /** @type {unknown} */ x) => (x === true || num(a) >= num(x) ? a : x)) : null;
       }
-      got[name] = { coverage, without, missed: share(lacking), lacking, unknown: targets.filter((t) => !BCD[t.split(" ")[0]]), targets: targets.length, since };
+      got[name] = { coverage, without, missed: share(lacking), lacking, unknown: targets.filter((/** @type {string} */ t) => !BCD[t.split(" ")[0] || ""]), targets: targets.length, since };
     }
-  } catch (e) { got[""] = { error: String(e.message || e) }; }
+  } catch (e) { got[""] = { error: e instanceof Error ? e.message : String(e) }; }
   out["support:"] = got;
 }
 // the day each asked version came out ("dates": ["safari 15.4", …]): caniuse's, by the version or the range that holds it
 if (JOB.dates) {
+  /** @type {Record<string, number | null>} */
   const got = {};
   try {
     const from = createRequire(createRequire(path.join(JOB.packages, "package.json")).resolve("browserslist"));
-    const agents = from("caniuse-lite").agents, num = (v) => String(v).split(".").map(Number);
-    const le = (a, b) => { for (let i = 0; i < Math.max(a.length, b.length); i++) { const x = a[i] || 0, y = b[i] || 0; if (x !== y) return x < y; } return true; };
+    const agents = from("caniuse-lite").agents, num = (/** @type {string | undefined} */ v) => String(v).split(".").map(Number);
+    const le = (/** @type {number[]} */ a, /** @type {number[]} */ b) => { for (let i = 0; i < Math.max(a.length, b.length); i++) { const x = a[i] || 0, y = b[i] || 0; if (x !== y) return x < y; } return true; };
     for (const asked of JOB.dates) {
       const [id, v] = asked.split(" "), dates = (agents[id] || {}).release_date || {};
       let best = null;

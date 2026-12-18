@@ -23,6 +23,7 @@ function version() {
   }
 }
 
+/** @param {string} prog @param {string} about @param {string[]} lines */
 function usage(prog, about, lines) {
   const width = Math.max(prog.length + 14, 20);
   return [about, "", ...lines.map((l) => "  " + l),
@@ -32,9 +33,10 @@ function usage(prog, about, lines) {
 
 // Help and the version answered and an option the script doesn't have refused (the process ends: 0 or 2); it comes back
 // where it's the script's to go on with. args: the script's command line; options: the options it takes.
+/** @param {string[]} args @param {string} prog @param {string} about @param {string[]} lines @param {string[]} [options] */
 function front(args, prog, about, lines, options) {
   const name = prog.split(" ").pop();
-  const end = (code, text) => { fs.writeSync(code ? 2 : 1, text + "\n"); process.exit(code); };
+  const end = (/** @type {number} */ code, /** @type {string} */ text) => { fs.writeSync(code ? 2 : 1, text + "\n"); process.exit(code); };
   if (args.includes("-h") || args.includes("--help")) end(0, usage(prog, about, lines));
   if (args.includes("--version")) end(0, "callboard " + name + " " + version());
   for (const a of args) {

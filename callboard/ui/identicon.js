@@ -1,4 +1,4 @@
-function stIdenticon(id) {
+/** @param {string} id */ function stIdenticon(id) {
     const value = String(id).replace(/[\W_]/g, ""); let cells = "";
     for (let row = 0; row < 5; row++) {
       for (let col = 2; col >= 0; col--) {

@@ -85,6 +85,24 @@ OPTIONS: dict[str, list[dict]] = {
         {"name": "typescript_override", "key": "compilerOptions.noImplicitOverride", "label": "Explicit override", "sub": "a method that replaces one says so", "kind": "toggle", "rule": "toggle", "flag": "--noImplicitOverride",
          "info": "Asks a method that replaces one of its parent class's to be marked override, so renaming the parent's method is reported "
                  "where the child's no longer replaces anything. It's TypeScript's \"noImplicitOverride\", under compilerOptions."},
+        {"name": "typescript_any", "key": "compilerOptions.noImplicitAny", "label": "No implicit any", "sub": "every parameter and value has a type", "kind": "toggle", "rule": "toggle", "flag": "--noImplicitAny",
+         "info": "Reports a parameter, variable or lookup whose type TypeScript can't work out and would otherwise take as anything, so each "
+                 "one is given a type (in a .js file, by its JSDoc). Strict mode includes it; this turns it on alone. It's TypeScript's "
+                 "\"noImplicitAny\", under compilerOptions."},
+        {"name": "typescript_this", "key": "compilerOptions.noImplicitThis", "label": "No implicit this", "sub": "a function's this has a type", "kind": "toggle", "rule": "toggle", "flag": "--noImplicitThis",
+         "info": "Reports a function that uses this where TypeScript can't tell what this is, so it says (in a .js file, with @this). "
+                 "Strict mode includes it; this turns it on alone. It's TypeScript's \"noImplicitThis\", under compilerOptions."},
+        {"name": "typescript_functypes", "key": "compilerOptions.strictFunctionTypes", "label": "Strict function types", "sub": "a handler takes what it's handed", "kind": "toggle", "rule": "toggle", "flag": "--strictFunctionTypes",
+         "info": "Checks a function passed where another is expected (an event handler, a callback) against what it will be handed, so one "
+                 "that expects more than it gets is reported. Strict mode includes it; this turns it on alone. It's TypeScript's "
+                 "\"strictFunctionTypes\", under compilerOptions."},
+        {"name": "typescript_bindcall", "key": "compilerOptions.strictBindCallApply", "label": "Strict bind, call and apply", "sub": "their arguments are checked too", "kind": "toggle", "rule": "toggle", "flag": "--strictBindCallApply",
+         "info": "Checks the arguments given through a function's bind, call and apply as a plain call's are. Strict mode includes it; "
+                 "this turns it on alone. It's TypeScript's \"strictBindCallApply\", under compilerOptions."},
+        {"name": "typescript_catch", "key": "compilerOptions.useUnknownInCatchVariables", "label": "Unknown caught errors", "sub": "what's caught is checked before use", "kind": "toggle", "rule": "toggle", "flag": "--useUnknownInCatchVariables",
+         "info": "Treats what a catch block catches as unknown, since anything can be thrown, so the code checks it's an Error before it "
+                 "reads its message. Strict mode includes it; this turns it on alone. It's TypeScript's \"useUnknownInCatchVariables\", "
+                 "under compilerOptions."},
     ],
     "axe": [
         {"name": "axe_standard", "key": "standard", "label": "Standard it tests against", "sub": "axe-core's WCAG rule sets", "kind": "choice", "rule": "ladder", "default": "all",

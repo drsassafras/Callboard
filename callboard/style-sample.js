@@ -32,26 +32,36 @@ const { createRequire } = require("module");
 const { SHOT, isData, ofData, dataAt, frozen, fontsFirst, settle, watch, unfinished, crops } = require("./still.js");
 
 const OUT = cli.needed(process.argv.slice(2), 0, "node callboard/style-sample.js", "the folder to draw in");
+// (the plan, and what's in it — its looks, items and scenes — JSON from callboard/style.py: read as it comes, each field
+// as the step that uses it reads it; a page, a context, a browser: Playwright's, whose types aren't fetched with TypeScript)
+/** @typedef {{ theme: string, mode: string, name?: string }} Look */
+/** @typedef {{ do: string, target: string, text?: string, json?: any }} Step */
+/** @typedef {{ page: string, steps: Step[] }} Scene */
+/** @type {Record<string, any>} */
 const plan = JSON.parse(fs.readFileSync(path.join(OUT, "plan.json"), "utf-8"));
 // Playwright: the project's own install (plan.packages: [style] packages), else one node finds by itself
 const { chromium } = (() => {
   try { return createRequire(path.join(plan.packages || process.cwd(), "x.js"))("playwright"); } catch { return require("playwright"); }
 })();
 dataAt(plan.data);
-const say = (o) => process.stdout.write(JSON.stringify(o) + "\n");
-const lookName = (l) => l.name || (l.theme + " " + l.mode);
+const say = (/** @type {Record<string, unknown>} */ o) => process.stdout.write(JSON.stringify(o) + "\n");
+const lookName = (/** @type {Look} */ l) => l.name || (l.theme + " " + l.mode);
+/** @type {Record<string, { part: string, by: string, id?: string }>} */
 const PARTS = plan.opens || {};
 // A scene ([style] scenes: callboard/style.py read_scenes): a page as it is once something's done on it, by its name in
 // plan.pages — {page, steps: [{do: "click" | "fill" | "data" | "answer", target, text?, json?}]}. Its data steps and
 // answers go into the routes before the page opens (the data merged into the answer every picture has, for this page
 // alone; an answer given in place of the demo's, whatever the method), its clicks and fills are done once it's drawn.
+/** @type {Record<string, Scene>} */
 const SCENES = plan.scenes || {};
-const pageOf = (pg) => (SCENES[pg] ? SCENES[pg].page : pg);
-const pageName = (pg) => "/" + pageOf(pg) + (SCENES[pg] ? " (" + pg + ")" : "");
+const pageOf = (/** @type {string} */ pg) => (SCENES[pg] ? SCENES[pg].page : pg);
+const pageName = (/** @type {string} */ pg) => "/" + pageOf(pg) + (SCENES[pg] ? " (" + pg + ")" : "");
 // (a: what the data was, b: what's merged in — an object's keys each merged, anything else put in its place)
+/** @type {(a: any, b: any) => any} */
 const merged = (a, b) => (a && b && typeof a === "object" && typeof b === "object" && !Array.isArray(a) && !Array.isArray(b)
   ? Object.fromEntries([...new Set([...Object.keys(a), ...Object.keys(b)])].map((k) => [k, k in b ? merged(a[k], b[k]) : a[k]]))
   : b);
+/** @param {Scene | undefined} scene @returns {((url: string, got: import("./still.js").Answer) => import("./still.js").Answer) | undefined} */
 function sceneData(scene) {
   const steps = ((scene && scene.steps) || []).filter((s) => s.do === "data");
   if (!steps.length) return undefined;
@@ -64,10 +74,11 @@ function sceneData(scene) {
     return { ...got, body: Buffer.from(JSON.stringify(body)) };
   };
 }
-const answerOf = (scene, u) => ((scene && scene.steps) || []).find((s) => s.do === "answer" && u.pathname === s.target);
+const answerOf = (/** @type {Scene | undefined} */ scene, /** @type {URL} */ u) => ((scene && scene.steps) || []).find((s) => s.do === "answer" && u.pathname === s.target);
 // The scene's clicks and fills, in order, each once the page has drawn what the one before it did: "" when they're all
 // done, else why not (what a step had nothing to act on), and the pictures say so (failed) rather than compare a page
 // that isn't the scene.
+/** @param {any} p @param {Scene} scene */
 async function act(p, scene) {
   for (const s of scene.steps) {
     if (s.do !== "click" && s.do !== "fill") continue;
@@ -97,16 +108,18 @@ const NOT_DRAWN = plan.not_drawn || [];   // ([style] not_drawn: what a page say
 // failed}: failed, why the page didn't finish drawing (still.js unfinished), when it still hadn't the second time it
 // was opened ("" when it had).
 const ANSWERS = new Map();   // the app's data, as first answered: every page of the sample is given the same (still.js)
+/** @param {any} browser @param {Look} look @param {string} page @param {number} width @param {string} side @param {Record<string, unknown> | null} [media] @param {boolean} [again]
+ * @returns {Promise<{ ctx: any, p: any, failed: string }>} */
 async function open(browser, look, page, width, side, media, again) {
   const ctx = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 2, colorScheme: look.mode, ...(media || {}) });
   await ctx.clock.setFixedTime(plan.time);
   // the theme, put on as the app keeps it ([style] theme_store: its localStorage key); with none, the browser's light or dark alone
-  if (plan.store) await ctx.addInitScript(([key, o]) => { try { localStorage.setItem(key, JSON.stringify(o)); } catch { /* none */ } }, [plan.store, { theme: look.theme, mode: look.mode }]);
+  if (plan.store) await ctx.addInitScript((/** @type {[string, Look]} */ [key, o]) => { try { localStorage.setItem(key, JSON.stringify(o)); } catch { /* none */ } }, [plan.store, { theme: look.theme, mode: look.mode }]);
   await fontsFirst(ctx);
   await watch(ctx);
   const scene = SCENES[page];
   const data = scene ? frozen(ANSWERS, sceneData(scene)) : frozen(ANSWERS);
-  await ctx.route("**/*", async (route) => {
+  await ctx.route("**/*", async (/** @type {any} */ route) => {
     const req = route.request(), u = new URL(req.url());
     if (u.origin !== AFTER) return route.continue();
     const answer = answerOf(scene, u);
@@ -135,8 +148,9 @@ async function open(browser, look, page, width, side, media, again) {
   return { ctx, p, failed: stuck ? (side === "before" ? "Before: " : "After: ") + stuck : "" };
 }
 // What kept a page's pictures from being fair, of the sides given ({side: {failed}}): {side: why}, or null.
+/** @param {Record<string, { failed?: string } | null | undefined>} opened @returns {Record<string, string> | null} */
 const failures = (opened) => {
-  const f = Object.fromEntries(Object.entries(opened).filter(([, o]) => o && o.failed).map(([sd, o]) => [sd, o.failed]));
+  const f = Object.fromEntries(Object.entries(opened).flatMap(([sd, o]) => (o && o.failed ? [[sd, o.failed]] : [])));
   return Object.keys(f).length ? f : null;
 };
 
@@ -146,10 +160,13 @@ const failures = (opened) => {
 // the whole bubble (and the mark lasts: the page's refresh writes the bubble's words again). want: the ⓘ the other side
 // opened ({id, index}), opened here too, its bubble marked whether it wears the look or not (the Before may not have
 // it at all). Then {opened: {id, index}}, the part left open for the pictures (shut closes it).
+/** @param {any} p @param {any} f @param {{ id: string | null, index: number } | null} [want] @returns {Promise<boolean | { opened: { id: string | null, index: number } }>} */
 async function find(p, f, want) {
-  return p.evaluate(([spec, sought, part]) => {
-    const seen = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  /** @param {[any, { id: string | null, index: number } | null, { part: string, by: string, id?: string } | null]} args */
+  const inPage = ([spec, sought, part]) => {
+    const seen = (/** @type {Element} */ el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
     const wearing = () => {
+      /** @type {Element[]} */
       let els = [];
       if (spec.how === "selector") {
         for (const s of spec.selectors) { try { els = els.concat([...globalThis.document.querySelectorAll(s)]); } catch { /* a selector the browser can't take */ } }
@@ -165,8 +182,8 @@ async function find(p, f, want) {
     if (spec.open && part) {   // ([style] opens: the part, what opens it, the attribute that names each opener)
       const pop = globalThis.document.querySelector(part.part);
       const btns = [...globalThis.document.querySelectorAll(part.by)].filter(seen);
-      const idOf = (b) => (part.id ? b.getAttribute(part.id) : null);
-      const tries = sought ? [btns.find((b) => part.id && idOf(b) === sought.id) || btns[sought.index]].filter(Boolean) : btns;
+      const idOf = (/** @type {Element} */ b) => (part.id ? b.getAttribute(part.id) : null);
+      const tries = sought ? [btns.find((b) => part.id && idOf(b) === sought.id) || btns[sought.index]].filter((b) => b !== undefined) : btns;
       for (const b of tries) {
         b.click();   // (pinned open, as the app does it)
         if (pop && seen(pop) && (sought || wearing())) {
@@ -181,9 +198,11 @@ async function find(p, f, want) {
     if (!el) return false;
     el.setAttribute("data-style-sample", "");
     return true;
-  }, [f, want || null, (f.open && PARTS[f.open]) || null]);
+  };
+  return p.evaluate(inPage, [f, want || null, (f.open && PARTS[f.open]) || null]);
 }
 // What find opened, shut again: the next look is looked for, and photographed, on the page as it's drawn.
+/** @param {any} p */
 async function shut(p) {
   await p.evaluate(() => globalThis.document.dispatchEvent(new globalThis.KeyboardEvent("keydown", { key: "Escape" })));
 }
@@ -194,35 +213,43 @@ async function shut(p) {
 // each state found its element: a look whose state couldn't be put on isn't pictured in it (caught: false), and the
 // review never takes the same pictures for "nothing changed".
 const FORCED = ["hover", "focus", "focus-visible", "focus-within", "active"];
+/** @param {any} p @param {any} f @param {boolean} on @returns {Promise<boolean>} */
 async function force(p, f, on) {
   if (!f.states || !f.states.length) return true;
-  const got = await p.evaluate(([targets, toForce]) => {
+  /** @type {{ ok: boolean, pseudo: string[] }} */
+  const got = await p.evaluate((/** @type {[[string, string[]][], boolean]} */ [targets, toForce]) => {
+    /** @typedef {"checked" | "disabled" | "indeterminate"} Prop */
+    /** @type {Prop[]} */
+    const PROPS = ["checked", "disabled", "indeterminate"];
     const el = globalThis.document.querySelector("[data-style-sample]");
     const marked = [...globalThis.document.querySelectorAll("[data-style-state]")];
     if (!toForce) {
       for (const t of marked) {
-        for (const s of ["checked", "disabled", "indeterminate"]) if (t.hasAttribute("data-was-" + s)) { t[s] = t.getAttribute("data-was-" + s) === "1"; t.removeAttribute("data-was-" + s); }
+        for (const s of PROPS) if (t.hasAttribute("data-was-" + s)) { t[s] = t.getAttribute("data-was-" + s) === "1"; t.removeAttribute("data-was-" + s); }
         t.removeAttribute("data-style-state");
       }
       return { ok: true, pseudo: [] };
     }
     if (!el) return { ok: false, pseudo: [] };
     let ok = true;
+    /** @type {Set<string>} */
     const pseudo = new Set();
     for (const [sel, states] of targets) {
+      /** @type {Field | null} */
       let t;
       try {
         t = el.closest(sel);
-        for (let s = el.previousElementSibling; !t && s; s = s.previousElementSibling) if (s.matches(sel)) t = s;   // (a + or ~)
+        for (let s = /** @type {Field | null} */ (el.previousElementSibling); !t && s; s = /** @type {Field | null} */ (s.previousElementSibling)) if (s.matches(sel)) t = s;   // (a + or ~)
         t = t || el.querySelector(sel);
       } catch { t = null; }
       if (!t) { ok = false; continue; }
       t.setAttribute("data-style-state", "");
       for (const s of states) {
-        if (["checked", "disabled", "indeterminate"].includes(s)) {
-          if (!(s in t)) { ok = false; continue; }
-          t.setAttribute("data-was-" + s, t[s] ? "1" : "0");
-          t[s] = true;
+        const prop = PROPS.find((x) => x === s);
+        if (prop) {
+          if (!(prop in t)) { ok = false; continue; }
+          t.setAttribute("data-was-" + prop, t[prop] ? "1" : "0");
+          t[prop] = true;
         } else pseudo.add(s);
       }
     }
@@ -234,7 +261,7 @@ async function force(p, f, on) {
   const root = (await cdp.send("DOM.getDocument", { depth: -1 })).root.nodeId;
   const ids = (await cdp.send("DOM.querySelectorAll", { nodeId: root, selector: on ? "[data-style-state]" : "[data-style-forced]" })).nodeIds;
   for (const nodeId of ids) await cdp.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: on ? got.pseudo.filter((s) => FORCED.includes(s)) : [] });
-  await p.evaluate((toForce) => {   // (which elements are forced, so they're let go of after)
+  await p.evaluate((/** @type {boolean} */ toForce) => {   // (which elements are forced, so they're let go of after)
     if (toForce) globalThis.document.querySelectorAll("[data-style-state]").forEach((t) => t.setAttribute("data-style-forced", ""));
     else globalThis.document.querySelectorAll("[data-style-forced]").forEach((t) => t.removeAttribute("data-style-forced"));
   }, on);
@@ -243,8 +270,9 @@ async function force(p, f, on) {
 }
 // Every animation and transition on the page paused ``at`` (0 to 1) of its run (one round of one that repeats):
 // how many there were, so a filmstrip of a look that moves nothing says it caught nothing.
+/** @param {any} p @param {number} at @returns {Promise<number>} */
 async function seek(p, at) {
-  return p.evaluate((seekAt) => {
+  return p.evaluate((/** @type {number} */ seekAt) => {
     const all = globalThis.document.getAnimations();
     for (const a of all) {
       a.pause();
@@ -261,28 +289,32 @@ async function seek(p, at) {
 // all. A look the picture doesn't change for — its element styled the same way by another rule — proves nothing by
 // coming out the same Before and After, so it isn't "the same" (caught: false), and the maintainer judges it. Whether
 // the rule was found.
+/** @param {any} p @param {string} look @param {boolean} off @returns {Promise<boolean>} */
 async function rule(p, look, off) {
-  return p.evaluate(([theLook, turnedOff]) => {
-    const norm = (s) => String(s || "").replace(/'/g, '"').replace(/\s*([,>+~])\s*/g, "$1").replace(/\s+/g, " ").trim();
+  return p.evaluate((/** @type {[string, boolean]} */ [theLook, turnedOff]) => {
+    /** @type {{ __sampleOff?: Array<[CSSStyleRule, string] | [CSSStyleSheet | CSSGroupingRule, number, string]> }} */
+    const kept = /** @type {any} */ (globalThis);
+    const norm = (/** @type {unknown} */ s) => String(s || "").replace(/'/g, '"').replace(/\s*([,>+~])\s*/g, "$1").replace(/\s+/g, " ").trim();
     const body = theLook.slice(4), cut = body.lastIndexOf(" | ");
     const ctx = cut >= 0 ? norm(body.slice(0, cut)) : "", sel = norm(cut >= 0 ? body.slice(cut + 3) : body);
-    globalThis.__sampleOff = globalThis.__sampleOff || [];
+    const held = kept.__sampleOff = kept.__sampleOff || [];
     if (!turnedOff) {
-      for (const [r, text] of globalThis.__sampleOff) if (r.style) r.style.cssText = text;
-      for (const [sheet, at, text] of globalThis.__sampleOff.filter((x) => x.length === 3).reverse()) sheet.insertRule(text, at);
-      globalThis.__sampleOff = [];
+      for (const x of held) if (x.length === 2) x[0].style.cssText = x[1];
+      for (const x of held.slice().reverse()) if (x.length === 3) x[0].insertRule(x[2], x[1]);
+      kept.__sampleOff = [];
       return true;
     }
     let found = false;
+    /** @param {CSSRuleList} rules @param {string} where @param {CSSStyleSheet | CSSGroupingRule} sheet */
     const walk = (rules, where, sheet) => {
       for (let i = rules.length - 1; i >= 0; i--) {
         const r = rules[i];
-        if (r.cssRules && r.conditionText !== undefined) { walk(r.cssRules, norm("@" + (r.constructor.name === "CSSMediaRule" ? "media " : "supports ") + r.conditionText), r); continue; }
-        if (sel.startsWith("@keyframes ") && r.name !== undefined && r.type === 7 && "@keyframes " + r.name === sel) {
-          globalThis.__sampleOff.push([sheet, i, r.cssText]); sheet.deleteRule(i); found = true; continue;
+        if (r instanceof globalThis.CSSConditionRule) { walk(r.cssRules, norm("@" + (r instanceof globalThis.CSSMediaRule ? "media " : "supports ") + r.conditionText), r); continue; }
+        if (sel.startsWith("@keyframes ") && r instanceof globalThis.CSSKeyframesRule && "@keyframes " + r.name === sel) {
+          held.push([sheet, i, r.cssText]); sheet.deleteRule(i); found = true; continue;
         }
-        if (r.selectorText !== undefined && norm(r.selectorText) === sel && where === ctx) {
-          globalThis.__sampleOff.push([r, r.style.cssText]); r.style.cssText = ""; found = true;
+        if (r instanceof globalThis.CSSStyleRule && norm(r.selectorText) === sel && where === ctx) {
+          held.push([r, r.style.cssText]); r.style.cssText = ""; found = true;
         }
       }
     };
@@ -298,16 +330,19 @@ async function rule(p, look, off) {
 // with (each with which of the page's places for those words it is, of how many: a word said all over the page, "on",
 // "GB", is used only where both sides have it as often); "mark", the element a key names, marked (data-style-anchor):
 // whether there was one.
+/** @typedef {{ id?: string, text?: string, index?: number, count?: number }} Key */
+/** @param {["keys", null] | ["mark", Key]} args @returns {Key[] | boolean} */
 function ANCHOR([mode, key]) {
   const doc = globalThis.document;
-  const seen = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-  const line = (el) => (el.innerText || "").trim().split("\n")[0].trim();
-  const places = (text) => {   // (the innermost elements that start with the words, in the page's order)
+  const seen = (/** @type {Element} */ el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const line = (/** @type {HTMLElement} */ el) => (el.innerText || "").trim().split("\n")[0]?.trim() || "";
+  const places = (/** @type {string} */ text) => {   // (the innermost elements that start with the words, in the page's order)
     const hits = [...doc.body.querySelectorAll("*")].filter((el) => (el.textContent || "").includes(text) && seen(el) && line(el) === text);
     return hits.filter((el) => !hits.some((o) => o !== el && el.contains(o)));
   };
   doc.querySelectorAll("[data-style-anchor]").forEach((x) => x.removeAttribute("data-style-anchor"));
   if (mode === "keys") {
+    /** @type {Key[]} */
     const keys = [];
     for (let el = /** @type {HTMLElement | null} */ (doc.querySelector("[data-style-sample]")); el && el !== doc.body; el = el.parentElement) {
       if (el.id && !keys.some((k) => k.id === el.id)) keys.push({ id: el.id });
@@ -318,12 +353,13 @@ function ANCHOR([mode, key]) {
     }
     return keys;
   }
-  const el = key.id ? doc.getElementById(key.id) : (places(key.text).length === key.count ? places(key.text)[key.index] : null);
+  const el = key.id ? doc.getElementById(key.id) : (places(key.text || "").length === key.count ? places(key.text || "")[key.index || 0] : null);
   if (!el || !seen(el)) return false;
   el.setAttribute("data-style-anchor", "");
   return true;
 }
 // A look's element on one side and not the other: the nearest key (ANCHOR) found on both, marked on both; whether one was.
+/** @param {Record<string, any>} ss */
 async function anchor(ss) {
   const has = SIDES.filter((sd) => ss[sd].box), lack = SIDES.filter((sd) => !ss[sd].box), [one] = has, [other] = lack;
   if (!one || !other) return false;
@@ -346,8 +382,9 @@ async function anchor(ss) {
 // pictured as it is, whole; the element's own box is always in the picture too (frame boxes both: box). ``from``, ``to``:
 // another mark framed (the anchor of a side the look isn't on: anchor), as another.
 const FRAME_H = 160;
+/** @param {any} p @param {number} fit @param {string} [from] @param {string} [to] */
 async function frame(p, fit, from, to) {
-  return p.evaluate(([least, fitTo, fromAt, toAt]) => {
+  return p.evaluate((/** @type {[number, number, string, string]} */ [least, fitTo, fromAt, toAt]) => {
     const doc = globalThis.document;
     doc.querySelectorAll("[" + toAt + "]").forEach((x) => x.removeAttribute(toAt));
     const el = doc.querySelector("[" + fromAt + "]");
@@ -367,12 +404,13 @@ async function frame(p, fit, from, to) {
 
 // Where the marked element is on the page (page coordinates), or null (``mark``: another mark, data-style-anchor). The
 // look's own mark is given with its frame (frame): the box round both; another, with the frame ``framed`` names.
+/** @param {any} p @param {string} [mark] @param {string} [framed] @returns {Promise<import("./still.js").Box | null>} */
 async function box(p, mark, framed) {
-  return p.evaluate(([markSel, inFrame]) => {
+  return p.evaluate((/** @type {[string, string | null]} */ [markSel, inFrame]) => {
     const doc = globalThis.document;
     const el = doc.querySelector("[" + markSel + "]");
     if (!el) return null;
-    const rect = (e) => { const r = e.getBoundingClientRect(); return r.width && r.height ? { x: r.left + globalThis.scrollX, y: r.top + globalThis.scrollY, w: r.width, h: r.height } : null; };
+    const rect = (/** @type {Element} */ e) => { const r = e.getBoundingClientRect(); return r.width && r.height ? { x: r.left + globalThis.scrollX, y: r.top + globalThis.scrollY, w: r.width, h: r.height } : null; };
     const b = rect(el), f = inFrame ? doc.querySelector("[" + inFrame + "]") : null, fb = f && f !== el ? rect(f) : null;
     if (!b || !fb) return b;
     const x = Math.min(b.x, fb.x), y = Math.min(b.y, fb.y);
@@ -390,18 +428,21 @@ async function box(p, mark, framed) {
 // photographed), they're taken again where it is now, and if it still won't hold still, or a page's edge kept a crop
 // from lining up on it, the pair says so (aligned: false), and the review page warns that it isn't a fair comparison.
 const MIN_W = 640, MIN_H = 240, MAX_H = 600, PAD = 24;
+/** @param {Record<string, any>} sides @param {(side: string) => string} file @param {Record<string, unknown> | null} [shot] @returns {Promise<Record<string, any>>} */
 async function shoot(sides, file, shot) {
   const measure = async () => {
+    /** @type {Record<string, import("./still.js").Side>} */
     const at = {};
     for (const [side, s] of Object.entries(sides)) {
       const size = await s.p.evaluate(() => ({ w: globalThis.document.documentElement.scrollWidth, h: globalThis.document.documentElement.scrollHeight }));
-      at[side] = { box: s.box ? await box(s.p) : null, anchor: s.anchored ? await box(s.p, "data-style-anchor") : null, size };
-      if (s.anchored && !s.box) at[side].part = await box(s.p, "data-style-anchor", "data-style-part");   // (the part of the page its anchor is in: frame)
+      const one = at[side] = { box: s.box ? await box(s.p) : null, anchor: s.anchored ? await box(s.p, "data-style-anchor") : null, size, part: /** @type {import("./still.js").Box | null} */ (null) };
+      if (s.anchored && !s.box) one.part = await box(s.p, "data-style-anchor", "data-style-part");   // (the part of the page its anchor is in: frame)
     }
     return at;
   };
-  const moved = (a, b) => Object.keys(a).some((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k]));
+  const moved = (/** @type {Record<string, unknown>} */ a, /** @type {Record<string, unknown>} */ b) => Object.keys(a).some((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k]));
   let at = await measure();
+  /** @type {Record<string, any>} */
   let out = {};
   for (let tries = 0; tries < 2; tries++) {
     const c = crops(at, { minW: MIN_W, minH: MIN_H, maxH: MAX_H, pad: PAD });
@@ -426,22 +467,24 @@ async function shoot(sides, file, shot) {
 // many pixels differ in how many areas.
 // (judge: the page every comparison is drawn on, opened first thing, before any comparing)
 let judge = /** @type {any} */ (null);
+/** @param {string | null} before @param {string | null} after @param {string} diffFile @returns {Promise<{ same: boolean, diff?: string, px?: number, areas?: number }>} */
 async function compare(before, after, diffFile) {
   if (!before || !after) return { same: false };
   const a = fs.readFileSync(path.join(OUT, before)), b = fs.readFileSync(path.join(OUT, after));
   if (a.equals(b)) return { same: true };
-  const r = await judge.evaluate(async ([srcA, srcB]) => {
-    const load = (src) => new Promise((ok, no) => { const i = new globalThis.Image(); i.onload = () => ok(i); i.onerror = no; i.src = src; });
+  const r = await judge.evaluate(async (/** @type {[string, string]} */ [srcA, srcB]) => {
+    const load = (/** @type {string} */ src) => new Promise(/** @param {(i: HTMLImageElement) => void} ok @param {OnErrorEventHandler} no */ (ok, no) => { const i = new globalThis.Image(); i.onload = () => ok(i); i.onerror = no; i.src = src; });
     const [ia, ib] = await Promise.all([load(srcA), load(srcB)]);
     const w = Math.max(ia.width, ib.width), h = Math.max(ia.height, ib.height);
-    const pen = (c) => { const g = c.getContext("2d"); if (!g) throw new Error("no 2D canvas here"); return g; };
-    const px = (img) => { const c = globalThis.document.createElement("canvas"); c.width = w; c.height = h; const g = pen(c); g.drawImage(img, 0, 0); return g.getImageData(0, 0, w, h); };
+    const pen = (/** @type {HTMLCanvasElement} */ c) => { const g = c.getContext("2d"); if (!g) throw new Error("no 2D canvas here"); return g; };
+    const px = (/** @type {HTMLImageElement} */ img) => { const c = globalThis.document.createElement("canvas"); c.width = w; c.height = h; const g = pen(c); g.drawImage(img, 0, 0); return g.getImageData(0, 0, w, h); };
     const da = px(ia), db = px(ib), out = new globalThis.ImageData(w, h);
     let off = 0;
     for (let i = 0; i < da.data.length; i += 4) {
-      const d = Math.abs(da.data[i] - db.data[i]) + Math.abs(da.data[i + 1] - db.data[i + 1]) + Math.abs(da.data[i + 2] - db.data[i + 2]) + Math.abs(da.data[i + 3] - db.data[i + 3]);
+      const at = (/** @type {Uint8ClampedArray} */ d, /** @type {number} */ k) => d[k] || 0;
+      const d = Math.abs(at(da.data, i) - at(db.data, i)) + Math.abs(at(da.data, i + 1) - at(db.data, i + 1)) + Math.abs(at(da.data, i + 2) - at(db.data, i + 2)) + Math.abs(at(da.data, i + 3) - at(db.data, i + 3));
       if (d > 0) { off++; out.data.set([230, 20, 60, 255], i); }
-      else { const v = 255 - (255 - (db.data[i] + db.data[i + 1] + db.data[i + 2]) / 3) * 0.25; out.data.set([v, v, v, 255], i); }
+      else { const v = 255 - (255 - (at(db.data, i) + at(db.data, i + 1) + at(db.data, i + 2)) / 3) * 0.25; out.data.set([v, v, v, 255], i); }
     }
     if (!off && ia.width === ib.width && ia.height === ib.height) return { same: true };
     // the areas: cells of CELL px with a pixel off, those touching taken together
@@ -478,11 +521,12 @@ async function compare(before, after, diffFile) {
 }
 
 // A shipped image (theatre.svg and the like) as it draws, Before and After, at 2x on a plain card.
+/** @param {any} browser @param {string | null | undefined} file @param {string} out */
 async function drawFile(browser, file, out) {
   if (!file) return null;
   const p = await browser.newPage({ viewport: { width: 200, height: 200 }, deviceScaleFactor: 2 });
   const ext = path.extname(file).slice(1);
-  const mime = { svg: "image/svg+xml", ico: "image/x-icon", jpg: "image/jpeg" }[ext] || "image/" + ext;
+  const mime = /** @type {Record<string, string>} */ ({ svg: "image/svg+xml", ico: "image/x-icon", jpg: "image/jpeg" })[ext] || "image/" + ext;
   await p.setContent(`<body style="margin:0;display:grid;place-items:center;height:100vh;background:#fff"><img style="max-width:160px;max-height:160px" src="data:${mime};base64,${fs.readFileSync(file).toString("base64")}"></body>`);
   await p.waitForTimeout(100);
   await p.screenshot({ ...SHOT, path: path.join(OUT, out) });
@@ -494,10 +538,13 @@ async function drawFile(browser, file, out) {
 // those ranked alike, the first queued), and a task can queue more (a page looked through: its pictures). The sample
 // is the same however they're shared out: each task keeps its result in its own place.
 const WORKERS = Math.max(1, Math.min(8, os.cpus().length));
+/** @type {{ rank: number, seq: number, fn: () => Promise<void> }[]} */
 const tasks = [];
+/** @type {Array<(v?: unknown) => void>} */
 const idle = [];   // (workers waiting for a task to be queued, or for the last to finish)
-let busy = 0, seq = 0, failed = null;   // (busy: the workers on a task now — said with each page done, for the bar's "5/8 workers")
-const wake = () => { while (idle.length) idle.shift()(); };
+let busy = 0, seq = 0, failed = /** @type {unknown} */ (null);   // (busy: the workers on a task now — said with each page done, for the bar's "5/8 workers")
+const wake = () => { for (let w = idle.shift(); w; w = idle.shift()) w(); };
+/** @param {number} rank @param {() => Promise<void>} fn */
 function queue(rank, fn) { tasks.push({ rank, seq: seq++, fn }); wake(); }
 async function drained() {
   const worker = async () => {
@@ -509,7 +556,7 @@ async function drained() {
         continue;
       }
       tasks.sort((a, b) => a.rank - b.rank || a.seq - b.seq);
-      const t = tasks.shift();
+      const t = /** @type {{ fn: () => Promise<void> }} */ (tasks.shift());   // (there's one: tasks.length, above)
       busy++;
       try { await t.fn(); } catch (e) { failed = failed || e; } finally { busy--; wake(); }
     }
@@ -521,12 +568,20 @@ async function drained() {
 (async () => {
   const browser = await chromium.launch();
   judge = await browser.newPage();
-  const items = plan.items.filter((i) => i.find.how === "selector" || i.find.how === "style");
-  const images = plan.items.filter((i) => i.find.how === "image");
-  const pages = plan.items.some((i) => i.find.how === "pages");
-  const first = plan.looks.find((l) => l.theme + "/" + l.mode === plan.first) || plan.looks[0];
+  /** @type {any[]} */
+  const all = plan.items;
+  /** @type {Look[]} */
+  const looks = plan.looks;
+  /** @type {string[]} */
+  const planPages = plan.pages;
+  const items = all.filter((i) => i.find.how === "selector" || i.find.how === "style");
+  const images = all.filter((i) => i.find.how === "image");
+  const pages = all.some((i) => i.find.how === "pages");
+  const first = /** @type {Look} */ (looks.find((l) => l.theme + "/" + l.mode === plan.first) || looks[0]);
   // Where each look is: the first page (in the first theme: plan.first) that draws it, after (or, for a look that's gone, before).
+  /** @type {Record<string, string>} */
   const where = {};
+  /** @type {string[]} */
   const sides = [...new Set(items.map((i) => i.side))];
   let total = (items.length ? plan.pages.length * sides.length : 0) + (pages ? plan.fixed.length * plan.looks.length : 0);
   say({ total: total, workers: WORKERS });
@@ -534,30 +589,42 @@ async function drained() {
   // (review shows them while the rest are photographed), the last {"shots"} all of them — the same, in the same order,
   // however the pages were shared out (assemble: from the tasks' results, in the order they were asked for).
   let comparing = /** @type {Promise<unknown>} */ (Promise.resolve());   // (one comparison at a time on the one judging page, as one after another)
+  /** @param {string | null} before @param {string | null} after @param {string} diffFile */
   const compared = (before, after, diffFile) => {
     const c = comparing.then(() => compare(before, after, diffFile));
     comparing = c.catch(() => {});
     return c;
   };
+  /** @param {string} label @param {string | null} before @param {string | null} after @param {string} tag @param {unknown} [clip] @param {boolean} [aligned]
+   * @param {boolean} [caught] @param {Record<string, string> | null} [sideFailed] @param {string[]} [placed] */
   const pair = async (label, before, after, tag, clip, aligned, caught, sideFailed, placed) => {
     // (a side that didn't finish drawing: not compared, and never "the same" — the capture failed, not the look)
+    /** @type {{ same: boolean, diff?: string, px?: number, areas?: number }} */
     const c = sideFailed ? { same: false } : await compared(before, after, tag + "-diff.png");
     return { label, before, after, same: c.same, diff: c.diff || null, px: c.px || 0, areas: c.areas || 0, clip: clip || null,
       ...(aligned === false ? { aligned: false } : {}), ...(caught === false ? { caught: false } : {}), ...(sideFailed ? { failed: sideFailed } : {}),
       ...(placed ? { placed } : {}) };
   };
+  /** @type {Set<string>} */
   const done = new Set();
-  const drawn = new Array(images.length), shot = [], fixed = [];
+  /** @type {Array<{ im: any, pair: any } | undefined>} */
+  const drawn = new Array(images.length);
+  /** @type {Array<{ look: Look, got: any[] } | null>} */
+  const shot = [];
+  /** @type {Array<{ look: Look, pg: string, after: string, pair: any } | null>} */
+  const fixed = [];
+  /** @param {Set<string>} only */
   function assemble(only) {
+    /** @type {Record<string, unknown[]>} */
     const shots = {};
-    const add = (id, p) => { if (only.has(id)) (shots[id] = shots[id] || []).push(p); };
+    const add = (/** @type {string} */ id, /** @type {unknown} */ p) => { if (only.has(id)) (shots[id] = shots[id] || []).push(p); };
     for (const d of drawn) if (d && d.pair) add(d.im.id, d.pair);
     // (in the order of before: look by look, its pages in turn)
-    for (const look of plan.looks) {
+    for (const look of looks) {
       for (const x of shot) if (x && x.look === look) for (const g of x.got) if (g.pair) add(g.it.id, g.pair);
       for (const x of fixed) {
         if (!x || x.look !== look) continue;
-        for (const it of plan.items) {
+        for (const it of all) {
           if (it.find.how !== "pages") continue;
           const m = /^theme (\w+)(?:\/(\w+))? /.exec(it.look);   // a theme's look: only in that theme (and mode)
           if (m && m[1] !== "font" && (m[1] !== look.theme || (m[2] && m[2] !== look.mode))) continue;
@@ -588,26 +655,32 @@ async function drained() {
   }));
   // Where each look is: the first page (in the first theme: plan.first) that draws it, after (or, for a look that's gone, before) —
   // known for a page once it and every page before it have been looked through (settled)
-  const found = plan.pages.map(() => ({})), waiting = {};   // (found: each page's looks, by side; waiting: its pictures still to take)
+  /** @type {Array<Record<string, string[]>>} */
+  const found = planPages.map(() => ({}));
+  /** @type {Record<string, number>} */
+  const waiting = {};   // (found: each page's looks, by side; waiting: its pictures still to take)
   let settled = 0;
   const drain = () => {
-    while (settled < plan.pages.length && sides.every((sd) => found[settled][sd])) {
-      const pg = plan.pages[settled], groups = {};
-      for (const sd of sides) for (const id of found[settled][sd]) if (!(id in where)) where[id] = pg;
+    for (let now = found[settled]; settled < planPages.length && now && sides.every((sd) => now && now[sd]); now = found[settled]) {
+      const pg = /** @type {string} */ (planPages[settled]);
+      /** @type {Record<string, any[]>} */
+      const groups = {};
+      for (const sd of sides) for (const id of now[sd] || []) if (!(id in where)) where[id] = pg;
       for (const it of items) {
         if (where[it.id] !== pg) continue;
         const key = pg + " " + (it.find.width || 1280) + " " + JSON.stringify(it.find.media || null);   // (one per width and media)
         (groups[key] = groups[key] || []).push(it);
       }
-      for (const [key, list] of Object.entries(groups)) for (const look of plan.looks) shootPage(settled, pg, key, list, look);
-      if (Object.keys(groups).length) { total += Object.keys(groups).length * plan.looks.length; say({ total: total, more: true }); }
+      for (const [key, list] of Object.entries(groups)) for (const look of looks) shootPage(settled, pg, key, list, look);
+      if (Object.keys(groups).length) { total += Object.keys(groups).length * looks.length; say({ total: total, more: true }); }
       settled++;
     }
-    if (settled === plan.pages.length) {   // (every page looked through: the looks on none of them, judged by their code)
+    if (settled === planPages.length) {   // (every page looked through: the looks on none of them, judged by their code)
       for (const it of items) if (!(it.id in where)) done.add(it.id);
       tell();
     }
   };
+  /** @param {number} at @param {string} pg @param {string} key @param {any[]} list @param {Look} look */
   function shootPage(at, pg, key, list, look) {
     const tag = look.theme + "-" + look.mode;
     waiting[pg] = (waiting[pg] || 0) + 1;
@@ -616,11 +689,13 @@ async function drained() {
     queue(at, async () => {
       const [, width, ...rest] = key.split(" ");
       const media = JSON.parse(rest.join(" "));
+      /** @type {Record<string, { ctx: any, p: any, failed: string }>} */
       const open_ = {};
+      /** @type {any[]} */
       const got = [];
       // (a look that can't be photographed — its page didn't open, or something on it threw — is said on that look alone,
       // error: why; every other look goes on: the sample isn't lost for one)
-      const why = (e) => (String((e && e.message) || e).split("\n")[0] || "").slice(0, 300);
+      const why = (/** @type {unknown} */ e) => (String(e instanceof Error ? e.message : e).split("\n")[0] || "").slice(0, 300);
       let lookFailed = /** @type {Record<string, any>|null} */ (null);
       try {
         for (const side of SIDES) open_[side] = await open(browser, look, pg, Number(width), side, media);
@@ -628,6 +703,7 @@ async function drained() {
       } catch (e) {
         for (const it of list) got.push({ it, pg, g: {}, label: "", part: "", error: "the page didn't open: " + why(e) });
       }
+      /** @param {any} it @param {any} p @param {Record<string, any>} g @param {string} named @param {Record<string, unknown> | null} opts @param {number | null} frameAt */
       async function showsIt(it, p, g, named, opts, frameAt) {   // a stylesheet's look: photographed again without it; the same picture means this spot doesn't show it
         if (!(await rule(p, it.look, true))) return false;   // (its rule not found on the page to take off: nothing proves the picture shows it)
         if (frameAt !== null) await seek(p, frameAt);
@@ -642,28 +718,30 @@ async function drained() {
         return shows;
       }
       // (each of its looks: photographed on both sides, then said)
+      /** @param {any} it */
       async function shootItem(it) {
         try {
           const ss = /** @type {Record<string, any>} */ (Object.fromEntries(SIDES.map((sd) => [sd, null])));
-          let caught = true, opened = null;
+          let caught = true, opened = /** @type {{ id: string | null, index: number } | null} */ (null);
           // (its own side first: a part it opened there — an info bubble's ⓘ — is opened on the other side too)
           for (const side of [it.side, ...SIDES.filter((sd) => sd !== it.side)].filter((sd) => SIDES.includes(sd))) {
-            const p = open_[side].p;
+            const p = /** @type {{ p: any }} */ (open_[side]).p;
             const there = await find(p, it.find, opened);
-            opened = opened || (there && there.opened) || null;
+            opened = opened || (typeof there === "object" ? there.opened : null);
             if (there && !(await force(p, it.find, true))) caught = false;   // (its states: on where it's drawn)
-            if (there && !there.opened) await frame(p, MAX_H - 2 * PAD);   // (the part it's in, pictured with it)
+            if (there === true) await frame(p, MAX_H - 2 * PAD);   // (the part it's in, pictured with it)
             ss[side] = { p, box: there ? await box(p) : null };
           }
           if (!opened && await anchor(ss)) for (const side of SIDES) ss[side].anchored = true;   // (a side it isn't on: cropped round the same part of the page)
-          const states = (it.find.states || []).map((t) => t[1].join("+")).join(", ");
+          const states = (it.find.states || []).map((/** @type {[string, string[]]} */ t) => t[1].join("+")).join(", ");
+          /** @type {Array<number | null>} */
           const frames = it.find.frames || [null];
           for (const frameAt of frames) {
             let moving = 0;
             if (frameAt !== null) for (const side of SIDES) moving += await seek(ss[side].p, frameAt);
             const part = (frameAt === null ? "" : "-f" + Math.round(frameAt * 100)) + (states ? "-state" : "");
             const opts = frameAt === null ? null : { animations: "allow" };   // (a filmstrip's frame: everything paused just there, by seek)
-            const g = await shoot(ss, (side) => "look" + it.id + "-" + tag + part + "-" + side + ".png", opts);
+            const g = await shoot(ss, (/** @type {string} */ side) => "look" + it.id + "-" + tag + part + "-" + side + ".png", opts);
             const label = (states ? " · " + states : "") + (frameAt === null ? "" : " · " + Math.round(frameAt * 100) + "% through");
             const shows = !(it.look.startsWith("css ") && g.after && ss.after && ss.after.box) || await showsIt(it, ss.after.p, g, tag + part, opts, frameAt);
             got.push({ it, pg, g, label, part, caught: caught && shows && (frameAt === null || moving > 0) });
@@ -676,13 +754,14 @@ async function drained() {
         }
       }
       for (const it of got.length ? [] : list) await shootItem(it);
-      for (const side of SIDES) if (open_[side]) await open_[side].ctx.close().catch(() => {});
+      for (const side of SIDES) { const o = open_[side]; if (o) await o.ctx.close().catch(() => {}); }
       say({ page: lookName(look) + ": " + pg, busy: busy });
       for (const x of got) {
         x.pair = x.error ? { label: lookName(look) + " · " + pageName(pg), before: null, after: null, same: false, error: x.error } : x.g.before || x.g.after ? await pair(lookName(look) + " · " + pageName(pg) + x.label, x.g.before || null, x.g.after || null, "look" + x.it.id + "-" + tag + x.part, x.g.clip, x.g.aligned, x.caught, lookFailed, x.g.placed) : null;
       }
       shot[n] = { look, got };
-      if (!--waiting[pg]) {
+      waiting[pg] = (waiting[pg] || 1) - 1;
+      if (!waiting[pg]) {
         for (const x of got) done.add(x.it.id);
         for (const it of items) if (where[it.id] === pg) done.add(it.id);
         tell();
@@ -691,36 +770,38 @@ async function drained() {
   }
   if (!items.length) drain();
   for (const side of sides) {
-    plan.pages.forEach((pg, at) => queue(at + 0.5, async () => {
+    planPages.forEach((pg, at) => queue(at + 0.5, async () => {
       const { ctx, p } = await open(browser, first, pg, 1280, side);
+      /** @type {string[]} */
       const ids = [];
       for (const it of items) {
         if (it.side !== side) continue;
         const there = await find(p, it.find);
         if (there) ids.push(it.id);
-        if (there && there.opened) await shut(p);
+        if (typeof there === "object") await shut(p);
       }
       await ctx.close();
       say({ page: "finding the looks: " + pg + (side === "before" ? " (before)" : ""), busy: busy });
-      found[at][side] = ids;
+      /** @type {Record<string, string[]>} */ (found[at])[side] = ids;   // (one for each page)
       drain();
     }));
   }
   // Each look seen on whole pages: the page Before (the approved app, whole) and After, once for all of them.
-  for (const look of plan.looks) {
+  for (const look of looks) {
     const tag = look.theme + "-" + look.mode;
     if (!pages) continue;
-    for (const pg of plan.fixed) {
+    for (const pg of /** @type {string[]} */ (plan.fixed)) {
       const n = fixed.length;
       fixed.push(null);
       queue(Infinity, async () => {
-        const file = (side) => "page-" + pg + "-" + tag + "-" + side + ".png";
+        const file = (/** @type {string} */ side) => "page-" + pg + "-" + tag + "-" + side + ".png";
         const after = file("after");
         let ctx, p, openFailed;
         ({ ctx, p, failed: openFailed } = await open(browser, look, pg, 1280, "after"));
         const afterFailed = openFailed;
         await p.screenshot({ ...SHOT, path: path.join(OUT, after) });
         await ctx.close();
+        /** @type {Record<string, unknown>} */
         let fixedPair;
         if (!plan.before) fixedPair = { before: null, same: false, diff: null, ...(afterFailed ? { failed: { after: afterFailed } } : {}) };
         else {
@@ -730,6 +811,7 @@ async function drained() {
           try { await p.screenshot({ ...SHOT, path: path.join(OUT, beforeAt), timeout: 15000 }); } catch { before = null; }   // (it couldn't draw)
           await ctx.close();
           const bad = failures({ before: { failed: openFailed }, after: { failed: afterFailed } });
+          /** @type {{ same: boolean, diff?: string, px?: number, areas?: number }} */
           const c = bad ? { same: false } : await compared(before, after, file("diff"));
           fixedPair = { before, same: c.same, diff: c.diff || null, px: c.px || 0, areas: c.areas || 0, ...(bad ? { failed: bad } : {}) };
         }
@@ -739,8 +821,8 @@ async function drained() {
     }
   }
   await drained();
-  for (const it of plan.items) if (it.find.how === "pages") done.add(it.id);   // (seen on every fixed page: once they're all taken)
+  for (const it of all) if (it.find.how === "pages") done.add(it.id);   // (seen on every fixed page: once they're all taken)
   tell();
   await browser.close();
-  say({ shots: assemble(new Set(plan.items.map((it) => it.id))) });
+  say({ shots: assemble(new Set(all.map((it) => it.id))) });
 })().catch((e) => { console.error(e && e.stack || e); process.exit(1); });

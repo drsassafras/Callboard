@@ -30,7 +30,7 @@ def main(args: list[str]) -> int:
         print(e)
         return 1
     with open(os.path.join(src, "dionysus", "web", "app.js"), encoding="utf-8") as fh:
-        got = re.search(r"\n( *)function stIdenticon\(id\) \{\n.*?\n\1\}\n", fh.read(), re.S)
+        got = re.search(r"\n( *)(?:/\*\*[^\n]*?\*/ )?function stIdenticon\(id\) \{\n.*?\n\1\}\n", fh.read(), re.S)   # (with its JSDoc, where it has one on its line)
     if got is None:
         print("app.js has no stIdenticon(id)")
         return 1

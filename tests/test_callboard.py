@@ -8763,7 +8763,7 @@ class WebCheckTests(unittest.TestCase):
         # the year choices are a drop-down; a choice not saved yet is laid over the share as saved; Baseline always has its bar
         self.assertIn('const far = h("select", {"aria-label": "How far back"', page)   # (a drop-down of the years: the app's own select)
         self.assertIn('changed ? wasFill : null, bfill', page)
-        self.assertIn('viewing() === "baseline" ? e.tools.filter(t => t.own)', page)   # (Baseline: the tools the project sets up itself)
+        self.assertIn('viewing() === "baseline" ? e.tools.filter((/** @type {Row} */ t) => t.own)', page)   # (Baseline: the tools the project sets up itself)
         self.assertIn('  if (got.ready) box.append(h("div", {class: "bshare"}', page[page.index("function browserBase("):page.index("function browserTargets(")])
 
     def test_the_checks_hold_the_code_to_the_targets(self):
@@ -10101,7 +10101,7 @@ class CatalogTests(unittest.TestCase):
                      "if (o.mate && barsClash(row, o.mate, o.s.kind)) row.n = o.start;",
                      # a rule a gate is handed opens as it's handed (its level, its number, its git opt-out), every level
                      # open to pick: the handed bar it opened as moves with it; saved just as handed, it's refused
-                     "const free = got.length ? got[0].level :", "else if (got.length) row.level = got[0].level;", "if (got.some(b => b.level === o.level)) row.was = o.level;",
+                     "const free = got[0] ? got[0].level :", "else if (got[0]) row.level = got[0].level;", "if (got.some(b => b.level === o.level)) row.was = o.level;",
                      "b.level !== w.level && b.level !== r.was", "own.some(m => m.level === x)", "|| got.some(b => b.nogit)", "its git opt-out"):
             self.assertIn(said, body)
 
@@ -10113,10 +10113,10 @@ class CatalogTests(unittest.TestCase):
         html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
         page = html[html.index("function gates() {"):html.index("function stagedGates(")]
         self.assertIn("askConfig(false);", page)
-        self.assertIn("if (CONFIG && !CONFIG.error) page.append(...layerPick(", page)   # (the row only once callboard.toml's read is in)
+        self.assertIn("if (CONFIG && !CONFIG.error) page.append(...nodesOf(layerPick(", page)   # (the row only once callboard.toml's read is in)
         self.assertIn('"Reading callboard.toml…"', page)
         self.assertIn("askGates(true); askConfig(true);", page)   # (Read again reads both)
-        self.assertIn("page.append(...layerPick(g.local_only, g.local_name, g.defaults).filter(x => x));", page)
+        self.assertIn("page.append(...nodesOf(layerPick(g.local_only, g.local_name, g.defaults)));", page)
 
     def test_tools_and_layers_show_what_is_here_and_offer_the_rest(self):
         """An integration's tools are shown as the gate rules are (devui.html's toolList): a row for each on, × to turn
@@ -10175,7 +10175,7 @@ class CatalogTests(unittest.TestCase):
         # In effect lists the tools that run here alone (catalog.entries says which: "runs"); and every Baseline row is
         # read from the project or measured from it — none holds on callboard's own say
         self.assertNotIn("r.builtin", html)
-        self.assertIn('viewing() === "effect" ? e.tools.filter(t => t.runs) : viewing() === "baseline" ? e.tools.filter(t => t.own) : e.tools', html)
+        self.assertIn('viewing() === "effect" ? e.tools.filter((/** @type {Row} */ t) => t.runs) : viewing() === "baseline" ? e.tools.filter((/** @type {Row} */ t) => t.own) : e.tools', html)
         from callboard import baseline, catalog, policy
         bare = baseline.rows(tempfile.mkdtemp(dir=TMP))
         self.assertEqual((bare["tests"], [r for r in bare["checks"] if not r.get("unset")], bare["previews"]), ([], [], []))
@@ -10207,7 +10207,7 @@ class CatalogTests(unittest.TestCase):
         # one that's on all the same (the person's call, or a file's) says so on its row: never on without a word; the
         # tools are listed the project's own first and those with nothing here last, and on My standard the
         # integrations this project has no use for come under the ones it has
-        self.assertIn("const rank = (t) => t.applies === false ? 2 : t.own ? 0 : 1;", html)
+        self.assertIn("const rank = (/** @type {Row} */ t) => t.applies === false ? 2 : t.own ? 0 : 1;", html)
         self.assertIn("const rows = toolOrder(e.tools.filter(isOn)).map(t => {", html)
         self.assertIn('if (!view && layer(CONFIG.local_only) === "standard") shown = [...shown.filter(e => onBoard(e) || e.found), ...shown.filter(e => !(onBoard(e) || e.found))];', html)
         for said in ('group("Available")', 'group("Not recommended")', 't.why_not + ". Add it anyway"', '"nothing to check here"', '"Not recommended: " + t.why_not + ". Turn it off with ×, or keep it."'):
@@ -12038,7 +12038,7 @@ ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
         self.assertEqual(sorted(k for k, s in schemas.TESTS.settings.items() if s.of), ["gotest_fresh", "gotest_long", "gotest_race", "gotest_shuffle", "gotest_tags", "pytest_config", "pytest_ignores", "pytest_ignores_drop", "pytest_markers", "pytest_paths", "pytest_warnings"])
         self.assertFalse([k for k, s in checks.SCHEMA.settings.items() if s.of in ("python", "go")])
         harness = _read(os.path.join(DEVLIB, "webcheck.js"), encoding="utf-8")
-        for said in ("...((JOB.flags || {}).typescript || [])", "globalThis.axe.run(globalThis.document, opts)", 'opts.runOnly = { type: "tag", values: AXE_TAGS[said.standard] }', "[id, { enabled: false }]"):
+        for said in ("...((JOB.flags || {}).typescript || [])", "globalThis.axe.run(globalThis.document, opts)", 'opts.runOnly = { type: "tag", values: tags }', "[id, { enabled: false }]"):
             self.assertIn(said, harness)
         runner = _read(os.path.join(DEVLIB, "unittests.py"), encoding="utf-8")
         for said in ('toolsettings.flags("python", tool_layers, positional=not args) if install.uses_pytest(ROOT) else []', 'toolsettings.flags("go", tool_layers)', "*laid, \"./...\"]"):
@@ -12974,8 +12974,8 @@ console.log(JSON.stringify([
         self.assertEqual((card["clips"]["before"]["y"], card["clips"]["before"]["height"]), (680 - 24, 300 + 2 * 24))   # (round the card its anchor is in)
         self.assertEqual(card["clips"]["after"]["y"], 2200 - 24)
         js = _read(os.path.join(DEVLIB, "style-sample.js"), encoding="utf-8")
-        for bit in ("if (there && !there.opened) await frame(p, MAX_H - 2 * PAD);", 'await frame(ss[sd].p, MAX_H - 2 * PAD, "data-style-anchor", "data-style-part");',
-                    'at[side].part = await box(s.p, "data-style-anchor", "data-style-part");'):
+        for bit in ("if (there === true) await frame(p, MAX_H - 2 * PAD);", 'await frame(ss[sd].p, MAX_H - 2 * PAD, "data-style-anchor", "data-style-part");',
+                    'one.part = await box(s.p, "data-style-anchor", "data-style-part");'):
             self.assertIn(bit, js, bit)
 
 class CVETests(unittest.TestCase):
@@ -16509,9 +16509,9 @@ class TourTests(unittest.TestCase):
             self.assertNotIn(gone, cards + one)
         # saved as it's changed (tourStore), all of it to this computer's file where the project has one beside its own
         saved = html[html.index("function tourBody("):html.index("function tourFlatWas(")]
-        for said in ('const shared = {}, local = {}, to = one ? shared : local;', 'shared.remotes = {}; local.remotes = {};', 'if (draft.def && names.includes(draft.def)) to.default = draft.def;',
+        for said in ('const shared = /** @type {Row} */ ({}), local = /** @type {Row} */ ({}), to = one ? shared : local;', 'shared.remotes = {}; local.remotes = {};', 'if (draft.def && names.includes(draft.def)) to.default = draft.def;',
                      'if (!r.on) mine.enabled = false;', 'to.remotes[r.name] = mine;', 'await api("/api/tour", body);', "!REMOTE_NAME.test(n) || n === \"all\"",
-                     'if (naming && naming.was) return;', 'draft.remotes.filter(r => r !== naming)', 'TOURSAVE.timer = window.setTimeout(() => tourStore(), 800);'):
+                     'if (naming && naming.was) return;', 'draft.remotes.filter((/** @type {Row} */ r) => r !== naming)', 'TOURSAVE.timer = window.setTimeout(() => tourStore(), 800);'):
             self.assertIn(said, saved)
         for rule in (".remotes{", ".remote{", ".rhead{", ".rbody{", ".remote.add{"):
             self.assertIn(rule, css)
@@ -16818,6 +16818,11 @@ SETTING_PROOFS: list[tuple] = [
     ("typescript_nulls", "typescript", {"a.js": "/** @param {string|null} s */\nexport function f(s) { return s.length; }\n", "jsconfig.json": '{"include": ["*.js"], "compilerOptions": {"checkJs": true, "strict": false}}\n'}, {}, {"typescript_nulls": True}),
     ("typescript_checkjs", "typescript", {"a.js": "export const x = 1;\nx.nope();\n"}, {}, {"typescript_checkjs": True}),
     ("typescript_index", "typescript", {"a.js": "/** @type {string[]} */\nexport const a = [];\nexport const n = a[0].length;\n", "jsconfig.json": '{"include": ["*.js"], "compilerOptions": {"checkJs": true, "strict": true}}\n'}, {}, {"typescript_index": True}),
+    ("typescript_any", "typescript", {"a.js": "export function f(s) { return s; }\n", "jsconfig.json": '{"include": ["*.js"], "compilerOptions": {"checkJs": true, "strict": false}}\n'}, {}, {"typescript_any": True}),
+    ("typescript_this", "typescript", {"a.js": "export function f() { return this.x; }\n", "jsconfig.json": '{"include": ["*.js"], "compilerOptions": {"checkJs": true, "strict": false}}\n'}, {}, {"typescript_this": True}),
+    ("typescript_functypes", "typescript", {"a.js": "/** @type {(x: string | number) => void} */\nexport const g = /** @param {string} x */ (x) => { x.trim(); };\n", "jsconfig.json": '{"include": ["*.js"], "compilerOptions": {"checkJs": true, "strict": false}}\n'}, {}, {"typescript_functypes": True}),
+    ("typescript_bindcall", "typescript", {"a.js": "/** @param {string} s */\nfunction f(s) { return s; }\nexport const r = f.call(null, 1);\n", "jsconfig.json": '{"include": ["*.js"], "compilerOptions": {"checkJs": true, "strict": false}}\n'}, {}, {"typescript_bindcall": True}),
+    ("typescript_catch", "typescript", {"a.js": "export function f() { try { f(); } catch (e) { return e.message; } }\n", "jsconfig.json": '{"include": ["*.js"], "compilerOptions": {"checkJs": true, "strict": false}}\n'}, {}, {"typescript_catch": True}),
     ("typescript_override", "typescript", {"a.js": "export class A { f() { return 1; } }\nexport class B extends A { f() { return 2; } }\n", "jsconfig.json": '{"include": ["*.js"], "compilerOptions": {"checkJs": true}}\n'}, {}, {"typescript_override": True}),
     ("axe_standard", "axe", {"index.html": '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>T</title></head><body><h1>T</h1><p>hi</p></body></html>\n'}, {"axe_standard": "wcag2a"}, {"axe_standard": "all"}),
     ("axe_skip", "axe", {"index.html": '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>T</title></head><body><h1>T</h1><p>hi</p></body></html>\n'}, {"axe_skip": ["region"]}, {"axe_skip_drop": ["region"]}),
@@ -29315,7 +29320,7 @@ class HaQualityTests(unittest.TestCase):
         # (the UI draws the kind: the tiers first, the checks' own tile and findings — one tile for the scale, never one a rule —, then the rule table, by class and never an inline style)
         html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
         drawn = html[html.index("  haquality(d) {"):html.index("  websecurity(d) {")]
-        for said_ in ("if (!tiers.length) return KINDS.checks(d);", "const out = KINDS.checks(Object.assign({}, d, {tools: [Object.assign({}, d.tools[0], {findings: d.tools.flatMap(t => t.findings)", 'out.unshift(h("div", {class: "tiles"}', '"waits on " + t.needs[0]', "Highest tier reached here: ", '"The quality scale, rule by rule"', '"Kept in " + d.file',
+        for said_ in ("if (!tiers.length) return KINDS.checks(d);", "const out = KINDS.checks(Object.assign({}, d, {tools: [Object.assign({}, d.tools[0], {findings: d.tools.flatMap((/** @type {Row} */ t) => t.findings)", 'out.unshift(h("div", {class: "tiles"}', '"waits on " + t.needs[0]', "Highest tier reached here: ", '"The quality scale, rule by rule"', '"Kept in " + d.file',
                       'class: "muted small hqsub"', 'class: "hqtier"'):
             self.assertIn(said_, drawn)
         self.assertNotIn("style:", drawn)

@@ -32,18 +32,24 @@ const path = require("path");
 const { createRequire } = require("module");
 
 const [TOOL, JOB_FILE] = process.argv.slice(2);
+// (the job: JSON, each field read as the tool that uses it reads it — files typed, the rest as it comes)
+/** @typedef {{ path: string, as: string, made?: boolean }} JobFile */
+/** @typedef {{ path: string, line: number, col: number, severity: string, message: string, code: string }} Finding */
+/** @type {Record<string, any> & { files?: JobFile[] }} */
 let JOB = {};
 let from = require;
 
+/** @param {string} name */
 function need(name) {
   try {
     return from(name);
   } catch (e) {
-    if (e && e.code !== "MODULE_NOT_FOUND") throw e;
+    if (!(e instanceof Error && "code" in e && e.code === "MODULE_NOT_FOUND")) throw e;
     throw new Error(`${name} isn't installed in ${JOB.packages}`, { cause: e });
   }
 }
 
+/** @param {string} name */
 function versionOf(name) {
   try {
     return String(JSON.parse(fs.readFileSync(from.resolve(`${name}/package.json`), "utf8")).version || "");
@@ -52,10 +58,12 @@ function versionOf(name) {
   }
 }
 
+/** @type {Record<string, string>} */
 const SEVERITY = { 2: "error", 1: "warning", error: "error", warning: "warning" };
 
 // A finding, told by the name its file was given: a made file (the project's plan drew it: a page as the app draws it)
 // has no line of the project's, so where it is goes in the message.
+/** @param {JobFile | null | undefined} file @param {number | string} line @param {number | string} col @param {string} severity @param {string} message @param {string} [code] @returns {Finding} */
 function finding(file, line, col, severity, message, code) {
   const at = `${line || 0}:${col || 0}`;
   if (file && file.made) return { path: "", line: 0, col: 0, severity, message: `${file.as}:${at}: ${message}`, code: code || "" };
@@ -66,15 +74,18 @@ function finding(file, line, col, severity, message, code) {
 // callboard/checks.py's json_out reads while it runs and moves DHTML's bar by — {"seen": a file it's done with} or
 // {"part": [done, of]} of its own steps. Its findings stay one JSON object on stdout, at the end.
 const FEED = "\x1e";
+/** @param {JobFile | undefined} file */
 function seen(file) { if (file && !file.made) process.stderr.write(FEED + JSON.stringify({ seen: file.as }) + "\n"); }
+/** @param {number} done @param {number} of */
 function part(done, of) { if (of > 0) process.stderr.write(FEED + JSON.stringify({ part: [done, of] }) + "\n"); }
 
-const filesOf = (...exts) => (JOB.files || []).filter((f) => exts.includes(path.extname(f.path)));
-const byPath = (files) => new Map(files.map((f) => [fs.existsSync(f.path) ? fs.realpathSync(f.path) : f.path, f]));
+const filesOf = (/** @type {string[]} */ ...exts) => (JOB.files || []).filter((f) => exts.includes(path.extname(f.path)));
+const byPath = (/** @type {JobFile[]} */ files) => new Map(files.map((f) => [fs.existsSync(f.path) ? fs.realpathSync(f.path) : f.path, f]));
 
 // ---------------------------------------------------------------- Stylelint
 // What postcss-preset-env makes of the CSS for the oldest targets (the newer forms left out), with a map back to the
 // lines it was written on: what the check of the targets looks at.
+/** @param {string} file */
 async function forTargets(file) {
   const preset = need("postcss-preset-env")({ browsers: JOB.targets, autoprefixer: false, preserve: false });
   const result = await need("postcss")([preset]).process(fs.readFileSync(file, "utf8"),
@@ -82,12 +93,13 @@ async function forTargets(file) {
   const postcssDir = path.dirname(from.resolve("postcss/package.json"));
   const { SourceMapConsumer } = createRequire(path.join(postcssDir, "x.js"))("source-map-js");   // (postcss's own)
   const map = new SourceMapConsumer(result.map.toJSON());
-  return { css: result.css, at: (line, column) => map.originalPositionFor({ line, column: Math.max(0, column - 1) }) };
+  return { css: result.css, at: (/** @type {number} */ line, /** @type {number} */ column) => map.originalPositionFor({ line, column: Math.max(0, column - 1) }) };
 }
 
 async function stylelint() {
   const lint = need("stylelint");
   const files = filesOf(".css");
+  /** @type {Finding[]} */
   const found = [];
   // (the project's settings; where they name neither a set to start from nor rules of their own, its recommended checks)
   const said = JOB.settings.stylelint || {};
@@ -95,7 +107,7 @@ async function stylelint() {
   // (its globs of files to skip are the project's, read from the project's folder: Stylelint would read them from where
   // its settings are based, the packages' folder)
   const root = JOB.root && fs.existsSync(JOB.root) ? fs.realpathSync(JOB.root) : "";
-  if (config.ignoreFiles && root) config.ignoreFiles = [].concat(config.ignoreFiles).map((g) => (path.isAbsolute(g) ? g : path.posix.join(root.split(path.sep).join("/"), g)));
+  if (config.ignoreFiles && root) config.ignoreFiles = /** @type {string[]} */ ([]).concat(config.ignoreFiles).map((g) => (path.isAbsolute(g) ? g : path.posix.join(root.split(path.sep).join("/"), g)));
   // as written. Each file by its real path, told by the name it was given: Stylelint's glob finds nothing at a path
   // that goes through a symlink inside a symlinked folder (a Mac's /tmp is /private/tmp)
   const given = byPath(files);
@@ -136,21 +148,24 @@ async function stylelint() {
 // language settings and rules. A script Node runs (``node``: the patterns of those, by their #! line, and the modules
 // they load from the project) is read as Node reads it, a CommonJS module with Node's globals; the rest as a page's,
 // with the browser's.
+/** @param {string[]} [node] */
 function eslintConfig(node = []) {
   const own = { extends: ["@eslint/js:recommended", "eslint-plugin-compat:flat/recommended"], ecmaVersion: "latest", sourceType: "script", ...(JOB.settings.eslint || {}) };
-  if (JOB.nocompat) own.extends = own.extends.filter((name) => !name.startsWith("eslint-plugin-compat"));
+  if (JOB.nocompat) own.extends = own.extends.filter((/** @type {string} */ name) => !name.startsWith("eslint-plugin-compat"));
+  /** @type {Record<string, () => any>} */
   const presets = { "@eslint/js:recommended": () => need("@eslint/js").configs.recommended,
     "eslint-plugin-compat:flat/recommended": () => need("eslint-plugin-compat").configs["flat/recommended"] };
   const globals = need("globals");
   const std = (JOB.standards || {}).eslint || {};   // (the standards' rules, and the plugins they're from: under the project's own)
-  const plugins = Object.fromEntries(Object.entries(std.plugins || {}).map(([prefix, pkg]) => [prefix, need(pkg)]));
+  const plugins = Object.fromEntries(Object.entries(/** @type {Record<string, string>} */ (std.plugins || {})).map(([prefix, pkg]) => [prefix, need(pkg)]));
   // (what a target lacks but the scripts can do without, as "graceful" names it: js.<what the script asks for>, the
   // name eslint-plugin-compat finds it by. The script asks whether it's there first: that's what makes it one)
   const graceful = Object.keys(JOB.graceful || {}).filter((id) => id.startsWith("js.")).map((id) => id.slice(3));
   return [
-    ...own.extends.map((name) => {
-      if (!presets[name]) throw new Error(`eslint settings: no such preset: ${name} (${Object.keys(presets).join(", ")})`);
-      return presets[name]();
+    ...own.extends.map((/** @type {string} */ name) => {
+      const preset = presets[name];
+      if (!preset) throw new Error(`eslint settings: no such preset: ${name} (${Object.keys(presets).join(", ")})`);
+      return preset();
     }),
     { languageOptions: { ecmaVersion: own.ecmaVersion, sourceType: own.sourceType },
       ...(own.reportUnusedDisableDirectives === undefined ? {} : { linterOptions: { reportUnusedDisableDirectives: own.reportUnusedDisableDirectives ? "error" : "off" } }),
@@ -163,6 +178,7 @@ function eslintConfig(node = []) {
 // A script Node runs: its first line is a #! that names node ("#!/usr/bin/env node"), or it's a module one of those
 // loads from the project (require("./cli.js")), or one that module loads in turn
 const NODE_SCRIPT = /^#!\S*(?:\/env(?:\s+-\S+)*\s+|\/)node(?:\s|$)/;
+/** @param {string} file */
 function forNode(file) {
   try {
     return NODE_SCRIPT.test(fs.readFileSync(file, "utf8").split("\n", 1)[0] || "");
@@ -172,12 +188,13 @@ function forNode(file) {
 }
 
 const REQUIRED = /\brequire\(\s*["'](\.{1,2}\/[^"']+)["']\s*\)/g;
+/** @param {string[]} paths @returns {string[]} */
 function forNodeAll(paths) {
   const named = new Set(paths.map((p) => path.resolve(p)));
   const node = new Set([...named].filter(forNode));
   const todo = [...node];
   while (todo.length) {
-    const file = todo.pop();
+    const file = /** @type {string} */ (todo.pop());   // (todo isn't empty)
     let text;
     try {
       text = fs.readFileSync(file, "utf8");
@@ -185,7 +202,7 @@ function forNodeAll(paths) {
       continue;
     }
     for (const m of text.matchAll(REQUIRED)) {
-      const base = path.resolve(path.dirname(file), m[1]);
+      const base = path.resolve(path.dirname(file), m[1] || "");
       const hit = [base, base + ".js", base + ".cjs"].find((f) => named.has(f));
       if (hit && !node.has(hit)) {
         node.add(hit);
@@ -197,9 +214,10 @@ function forNodeAll(paths) {
 }
 
 // A file's own path as a pattern of ESLint's (from ``cwd``, its glob characters taken as they are)
-const asPattern = (cwd, file) => path.relative(cwd, file).split(path.sep).join("/").replace(/[\\*?[\]{}()!+@]/g, "\\$&");
+const asPattern = (/** @type {string} */ cwd, /** @type {string} */ file) => path.relative(cwd, file).split(path.sep).join("/").replace(/[\\*?[\]{}()!+@]/g, "\\$&");
 
 // The folder that holds every file named (ESLint passes over a file outside its own folder)
+/** @param {string[]} files */
 function common(files) {
   let dir = path.resolve(JOB.root);
   for (const f of files) {
@@ -213,16 +231,18 @@ function common(files) {
 // spaced — so what ESLint says of it is at the page's own line and column.
 const SCRIPT_TAG = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
 const SCRIPT_TYPES = new Set(["", "module", "text/javascript", "application/javascript", "text/ecmascript", "application/ecmascript"]);
+/** @param {string} html */
 function pageScripts(html) {
+  /** @type {{ code: string, module: boolean }[]} */
   const out = [];
   for (const m of html.matchAll(SCRIPT_TAG)) {
-    const attrs = m[1];
+    const attrs = m[1] || "";
     if (/\bsrc\s*=/i.test(attrs)) continue;
     const type = ((/\btype\s*=\s*["']?([^"'\s>]*)/i.exec(attrs) || [])[1] || "").toLowerCase();
     if (!SCRIPT_TYPES.has(type)) continue;   // (JSON, a template, an import map: not a script)
     const start = m.index + m[0].indexOf(">") + 1;   // (where its code starts: just after the opening tag)
     const before = html.slice(0, start), line = before.split("\n").length - 1, col = start - (before.lastIndexOf("\n") + 1);
-    out.push({ code: "\n".repeat(line) + " ".repeat(col) + m[2], module: type === "module" });
+    out.push({ code: "\n".repeat(line) + " ".repeat(col) + (m[2] || ""), module: type === "module" });
   }
   return out;
 }
@@ -232,6 +252,7 @@ async function eslint() {
   const files = filesOf(".js", ".mjs", ".cjs");
   const pages = JOB.inline ? filesOf(".html", ".htm") : [];
   const given = byPath([...files, ...pages]);
+  /** @type {Finding[]} */
   const found = [];
   if (files.length || pages.length) {
     const paths = [...given.keys()];
@@ -239,14 +260,16 @@ async function eslint() {
     const cwd = common(paths);
     const node = forNodeAll(scripts).map((p) => asPattern(cwd, p));
     const linter = new ESLint({ cwd, overrideConfigFile: true, overrideConfig: eslintConfig(node), errorOnUnmatchedPattern: true });
+    /** @type {any} */
     let modules = null;   // (a page's <script type="module">: read as a module, whatever the scripts' own settings say)
     for (const one of paths) {   // (a file at a time, the one linter: each said as it's done)
       const page = /\.html?$/i.test(one);
+      /** @type {any[]} */
       const results = [];
       if (!page) results.push(...await linter.lintFiles([one]));
       for (const s of page ? pageScripts(fs.readFileSync(one, "utf8")) : []) {   // (each said as the page's: a name ESLint lints it under, the page's own beside ".js")
         if (s.module && !modules) modules = new ESLint({ cwd, overrideConfigFile: true, overrideConfig: [...eslintConfig(), { languageOptions: { sourceType: "module" } }] });
-        results.push(...(await (s.module ? modules : linter).lintText(s.code, { filePath: one + ".js" })).map((r) => ({ ...r, filePath: one })));
+        results.push(...(await (s.module ? modules : linter).lintText(s.code, { filePath: one + ".js" })).map((/** @type {any} */ r) => ({ ...r, filePath: one })));
       }
       for (const r of results) {
         for (const m of r.messages) found.push(finding(given.get(r.filePath), m.line, m.column, SEVERITY[m.severity] || "error", m.message, m.ruleId || ""));
@@ -266,7 +289,10 @@ async function eslint() {
 function typescript() {
   const tsc = path.join(path.dirname(from.resolve("typescript/package.json")), "bin", "tsc");
   const base = path.dirname(JOB.tsconfig);
-  const pages = new Map(), made = [];   // (a page's script, as tsc reads it -> the page; the scripts laid out)
+  /** @type {Map<string, string>} */
+  const pages = new Map();
+  /** @type {string[]} */
+  const made = [];   // (a page's script, as tsc reads it -> the page; the scripts laid out)
   let config = JOB.tsconfig, scratch = "";
   for (const page of JOB.inline ? filesOf(".html", ".htm").map((f) => path.resolve(f.path)) : []) {
     pageScripts(fs.readFileSync(page, "utf8")).forEach((s, n) => {
@@ -281,6 +307,7 @@ function typescript() {
     config = path.join(scratch, "tsconfig.json");
     fs.writeFileSync(config, JSON.stringify({ extends: path.resolve(JOB.tsconfig), files: made }));
   }
+  /** @type {string[]} */
   let types = [];
   try { types = ["--typeRoots", path.dirname(path.dirname(from.resolve("@types/node/package.json")))]; } catch { /* (not fetched with it) */ }
   let got;
@@ -290,16 +317,17 @@ function typescript() {
     if (scratch) fs.rmSync(scratch, { recursive: true, force: true });
   }
   if (got.error) throw got.error;
-  const shown = (p) => {
+  const shown = (/** @type {string} */ p) => {
     const at = path.resolve(base, p), r = path.relative(JOB.root, pages.get(at) || at);
     return r && !r.startsWith("..") ? r.split(path.sep).join("/") : p;
   };
+  /** @type {Finding[]} */
   const found = [];
   for (const line of (got.stdout + got.stderr).split("\n")) {
     const m = line.match(/^(.+?)\((\d+),(\d+)\): (error|warning) (TS\d+): (.*)$/);
-    if (m) found.push({ path: shown(m[1]), line: Number(m[2]), col: Number(m[3]), severity: m[4], message: m[6], code: m[5] });
+    if (m) found.push({ path: shown(m[1] || ""), line: Number(m[2]), col: Number(m[3]), severity: m[4] || "error", message: m[6] || "", code: m[5] || "" });
     else if (line.trim() && !/^\s/.test(line)) found.push({ path: "", line: 0, col: 0, severity: "error", message: line.trim(), code: "" });  // (tsc couldn't run as asked)
-    else if (line.trim() && found.length) found[found.length - 1].message += " " + line.trim();
+    else if (line.trim() && found.length) /** @type {Finding} */ (found[found.length - 1]).message += " " + line.trim();   // (found has one)
   }
   if (got.status && !found.length) return { error: `tsc stopped (${got.status})` };
   return { version: versionOf("typescript"), findings: found };
@@ -307,26 +335,30 @@ function typescript() {
 
 // ---------------------------------------------------------------- html-validate
 // The browsers of the targets as MDN's compatibility data names them (the rest, UC Browser and the like, it has no data for).
+/** @type {Record<string, string>} */
 const BCD_BROWSERS = { chrome: "chrome", edge: "edge", firefox: "firefox", safari: "safari", opera: "opera", ios_saf: "safari_ios",
   and_chr: "chrome_android", and_ff: "firefox_android", samsung: "samsunginternet_android", op_mob: "opera_android", android: "webview_android" };
 
 // The oldest version of each target browser (MDN's names): what a feature has to be in, for the pages to use it.
+/** @returns {Record<string, number>} */
 function oldestTargets() {
+  /** @type {Record<string, number>} */
   const oldest = {};
   for (const entry of need("browserslist")(JOB.targets)) {
     const [name, version] = entry.split(" ");
     const bcd = BCD_BROWSERS[name];
-    const v = parseFloat(version.split("-")[0]);
-    if (bcd && !Number.isNaN(v) && !(oldest[bcd] <= v)) oldest[bcd] = v;
+    const v = parseFloat((version || "").split("-")[0] || "");
+    if (bcd && !Number.isNaN(v) && !((oldest[bcd] ?? Infinity) <= v)) oldest[bcd] = v;
   }
   return oldest;
 }
 
 // Which of the targets lack a feature (an element, an attribute, an input type): from its MDN support statements, a
 // version it's in (not behind a flag, not prefixed or under another name, not removed since) no newer than the oldest target.
+/** @param {any} compat @param {Record<string, number>} oldest @param {any} bcd @returns {string[]} */
 function lacking(compat, oldest, bcd) {
   if (!compat) return [];
-  const has = (stmt, v) => {
+  const has = (/** @type {any} */ stmt, /** @type {number} */ v) => {
     if (!stmt || stmt.flags || stmt.prefix || stmt.alternative_name) return false;
     const added = stmt.version_added;
     if (added === true) return true;
@@ -337,7 +369,7 @@ function lacking(compat, oldest, bcd) {
   return Object.entries(oldest).filter(([b, v]) => {
     const support = compat.support[b];
     if (support === undefined) return false;  // (no data for it)
-    return ![].concat(support).some((stmt) => has(stmt, v));
+    return !/** @type {any[]} */ ([]).concat(support).some((stmt) => has(stmt, v));
   }).map(([b, v]) => `${bcd.browsers[b].name} ${v}`);
 }
 
@@ -351,19 +383,20 @@ function compatPlugin() {
   class Compat extends Rule {
     setup() {
       // a feature: its MDN path (as "graceful" names it) and data
-      const at = (id) => /** @type {[string, any]} */ ([id, id.split(".").reduce((o, k) => (o ? o[k] : undefined), bcd)]);
+      const at = (/** @type {string} */ id) => /** @type {[string, any]} */ ([id, id.split(".").reduce((/** @type {any} */ o, k) => (o ? o[k] : undefined), bcd)]);
+      /** @param {any} node @param {string} what @param {[string, any]} feature @param {any} [location] */
       const check = (node, what, [id, data], location) => {
         if (!data || graceful[id]) return;
         const missing = lacking(data.__compat, oldest, bcd);
         if (missing.length) this.report(node, `${what} isn't in ${missing.join(", ")} (${id})`, location);
       };
-      this.on("tag:start", (event) => {
+      this.on("tag:start", (/** @type {any} */ event) => {
         const el = event.target;
         if (!el || !el.tagName) return;
         const tag = el.tagName.toLowerCase();
         check(el, `<${tag}>`, at(bcd.html.elements[tag] ? `html.elements.${tag}` : `svg.elements.${tag}`));
       });
-      this.on("attr", (event) => {
+      this.on("attr", (/** @type {any} */ event) => {
         const el = event.target, key = String(event.key || "").toLowerCase();
         const tag = el && el.tagName ? el.tagName.toLowerCase() : "";
         const html = bcd.html.elements[tag];
@@ -383,6 +416,7 @@ async function htmlvalidate() {
   const own = { extends: ["html-validate:standard"], rules: {}, ...(JOB.settings.htmlvalidate || {}) };
   const config = { ...own, plugins: [compatPlugin()], rules: { ...own.rules, "web-compat/compat": JOB.nocompat ? "off" : "error" } };
   const hv = new HtmlValidate(config);
+  /** @type {Finding[]} */
   const found = [];
   for (const file of filesOf(".html", ".htm")) {
     const report = await hv.validateFile(file.path);
@@ -393,7 +427,7 @@ async function htmlvalidate() {
   }
   if (JOB.drawn && ((JOB.a11y || {}).pages || []).length) {
     const got = await asDrawn(new HtmlValidate({ ...config, rules: { ...config.rules, ...Object.fromEntries(AS_WRITTEN.map((r) => [r, "off"])) } }));
-    if (got.error) return { version: versionOf("html-validate"), error: got.error };
+    if (got.findings === undefined) return { version: versionOf("html-validate"), error: got.error };
     found.push(...got.findings);
   }
   return { version: versionOf("html-validate"), findings: found };
@@ -410,9 +444,10 @@ const AS_WRITTEN = ["doctype-style", "attribute-boolean-style", "attribute-empty
 // paints painted, read by html-validate as the browser has the document then — the HTML a page's script makes, which no
 // file holds. A finding is the rule, the element (its selector: the drawn page's lines are the browser's, not the
 // project's) and the pages it's on, as axe-core's are.
+/** @param {any} hv @returns {Promise<{ findings: Finding[], error?: undefined } | { error: string, findings?: undefined }>} */
 async function asDrawn(hv) {
   const found = new Map();   // rule + element + message -> { m, where: [] }
-  const got = await drawEach(JOB.a11y || {}, async (p, label) => {
+  const got = await drawEach(JOB.a11y || {}, async (/** @type {any} */ p, /** @type {string} */ label) => {
     const html = await p.evaluate(() => { const d = globalThis.document; return (d.doctype ? `<!DOCTYPE ${d.doctype.name}>\n` : "") + d.documentElement.outerHTML; });
     const report = await hv.validateString(html, label);
     for (const r of report.results) for (const m of r.messages) {
@@ -421,7 +456,7 @@ async function asDrawn(hv) {
       found.get(key).where.push(label);
     }
   });
-  if (got.error) return got;
+  if (got.error) return { error: got.error };
   const list = [...found.values()].sort((a, b) => String(a.m.ruleId).localeCompare(String(b.m.ruleId)) || String(a.m.selector).localeCompare(String(b.m.selector)));
   return { findings: list.map(({ m, where }) => ({ path: "", line: 0, col: 0, severity: SEVERITY[m.severity] || "error",
     message: `${m.selector || "the page"}: ${m.message} (as drawn) on ${shownPages(where)}`, code: m.ruleId || "" })) };
@@ -435,18 +470,22 @@ async function asDrawn(hv) {
 // rule, the element and the pages it's on (the same element on forty pages is one finding, not forty). A page that
 // never shows its "wait_for" isn't checked: axe-core would only find a page not drawn yet (no heading, no landmarks),
 // so the run says which pages didn't draw and that it didn't run — unchecked, never clean, never a page's findings.
+/** @type {Record<string, string>} */
 const IMPACT = { critical: "error", serious: "error", moderate: "warning", minor: "warning" };
 
 // (the template's: one way to start a page's server, for the page checks and axe-core alike)
-const startServer = (name, spec) => require(path.join(__dirname, "templates", "pagechecks", "pagechecks.js")).startServer(name, spec, JOB.root);
+const startServer = (/** @type {string} */ name, /** @type {any} */ spec) => require(path.join(__dirname, "templates", "pagechecks", "pagechecks.js")).startServer(name, spec, JOB.root);
 
 // axe-core's own options for a run, from the job's "axe" (callboard's layers: it has no settings file): the standard it
 // tests against (runOnly, by tag: a level takes in the ones under it) and the rules left out (each enabled: false)
+/** @type {Record<string, string[]>} */
 const AXE_TAGS = { wcag2a: ["wcag2a", "wcag21a"], wcag2aa: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"], wcag22aa: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] };
 function axeOptions() {
-  const said = JOB.axe || {}, opts = {};
-  if (AXE_TAGS[said.standard]) opts.runOnly = { type: "tag", values: AXE_TAGS[said.standard] };
-  if ((said.skip || []).length) opts.rules = Object.fromEntries(said.skip.map((id) => [id, { enabled: false }]));
+  const said = JOB.axe || {}, tags = AXE_TAGS[said.standard];
+  /** @type {{ runOnly?: { type: string, values: string[] }, rules?: Record<string, { enabled: boolean }> }} */
+  const opts = {};
+  if (tags) opts.runOnly = { type: "tag", values: tags };
+  if ((said.skip || []).length) opts.rules = Object.fromEntries(said.skip.map((/** @type {string} */ id) => [id, { enabled: false }]));
   return opts;
 }
 
@@ -455,6 +494,7 @@ function axeOptions() {
 // html-validate's pages as drawn read alike. A page that never shows its "wait_for" isn't visited: what's read of it
 // would only be a page not drawn yet, so the run says which pages didn't draw and that it didn't run. {"pages": how many
 // were visited} or {"error"}.
+/** @param {any} plan @param {(p: any, label: string) => Promise<void>} visit @returns {Promise<{ pages: number, error?: undefined } | { error: string, pages?: undefined }>} */
 async function drawEach(plan, visit) {
   // (Playwright from the job's "drawer" where the tool reading the pages isn't the one that draws them — html-validate's,
   // with the accessibility check's install — else the tool's own)
@@ -463,20 +503,22 @@ async function drawEach(plan, visit) {
   try {
     browser = await chromium.launch(JOB.chromium ? { executablePath: JOB.chromium } : {});
   } catch (e) {
-    return { error: `Chromium won't start for Playwright ('npx --prefix ${JOB.drawer || JOB.packages} playwright install chromium', or CALLBOARD_CHROMIUM: a Chromium of this computer's): ${String(e.message || e).split("\n")[0]}` };
+    return { error: `Chromium won't start for Playwright ('npx --prefix ${JOB.drawer || JOB.packages} playwright install chromium', or CALLBOARD_CHROMIUM: a Chromium of this computer's): ${String(e instanceof Error ? e.message : e).split("\n")[0]}` };
   }
+  /** @type {Record<string, any>} */
   const servers = {};
   let pages = 0;
+  /** @type {string[]} */
   const undrawn = [];   // (the pages that never drew: not visited)
   try {
     for (const [name, spec] of Object.entries(plan.servers || {})) servers[name] = await startServer(name, spec);
     const jobs = plan.pages || [];
-    const one = async (job) => {
+    const one = async (/** @type {any} */ job) => {
       // bypassCSP: a page may forbid inline scripts, and what reads it (axe-core) is put in the page as one
       const ctx = await browser.newContext({ colorScheme: job.scheme === "dark" ? "dark" : "light", bypassCSP: true, viewport: { width: 1280, height: 900 } });
       try {
         if (job.storage) {
-          await ctx.addInitScript((o) => { try { for (const [k, v] of Object.entries(o)) localStorage.setItem(k, v); } catch { /* none */ } }, job.storage);
+          await ctx.addInitScript((/** @type {Record<string, string>} */ o) => { try { for (const [k, v] of Object.entries(o)) localStorage.setItem(k, v); } catch { /* none */ } }, job.storage);
         }
         const p = await ctx.newPage();
         await p.goto(job.url || `${servers[job.server].url}${job.path}`);
@@ -508,20 +550,23 @@ async function drawEach(plan, visit) {
 }
 
 // (the pages a finding is on: the first three by name, the rest counted)
-const shownPages = (where) => where.slice(0, 3).join(", ") + (where.length > 3 ? ` and ${where.length - 3} more` : "");
+const shownPages = (/** @type {string[]} */ where) => where.slice(0, 3).join(", ") + (where.length > 3 ? ` and ${where.length - 3} more` : "");
 
 async function axe() {
   const source = fs.readFileSync(from.resolve("axe-core/axe.min.js"), "utf8");
+  /** @type {Map<string, { id: string, el: string, impact: string, help: string, where: string[] }>} */
   const found = new Map();   // rule + element -> { id, el, impact, help, where: [] }
-  const got = await drawEach(JOB.a11y || {}, async (p, label) => {
+  const got = await drawEach(JOB.a11y || {}, async (/** @type {any} */ p, /** @type {string} */ label) => {
     await p.addScriptTag({ content: source });
     // (run in the page, not here: what it reads is the page's, through globalThis)
-    const said = await p.evaluate(async (opts) => (await globalThis.axe.run(globalThis.document, opts)).violations
+    /** @type {{ id: string, impact: string, help: string, nodes: string[] }[]} */
+    const said = await p.evaluate(async (/** @type {unknown} */ opts) => (await globalThis.axe.run(globalThis.document, opts)).violations
       .map((v) => ({ id: v.id, impact: v.impact, help: v.help, nodes: v.nodes.map((n) => n.target.join(" ")) })), axeOptions());
     for (const v of said) for (const el of v.nodes) {
       const key = `${v.id}\t${el}`;
-      if (!found.has(key)) found.set(key, { id: v.id, el, impact: v.impact, help: v.help, where: [] });
-      found.get(key).where.push(label);
+      let one = found.get(key);
+      if (!one) found.set(key, one = { id: v.id, el, impact: v.impact, help: v.help, where: [] });
+      one.where.push(label);
     }
   });
   if (got.error) return { version: versionOf("axe-core"), error: got.error };
@@ -537,13 +582,15 @@ async function axe() {
 async function probes() {
   const { run } = require(JOB.template || path.join(__dirname, "templates", "pagechecks", "pagechecks.js"));
   const got = await run(JOB.a11y || {}, { root: JOB.root, skip: JOB.skip, chromium: JOB.chromium, playwright: need("playwright") });
-  return got.error ? got : { version: versionOf("playwright"), pages: got.pages, findings: got.findings.map((f) => ({ path: "", line: 0, col: 0, ...f })) };
+  return got.error ? got : { version: versionOf("playwright"), pages: got.pages, findings: got.findings.map((/** @type {any} */ f) => ({ path: "", line: 0, col: 0, ...f })) };
 }
 
+/** @type {Record<string, () => any>} */
 const TOOLS = { stylelint, eslint, typescript, htmlvalidate, axe, pages: probes };
 
 async function main() {
-  if (!TOOLS[TOOL] || !JOB_FILE) {
+  const tool = TOOL ? TOOLS[TOOL] : undefined;
+  if (!tool || !JOB_FILE) {
     console.error(`usage: node webcheck.js <${Object.keys(TOOLS).join("|")}> <job.json>`);
     return 2;
   }
@@ -564,9 +611,9 @@ async function main() {
   process.env.BROWSERSLIST = JOB.targets.join(", ");
   let got;
   try {
-    got = await TOOLS[TOOL]();
+    got = await tool();
   } catch (e) {
-    got = { error: String((e && e.message) || e).split("\n")[0] };
+    got = { error: String(e instanceof Error ? e.message : e).split("\n")[0] };
   }
   process.stdout.write(JSON.stringify(got));
   return 0;

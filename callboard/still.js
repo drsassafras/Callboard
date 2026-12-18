@@ -37,22 +37,28 @@ const SHOT = Object.freeze({ animations: "disabled", caret: "hide" });
 
 // Whether a request is for the app's data, which frozen() keeps: a GET under the data's path (a POST changes something: it's sent).
 let DATA = "/api/";   // (where the app serves its data: dataAt, [style] demo_data)
+/** @param {string} [prefix] */
 function dataAt(prefix) { if (prefix) DATA = prefix; }
+// (req, route, page, ctx: Playwright's, whose types aren't fetched with TypeScript: read as they come)
+/** @param {any} req */
 function isData(req) {
   return req.method() === "GET" && ofData(req);
 }
 // Whether a request is to the app's data server at all, whatever its method: a page's POST there (a scan started, a
 // setting sent) goes to the one demo whose data every picture is given, never to another side's own.
+/** @param {any} req */
 function ofData(req) {
   return new URL(req.url()).pathname.startsWith(DATA);
 }
 
+/** @typedef {{ status: number, headers: Record<string, string>, body: Buffer }} Answer */
+/** @param {Map<string, Promise<Answer | null>>} answers @param {(key: string, got: Answer) => Answer} [change] */
 function frozen(answers, change) {
-  return async (route) => {
+  return async (/** @type {any} */ route) => {
     const req = route.request();
     const key = req.url();
     if (!answers.has(key)) {
-      answers.set(key, route.fetch().then(async (r) => {
+      answers.set(key, route.fetch().then(async (/** @type {any} */ r) => {
         const headers = { ...r.headers() };
         delete headers["content-length"];     // (the body is given as it was read: decoded, its own length)
         delete headers["content-encoding"];
@@ -66,20 +72,22 @@ function frozen(answers, change) {
   };
 }
 
+/** @param {any} target */
 function fontsFirst(target) {
-  return target.addInitScript((pageData) => {
+  return target.addInitScript((/** @type {string} */ pageData) => {
     const real = globalThis.fetch;
     let ready = /** @type {Promise<unknown>|null} */ (null);
     const fonts = () => ready || (ready = new Promise((ok) => {
       if (globalThis.document.readyState === "complete") ok(undefined); else globalThis.addEventListener("load", ok, { once: true });
     }).then(() => Promise.all([...globalThis.document.fonts].map((f) => f.load().catch(() => null)))));
-    globalThis.fetch = function (input, init) {
-      const u = new URL(typeof input === "string" ? input : input.url, globalThis.location.href);
+    globalThis.fetch = /** @this {unknown} */ function (input, init) {
+      const u = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, globalThis.location.href);
       return u.pathname.startsWith(pageData) ? fonts().then(() => real.call(this, input, init)) : real.call(this, input, init);
     };
   }, DATA);
 }
 
+/** @param {any} page */
 async function settle(page) {
   await page.evaluate(async () => {
     await globalThis.document.fonts.ready;
@@ -87,9 +95,12 @@ async function settle(page) {
   });
 }
 
+/** @param {any} ctx */
 function watch(ctx) {
   return ctx.addInitScript(() => {
+    /** @type {string[]} */
     const heard = [];
+    /** @type {string[]} */
     const thrown = [];
     Object.defineProperty(globalThis, "__stillBlocked", { value: heard });
     Object.defineProperty(globalThis, "__stillThrown", { value: thrown });
@@ -109,9 +120,11 @@ function watch(ctx) {
   });
 }
 
+/** @param {any} page @param {string[]} [words] */
 async function unfinished(page, words) {
-  return page.evaluate((sought) => {
-    const blocked = globalThis.__stillBlocked || [];
+  return page.evaluate((/** @type {string[]} */ sought) => {
+    /** @type {string[]} */
+    const blocked = /** @type {any} */ (globalThis).__stillBlocked || [];
     if (blocked.length) return "its security policy blocked " + blocked.slice(0, 3).join("; ") + (blocked.length > 3 ? ` (and ${blocked.length - 3} more)` : "");
     const want = new Set((sought || []).map((w) => String(w).replace(/\s+/g, " ").trim()).filter(Boolean));
     if (!want.size || !globalThis.document.body) return "";
@@ -121,7 +134,8 @@ async function unfinished(page, words) {
       if (text.length > longest || !want.has(text)) continue;
       const r = el.getBoundingClientRect(), cs = globalThis.getComputedStyle(el);
       if (r.width > 0 && r.height > 0 && cs.visibility !== "hidden") {
-        const thrown = globalThis.__stillThrown || [];
+        /** @type {string[]} */
+        const thrown = /** @type {any} */ (globalThis).__stillThrown || [];
         return `it still said "${text}" (the page hadn't finished drawing` + (thrown.length ? `: a script of it failed, ${thrown[0]}` : "") + ")";
       }
     }
@@ -139,18 +153,22 @@ async function unfinished(page, words) {
 // anchor (placed); with no anchor, where the first side that has it has it (that spot of the page, for what was there).
 // aligned is false when a page's edge kept a crop from being put round its element at that same offset: the pictures
 // then don't show the element at the same spot, and the tool says so rather than comparing them as if they did.
+/** @typedef {{ x: number, y: number, w: number, h: number }} Box */
+/** @typedef {{ box: Box | null, anchor?: Box | null, part?: Box | null, size: { w: number, h: number }, placed?: boolean }} Side */
+/** @param {Record<string, Side>} sides @param {{ minW?: number, minH?: number, maxH?: number, pad?: number }} [opts] */
 function crops(sides, opts) {
   const { minW = 640, minH = 0, maxH = 440, pad = 24 } = opts || {};
   const all = Object.entries(placed(sides, maxH - 2 * pad));
-  const found = all.filter(([, s]) => s.box);
+  const found = /** @type {[string, Side & { box: Box }][]} */ (all.filter(([, s]) => s.box));
   const lead = found[0];
   if (!lead) return null;
   const bw = Math.max(...found.map(([, s]) => s.box.w)), bh = Math.max(...found.map(([, s]) => s.box.h));
   const pw = Math.min(...all.map(([, s]) => s.size.w)), ph = Math.min(...all.map(([, s]) => s.size.h));
   const width = Math.max(1, Math.min(pw, Math.max(minW, bw + 2 * pad)));
   const height = Math.max(1, Math.min(ph, Math.max(minH, bh + 2 * pad), maxH));
-  const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), Math.max(lo, hi));
+  const clamp = (/** @type {number} */ v, /** @type {number} */ lo, /** @type {number} */ hi) => Math.min(Math.max(v, lo), Math.max(lo, hi));
   // the element's offset in the crop, the one every side shares: as wanted, or as near as every page's edges allow
+  /** @param {number} want @param {(b: Box) => number} at @param {(s: Side) => number} room */
   const offset = (want, at, room) => {
     const lo = Math.max(...found.map(([, s]) => at(s.box) - room(s))), hi = Math.min(...found.map(([, s]) => at(s.box)));
     return { o: clamp(want, lo, hi), fits: lo <= hi };
@@ -158,6 +176,7 @@ function crops(sides, opts) {
   const ox = offset((width - bw) / 2, (b) => b.x, (s) => s.size.w - width);
   const oy = offset(pad, (b) => b.y, (s) => s.size.h - height);
   const first = lead[1].box;
+  /** @type {Record<string, { x: number, y: number, width: number, height: number }>} */
   const clips = {};
   let aligned = ox.fits && oy.fits;
   for (const [name, s] of all) {
@@ -180,12 +199,14 @@ function crops(sides, opts) {
 // frame finds it; else the anchor alone) — what that part was before the element came — never at the element's distance
 // from the anchor, which on a page that changed below the anchor lands on something else. A side with no anchor keeps no
 // box (cropped where the other side has it).
+/** @param {Box} a @param {Box} b @returns {Box} */
 const union = (a, b) => {
   const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y);
   return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y };
 };
+/** @param {Record<string, Side>} sides @param {number} [fit] @returns {Record<string, Side>} */
 function placed(sides, fit) {
-  const from = Object.values(sides).find((s) => s.box && s.anchor);
+  const from = /** @type {(Side & { box: Box, anchor: Box }) | undefined} */ (Object.values(sides).find((s) => s.box && s.anchor));
   if (!from) return sides;
   const both = union(from.box, from.anchor), whole = fit === undefined || both.h <= fit;
   return Object.fromEntries(Object.entries(sides).map(([name, s]) => {
