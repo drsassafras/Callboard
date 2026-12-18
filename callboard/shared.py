@@ -17,6 +17,14 @@ Its sources, each kept by the code that knows it:
 * the theme kits (callboard/themekit.py): Dionysus's themes, each kit a folder of the project with a kit's
   manifest.json (``callboard tool themekit sync <folder>`` makes one; ``sync`` here brings each back in step).
 
+Synced by itself (``auto_sync``, a toggle at each gate, off unless a file turns it on): as Dependencies moves a patch
+release (callboard/upkeep.py's move), ``callboard tool shared`` writes every copy that isn't as its source keeps it
+(missing, edited by hand or behind) before it checks them, and says so as a warning: the copies written are in the
+folder to look at and commit. Never while Wardrobe has a look waiting for approval (callboard/style.py: the project's
+own, or Dionysus's for a project with a theme kit), so no look the maintainer hasn't approved is synced in: it syncs
+nothing then and says why (a warning), the copies held to their rules as ever. Nor over changes not committed
+(``held``), as ``sync`` never writes over them.
+
 Its rules (SCHEMA): ``test_missing`` a shared test the project has no copy of, ``test_edited`` a copy edited by hand,
 ``test_behind`` a copy its source has moved on from, ``test_uncommitted`` a theme kit made from Dionysus work not
 committed yet (it clears itself once Dionysus commits the same), ``no_reason`` one left out with no reason. Nothing is held that no
@@ -46,6 +54,9 @@ SCHEMA = policy.Schema("shared", "Shared Code", {
     "test_uncommitted": policy.Setting("level", "a theme kit made from Dionysus work not committed there yet: it clears once Dionysus commits the same",
                                        label="A shared copy is from its source's uncommitted work"),
     "no_reason": policy.Setting("level", "a shared test, or one of its checks, left out with no reason recorded in callboard.toml", label="A shared copy is left out with no reason"),
+    "auto_sync": policy.Setting("toggle", "synced by itself, as Dependencies moves a patch release: each copy not as its source keeps it is written before the "
+                                "check, with a warning saying so — never while Wardrobe has looks waiting for approval (the project's own, or Dionysus's "
+                                "for a theme kit), nor over changes not committed", label="Shared copies synced by itself"),
 }, "The code copied into the project from one source and kept in step: MyStandards' shared tests and libraries, and Dionysus's theme kits.")
 KINDS = ("test_missing", "test_edited", "test_behind", "test_uncommitted", "no_reason")
 BAR = "shared"
@@ -116,6 +127,61 @@ def page(root: str, seen: list[dict]) -> dict:
     return {"kind": "shared", "root": root, "requirements": reqs}
 
 
+SYNCED = ("test_missing", "test_edited", "test_behind")   # (what sync writes: a copy from work not committed in Dionysus waits for that commit instead)
+REVIEW = "callboard tool style review"   # (Wardrobe's, where the looks waiting are approved: callboard/style.py's REVIEW)
+
+
+def _warn(text: str, fix: str = "") -> None:
+    """A warning of the run's own (auto_sync's), as every tool says one: in its output, and among the board's issues."""
+    from callboard.progress import issue
+    print("warning: " + text + (f" ({fix})" if fix else ""))
+    issue("warning", text, fix)
+
+
+def looks_waiting(root: str, src: str) -> list[str]:
+    """Each look waiting for approval in Wardrobe that a sync could carry: the project's own (at ``root``) and, with a
+    Dionysus checkout to make its theme kits from (``src``), Dionysus's, each named by where it waits. [] when none waits
+    (or neither keeps a style guide); a themekit.KitError where one couldn't be asked, said as which."""
+    from callboard import themekit
+    out = []
+    for where, folder in (("here", root), ("in Dionysus", src)):
+        if not folder:
+            continue
+        try:
+            looks = themekit.waiting(folder)
+        except themekit.KitError as e:
+            raise themekit.KitError(f"Wardrobe {where} couldn't be asked about the looks waiting for approval: {e}") from e
+        out += [f"{look} ({where})" for look in looks or []]
+    return out
+
+
+def auto_sync(root: str, src: str, reqs: list[tuple[str, list[tuple[str, str]]]]) -> bool:
+    """auto_sync's sync, before the check: the copies out of step (``reqs``: missing, edited or behind) written as
+    ``sync`` writes them, and a warning saying so — only while Wardrobe has nothing waiting for approval (``looks_waiting``),
+    else nothing written and a warning saying why. Whether it wrote (so the copies are read again)."""
+    from callboard import themekit
+    from callboard.progress import counted
+    off = [n for n, lines in reqs if any(k in SYNCED for _, k in lines)]
+    if not off:
+        return False
+    try:
+        looks = looks_waiting(root, src if themekit.kits(root) else "")
+    except themekit.KitError as e:
+        _warn(f"shared code not synced by itself: {e}", "'callboard tool shared sync' writes them once it can be asked")
+        return False
+    if looks:
+        shown = "; ".join(looks[:3]) + (f"; and {len(looks) - 3} more" if len(looks) > 3 else "")
+        _warn(f"shared code not synced by itself: {counted(len(looks), 'look')} waiting for approval in Wardrobe, and no look is synced "
+              f"in before it's approved ({shown})", f"approve {'it' if len(looks) == 1 else 'them'} first: '{REVIEW}'")
+        return False
+    if sync(root):   # (said by sync: changes not committed it won't write over, or a source it can't read)
+        _warn("shared code not synced by itself: sync wrote nothing (above)", "'callboard tool shared sync' says why")
+        return False
+    _warn(f"shared code synced by itself ([shared] auto_sync): {counted(len(off), 'shared copy', 'shared copies')} written as "
+          f"{'its source keeps it' if len(off) == 1 else 'their sources keep them'}: {', '.join(off)}", "look at them and commit them to keep them")
+    return True
+
+
 def check() -> int:
     """``callboard tool shared``: every copy the project keeps, against its source, each a requirement held to the rules
     the project's files give Shared Code at the gate; outside a project, said and passed."""
@@ -137,6 +203,9 @@ def check() -> int:
         src = ""
     seen: list[dict] = []
     reqs = templates_of(root, seen) + kits_of(root, src, seen)
+    if rules.on("auto_sync") and auto_sync(root, src, reqs):   # (synced by itself, like a patch release: each copy read again)
+        seen = []
+        reqs = templates_of(root, seen) + kits_of(root, src, seen)
 
     def unit(name: str, lines: list[tuple[str, str]]) -> Check:
         got = [Finding("Shared Code", "", 0, 0, "warning", line, level=level[kind], rule=kind) for line, kind in lines]

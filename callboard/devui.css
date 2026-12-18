@@ -85,6 +85,8 @@ select.pick{font:inherit;font-size:14px;font-weight:600;min-height:44px;border:1
 .log.out{white-space:pre-wrap;max-height:60vh;overflow:auto;margin:0;padding:14px 16px;border-radius:8px}
 .small{font-size:13px}
 .top .acts{margin-top:0}
+.top>div{min-width:0}
+.top .sub{overflow-wrap:anywhere}   /* (a long path in the line under a title breaks where it must, never past a phone's side) */
 
 /* Connected to: the app callboard pushes to, its Dionysus's identicon and fingerprint, how the NAS stands, Push and Restart */
 .conn{display:flex;flex-direction:column;gap:12px;margin-top:20px}
@@ -347,6 +349,8 @@ button.addr{cursor:pointer}
 .lyr.defaults,.lyrkey i.defaults{background:#8E5CC2}   /* (callboard's own starter rules, where the project has no config: the baseline's colour, lighter) */
 .pseg button.on.standard,.stripe.standard,.lyr.standard,.lyrkey i.standard{background:#A3336F}
 .pseg button.on.effect,.stripe.effect{background:var(--ink);color:var(--panel)}
+
+@media (max-width:600px){.pseg{flex-wrap:wrap;max-width:100%}}   /* (a phone's width: the choices go on two lines, never past the side) */
 
 /* each layer's own colour (never a pass, warning or failure's): a rule's button says it's in effect, in the tab's
    colour, or shows the value that wins over it, in the colour of the file that sets it; the legend names them */

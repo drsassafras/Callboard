@@ -11,7 +11,7 @@ interface Window {
   pageLost?(): void; pageStale?(): void; pageFresh?(): void;
   trustedTypes?: { createPolicy(name: string, rules: { createHTML?(s: string): string; createScriptURL?(s: string): string }): { createHTML(s: string): any; createScriptURL(s: string): any } };
   // the page checks' own (templates/pagechecks/pagechecks.js), set in the page they draw and read back from it
-  __cb: any; __cbDated: any; __cbDatedObserver: any; __cbUsed: any; __cbLoose: any; __cbBlocked: any;
+  __cb: any; __cbDated: any; __cbDatedObserver: any; __cbUsed: any; __cbLoose: any; __cbBlocked: any; __cbTabbed: any; __cbTabId: any; __cbTabLook: any; __cbTabEl: any; __cbTabFirst: any;
 }
 // The settings' drawer keeps its own on the elements it draws: how a row hides, tidies and writes
 interface Element { __setHide?: any; __setShow?: any; __setTidy?: any; __setWrite?: any; }

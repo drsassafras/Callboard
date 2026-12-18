@@ -374,11 +374,12 @@ function barCounts(bar) {
 // (Push, Restart), which never wait on the checks. busy(): any of them under way; busy(slot): that slot's.
 /** @param {string} slot */
 function busy(slot) { const jobs = (VIEW && VIEW.jobs) || {}; return Object.keys(jobs).some(s => (!slot || s === slot) && jobs[s] && jobs[s].running); }
-/** @param {string} label @param {() => any} fn @param {boolean | undefined} [pri] @param {string | undefined} [slot] */
-function runBtn(label, fn, pri, slot) {   // (slot: the checks', unless it's the remote's)
-  return h("button", {class: "btn" + (pri ? " pri" : ""), disabled: busy(slot || "checks") ? true : null, onclick: async (/** @type {On<MouseEvent>} */ e) => {
+// (held: whether it's greyed, where that isn't its slot being busy — a fix, which waits its turn behind the checks)
+/** @param {string} label @param {() => any} fn @param {boolean | undefined} [pri] @param {string | undefined} [slot] @param {boolean | undefined} [held] */
+function runBtn(label, fn, pri, slot, held) {   // (slot: the checks', unless it's the remote's)
+  return h("button", {class: "btn" + (pri ? " pri" : ""), disabled: (held === undefined ? busy(slot || "checks") : held) ? true : null, onclick: async (/** @type {On<MouseEvent>} */ e) => {
     e.target.disabled = true;
-    try { const got = await fn(); toast("Started: " + got.what); void poll(); } catch (err) { toast(errText(err), true); e.target.disabled = false; }
+    try { const got = await fn(); toast((got.queued ? "Waiting its turn: " : "Started: ") + got.what); void poll(); } catch (err) { toast(errText(err), true); e.target.disabled = false; }
   }}, label);
 }
 // A block whose tool serves a page of its own (devui.py's TOOL_PAGES: the Wardrobe's review page): its button, always
@@ -405,12 +406,15 @@ function pageBtn(b, pri) {
 // A block whose tool can put right what it found (devui.py's TOOL_ACTIONS: Shared Code's Sync and check): its button,
 // in the checks' slot as Run again's is — always on its page; lit, with how many, when the block's last line says there's
 // something it would put right, and then on its hub card too, in Run again's place (it runs the block again itself).
-// Pressed, the fix runs and then the block again; a fix that wrote nothing says why on the block's page.
+// Pressed, the fix runs and then the block again; a fix that wrote nothing says why on the block's page. Pressed while a
+// run of the checks is under way, it isn't greyed: it waits its turn and runs as soon as they end (devui.py's
+// after_checks), greyed only while it waits or runs.
 /** @param {Row} b */
 function fixes(b) { return !!b.acts && b.acts.waits === true; }
 /** @param {Row} b @param {boolean} pri */
 function actBtn(b, pri) {
-  return runBtn(b.acts.label + (fixes(b) && b.acts.count ? " (" + b.acts.count + ")" : ""), () => api("/api/act", {id: b.id}), pri);
+  return runBtn(b.acts.label + (fixes(b) && b.acts.count ? " (" + b.acts.count + ")" : "") + (b.acts.queued ? " · waiting its turn" : ""),
+    () => api("/api/act", {id: b.id}), pri, "checks", !!(b.acts.running || b.acts.queued));
 }
 
 // ---------------------------------------------------------------- the pages
@@ -494,21 +498,27 @@ function swap(el, made) {
 // Integrations page's search) or a row just clicked would be dropped from under the person, the focus gone to the body —
 // and the letters still being typed then taken for the pages' keys, off to another page. Whatever draws the page again
 // (a search's own typing, a read the server answers, the poll once the server's back), the same element of the new
-// page, found by its id, else its data-place, is given the focus back, the caret and selection where they were.
+// page, found by its id, else its data-place, else as the same kind of element saying the same words (and which of
+// those it was), is given the focus back, the caret and selection where they were — a button reached by Tab too, so a
+// person using the keyboard isn't sent back to the top of the page each time it updates (the page checks' focus_holds).
 /** @param {Field} main */
 function inUse(main) {
   const a = /** @type {Field | null} */ (document.activeElement);
   if (!a || a === main || !main.contains(a)) return null;
+  const said = sayingOf(a), nth = [...main.querySelectorAll(a.tagName)].filter((x) => sayingOf(x) === said).indexOf(a);
   const key = a.id ? "#" + CSS.escape(a.id) : a.dataset && a.dataset.place ? '[data-place="' + CSS.escape(a.dataset.place) + '"]' : "";
-  if (!key) return null;
+  if (!key && said === a.tagName + "|") return null;   // (nothing to find it again by: no id, no place, no words)
   let start = /** @type {number|null} */ (null), end = /** @type {number|null} */ (null), dir = /** @type {SelectionDirection|undefined} */ (undefined);
   try { start = a.selectionStart; end = a.selectionEnd; dir = a.selectionDirection || undefined; } catch { /* (a field with no caret: a checkbox, a number) */ }
-  return {el: a, main, key, value: "value" in a ? a.value : null, start, end, dir};
+  return {el: a, main, key, said, nth, tag: a.tagName, value: "value" in a ? a.value : null, start, end, dir};
 }
+// (an element as the page says it: what kind it is, and its words)
+/** @param {Element} el */
+function sayingOf(el) { return el.tagName + "|" + (el.getAttribute("aria-label") || el.textContent || "").replace(/\s+/g, " ").trim(); }
 /** @param {ReturnType<typeof inUse>} had */
 function useAgain(had) {
   if (!had || had.el.isConnected) return;   // (the same element still there: nothing was lost)
-  const el = /** @type {Field | null} */ (had.main.querySelector(had.key));
+  const el = /** @type {Field | null} */ (had.key ? had.main.querySelector(had.key) : [...had.main.querySelectorAll(had.tag)].filter((x) => sayingOf(x) === had.said)[had.nth] || null);
   if (!el || el === document.activeElement) return;
   el.focus({preventScroll: true});
   if (had.start !== null && had.start !== undefined && "value" in el && el.value === had.value)
@@ -825,7 +835,8 @@ function tally() {
 function liveLine() {
   const jobs = Object.values(VIEW.jobs || {}).filter(Boolean), remote = installed("tour") ? (VIEW.jobs || {}).remote : null;   // (with a Tour, the push or restart under way is said on its card)
   const going = jobs.filter(j => j.running && j !== remote).map(j => j.what);
-  if (going.length) return h("div", {class: "banner bn-testing"}, h("span", {class: "light l-testing"}), "Running " + going.join(" and ") + "…");
+  const next = (VIEW.queued || []).length ? " Then " + VIEW.queued.join(", and ") + "." : "";   // (what waits its turn: a fix pressed meanwhile, a block checked again)
+  if (going.length) return h("div", {class: "banner bn-testing"}, h("span", {class: "light l-testing"}), "Running " + going.join(" and ") + "…" + next);
   if (VIEW.live) return h("div", {class: "banner bn-testing"}, h("span", {class: "light l-testing"}), "A run is under way: " + ((VIEW.live.header || [])[0] || VIEW.live.kind));
   const failed = jobs.find(j => j.rc !== null && j.rc !== undefined && j.rc !== 0);
   if (failed)

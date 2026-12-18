@@ -1970,8 +1970,9 @@ class UITests(unittest.TestCase):
         """A block whose tool can put right what it found (devui.py's TOOL_ACTIONS: Shared Code's Sync and check) has a
         button for it in the view, lit with how many while its last line says copies are out of step. Pressed, the
         tool's own command (its cmd and sync) runs in the project, then the block again (callboard --only shared); one
-        that writes nothing, saying why, is kept to show on the block's page and the block isn't run again; never while
-        a run of the checks is under way. A block with no fix of its own has none."""
+        that writes nothing, saying why, is kept to show on the block's page and the block isn't run again. Pressed while a
+        run of the checks is under way, it isn't refused (its button greyed until they end): it waits its turn, said so,
+        and runs as soon as they end. A block with no fix of its own has none."""
         from callboard import devui
         project = tempfile.mkdtemp(dir=TMP)
         _toml(project, unit="echo 1 test passed", shared="callboard tool shared")
@@ -1983,7 +1984,7 @@ class UITests(unittest.TestCase):
         data = devui.Data(runs=runs, root=project, script="/bin/true")
         blocks = {b["id"]: b for b in data.view()["blocks"]}
         self.assertNotIn("acts", blocks["unit"])
-        self.assertEqual(blocks["shared"]["acts"], {"label": "Sync and check", "what": "the sync", "running": False, "said": "", "waits": True, "count": 2})
+        self.assertEqual(blocks["shared"]["acts"], {"label": "Sync and check", "what": "the sync", "running": False, "queued": False, "said": "", "waits": True, "count": 2})
         ran: list = []
         real = devui.subprocess.run
 
@@ -2007,16 +2008,68 @@ class UITests(unittest.TestCase):
             for sid in ("unit", "nope", ""):
                 with self.assertRaises(ValueError):
                     data.act({"id": sid})
-            data.jobs["checks"].proc = mock.Mock(poll=lambda: None)   # (a run of the checks under way: not while it runs)
+            ended: list = [None]
+            data.jobs["checks"].proc = mock.Mock(poll=lambda: ended[0], returncode=0)   # (a run of the checks under way: it waits its turn)
             data.jobs["checks"].what = "the checks"
-            with self.assertRaisesRegex(ValueError, "the checks is still running"):
-                data.act({"id": "shared"})
+            started.clear()
+            with mock.patch.object(devui, "QUEUED", 0.01):
+                got = data.act({"id": "shared"})
+                self.assertEqual(got, {"ok": True, "what": "the sync, then shared again, once the checks ends", "queued": True})
+                self.assertEqual(data.act({"id": "shared"})["already"], True)   # (pressed again: one waiting is enough)
+                view = data.view()
+                self.assertTrue(view["blocks"][1]["acts"]["queued"])
+                self.assertEqual(view["queued"], ["the sync, then shared again, once the checks ends"])
+                time.sleep(0.1)
+                self.assertEqual(started, [])   # (not while the checks run)
+                ended[0] = 0   # (the checks end: its turn)
+                for _ in range(200):
+                    if started:
+                        break
+                    time.sleep(0.01)
+                self.assertEqual(started[-1][0][-2:], ["--only", "shared"])
+                for _ in range(200):
+                    if not data.queued:
+                        break
+                    time.sleep(0.01)
+                self.assertFalse(data.view()["blocks"][1]["acts"]["queued"])
+            with self.assertRaises(devui.Busy):   # (its turn come, and another took the slot first: refused, to wait again)
+                ended[0] = None
+                data.act({"id": "shared"}, wait=False)
         page = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
         self.assertIn('api("/api/act", {id: b.id})', page)
         self.assertIn('b.acts ? actBtn(b, fixes(b)) : null, runBtn("Run again"', page)   # (its page's top: always, lit while copies are out of step)
         self.assertIn('fixes(b) ? actBtn(b, true) : null, waitsOnYou(b) || fixes(b) ? null : runBtn("Run again"', page)   # (its hub card: in Run again's place, lit)
         self.assertIn('"/api/act": data.act', _read(os.path.join(DEVLIB, "devui.py"), encoding="utf-8"))
         self.assertIsNotNone(re.match(devui.TOOL_ACTIONS["shared"]["count"], "1 shared copy not as its source keeps it: a"))
+        self.assertIn('pri, "checks", !!(b.acts.running || b.acts.queued))', page)   # (greyed only while it waits or runs, never for the checks)
+
+    def test_a_tool_page_with_nothing_left_has_its_block_checked_again(self):
+        """A block's tool page opened from the UI (the Wardrobe's review page) is told where to say it has nothing left
+        for you (REVIEWED); once it has (every look approved), the UI checks the block again (callboard --only <block>)
+        with no press, so its light goes green — waiting its turn behind a run of the checks — the run saying who asked."""
+        from callboard import devui
+        runs = tempfile.mkdtemp(dir=TMP)
+        data = devui.Data(runs=runs, root=tempfile.mkdtemp(dir=TMP), script="/bin/true")
+        data.pages["style"] = devui.Job("page")
+        started: list = []
+        with mock.patch.object(devui.Data, "start", lambda self, args, what, slot="checks": started.append((args, what)) or {"ok": True, "what": what}), \
+                mock.patch.object(devui, "QUEUED", 0.01):
+            data.view()
+            time.sleep(0.05)
+            self.assertEqual(started, [])   # (nothing said: nothing run)
+            with open(data.reviewed_file("style"), "w", encoding="utf-8") as fh:
+                json.dump({"by": "the review page", "approved": 3}, fh)
+            data.view()
+            for _ in range(200):
+                if started:
+                    break
+                time.sleep(0.01)
+            self.assertEqual(started[-1][0][-2:], ["--only", "style"])
+            self.assertEqual(started[-1][1], "style again, as the review page asked (3 approved just now)")
+            self.assertFalse(os.path.exists(data.reviewed_file("style")))   # (taken once)
+        self.assertIn('**{REVIEWED: self.reviewed_file(sid)}', _read(os.path.join(DEVLIB, "devui.py"), encoding="utf-8"))
+        self.assertEqual(devui.REVIEWED, "CALLBOARD_REVIEWED")
+        self.assertIn('os.environ.get("CALLBOARD_REVIEWED", "")', _read(os.path.join(DEVLIB, "style.py"), encoding="utf-8"))
 
     def test_the_project_name_switches_to_another_projects_ui(self):
         """Pressed, the project's name lists every project callboard knows of on this computer (/api/projects): those the
@@ -2686,14 +2739,15 @@ const tick = async () => { const now = later; later = []; now.forEach(([fn]) => 
         script = html[html.index("function inUse(main) {"):html.index("// Each box a person opened or shut")]
         js = r"""
 global.CSS = {escape: (s) => s};
-const el = (attrs) => Object.assign({isConnected: true, dataset: {}, id: "", focus() { document.activeElement = this; }}, attrs);
+const el = (attrs) => Object.assign({isConnected: true, dataset: {}, id: "", tagName: "DIV", textContent: "", getAttribute() { return null; }, focus() { document.activeElement = this; }}, attrs);
 const field = (id, value, at) => el({id, value, selectionStart: at, selectionEnd: at, selectionDirection: "none",
   setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; }});
 global.document = {activeElement: null};
 """ + script + r"""
 const out = {};
 let now = {};
-const main = {contains: (x) => !!x && x.isConnected, querySelector: (k) => now[k] || null};
+let drawn = [];
+const main = {contains: (x) => !!x && x.isConnected, querySelector: (k) => now[k] || null, querySelectorAll: (tag) => drawn.filter((x) => x.tagName === tag)};
 const old = field("catq", "callb", 3); document.activeElement = old;
 const had = inUse(main);
 old.isConnected = false; const made = field("catq", "callb", 5); now = {"#catq": made};   // (drawn anew: the caret at its end)
@@ -2704,12 +2758,15 @@ const had2 = inUse(main); row.isConnected = false; const row2 = el({dataset: {pl
 useAgain(had2); out.row = document.activeElement === row2;
 const same = field("catq", "x", 1); document.activeElement = same; const had3 = inUse(main); now = {"#catq": field("catq", "x", 1)};
 useAgain(had3); out.kept = document.activeElement === same;   // (not drawn anew: left as it is)
+const btn = el({tagName: "BUTTON", textContent: "Run again"}); drawn = [el({tagName: "BUTTON", textContent: "Run"}), btn]; document.activeElement = btn;   // (a button reached by Tab: no id, no place)
+const had4 = inUse(main); btn.isConnected = false; const btn2 = el({tagName: "BUTTON", textContent: "Run again"}); drawn = [el({tagName: "BUTTON", textContent: "Run"}), btn2];
+useAgain(had4); out.button = document.activeElement === btn2;   // (found again by its words: the keyboard's place kept)
 document.activeElement = el({}); out.none = inUse(main);   // (nothing to find it again by)
 console.log(JSON.stringify(out));
 """
         got = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=60)
         self.assertEqual(got.returncode, 0, got.stderr)
-        self.assertEqual(json.loads(got.stdout), {"search": [True, 3], "row": True, "kept": True, "none": None})
+        self.assertEqual(json.loads(got.stdout), {"search": [True, 3], "row": True, "kept": True, "button": True, "none": None})
         hide = html[html.index('addEventListener("pagehide"'):html.index("(function scrollBack(y)")]
         self.assertIn('if (WHERE === "integrations" && CONFIG && !CONFIG.error) sessionStorage.setItem("callboard.config"', hide)
         self.assertIn("CONFIG = kept.config; askConfig(true, true);", hide)
@@ -4562,7 +4619,7 @@ class TemplateTests(unittest.TestCase):
             fh.write('[config]\nversion = 2\n\n[templates.pagechecks.checks]\nsteady_clicks = "nothing on the page opens or closes"\nnot_a_check = "x"\n')
         st = templates.state(root, "pagechecks")
         self.assertEqual(st["state"], "current")
-        self.assertEqual(len(st["unexplained"]), 97)   # (95 left out by its probes, info_popovers by its skip — steady_clicks has its reason — and a check it hasn't got)
+        self.assertEqual(len(st["unexplained"]), 101)   # (99 left out by its probes, info_popovers by its skip — steady_clicks has its reason — and a check it hasn't got)
         self.assertIn("tests/pagechecks.json leaves info_popovers out (skip) with no reason: say why in callboard.toml [templates.pagechecks.checks]", st["unexplained"])
         self.assertNotIn("steady_clicks", " ".join(st["unexplained"][:-1]))
         self.assertIn("[templates.pagechecks.checks] not_a_check: Page checks has no such check", st["unexplained"][-1])
@@ -10552,6 +10609,45 @@ class CatalogTests(unittest.TestCase):
             self.assertIn(said, probes)
         self.assertNotIn("info_paragraphs", _hit(re.search(r"const PROBE_SEVERITY = \{[^}]*\}", probes)).group(0))   # (an error: a test fails on it)
 
+    def test_the_page_checks_find_what_a_keyboard_a_phone_and_less_motion_cant_use(self):
+        """keyboard_reach, focus_visible, narrow_fits and motion_reduced, on a page drawn in Chromium: a button past a
+        field that keeps the focus from moving on (a keyboard trap) isn't reached by Tab, a button whose focus is drawn
+        away shows none, a box wider than 320px runs past a phone's side (one inside a box that scrolls sideways
+        doesn't), and a spinner that turns over and over where less motion is asked is found (one that stops then isn't).
+        Each left out by --skip, nothing of it is said."""
+        needs(command="node")()
+        needs(tool="pages")()
+        from callboard import checks
+        folder, why = checks.packages("pages")
+        if folder is None:
+            self.fail(f"the page checks didn't run: {why}")
+        page_html = ('<!doctype html><html lang="en"><head><style>#plain:focus{outline:none}'
+                     '@keyframes turn{to{transform:rotate(1turn)}}.spin{display:inline-block;animation:turn 1s linear infinite}'
+                     '@media (prefers-reduced-motion: reduce){.calm{animation:none}}</style></head><body>'
+                     '<button>Before</button><button id="plain">Plain</button>'
+                     '<div style="width:500px">Wide</div><div style="overflow-x:auto"><div style="width:600px">Scrolls</div></div>'
+                     '<span class="spin">Spinner</span><span class="spin calm">Calm</span>'
+                     '<input aria-label="Trap" onkeydown="if (event.key === \'Tab\') event.preventDefault()"><button>Trapped</button>'
+                     '</body></html>')
+        probes = ["keyboard_reach", "focus_visible", "narrow_fits", "motion_reduced"]
+        with tempfile.TemporaryDirectory() as tmp:
+            page = os.path.join(tmp, "page.html")
+            with open(page, "w", encoding="utf-8") as fh:
+                fh.write(page_html)
+            plan = os.path.join(tmp, "plan.json")
+            with open(plan, "w", encoding="utf-8") as fh:
+                json.dump({"pages": [{"url": "file://" + page, "label": "page"}], "probes": probes}, fh)
+            env = dict(os.environ, NODE_PATH=os.pathsep.join(p for p in (os.path.join(folder, "node_modules"), os.environ.get("NODE_PATH", "")) if p))
+            js = os.path.join(DEVLIB, "templates", "pagechecks", "pagechecks.js")
+            got = subprocess.run(["node", js, plan, "--json"], capture_output=True, text=True, timeout=300, env=env)
+            left = subprocess.run(["node", js, plan, "--json", "--skip=" + ",".join(probes)], capture_output=True, text=True, timeout=300, env=env)
+        self.assertEqual([f for f in json.loads(left.stdout)["findings"] if f["code"] in probes], [], left.stdout)
+        said = json.loads(got.stdout)
+        self.assertNotIn("error", said, said)
+        found = sorted((f["code"], _hit(re.match(r'"(\w+)', f["message"])).group(1)) for f in said["findings"])
+        self.assertEqual(found, [("focus_visible", "Plain"), ("keyboard_reach", "Trapped"), ("motion_reduced", "Spinner"), ("narrow_fits", "Wide")], said)
+        self.assertTrue(all(f["severity"] == "error" for f in said["findings"]), said)
+
     def test_the_page_checks_find_a_bubble_that_runs_its_parts_together(self):
         """info_paragraphs, on a page drawn in Chromium: a bubble whose parts are each a labeled paragraph passes; one
         that runs them together, has a paragraph with no label, a label with no colon, or a sentence with no capital
@@ -12076,7 +12172,8 @@ ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 
     def test_my_standard_and_shared_code_are_catalogue_entries(self):
         """My standard (the coder's minimum config, checked: ``short``, ``missing``) and Shared Code (the code copied in
-        from one source and kept in step: ``test_missing``, ``test_edited``, ``test_behind``, ``test_uncommitted``, ``no_reason``) are two
+        from one source and kept in step: ``test_missing``, ``test_edited``, ``test_behind``, ``test_uncommitted``, ``no_reason``, and
+        ``auto_sync``, its sync by itself, off in the starter) are two
         ordinary entries of the catalogue, ticked into callboard.toml with the starter's rules and held to what a file says
         at each gate. Theme Kit is no entry of its own: it's one of Shared Code's sources. Nothing brings either unasked:
         no row of callboard's own, no level in the code, none written into a new standard."""
@@ -12088,7 +12185,7 @@ ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
         self.assertEqual((known["shared"]["kind"], known["shared"]["cmd"]), ("shared", "callboard tool shared"))
         self.assertNotIn("themekit", known)
         self.assertEqual(set(standard.SCHEMA.settings), {"short", "missing"})
-        self.assertEqual(set(shared.SCHEMA.settings), {"test_missing", "test_edited", "test_behind", "test_uncommitted", "no_reason"})
+        self.assertEqual(set(shared.SCHEMA.settings), {"test_missing", "test_edited", "test_behind", "test_uncommitted", "no_reason", "auto_sync"})
         self.assertEqual((policy.KIND_FILES["shared"], policy.KIND_FILES["mystandard"]), ("callboard/shared.py", "callboard/standard.py"))
         self.assertNotIn("themekit", policy.KIND_FILES)
         with open(os.path.join(DEVLIB, "starter.toml"), "rb") as fh:
@@ -21599,7 +21696,8 @@ class WardrobeEdgeTests(unittest.TestCase):
         before = signal.getsignal(signal.SIGTERM)
         self.addCleanup(signal.signal, signal.SIGTERM, before)
         log = os.path.join(folder, "review.log")
-        with self.at(folder, style), mock.patch.object(style, "feeding", lambda: True), _person(style):
+        told = os.path.join(folder, "ui-page-style.reviewed")   # (the callboard UI that opened it: told once everything's approved)
+        with self.at(folder, style, CALLBOARD_REVIEWED=told), mock.patch.object(style, "feeding", lambda: True), _person(style):
             rc, out = _told(style.review, terminal="", open_browser=False, ready=page, log=log, step=True, gone=(0.2, 0.6))
             left = style.pending()
         with self.assertRaises(KeyboardInterrupt):   # (Enter on the board's step: SIGTERM, which ends it as Ctrl-C would)
@@ -21613,6 +21711,7 @@ class WardrobeEdgeTests(unittest.TestCase):
         said = _read(log, encoding="utf-8")
         self.assertIn("  approved ", said)
         self.assertIn("Every look is in the style guide. Commit style-guide.json, and the files as they are now.", said)
+        self.assertEqual(json.loads(_read(told, encoding="utf-8")), {"by": "the review page", "approved": 7})   # (who opened it told: it checks Wardrobe again)
         with self.at(folder, style):
             self.assertIn("app/web/logo-dark.svg", style.load_guide()["files"])   # (all of it approved: the app as it is now is the next Before)
         # (a look whose code changed since the sample isn't approved from it)
@@ -25033,6 +25132,109 @@ class SharedEdgeTests(unittest.TestCase):
             rc, said = self.shared(folder)
             self.assertEqual(rc, 0, said)
         self.assertEqual(templates.state(folder, "pagechecks")["state"], "opted_out")
+
+    def test_auto_sync_writes_copies_out_of_step_unless_wardrobe_has_looks_waiting(self):
+        """[shared] auto_sync: the check syncs by itself, as Dependencies moves a patch release — each copy out of step
+        written, and a warning saying so — but never while Wardrobe has a look waiting for approval (the project's own,
+        or Dionysus's for a theme kit), nor where it can't be asked: then nothing written, and a warning saying why."""
+        from callboard import shared, templates, themekit
+        folder = self.project()
+        path = os.path.join(folder, "callboard.toml")
+        text = _read(path, encoding="utf-8")
+        self.assertIn("auto_sync = false\n", text)   # (the starter's, at dev)
+        # (off, as every project has it till a file turns it on: nothing written, and Wardrobe never asked)
+        with mock.patch.object(themekit, "waiting") as asked:
+            rc, said = self.shared(folder)
+        asked.assert_not_called()
+        self.assertEqual((rc, "synced by itself" in said), (4, False), said)
+        self.assertEqual(templates.state(folder, "pagechecks")["state"], "missing")
+        _write(folder, "callboard.toml", text.replace("auto_sync = false\n", "auto_sync = true\n", 1))
+        # (a look waiting for approval in Wardrobe: nothing synced, said as a warning with the review to approve it in)
+        with mock.patch.object(themekit, "waiting", return_value=["new: .board{color:red}"]) as asked:
+            rc, said = self.shared(folder)
+        asked.assert_called_once_with(folder)   # (the project's own: it keeps no theme kit, so Dionysus isn't asked)
+        self.assertEqual(rc, 4, said)
+        self.assertIn("warning: shared code not synced by itself: 1 look waiting for approval in Wardrobe, and no look is synced in "
+                      "before it's approved (new: .board{color:red} (here)) (approve it first: 'callboard tool style review')", said)
+        self.assertEqual(templates.state(folder, "pagechecks")["state"], "missing")
+        # (Wardrobe that can't be asked: nothing synced either, and why)
+        with mock.patch.object(themekit, "waiting", side_effect=themekit.KitError("it timed out")):
+            rc, said = self.shared(folder)
+        self.assertEqual(rc, 4, said)
+        self.assertIn("warning: shared code not synced by itself: Wardrobe here couldn't be asked about the looks waiting for approval: it timed out", said)
+        self.assertEqual(templates.state(folder, "pagechecks")["state"], "missing")
+        # (sync itself writing nothing — a change not committed it won't write over: said, and the copies held as ever)
+        with mock.patch.object(themekit, "waiting", return_value=[]), mock.patch.object(shared, "sync", return_value=1):
+            rc, said = self.shared(folder)
+        self.assertEqual(rc, 4, said)
+        self.assertIn("warning: shared code not synced by itself: sync wrote nothing (above)", said)
+        # (nothing waiting: written by itself, said as a warning, and checked again as written — current)
+        with mock.patch.object(themekit, "waiting", return_value=None):   # (a project with no style guide: nothing waits)
+            rc, said = self.shared(folder)
+        self.assertEqual(rc, 0, said)
+        self.assertIn("warning: shared code synced by itself ([shared] auto_sync): 1 shared copy written as its source keeps it: "
+                      "Page checks (pagechecks) (look at them and commit them to keep them)", said)
+        self.assertIn("1 shared copy current", said)
+        self.assertEqual(templates.state(folder, "pagechecks")["state"], "current")
+        # (all current: nothing to sync, so Wardrobe isn't asked)
+        with mock.patch.object(themekit, "waiting") as asked:
+            rc, said = self.shared(folder)
+        asked.assert_not_called()
+        self.assertEqual((rc, "synced by itself" in said), (0, False), said)
+
+    def test_auto_sync_asks_dionysus_wardrobe_too_for_a_theme_kit(self):
+        """A theme kit carries Dionysus's looks: auto_sync asks Wardrobe there as well as here, and names where each
+        look waits; with no Dionysus checkout, only the project's own is asked."""
+        from callboard import shared, themekit
+        src = self.dionysus()
+        root = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        answers = {root: [], src: ["changed: --bg", "new: .vine", "new: .grape", "gone: .spot"]}
+        with mock.patch.object(themekit, "waiting", side_effect=lambda f: answers[f]):
+            self.assertEqual(shared.looks_waiting(root, src), ["changed: --bg (in Dionysus)", "new: .vine (in Dionysus)", "new: .grape (in Dionysus)", "gone: .spot (in Dionysus)"])
+            self.assertEqual(shared.looks_waiting(root, ""), [])
+        with mock.patch.object(themekit, "waiting", side_effect=themekit.KitError("no answer")), self.assertRaises(themekit.KitError) as e:
+            shared.looks_waiting(root, src)
+        self.assertEqual(str(e.exception), "Wardrobe here couldn't be asked about the looks waiting for approval: no answer")
+        # (a kit behind Dionysus, with looks waiting there: nothing written, the first three named)
+        folder = self.project()
+        with open(os.path.join(folder, "callboard.toml"), "a", encoding="utf-8") as fh:
+            fh.write('\n[templates.pagechecks]\nopt_out = "a command-line tool"\n')
+        _write(folder, "callboard.toml", _read(os.path.join(folder, "callboard.toml"), encoding="utf-8").replace("auto_sync = false\n", "auto_sync = true\n", 1))
+        kit = os.path.join(folder, "web", "theme")
+        themekit.sync(kit, src)
+        _write(src, "dionysus/web/app.css", '@font-face{font-family:"A";src:url(/static/fonts/a.woff2)}\nbody{color:red}\n')
+        _git_in(src, "commit", "-qam", "two")
+        answers = {folder: [], src: answers[src]}
+        with mock.patch.object(themekit, "waiting", side_effect=lambda f: answers[f]):
+            rc, said = self.shared(folder, CALLBOARD_THEMES_FROM=src)
+        self.assertEqual(rc, 4, said)
+        self.assertIn("4 looks waiting for approval in Wardrobe, and no look is synced in before it's approved (changed: --bg (in Dionysus); "
+                      "new: .vine (in Dionysus); new: .grape (in Dionysus); and 1 more) (approve them first: 'callboard tool style review')", said)
+        self.assertEqual(themekit.behind(kit, src) != [], True)
+        # (approved there: the kit written by itself, from Dionysus as committed)
+        answers[src] = []
+        with mock.patch.object(themekit, "waiting", side_effect=lambda f: answers[f]):
+            rc, said = self.shared(folder, CALLBOARD_THEMES_FROM=src)
+        self.assertEqual(rc, 0, said)
+        self.assertIn("Theme kit (web/theme): written: static/app.css", said)
+        self.assertIn("warning: shared code synced by itself ([shared] auto_sync): 1 shared copy written as its source keeps it: Theme kit (web/theme)", said)
+        self.assertTrue(_read(os.path.join(kit, "static", "app.css"), encoding="utf-8").endswith("body{color:red}\n"))
+
+    def test_waiting_asks_the_projects_own_wardrobe(self):
+        """themekit.waiting runs Wardrobe's check in the folder as its own project: None where it keeps no web files,
+        and why where it can't be asked."""
+        from callboard import themekit
+        src = self.dionysus()
+        self.assertIsNone(themekit.waiting(src))
+        with mock.patch.object(themekit.subprocess, "run", side_effect=OSError("no python")), self.assertRaises(themekit.KitError) as e:
+            themekit.waiting(src)
+        self.assertEqual(str(e.exception), "no python")
+        with mock.patch.object(themekit.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "Traceback\nImportError: style\n")), \
+                self.assertRaises(themekit.KitError) as e:
+            themekit.waiting(src)
+        self.assertEqual(str(e.exception), "ImportError: style")
+        with mock.patch.object(themekit.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, '["new: .x"]\n', "")):
+            self.assertEqual(themekit.waiting(src), ["new: .x"])
 
     def test_sync_brings_each_theme_kit_back_in_step(self):
         from callboard import policy, shared, themekit

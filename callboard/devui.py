@@ -220,6 +220,11 @@ TOOL_PAGES = {"style": {"label": "Review looks", "what": "the review page", "arg
 TOOL_ACTIONS = {"shared": {"label": "Sync and check", "what": "the sync", "args": "sync",
                            "count": r"(\d+) shared cop(?:y|ies) not as"}}   # (callboard/shared.py's check: its facts)
 ACTING = 300.0   # (seconds a tool's fix is given before it's given up on)
+QUEUED = 0.5   # (seconds between looks at the checks' slot, for a fix or a block's check waiting its turn: Data.after_checks)
+# The file a block's tool page is told to write once it has nothing left for you (the Wardrobe's review page, every look
+# approved: callboard/style.py's review): the UI that opened it then checks the block again, so its light goes green
+# without anyone pressing Run again — and says who asked for that run (Data.reviewed).
+REVIEWED = "CALLBOARD_REVIEWED"
 
 
 def waits_on_you(block: dict, spec: dict) -> dict:
@@ -281,6 +286,10 @@ class Adopted:
         self.send_signal(signal.SIGKILL)
 
 
+class Busy(ValueError):
+    """A run asked for while its slot (or a block's fix) is still at work: one waiting its turn tries again (after_checks)."""
+
+
 class Job:
     """One slot's run of callboard started here: its process (while it runs, and after: its exit), what it is, its log."""
 
@@ -333,6 +342,7 @@ class Data:
         self.pages: dict[str, Job] = {}   # (each block's tool page opened from here: TOOL_PAGES, its own process)
         self.acting = ""   # (the block whose fix runs now, from its button: TOOL_ACTIONS; one at a time, in the checks' slot)
         self.acted: dict[str, str] = {}   # (what a block's fix said when it wrote nothing, or failed: shown on its page until it's pressed again)
+        self.queued: dict[str, str] = {}   # (what waits its turn for the checks' slot, by its key: a fix pressed while they run, a block to check again)
         self.lock = threading.Lock()
         self.wanted = ""   # (a block the board asked the page to show, not yet taken)
         self.wanted_seen: tuple | None = None   # (the board's "wanted" file as last taken: its inode, time and size)
@@ -411,11 +421,13 @@ class Data:
             if block["id"] in acts:
                 spec = TOOL_ACTIONS[acts[block["id"]]["kind"]]
                 lit = waits_on_you(block, spec)
-                block["acts"] = {"label": spec["label"], "what": spec["what"], "running": self.acting == block["id"],
+                block["acts"] = {"label": spec["label"], "what": spec["what"], "running": self.acting == block["id"], "queued": f"act-{block['id']}" in self.queued,
                                  "said": self.acted.get(block["id"], ""), "waits": lit["waits"] is True and lit["count"] is not None, "count": lit["count"]}
         live = next((r for r in runs if r.live), None)
+        self.reviewed()
         with self.lock:
             jobs = {slot: {"what": j.what, "running": j.running(), "rc": j.rc()} for slot, j in self.jobs.items()}
+            queued = list(self.queued.values())
             wanted = ""
             if take:
                 wanted, self.wanted = self.wanted, ""
@@ -445,7 +457,7 @@ class Data:
                 "hub_key": str(plan.get("hub_key") or "h"), "letters": plan.get("letters") or {},
                 "started": base.started if base else None, "ended": (base.state or {}).get("ended") if base else None,
                 "live": {"run": live.name, "kind": live.kind, "header": (live.state or {}).get("header") or live.plan.get("header")} if live else None,
-                "blocks": blocks, "modules": mods, "jobs": jobs, "wanted": wanted, "history": [r.summary() for r in runs[:20]],
+                "blocks": blocks, "modules": mods, "jobs": jobs, "queued": queued, "wanted": wanted, "history": [r.summary() for r in runs[:20]],
                 "project": base.plan.get("project", ROOT) if base else ROOT}
 
     def not_run(self, blocks: list[dict]) -> list[dict]:
@@ -515,7 +527,7 @@ class Data:
         with self.lock:
             job = self.jobs[slot]
             if job.running():
-                raise ValueError(f"{job.what} is still running")
+                raise Busy(f"{job.what} is still running")
             os.makedirs(self.runs_dir, exist_ok=True)
             job.log = os.path.join(self.runs_dir, LOGS[slot])
             job.drawn = self.terminal is not None and not any(j.drawn and j.running() for j in self.jobs.values())
@@ -685,11 +697,63 @@ class Data:
             return {}
         return {i["id"]: i for i in ints if i.get("kind") in TOOL_ACTIONS and str(i.get("cmd") or "").strip()}
 
-    def act(self, q: dict) -> dict:
+    def after_checks(self, key: str, what: str, fn) -> dict:
+        """``fn`` (a block's fix, a block's check) once the checks' slot is free: asked for while a run of the checks or a
+        fix is at work, it waits its turn — by a thread of its own, started as soon as they end — rather than being
+        refused (its button greyed until they end). One per ``key``: asked again, it's said to be waiting already. What
+        the page is told: queued, and what."""
+        with self.lock:
+            if key in self.queued:
+                return {"ok": True, "what": self.queued[key], "queued": True, "already": True}
+            self.queued[key] = what
+
+        def turn():
+            while True:
+                while self.busy("checks") or self.acting:
+                    time.sleep(QUEUED)
+                with self.lock:
+                    self.queued.pop(key, None)
+                try:
+                    fn()
+                    return
+                except Busy:   # (another took the slot first: its turn again)
+                    with self.lock:
+                        self.queued[key] = what
+                except (ValueError, OSError):   # (a fix that wrote nothing: act keeps what it said, for its block's page)
+                    return
+        threading.Thread(target=turn, name=f"queued-{key}", daemon=True).start()
+        return {"ok": True, "what": what, "queued": True}
+
+    def reviewed_file(self, sid: str) -> str:
+        """Where a block's tool page, opened from here, says it has nothing left for you (REVIEWED)."""
+        return os.path.join(self.runs_dir, f"ui-page-{sid}.reviewed")
+
+    def reviewed(self) -> None:
+        """Each block whose tool page, opened from here, has told this UI it has nothing left for you (REVIEWED: the
+        Wardrobe's review page, every look approved) checked again (callboard --only <block>), so its light goes green
+        with no press — waiting its turn behind a run of the checks — the run saying who asked for it: its page."""
+        for sid in list(self.pages):
+            path = self.reviewed_file(sid)
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    told = json.load(fh)
+                os.remove(path)
+            except (OSError, ValueError):
+                continue
+            told = told if isinstance(told, dict) else {}
+            by = str(told.get("by") or "its page")
+            n = told.get("approved")
+            why = f"{n} approved just now" if isinstance(n, int) and n > 0 else "nothing left to approve"
+            self.after_checks(f"reviewed-{sid}", f"{sid} again, as {by} asked once everything was approved ({why})",
+                              lambda sid=sid, by=by, why=why: self.start([*self._mode({}), "--only", sid], f"{sid} again, as {by} asked ({why})"))
+
+    def act(self, q: dict, wait: bool = True) -> dict:
         """A block's fix (TOOL_ACTIONS), from its button: the tool's own command in the project (as its tool page's is
         started: open_page), waited for, then the block again (callboard --only <block>, as its Run again), in the
-        checks' slot — never while a run of the checks, or another fix, is under way. A fix that ends with anything but 0
-        (one that wrote nothing, and said why) is kept to show on the block's page, and the block isn't run again."""
+        checks' slot — never while a run of the checks, or another fix, is under way: pressed then, it waits its turn
+        (after_checks) and runs as soon as they end (``wait`` False: refused, Busy, as its turn comes and another took the
+        slot first). A fix that ends with anything but 0 (one that wrote nothing, and said why) is kept to show on the
+        block's page, and the block isn't run again."""
         sid = str(q.get("id") or "")
         got = self.tool_actions().get(sid)
         if got is None:
@@ -700,10 +764,14 @@ class Data:
         with self.lock:
             job = self.jobs["checks"]
             busy = job.what if job.running() else ""
-            if busy or self.acting:
-                raise ValueError(f"{busy or spec['what'].capitalize()} is still running")
-            self.acting = sid
-            self.acted.pop(sid, None)
+            if (busy or self.acting) and not wait:
+                raise Busy(f"{busy or spec['what'].capitalize()} is still running")
+            if not busy and not self.acting:
+                self.acting = sid
+                self.acted.pop(sid, None)
+        if busy or self.acting != sid:
+            return self.after_checks(f"act-{sid}", f"{spec['what']}, then {sid} again, once {busy or spec['what']} ends",
+                                     lambda: self.act(q, wait=False))
         try:
             env = {k: v for k, v in os.environ.items() if k not in ("CALLBOARD_PROGRESS", "CALLBOARD_STEP", "CALLBOARD_DETAIL")}
             env.update(home.env(), CALLBOARD_INTEGRATION=sid)
@@ -740,7 +808,7 @@ class Data:
         spec = TOOL_PAGES[got["kind"]]
         cmd = str(got["cmd"])[: -len(" check")] + " " + spec["args"]
         env = {k: v for k, v in os.environ.items() if k not in ("CALLBOARD_PROGRESS", "CALLBOARD_STEP")}
-        env.update(home.env(), CALLBOARD_INTEGRATION=sid)
+        env.update(home.env(), CALLBOARD_INTEGRATION=sid, **{REVIEWED: self.reviewed_file(sid)})   # (told when it has nothing left for you: reviewed)
         already = self._launch(sid, ["bash", "-c", cmd], self.root, os.path.join(self.runs_dir, f"ui-page-{sid}.log"), spec["what"], env)
         return {"ok": True, "what": spec["what"], "already": already}
 

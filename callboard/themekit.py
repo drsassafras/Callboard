@@ -136,37 +136,48 @@ def _worktree(src: str, into: str) -> tuple[str, str]:
     return commit, whole.hexdigest()
 
 
-# What the Wardrobe check asks of the Dionysus checkout, run there as its own project (its callboard.toml's [style]):
+# What the Wardrobe check asks of a checkout (Dionysus's, or a project's own), run there as its own project (its callboard.toml's [style]):
 # each look of it not in its style guide, through callboard/style.py's own problems(); null where it has no web files.
 _STYLE = ("import json\nfrom callboard import style\n"
           "print(json.dumps(style.problems() if style.WEB_REL else None))\n")
 
 
-def approved(src: str) -> None:
-    """Dionysus's looks, as they are in its checkout ``src``, held to its style guide (callboard/style.py, run there):
-    nothing said when every one is approved; a KitError saying which wait, or why it couldn't be asked, otherwise."""
+def waiting(folder: str) -> list[str] | None:
+    """Each look of the project in ``folder`` not in its style guide yet, as its own Wardrobe check says it
+    (callboard/style.py's problems(), run there as its own project): [] when Wardrobe has nothing waiting for approval,
+    None where it has no web files (no style guide to hold anything to). A KitError saying why, where it can't be asked."""
     from callboard import home
     env = {k: v for k, v in os.environ.items() if not k.startswith("CALLBOARD_")}
     env.update(home.env())
-    env.update({"CALLBOARD_PROJECT": src, "CALLBOARD_SAMPLE": "0"})
+    env.update({"CALLBOARD_PROJECT": folder, "CALLBOARD_SAMPLE": "0"})
     try:
-        got = subprocess.run([sys.executable, "-c", _STYLE], cwd=src, env=env, capture_output=True, text=True, timeout=300)
+        got = subprocess.run([sys.executable, "-c", _STYLE], cwd=folder, env=env, capture_output=True, text=True, timeout=300)
     except (OSError, subprocess.TimeoutExpired) as e:
-        raise KitError(f"Dionysus's style guide couldn't be asked about its uncommitted looks: {e}") from e
+        raise KitError(str(e)) from e
     last = (got.stdout.strip().splitlines() or [""])[-1]
     try:
-        waiting = json.loads(last) if got.returncode == 0 else ""
+        found = json.loads(last) if got.returncode == 0 else ""
     except ValueError:
-        waiting = ""
-    if waiting is None:
-        raise KitError("Dionysus has no style guide here to hold its uncommitted looks to: commit them there, or sync with --rev HEAD")
-    if not isinstance(waiting, list):
+        found = ""
+    if found is not None and not (isinstance(found, list) and all(isinstance(x, str) for x in found)):
         why = [x for x in (got.stderr + got.stdout).splitlines() if x.strip()][-1:] or ["no answer"]
-        raise KitError(f"Dionysus's style guide couldn't be asked about its uncommitted looks: {why[0].strip()}")
-    if waiting:
-        shown = "; ".join(waiting[:3]) + (f"; and {len(waiting) - 3} more" if len(waiting) > 3 else "")
-        raise KitError(f"{counted(len(waiting), 'look')} in Dionysus not in its style guide yet, so not in the kit: approve "
-                       f"{'it' if len(waiting) == 1 else 'them'} there first ('callboard tool style review'), or sync with --rev HEAD ({shown})")
+        raise KitError(why[0].strip())
+    return found
+
+
+def approved(src: str) -> None:
+    """Dionysus's looks, as they are in its checkout ``src``, held to its style guide (``waiting``, run there):
+    nothing said when every one is approved; a KitError saying which wait, or why it couldn't be asked, otherwise."""
+    try:
+        looks = waiting(src)
+    except KitError as e:
+        raise KitError(f"Dionysus's style guide couldn't be asked about its uncommitted looks: {e}") from e
+    if looks is None:
+        raise KitError("Dionysus has no style guide here to hold its uncommitted looks to: commit them there, or sync with --rev HEAD")
+    if looks:
+        shown = "; ".join(looks[:3]) + (f"; and {len(looks) - 3} more" if len(looks) > 3 else "")
+        raise KitError(f"{counted(len(looks), 'look')} in Dionysus not in its style guide yet, so not in the kit: approve "
+                       f"{'it' if len(looks) == 1 else 'them'} there first ('callboard tool style review'), or sync with --rev HEAD ({shown})")
 
 
 def _themes(tree: str):

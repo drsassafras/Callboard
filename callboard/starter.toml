@@ -276,6 +276,7 @@ test_edited = "fail"
 test_behind = "warn"
 test_uncommitted = "info"
 no_reason = "fail"
+auto_sync = false
 
 [shared.release]
 test_missing = "fail"

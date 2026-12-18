@@ -3068,6 +3068,16 @@ def review(out: str = SAMPLE, terminal: str = "screen", open_browser: bool = Tru
     left = sum(len(v) for v in compare(load_guide(guide_path)["looks"], looks()).values())
     print(f"Every look is in the style guide. Commit {GUIDE_REL}, and the files as they are now." if not left else
           f"{left} look{'s' if left != 1 else ''} still to approve. Commit {GUIDE_REL} with what you approved.")
+    told = os.environ.get("CALLBOARD_REVIEWED", "")
+    if told and not left:   # (opened from the callboard UI: it's told everything's approved, and checks Wardrobe again so its light goes green)
+        try:
+            with open(told + ".new", "w", encoding="utf-8") as fh:
+                json.dump({"by": "the review page", "approved": approved[0]}, fh)
+            os.replace(told + ".new", told)
+        except OSError as e:
+            print(f"The callboard UI couldn't be told to check again ({e}): press Run again on Wardrobe.", file=sys.stderr)
+    elif not left and not step and log is None:   # (at a terminal: nobody to tell, so it's said what turns the light green)
+        print(f"Check again to green-light it: '{REVIEW.removesuffix(" review")} check'.")
     if step and not left:   # (what the block says once its check again finds nothing waiting)
         said(f"{approved[0]} approved just now · commit {GUIDE_REL}" if approved[0] else
              f"every look approved · commit {GUIDE_REL}")
