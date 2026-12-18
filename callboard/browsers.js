@@ -5,12 +5,13 @@
 // together (more browsers to support is stricter, so no layer drops one another keeps). Printed, as JSON: {name:
 // {"browsers": ["chrome 131", …], "coverage": {region: percent of the people browsing there}, "error"}}.
 "use strict";
-require("./cli.js").front(process.argv.slice(2), "node callboard/browsers.js", "The target browsers, worked out (callboard/browsers.py runs this).",
+const cli = require("./cli.js");
+cli.front(process.argv.slice(2), "node callboard/browsers.js", "The target browsers, worked out (callboard/browsers.py runs this).",
   ["node callboard/browsers.js <job.json>     # each set's browsers and coverage, as JSON on stdout"]);
 const fs = require("fs");
 const path = require("path");
 const { createRequire } = require("module");
-const JOB = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const JOB = JSON.parse(fs.readFileSync(cli.needed(process.argv.slice(2), 0, "node callboard/browsers.js", "the job file"), "utf8"));
 const browserslist = createRequire(path.join(JOB.packages, "package.json"))("browserslist");
 const out = {};
 for (const [name, layers] of Object.entries(JOB.sets)) {

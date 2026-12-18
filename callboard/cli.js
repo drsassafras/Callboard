@@ -42,4 +42,12 @@ function front(args, prog, about, lines, options) {
   }
 }
 
-module.exports = { front, usage, version, MISUSE };
+// The script's argument at i in its command line (args), one it can't go on without: there, or said as misuse (exit 2)
+/** @param {string[]} args @param {number} i @param {string} prog @param {string} what @returns {string} */
+function needed(args, i, prog, what) {
+  const v = args[i];
+  if (v === undefined || v === "") { fs.writeSync(2, `${prog.split(" ").pop()}: ${what} is needed (see ${prog} --help)\n`); process.exit(MISUSE); }
+  return v;
+}
+
+module.exports = { front, usage, version, needed, MISUSE };

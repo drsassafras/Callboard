@@ -1962,9 +1962,61 @@ class UITests(unittest.TestCase):
                     data.open_page({"id": sid})
         page = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
         self.assertIn('api("/api/open-page", {id: b.id})', page)
-        self.assertIn('b.opens ? pageBtn(b, waitsOnYou(b)) : null, runBtn("Run again"', page)   # (its page's top: always, lit while it waits)
-        self.assertIn('b.opens ? pageBtn(b, waitsOnYou(b)) : null, waitsOnYou(b) ? null : runBtn("Run again"', page)   # (its hub card: in Run again's place while it waits)
+        self.assertIn('b.opens ? pageBtn(b, waitsOnYou(b)) : null, b.acts ? actBtn(b, fixes(b)) : null, runBtn("Run again"', page)   # (its page's top: always, lit while it waits)
+        self.assertIn('b.opens ? pageBtn(b, waitsOnYou(b)) : null, fixes(b) ? actBtn(b, true) : null, waitsOnYou(b) || fixes(b) ? null : runBtn("Run again"', page)   # (its hub card: in Run again's place while it waits)
         self.assertIn('"/api/open-page": data.open_page', _read(os.path.join(DEVLIB, "devui.py"), encoding="utf-8"))
+
+    def test_a_block_whose_tool_puts_right_what_it_found_has_a_button(self):
+        """A block whose tool can put right what it found (devui.py's TOOL_ACTIONS: Shared Code's Sync and check) has a
+        button for it in the view, lit with how many while its last line says copies are out of step. Pressed, the
+        tool's own command (its cmd and sync) runs in the project, then the block again (callboard --only shared); one
+        that writes nothing, saying why, is kept to show on the block's page and the block isn't run again; never while
+        a run of the checks is under way. A block with no fix of its own has none."""
+        from callboard import devui
+        project = tempfile.mkdtemp(dir=TMP)
+        _toml(project, unit="echo 1 test passed", shared="callboard tool shared")
+        runs = tempfile.mkdtemp(dir=TMP)
+        done = {"header": ["Local Copy"], "commit": "aaa", "started": 1.0, "ended": 9.0, "done": True, "aborted": False}
+        self.record(runs, "20260101-100000-1", {"kind": "checks", "mode": "local", "header": ["Local Copy"], "sections": []},
+                    dict(done, sections=[self.section("unit", "Unit Tests", "pass", "1 test passed", "u"),
+                                         self.section("shared", "Shared Code", "fail", "2 shared copies not as their sources keep them: a, b")]))
+        data = devui.Data(runs=runs, root=project, script="/bin/true")
+        blocks = {b["id"]: b for b in data.view()["blocks"]}
+        self.assertNotIn("acts", blocks["unit"])
+        self.assertEqual(blocks["shared"]["acts"], {"label": "Sync and check", "what": "the sync", "running": False, "said": "", "waits": True, "count": 2})
+        ran: list = []
+        real = devui.subprocess.run
+
+        def fake(args, **kw):
+            if args[:2] != ["bash", "-c"]:
+                return real(args, **kw)
+            ran.append((args, kw))
+            return devui.subprocess.CompletedProcess(args, rc, "a/b.js: changed here and not committed\nNothing written · commit or undo it first\n", "")
+        started: list = []
+        with mock.patch.object(devui.subprocess, "run", fake), mock.patch.object(devui.Data, "start", lambda self, args, what, slot="checks": started.append((args, what)) or {"ok": True, "what": what}):
+            rc = 1
+            with self.assertRaisesRegex(ValueError, "Nothing written · commit or undo it first"):
+                data.act({"id": "shared"})
+            self.assertEqual(started, [])   # (wrote nothing: not run again)
+            self.assertIn("a/b.js: changed here and not committed", data.view()["blocks"][1]["acts"]["said"])
+            rc = 0
+            self.assertEqual(data.act({"id": "shared"}), {"ok": True, "what": "the sync, then shared again"})
+            self.assertEqual([(a, kw["cwd"], kw["env"]["CALLBOARD_INTEGRATION"]) for a, kw in ran][-1], (["bash", "-c", "callboard tool shared sync"], project, "shared"))
+            self.assertEqual(started[-1][0][-2:], ["--only", "shared"])
+            self.assertEqual(data.view()["blocks"][1]["acts"]["said"], "")   # (pressed again: what it said last time goes)
+            for sid in ("unit", "nope", ""):
+                with self.assertRaises(ValueError):
+                    data.act({"id": sid})
+            data.jobs["checks"].proc = mock.Mock(poll=lambda: None)   # (a run of the checks under way: not while it runs)
+            data.jobs["checks"].what = "the checks"
+            with self.assertRaisesRegex(ValueError, "the checks is still running"):
+                data.act({"id": "shared"})
+        page = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
+        self.assertIn('api("/api/act", {id: b.id})', page)
+        self.assertIn('b.acts ? actBtn(b, fixes(b)) : null, runBtn("Run again"', page)   # (its page's top: always, lit while copies are out of step)
+        self.assertIn('fixes(b) ? actBtn(b, true) : null, waitsOnYou(b) || fixes(b) ? null : runBtn("Run again"', page)   # (its hub card: in Run again's place, lit)
+        self.assertIn('"/api/act": data.act', _read(os.path.join(DEVLIB, "devui.py"), encoding="utf-8"))
+        self.assertIsNotNone(re.match(devui.TOOL_ACTIONS["shared"]["count"], "1 shared copy not as its source keeps it: a"))
 
     def test_the_project_name_switches_to_another_projects_ui(self):
         """Pressed, the project's name lists every project callboard knows of on this computer (/api/projects): those the
@@ -4683,6 +4735,39 @@ class SharedCodeTests(unittest.TestCase):
         got = self._run(folder)
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
         self.assertRegex(_assert_standard_block(self, got.stdout, got.returncode, total=1, title="Shared Code")[1], r"0 │ +0 │ +0 │ +1 / +1\b")
+
+    def test_sync_never_writes_over_a_change_not_committed(self):
+        """Sync writes nothing where it would lose a change to a copy that isn't committed (said by its path, and how to
+        go on: commit or undo it, or --force), and writes it once that's committed, since git keeps it. A change that's
+        already what sync writes loses nothing; --check checks every copy again once sync has written them."""
+        from callboard import templates
+        folder = self._project()
+        templates.sync(folder, "pagechecks")
+        _git_in(folder, "init", "-q")
+        _git_in(folder, "add", "-A")
+        _git_in(folder, "commit", "-q", "-m", "copies")
+        copy = os.path.join(folder, "tests", "callboard_pagechecks", "pagechecks.js")
+        with open(copy, "a", encoding="utf-8") as fh:
+            fh.write("// by hand\n")
+        held = self._run(folder, "sync", "--check")
+        self.assertEqual(held.returncode, 1, held.stdout + held.stderr)
+        self.assertIn("tests/callboard_pagechecks/pagechecks.js: changed here and not committed", held.stdout)
+        self.assertIn("'callboard tool shared sync --force'", held.stdout)
+        self.assertNotIn("shared copies current", held.stdout)   # (nothing written: not checked again either)
+        self.assertTrue(_read(copy, encoding="utf-8").endswith("// by hand\n"))
+        _git_in(folder, "commit", "-q", "-am", "by hand")   # (committed: git keeps it, so sync may write over it)
+        wrote = self._run(folder, "sync", "--check")
+        self.assertEqual(wrote.returncode, 0, wrote.stdout + wrote.stderr)
+        self.assertIn("Page checks (tests/callboard_pagechecks): edited, written", wrote.stdout)
+        self.assertRegex(_assert_standard_block(self, wrote.stdout[wrote.stdout.index("\n", wrote.stdout.index("written")):], 0,
+                                                total=1, title="Shared Code")[1], r"0 │ +0 │ +0 │ +1 / +1\b")
+        with open(copy, "a", encoding="utf-8") as fh:
+            fh.write("// by hand\n")
+        self.assertEqual(self._run(folder, "sync", "--force").returncode, 0)   # (--force: written over all the same)
+        self.assertFalse(_read(copy, encoding="utf-8").endswith("// by hand\n"))
+        os.remove(os.path.join(folder, "tests", "callboard_pagechecks", "manifest.json"))   # (as sync writes it, its manifest gone: nothing lost)
+        self.assertEqual(self._run(folder, "sync").returncode, 0)
+        self.assertEqual(self._run(folder, "sync", "--nope").returncode, 2)
 
     def test_a_theme_kit_is_one_of_its_copies(self):
         """A theme kit in the project is a requirement of Shared Code's: current as sync wrote it, and a file edited by
@@ -10376,7 +10461,7 @@ class CatalogTests(unittest.TestCase):
         self.assertIn('h("p", {class: "ipara"}, h("b", {class: "ilabel"}, label + ":"), " ", ...words.filter(has))', html)
         self.assertIn("INFO.set(key, infoParas(parts));", html)
         # each option's words said as a sentence: a capital first, a full stop last (where the words have neither)
-        self.assertIn('return s ? s[0].toUpperCase() + s.slice(1) + (/[.!?]$/.test(s) ? "" : ".") : s;', html)
+        self.assertIn('return s ? s.charAt(0).toUpperCase() + s.slice(1) + (/[.!?]$/.test(s) ? "" : ".") : s;', html)
         for at in [m.start() for m in re.finditer(r'\["Content", (?!")', html)]:   # (each bubble's Content part)
             said = html[at:html.index("]", at + 12) + 1]
             self.assertRegex(said, r'^\["Content", (sentence\(|SPEC_INFO\[)', said)   # (made a sentence, or one already: SPEC_INFO's)
@@ -24787,7 +24872,7 @@ class SharedEdgeTests(unittest.TestCase):
         self.assertIn("Every shared copy is here and current", said)
         self.assertFalse(os.path.exists(os.path.join(folder, "tests", "callboard_pagechecks")))
         # (how it's asked: anything but check or sync is its usage; a callboard.toml that can't be used is said)
-        self.assertEqual(self.shared(folder, "sync", "now"), (2, "usage: callboard tool shared [check | sync]\n"))
+        self.assertEqual(self.shared(folder, "sync", "now"), (2, "usage: callboard tool shared [check | sync [--check] [--force]]\n"))
         with mock.patch.object(shared, "check", side_effect=policy.ConfigError("[shared.dev] isn't a table")):
             rc, said = self.shared(folder)
         self.assertEqual((rc, "[shared.dev] isn't a table" in said), (policy.BROKEN, True))

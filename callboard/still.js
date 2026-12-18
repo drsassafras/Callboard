@@ -97,7 +97,7 @@ function watch(ctx) {
     // didn't load, which reaches the window only while being captured)
     globalThis.addEventListener("error", (e) => {
       if (!e.message) return;
-      const line = e.message + (e.filename ? " (" + String(e.filename).split("?")[0].split("/").pop() + (e.lineno ? ":" + e.lineno : "") + ")" : "");
+      const line = e.message + (e.filename ? " (" + (String(e.filename).split("?")[0] || "").split("/").pop() + (e.lineno ? ":" + e.lineno : "") + ")" : "");
       if (!thrown.includes(line)) thrown.push(line);
     });
     globalThis.document.addEventListener("securitypolicyviolation", (e) => {
@@ -143,7 +143,8 @@ function crops(sides, opts) {
   const { minW = 640, minH = 0, maxH = 440, pad = 24 } = opts || {};
   const all = Object.entries(placed(sides, maxH - 2 * pad));
   const found = all.filter(([, s]) => s.box);
-  if (!found.length) return null;
+  const lead = found[0];
+  if (!lead) return null;
   const bw = Math.max(...found.map(([, s]) => s.box.w)), bh = Math.max(...found.map(([, s]) => s.box.h));
   const pw = Math.min(...all.map(([, s]) => s.size.w)), ph = Math.min(...all.map(([, s]) => s.size.h));
   const width = Math.max(1, Math.min(pw, Math.max(minW, bw + 2 * pad)));
@@ -156,7 +157,7 @@ function crops(sides, opts) {
   };
   const ox = offset((width - bw) / 2, (b) => b.x, (s) => s.size.w - width);
   const oy = offset(pad, (b) => b.y, (s) => s.size.h - height);
-  const first = found[0][1].box;
+  const first = lead[1].box;
   const clips = {};
   let aligned = ox.fits && oy.fits;
   for (const [name, s] of all) {

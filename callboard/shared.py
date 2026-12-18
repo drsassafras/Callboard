@@ -2,8 +2,10 @@
 """Shared Code: the code copied from one source into a project and kept in step with it, as one integration (the
 catalogue's Shared Code, id ``shared``), held to the rules callboard.toml gives it at each gate like any check.
 
-    callboard tool shared [check]      every copy the project keeps, against its source
-    callboard tool shared sync         every copy written as its source has it (made, or brought back in step)
+    callboard tool shared [check]        every copy the project keeps, against its source
+    callboard tool shared sync           every copy written as its source has it (made, or brought back in step)
+    callboard tool shared sync --check   the same, then every copy checked again (the UI's Sync and check)
+    callboard tool shared sync --force   written even over a copy's changes here that aren't committed
 
 Its sources, each kept by the code that knows it:
 
@@ -21,7 +23,9 @@ committed yet (it clears itself once Dionysus commits the same), ``no_reason`` o
 file says: with no rule at a gate, nothing is.
 
 Reported through the common code every check tool uses (callboard/checks.py's run): a requirement for each copy, its
-bar counting the ones current. Nothing is committed: ``sync`` writes into the folder, to look at and commit.
+bar counting the ones current. Nothing is committed: ``sync`` writes into the folder, to look at and commit. It never
+writes over a copy's changes in the project that aren't committed and that it would lose (``held``): it writes nothing
+then and names them, unless --force.
 """
 
 from __future__ import annotations
@@ -160,14 +164,64 @@ def check() -> int:
                       notes=dict.fromkeys(("fail", "warn", "info"), "shared copy out of step" if off else "waiting for a commit in Dionysus"), more=page(root, seen))
 
 
-def sync(root: str) -> int:
+def _uncommitted(folder: str) -> set[str] | None:
+    """The files in ``folder`` with changes git hasn't committed (changed, staged or new), by their path in it; None
+    where git can't say (not a git checkout, or no commit yet)."""
+    from callboard.notes import git  # (what git says, read alone; None where it can't)
+    out: set[str] = set()
+    for args in (["diff", "--name-only", "-z", "--relative", "HEAD", "--", "."], ["ls-files", "-z", "-o", "--exclude-standard", "--", "."]):
+        got = git(folder, *args)
+        if got is None:
+            return None
+        out |= {n for n in got.split("\0") if n}
+    return out
+
+
+def held(root: str, folder: str, files: dict[str, bytes]) -> list[str]:
+    """What writing ``files`` into the copy at ``folder`` would lose, by its path in the project at ``root``: each file of
+    it changed there and not committed (outside git: each file at all) that sync would change or take away. One already
+    as sync writes it loses nothing, committed or not; nor one gone, which sync puts back; nor one still as the copy's
+    manifest says sync last wrote it, which is sync's own work and nothing made by hand (where the manifest can't be
+    read, none is taken as sync's own)."""
+    import hashlib
+    import json
+
+    from callboard import copies
+    if not os.path.isdir(folder):
+        return []
+    try:
+        with open(os.path.join(folder, copies.MANIFEST), encoding="utf-8") as fh:
+            wrote = json.load(fh).get("files")
+    except (OSError, ValueError, AttributeError):
+        wrote = None
+    wrote = wrote if isinstance(wrote, dict) else {}
+    loose = _uncommitted(folder)
+    out = []
+    for rel in sorted(copies.present(folder) if loose is None else loose):
+        parts = rel.split("/")
+        if rel == copies.MANIFEST or rel.endswith(".pyc") or any(p in copies.SKIP for p in parts):
+            continue   # (its manifest is sync's own, and Python's caches aren't the copy's)
+        path = os.path.join(folder, *parts)
+        if not os.path.isfile(path):
+            continue
+        with open(path, "rb") as fh:
+            data = fh.read()
+        if data == files.get(rel) or wrote.get(rel) == hashlib.sha256(data).hexdigest():
+            continue
+        out.append(os.path.relpath(path, root).replace(os.sep, "/"))
+    return out
+
+
+def sync(root: str, force: bool = False) -> int:
     """``callboard tool shared sync``: every shared test written into the project as its template has it (made, or
     brought back in step), but the ones callboard.toml leaves out with a reason; and every theme kit already in it made
     again from Dionysus's themes as they are in its checkout (committed or not, its uncommitted looks held to its style
-    guide first: callboard/themekit.py's build), as it was made (its theme, mode and decorations). Nothing is committed."""
-    from callboard import templates, themekit
+    guide first: callboard/themekit.py's build), as it was made (its theme, mode and decorations). Nothing is committed,
+    and nothing is written where it would lose a change in the project not committed yet (``held``): those are named,
+    and nothing written, unless ``force``."""
+    from callboard import copies, templates, themekit
     from callboard.progress import counted, result
-    wrote, kept = [], []
+    todo, kept = [], []   # (each copy to write: what's said of it, its folder, its files as sync writes them, and the writing)
     for name, t in templates.for_project(root).items():
         if t.get("error"):
             print(result(f"{name}: {t['error']}"))
@@ -177,8 +231,8 @@ def sync(root: str) -> int:
             kept.append(f"{t['title']}: left out ({st['opt_out']})")
             continue
         if st["state"] != "current":
-            changed = templates.sync(root, name)
-            wrote.append(f"{t['title']} ({st['folder']}): {st['state']}, written" + (f": {', '.join(changed)}" if changed else ""))
+            todo.append((f"{t['title']} ({st['folder']}): {st['state']}, written", os.path.join(root, st["folder"]), templates.build(name)[0],
+                         lambda n=name: templates.sync(root, n)))
     folders = themekit.kits(root)
     try:
         src = themekit.source() if folders else ""
@@ -195,11 +249,22 @@ def sync(root: str) -> int:
                 continue
             m = themekit.manifest(folder)
             d = m.get("default") or themekit.DEFAULT
-            changed = themekit.sync(folder, src, themekit.WORKTREE, d.get("theme", themekit.DEFAULT["theme"]), d.get("mode", themekit.DEFAULT["mode"]), m.get("decorations", True) is not False)
+            files, _ = themekit.build(src, themekit.WORKTREE, d.get("theme", themekit.DEFAULT["theme"]), d.get("mode", themekit.DEFAULT["mode"]), m.get("decorations", True) is not False)
         except themekit.KitError as e:
             print(result(f"{rel}: {e}"))
             return policy.BROKEN
-        wrote.append(f"Theme kit ({rel}): written" + (f": {', '.join(changed)}" if changed else ""))
+        todo.append((f"Theme kit ({rel}): written", folder, files, lambda f=folder, got=files: copies.write(f, got)))
+    lose = [p for _, folder, files, _ in todo for p in held(root, folder, files)]
+    if lose and not force:
+        for p in lose:
+            print(f"{p}: changed here and not committed, and sync would write over it")
+        print(result("nothing written: " + counted(len(lose), "file") + " of the shared copies changed here and not committed",
+                     "commit or undo " + ("it" if len(lose) == 1 else "them") + " first, or 'callboard tool shared sync --force' writes over " + ("it" if len(lose) == 1 else "them")))
+        return policy.FAIL
+    wrote = []
+    for said, _folder, _files, write in todo:
+        changed = write()
+        wrote.append(said + (f": {', '.join(changed)}" if changed else ""))
     for line in wrote + kept:
         print(line)
     print(result(counted(len(wrote), "shared copy", "shared copies") + " written: commit them to keep them" if wrote else "every shared copy is here and current"))
@@ -207,14 +272,17 @@ def sync(root: str) -> int:
 
 
 def main(args: list[str]) -> int:
-    """``callboard tool shared [check | sync]``."""
-    if args and args not in (["check"], ["sync"]):
-        print("usage: callboard tool shared [check | sync]")
+    """``callboard tool shared [check | sync [--check] [--force]]``: with --check, once sync has written every copy,
+    every copy checked again (as the check alone; nothing checked when sync wrote nothing for a reason it gave)."""
+    if args and not (args == ["check"] or (args[0] == "sync" and len(set(args[1:])) == len(args[1:]) and set(args[1:]) <= {"--check", "--force"})):
+        print("usage: callboard tool shared [check | sync [--check] [--force]]")
         return 2
     try:
-        if args == ["sync"]:
+        if args[:1] == ["sync"]:
             found = policy.find_file()
-            return sync(os.path.dirname(os.path.realpath(found)) if found else policy.ROOT)
+            rc = sync(os.path.dirname(os.path.realpath(found)) if found else policy.ROOT, force="--force" in args)
+            if rc or "--check" not in args:
+                return rc
         return check()
     except policy.ConfigError as e:
         from callboard.progress import result
@@ -224,5 +292,5 @@ def main(args: list[str]) -> int:
 
 if __name__ == "__main__":
     from callboard import cli  # (callboard/cli.py: what every tool's command line does the same)
-    _rc = cli.front(sys.argv[1:], __doc__, "callboard tool shared", options=(), commands=("check", "sync"))
+    _rc = cli.front(sys.argv[1:], __doc__, "callboard tool shared", options=("--check", "--force"), commands=("check", "sync"))
     sys.exit(main(sys.argv[1:]) if _rc is None else _rc)

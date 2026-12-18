@@ -249,6 +249,13 @@
    },
    "changes": "starts a dev tool's own page and opens it"
   },
+  "POST /api/act": {
+   "body": {
+    "id": "text 200",
+    "mode": "text 40"
+   },
+   "changes": "runs a step's own fix (Shared Code's sync) in the project, then that step again, and keeps its record"
+  },
   "POST /api/open-project": {
    "body": {
     "path": "text 4096"

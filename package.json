@@ -34,5 +34,8 @@
         }
       ]
     }
+  },
+  "eslint": {
+    "reportUnusedDisableDirectives": true
   }
 }

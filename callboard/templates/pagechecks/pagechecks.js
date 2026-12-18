@@ -464,6 +464,7 @@ const FEATURES = ["accelerometer", "aria-notify", "autoplay", "bluetooth", "came
   "sync-xhr", "translator", "unload", "usb", "web-app-installation", "web-share", "window-management",
   "xr-spatial-tracking"];
 // (each header that's sent whole, as [its check, its name, what the standard says])
+/** @type {Array<[string, string, string]>} */
 const PLAIN = [["no_sniffing", "X-Content-Type-Options", "nosniff"], ["frame_refused", "X-Frame-Options", "DENY"], ["no_referrer", "Referrer-Policy", "no-referrer"],
   ["same_origin_only", "Cross-Origin-Resource-Policy", "same-origin"], ["no_plugin_policies", "X-Permitted-Cross-Domain-Policies", "none"], ["own_agent_cluster", "Origin-Agent-Cluster", "?1"],
   ["opener_isolated", "Cross-Origin-Opener-Policy", "same-origin"], ["embedder_isolated", "Cross-Origin-Embedder-Policy", "require-corp"], ["no_dns_prefetch", "X-DNS-Prefetch-Control", "off"]];
@@ -576,7 +577,7 @@ function headerProblems(sent, https = false) {
     else if (!is("trusted-types", "'none'")) for (const t of names) if (!/^[A-Za-z0-9#=_/@.%-]+$/.test(t) || t === "default" || t === "allow-duplicates") out.push(["trusted_types_named", `a Content-Security-Policy with trusted-types ${t}`]);
   }
   const integrity = one("Integrity-Policy"), blocking = /^\s*blocked-destinations=\(([a-z ]*)\)/.exec(integrity || "");
-  if (!blocking || !blocking[1].split(/\s+/).includes("script")) out.push(["integrity_policy", integrity === null ? "no Integrity-Policy" : `Integrity-Policy: ${integrity}`]);
+  if (!blocking || !(blocking[1] || "").split(/\s+/).includes("script")) out.push(["integrity_policy", integrity === null ? "no Integrity-Policy" : `Integrity-Policy: ${integrity}`]);
   const features = one("Permissions-Policy");
   if (features === null) out.push(["permissions_policy", "no Permissions-Policy"]);
   else {
@@ -740,7 +741,7 @@ function tidy(file, server, root) {
   let said = String(file);
   if (server.tmp && said.startsWith(server.tmp)) {
     const rest = said.slice(server.tmp.length).replace(/^[\\/]+/, "").split(/[\\/]/);
-    rest[0] = rest[0].replace(/([-._])(?:[A-Za-z0-9_]{8}|\d{6,12})$/, "$1…");
+    rest[0] = (rest[0] || "").replace(/([-._])(?:[A-Za-z0-9_]{8}|\d{6,12})$/, "$1…");
     said = ["{tmp}", ...rest].join("/");
   } else if (said.startsWith(root + path.sep)) said = said.slice(root.length + 1);
   return said;
@@ -755,7 +756,7 @@ function routesOf(spec, root) {
     for (const file of files) {
       let text = "";
       try { text = fs.readFileSync(path.resolve(root, file), "utf8"); } catch { continue; }
-      for (const m of text.matchAll(/["'`](\/[A-Za-z0-9_\-./]{0,80})["'`]/g)) if (!m[1].includes("//") && !m[1].includes("..")) out.add(m[1]);
+      for (const [, at = ""] of text.matchAll(/["'`](\/[A-Za-z0-9_\-./]{0,80})["'`]/g)) if (!at.includes("//") && !at.includes("..")) out.add(at);
     }
   }
   for (const route of tableOf(spec, root, "") || []) if (!route.under) out.add(route.path);   // (and each route of its table)
@@ -940,7 +941,7 @@ async function run(plan, opts = {}) {
     neighbour: (u) => { const o = `${u.protocol}//${u.hostname}:${Number(u.port || 80) === 65535 ? 65534 : Number(u.port || 80) + 1}`; return { Origin: o, Referer: o + "/", "Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "empty", "Content-Type": "text/plain;charset=UTF-8" }; },
     wrong_host: (u) => { const h = REBOUND + (u.port ? ":" + u.port : ""); return { Host: h, Origin: `${u.protocol}//${h}`, Referer: `${u.protocol}//${h}/`, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty", "Content-Type": "application/json" }; },
   };
-  const WAYS = [["foreign", "foreign_refused"], ["neighbour", "neighbour_refused"], ["wrong_host", "wrong_host_refused"]].filter(([, check]) => want.has(check));
+  const WAYS = /** @type {Array<[string, string]>} */ ([["foreign", "foreign_refused"], ["neighbour", "neighbour_refused"], ["wrong_host", "wrong_host_refused"]]).filter(([, check]) => want.has(check));
   const resent = new Set();   // (each request sent again as another would send it: "METHOD /path")
   const sendAs = (ctx, way, method, url, data) => resent.add(`${method} ${new URL(url).pathname}`) && ctx.request.fetch(url, { method, data: data || undefined, maxRedirects: 0, failOnStatusCode: false, timeout: 15000, headers: AS[way](new URL(url)) }).then((res) => res.status(), () => null);
   // (cors_closed: what another site's page may read of an answer — the Access-Control-Allow-Origin it's given, asked
@@ -1015,7 +1016,7 @@ async function run(plan, opts = {}) {
         const name = h.name.toLowerCase();
         if (name === "content-security-policy") policies.add(String(h.value).replace(/'nonce-[^']+'/g, "'nonce-…'"));
         if (name !== "set-cookie") continue;
-        const parts = String(h.value).split(";").map((x) => x.trim()), cookie = parts[0].split("=")[0];
+        const parts = String(h.value).split(";").map((x) => x.trim()), cookie = (parts[0] || "").split("=")[0] || "";
         const http = parts.slice(1).some((x) => /^httponly$/i.test(x)), same = (parts.slice(1).find((x) => /^samesite=/i.test(x)) || "").split("=")[1] || "";
         // (and which requests set it: one set by a request that only reads is a change a read made in the browser — a
         // sign-in by a link is one — shown, never found against)
@@ -1223,7 +1224,7 @@ async function run(plan, opts = {}) {
     },
     async no_script_urls(p, label) {
       const look = () => p.evaluate(() => {
-        const out = [], ATTRS = [["a", "href"], ["area", "href"], ["form", "action"], ["iframe", "src"], ["frame", "src"], ["embed", "src"], ["object", "data"], ["button", "formaction"], ["input", "formaction"], ["base", "href"]];
+        const out = [], ATTRS = /** @type {Array<[string, string]>} */ ([["a", "href"], ["area", "href"], ["form", "action"], ["iframe", "src"], ["frame", "src"], ["embed", "src"], ["object", "data"], ["button", "formaction"], ["input", "formaction"], ["base", "href"]]);
         for (const [tag, attr] of ATTRS) for (const el of document.querySelectorAll(`${tag}[${attr}]`)) {
           const v = String(el.getAttribute(attr) || "").replace(/[\u0000-\u0020]/g, "").toLowerCase();
           if (/^(?:javascript|vbscript):/.test(v) || v.startsWith("data:")) out.push(`a <${tag}> whose ${attr} is ${(el.getAttribute(attr) || "").trim().slice(0, 40)}`);
@@ -1587,7 +1588,7 @@ async function run(plan, opts = {}) {
         res.on("end", () => {
           type = String(res.headers["content-type"] || "");
           const refresh = /url\s*=\s*['"]?([^'"\s;]+)/i.exec(String(res.headers.refresh || ""));
-          sent = res.statusCode >= 300 && res.statusCode < 400 && res.headers.location ? String(res.headers.location) : refresh ? refresh[1] : "";
+          sent = res.statusCode >= 300 && res.statusCode < 400 && res.headers.location ? String(res.headers.location) : refresh ? refresh[1] || "" : "";
           ok(Buffer.concat(parts).toString("latin1"));
         });
         res.on("error", () => ok(""));
@@ -1615,7 +1616,7 @@ async function run(plan, opts = {}) {
         if (route.method !== "GET") continue;
         if (route.under && files) {
           const base = route.path.slice(0, -1);   // ("/static/*": "/static/")
-          for (const [how, steps] of [["../", up], ["%2e%2e/", "%2e%2e/".repeat(16)], ["..%2f", "..%2f".repeat(16)]]) {
+          for (const [how, steps] of /** @type {Array<[string, string]>} */ ([["../", up], ["%2e%2e/", "%2e%2e/".repeat(16)], ["..%2f", "..%2f".repeat(16)]])) {
             n++;
             if ((await get(base + steps + (steps.endsWith("f") ? below.split("/").join("%2f") : below))).includes(word)) say("outside_files_kept", `${route.key} asked for a file outside it by steps up (${how})`, label);
           }
@@ -1704,7 +1705,7 @@ async function run(plan, opts = {}) {
     // try, so these are the ones its pages would be given)
     const said = new Set();
     for (const c of [...first.set, ...second.set]) {
-      const parts = String(c).split(";").map((x) => x.trim()), cookie = parts[0].split("=")[0], same = (parts.slice(1).find((x) => /^samesite=/i.test(x)) || "").split("=")[1] || "";
+      const parts = String(c).split(";").map((x) => x.trim()), cookie = (parts[0] || "").split("=")[0] || "", same = (parts.slice(1).find((x) => /^samesite=/i.test(x)) || "").split("=")[1] || "";
       const what = (more = "") => `"${cookie}"${more}, set by the sign-in (POST ${how.path}),`;
       if (said.has(cookie)) continue;
       said.add(cookie);
@@ -1715,7 +1716,7 @@ async function run(plan, opts = {}) {
     for (const c of first.set) {
       if (!pairs([c]).length) continue;
       const age = /;\s*max-age=(\d+)/i.exec(c), until = /;\s*expires=([^;]+)/i.exec(c);
-      const days = age ? Number(age[1]) / 86400 : until ? (Date.parse(until[1]) - Date.now()) / 86400000 : 0;
+      const days = age ? Number(age[1]) / 86400 : until ? (Date.parse(until[1] || "") - Date.now()) / 86400000 : 0;
       if (days > 90) say1("session_ends", `the cookie ${c.split("=")[0]} lasts ${Math.round(days)} days,`);
     }
     if (how.out) {
@@ -1728,7 +1729,7 @@ async function run(plan, opts = {}) {
       for (const at of new Set(["/", (plan.servers[s.name] || {}).ready || "/"])) {
         for (const page of [await send("GET", at, undefined, cookie), await send("GET", at)]) {
           for (const m of String(page.body).matchAll(/<script\b[^>]*\bsrc\s*=\s*["']?([^"'\s>]+)/gi)) {
-            try { const u = new URL(m[1], s.url); if (u.origin === to.origin) scripts.add(u.pathname + u.search); } catch { /* not an address */ }
+            try { const u = new URL(m[1] || "", s.url); if (u.origin === to.origin) scripts.add(u.pathname + u.search); } catch { /* not an address */ }
           }
         }
       }
@@ -1799,7 +1800,7 @@ async function run(plan, opts = {}) {
   // exchange) to see it refused, then look at the certificate the server hands a browser. A version this computer's
   // OpenSSL can't offer at all is refused by it before it's sent: nothing found, as nothing could be.
   const sealed = new Set();
-  const WEAK_SIGNED = [["MD5", "2a864886f70d010104"], ["SHA-1", "2a864886f70d010105"], ["SHA-1", "2a8648ce3d0401"], ["SHA-1", "2a8648ce380403"], ["MD2", "2a864886f70d010102"]];
+  const WEAK_SIGNED = /** @type {Array<[string, string]>} */ ([["MD5", "2a864886f70d010104"], ["SHA-1", "2a864886f70d010105"], ["SHA-1", "2a8648ce3d0401"], ["SHA-1", "2a8648ce380403"], ["MD2", "2a864886f70d010102"]]);
   const askTls = async (servers, label) => {
     for (const s of Object.values(servers)) {
       const to = new URL(s.url);
@@ -1856,10 +1857,11 @@ async function run(plan, opts = {}) {
   // where it sends the browser and whether that's a redirect to HTTPS)
   const plainAnswer = (got) => {
     const m = /^HTTP\/\d(?:\.\d)? (\d{3})/.exec(got);
-    if (!m) return null;
+    const status = m && m[1];
+    if (!status) return null;
     const head = got.slice(0, got.indexOf("\r\n\r\n") < 0 ? got.length : got.indexOf("\r\n\r\n"));
     const where = (/\r\nlocation:\s*(\S+)/i.exec(head) || [])[1] || "";
-    return { status: m[1], where, sent_on: /^30[1278]$/.test(m[1]) && /^https:\/\//i.test(where) };
+    return { status, where, sent_on: /^30[1278]$/.test(status) && /^https:\/\//i.test(where) };
   };
   const askPlain = async (servers, label) => {
     for (const s of Object.values(servers)) {
@@ -1911,7 +1913,7 @@ async function run(plan, opts = {}) {
         if (want.has("software_unnamed")) for (const line of head.split("\r\n").slice(1)) {
           const m = /^([^:]+):\s*(.*)$/.exec(line);
           if (!m) continue;
-          const name = m[1].toLowerCase(), value = m[2].trim();
+          const name = (m[1] || "").toLowerCase(), value = (m[2] || "").trim();
           if (name === "server" && value && (/[\d/]/.test(value) || SOFTWARE.test(value))) named.add(`Server: ${value}`);
           if (name === "x-powered-by" || name === "x-aspnet-version" || name === "x-runtime") named.add(`${m[1]}: ${value}`);
         }

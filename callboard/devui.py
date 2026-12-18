@@ -10,7 +10,8 @@ those records to a page (callboard/devui.html) that polls them, so a run under w
 is judged here: a block's state, its line and its bar are the board's, and a block's page shows the detail file its
 tool wrote beside the record (callboard/progress.py's detail: CALLBOARD_DETAIL). The buttons run callboard itself (bin/callboard,
 next to this file: Run again is ``--checks-only``, a block's Run again ``--only <block>``, Push ``push <code>
---sync-only``, Restart ``restart``; a block's own page, the Wardrobe's Review looks, its tool's: TOOL_PAGES), one at a time — Push and Restart one at a time beside the checks, never waiting on them —
+--sync-only``, Restart ``restart``; a block's own page, the Wardrobe's Review looks, its tool's: TOOL_PAGES; Shared Code's
+Sync and check, its tool's sync and then ``--only <block>``: TOOL_ACTIONS), one at a time — Push and Restart one at a time beside the checks, never waiting on them —
 and the page shows the record that run writes. Its Connected to says
 where callboard pushes and how the NAS stands beside the code picked (``callboard status <code> --json``), and which Dionysus answers
 there: its fingerprint and identicon, as its own pages show them (its open /peer/v1/hello, at TN_WEB_PORT; the identicon
@@ -209,6 +210,17 @@ CLOSING = 30.0   # (seconds a tool page that's closing is waited for, before it'
 TOOL_PAGES = {"style": {"label": "Review looks", "what": "the review page", "args": "review --ui",
                         "count": r"(\d+) looks? needs? your approval"}}   # (callboard/style.py's review_line)
 
+# The blocks whose tool can put right what it found itself, from a button on its page and its hub card, as TOOL_PAGES'
+# are: by the integration's kind, the button's words, what it's called once started, and the command (the integration's
+# own cmd, its last word check left off, with ``args`` after it). Its button is always there; lit while ``count`` (a
+# pattern of the block's last line, the number its first group: waits_on_you) says there's something it would put right.
+# Pressed: the tool's fix, then the block again (callboard --only <block>), in the checks' slot; a fix that writes
+# nothing and says why (Shared Code's sync, where it would write over a change of yours not committed) is said on the
+# block's page, and the block isn't run again.
+TOOL_ACTIONS = {"shared": {"label": "Sync and check", "what": "the sync", "args": "sync",
+                           "count": r"(\d+) shared cop(?:y|ies) not as"}}   # (callboard/shared.py's check: its facts)
+ACTING = 300.0   # (seconds a tool's fix is given before it's given up on)
+
 
 def waits_on_you(block: dict, spec: dict) -> dict:
     """Whether a block's tool page waits on you, as far as the records know — ``waits`` True or False, None while
@@ -319,6 +331,8 @@ class Data:
         # and the remote's — Push, Restart — so a push needn't wait for a run of the checks, nor the checks for a push)
         self.jobs = {slot: Job(slot) for slot in SLOTS}
         self.pages: dict[str, Job] = {}   # (each block's tool page opened from here: TOOL_PAGES, its own process)
+        self.acting = ""   # (the block whose fix runs now, from its button: TOOL_ACTIONS; one at a time, in the checks' slot)
+        self.acted: dict[str, str] = {}   # (what a block's fix said when it wrote nothing, or failed: shown on its page until it's pressed again)
         self.lock = threading.Lock()
         self.wanted = ""   # (a block the board asked the page to show, not yet taken)
         self.wanted_seen: tuple | None = None   # (the board's "wanted" file as last taken: its inode, time and size)
@@ -392,6 +406,13 @@ class Data:
                 job = self.pages.get(block["id"])
                 block["opens"] = {"label": spec["label"], "what": spec["what"], "open": bool(job and job.running()),
                                   "said": job.said() if job else "", **waits_on_you(block, spec)}
+        acts = self.tool_actions()
+        for block in blocks:
+            if block["id"] in acts:
+                spec = TOOL_ACTIONS[acts[block["id"]]["kind"]]
+                lit = waits_on_you(block, spec)
+                block["acts"] = {"label": spec["label"], "what": spec["what"], "running": self.acting == block["id"],
+                                 "said": self.acted.get(block["id"], ""), "waits": lit["waits"] is True and lit["count"] is not None, "count": lit["count"]}
         live = next((r for r in runs if r.live), None)
         with self.lock:
             jobs = {slot: {"what": j.what, "running": j.running(), "rc": j.rc()} for slot, j in self.jobs.items()}
@@ -654,6 +675,55 @@ class Data:
         except (policy.ConfigError, OSError):
             return {}
         return {i["id"]: i for i in ints if i.get("kind") in TOOL_PAGES and str(i.get("cmd") or "").endswith(" check")}
+
+    def tool_actions(self) -> dict[str, dict]:
+        """The project's integrations whose tool can put right what it found (TOOL_ACTIONS), by block id: none when its
+        file can't be read."""
+        try:
+            ints = policy.Config(policy.find_file(self.root)).integrations()
+        except (policy.ConfigError, OSError):
+            return {}
+        return {i["id"]: i for i in ints if i.get("kind") in TOOL_ACTIONS and str(i.get("cmd") or "").strip()}
+
+    def act(self, q: dict) -> dict:
+        """A block's fix (TOOL_ACTIONS), from its button: the tool's own command in the project (as its tool page's is
+        started: open_page), waited for, then the block again (callboard --only <block>, as its Run again), in the
+        checks' slot — never while a run of the checks, or another fix, is under way. A fix that ends with anything but 0
+        (one that wrote nothing, and said why) is kept to show on the block's page, and the block isn't run again."""
+        sid = str(q.get("id") or "")
+        got = self.tool_actions().get(sid)
+        if got is None:
+            raise ValueError(f"{sid or 'no block'}: nothing to put right from here")
+        spec = TOOL_ACTIONS[got["kind"]]
+        cmd = str(got["cmd"]).strip()
+        cmd = cmd.removesuffix(" check") + " " + spec["args"]
+        with self.lock:
+            job = self.jobs["checks"]
+            busy = job.what if job.running() else ""
+            if busy or self.acting:
+                raise ValueError(f"{busy or spec['what'].capitalize()} is still running")
+            self.acting = sid
+            self.acted.pop(sid, None)
+        try:
+            env = {k: v for k, v in os.environ.items() if k not in ("CALLBOARD_PROGRESS", "CALLBOARD_STEP", "CALLBOARD_DETAIL")}
+            env.update(home.env(), CALLBOARD_INTEGRATION=sid)
+            try:
+                ran = subprocess.run(["bash", "-c", cmd], cwd=self.root, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                                     text=True, timeout=ACTING)
+                rc, out = ran.returncode, (ran.stdout or "") + (ran.stderr or "")
+            except subprocess.TimeoutExpired:
+                rc, out = -1, f"{spec['what'].capitalize()} took more than {int(ACTING)} seconds: given up on"
+            except OSError as e:
+                rc, out = -1, f"'{cmd}' couldn't be run: {e}"
+            if rc != 0:
+                said = "\n".join(line.rstrip() for line in out.strip().splitlines()[-12:])   # (its last words: what it held back, and why)
+                with self.lock:
+                    self.acted[sid] = said or f"'{cmd}' ended with {rc}"
+                raise ValueError(said.splitlines()[-1] if said else f"'{cmd}' ended with {rc}")
+            return self.start([*self._mode(q), "--only", sid], f"{spec['what']}, then {sid} again")
+        finally:
+            with self.lock:
+                self.acting = ""
 
     def open_page(self, q: dict) -> dict:
         """A block's tool page (TOOL_PAGES), started from its button: the tool's own command, in the project, in a
@@ -2213,7 +2283,7 @@ def serve(data: Data, open_browser: bool = True, port: int = 0, ready=None, firs
                    "/api/hook": data.hook, "/api/stages": data.stages, "/api/github": data.github, "/api/project-file": data.make_project, "/api/mine": data.mark_mine,
                    "/api/template": data.template, "/api/websecurity": data.websecurity, "/api/browsers": data.browsers, "/api/fetch-tools": data.fetch_tools,
                    "/api/tool-setting": data.tool_setting, "/api/tour": data.tour, "/api/ssh-key": data.ssh_key, "/api/look": data.look,
-                   "/api/open-page": data.open_page, "/api/open-project": data.open_project}
+                   "/api/open-page": data.open_page, "/api/act": data.act, "/api/open-project": data.open_project}
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "routes_devui.json"), encoding="utf-8") as fh:
         table = devpage.routes.load(fh.read())   # (everything the page can be asked: what isn't there is refused at the door)
     devpage.serve("callboard", served, routes_get, routes_post, table=table, files=files(), gone=(3.0, BEAT_GONE), busy=data.busy,

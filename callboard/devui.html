@@ -353,6 +353,14 @@ function pageBtn(b, pri) {
     e.target.disabled = false;
   }}, pageLabel(b));
 }
+// A block whose tool can put right what it found (devui.py's TOOL_ACTIONS: Shared Code's Sync and check): its button,
+// in the checks' slot as Run again's is — always on its page; lit, with how many, when the block's last line says there's
+// something it would put right, and then on its hub card too, in Run again's place (it runs the block again itself).
+// Pressed, the fix runs and then the block again; a fix that wrote nothing says why on the block's page.
+function fixes(b) { return !!b.acts && b.acts.waits === true; }
+function actBtn(b, pri) {
+  return runBtn(b.acts.label + (fixes(b) && b.acts.count ? " (" + b.acts.count + ")" : ""), () => api("/api/act", {id: b.id}), pri);
+}
 
 // ---------------------------------------------------------------- the pages
 function render() {
@@ -485,7 +493,10 @@ function fitLogo() {
 // first letter on a colour of its own (MONO, picked by the name) stands in, in both places.
 const MONO = ["#2F6F8F", "#7A4E9C", "#3F7F55", "#A0522D", "#8C3B4B", "#4E5D94"];
 const BADGE = 0.522;   // (the badge's share of the tab icon's side)
-function monoColor(name) { let n = 0; for (const c of name) n = (n * 31 + c.codePointAt(0)) >>> 0; return MONO[n % MONO.length]; }
+// a list's item that is there by how the list was made (an index in range): checked, never taken on trust
+/** @template T @param {ArrayLike<T>} list @param {number} i @returns {T} */
+function nthOf(list, i) { const v = list[i]; if (v === undefined) throw new RangeError("no item " + i + " of " + list.length); return v; }
+function monoColor(name) { let n = 0; for (const c of name) n = (n * 31 + c.codePointAt(0)) >>> 0; return nthOf(MONO, n % MONO.length); }
 function initial(name) { return ([...name.trim()][0] || "?").toUpperCase(); }
 function picture(src) { return new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = src; }); }
 function monoTile(name, px) {   // (the stand-in, as a picture: the tab icon's badge)
@@ -558,7 +569,7 @@ sole("#projlist").addEventListener("keydown", /** @param {On<KeyboardEvent>} ev 
   const items = [...document.querySelectorAll("#projlist [role=menuitem]")], at = items.indexOf(/** @type {Field} */ (document.activeElement));
   if (!items.length) return;
   ev.preventDefault();
-  items[(at + (ev.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus();
+  nthOf(items, (at + (ev.key === "ArrowDown" ? 1 : items.length - 1)) % items.length).focus();
 });
 document.addEventListener("keydown", /** @param {On<KeyboardEvent>} ev */ (ev) => { if (ev.key === "Escape" && !sole("#projlist").hidden) { projList(false); sole("#proj").focus(); } });
 document.addEventListener("click", /** @param {On<MouseEvent>} ev */ (ev) => { if (!sole("#projlist").hidden && !(ev.target.closest && ev.target.closest("#proj, #projlist"))) projList(false); });
@@ -792,7 +803,7 @@ function card(b) {
     VIEW.focus && b.lights ? gateRow(b) : meter(b),
     h("div", {class: "det"}, b.last || ""),
     b.before ? h("div", {class: "before muted"}, "last time: " + (b.before.status || b.before.state || "").toLowerCase()) : null,   // (the result alone: no details)
-    h("div", {class: "acts"}, h("button", {class: "btn", onclick: () => go(b.id)}, "Open"), b.opens ? pageBtn(b, waitsOnYou(b)) : null, waitsOnYou(b) ? null : runBtn("Run again", () => api("/api/rerun", {id: b.id}))));   // (looks waiting: only approving them clears it, so Review looks, lit, in Run again's place; its page has both)
+    h("div", {class: "acts"}, h("button", {class: "btn", onclick: () => go(b.id)}, "Open"), b.opens ? pageBtn(b, waitsOnYou(b)) : null, fixes(b) ? actBtn(b, true) : null, waitsOnYou(b) || fixes(b) ? null : runBtn("Run again", () => api("/api/rerun", {id: b.id}))));   // (looks waiting: only approving them clears it, so Review looks, lit, in Run again's place; copies to sync: Sync and check, lit, in its place; its page has both)
 }
 // A block that found something this computer is missing: the Environment block (its key, i: callboard install-missing), or a
 // run of tests with tests not run for want of what they need (its detail's ``missing``). Its page offers the install.
@@ -808,7 +819,7 @@ function block(id) {
   page.append(h("div", {class: "top"}, h("div", {}, h("h1", {}, lettered(b.title, b.page || b.key)),
     h("div", {class: "sub"}, [b.started ? "took " + took(b.started, b.ended) : "", b.run ? "run " + b.run : ""].filter(Boolean).join(" · "))),
     h("div", {class: "acts"}, missingHere(b) ? runBtn("Install what's missing", () => api("/api/setup", {})) : null,
-      b.opens ? pageBtn(b, waitsOnYou(b)) : null, runBtn("Run again", () => api("/api/rerun", {id: b.id}), !waitsOnYou(b)))));
+      b.opens ? pageBtn(b, waitsOnYou(b)) : null, b.acts ? actBtn(b, fixes(b)) : null, runBtn("Run again", () => api("/api/rerun", {id: b.id}), !waitsOnYou(b) && !fixes(b)))));
   const tone = {pass: "ok", fail: "fail", warn: "warn", stopped: "warn", running: "run", waiting: "wait"}[b.shown || b.state] || "wait";
   page.append(h("div", {class: "banner state bn-" + tone}, h("span", {class: "light l-" + tone}), h("span", {class: "word"}, (b.status || b.state || "").toLowerCase()),
     b.last ? h("span", {class: "says"}, b.last) : null));
@@ -816,6 +827,8 @@ function block(id) {
   if (bar) page.append(h("div", {class: "card"}, bar));
   if (b.opens && b.opens.said && !b.opens.open)   // (its page didn't open: what its tool said, "no look waits", say)
     page.append(h("div", {class: "card"}, h("h2", {}, b.opens.label), h("p", {class: "hint"}, b.opens.said)));
+  if (b.acts && b.acts.said)   // (its fix wrote nothing, or failed: what it said — the changes of yours it wouldn't write over — until it's pressed again)
+    page.append(h("div", {class: "card"}, h("h2", {}, b.acts.label), h("pre", {class: "log out"}, b.acts.said)));
   if (b.before) page.append(h("div", {class: "card"}, h("h2", {}, "Last time"), h("div", {class: "det"}, (b.before.status || b.before.state || "").toLowerCase())));
   blockDetail(page, id, b);
   if (b.state === "notrun") return page;   // (ticked on the board since the last run: no output yet, Run again its first)
@@ -1446,7 +1459,7 @@ function reattachInfo() {   // (the page is drawn again under an open bubble: it
 // the option is), then where they apply what a rule's finding counts as (Failure, Warning, Note or Off), which way is
 // stricter (Strictness) and where it's kept (Saved as). Every bubble is made here, from [label, ...words] parts: none
 // runs its parts together in one paragraph, and each sentence starts with a capital.
-function sentence(t) { if (t && t.nodeType) return t; const s = String(t || "").trim(); return s ? s[0].toUpperCase() + s.slice(1) + (/[.!?]$/.test(s) ? "" : ".") : s; }   // (a sentence: its capital, its full stop)
+function sentence(t) { if (t && t.nodeType) return t; const s = String(t || "").trim(); return s ? s.charAt(0).toUpperCase() + s.slice(1) + (/[.!?]$/.test(s) ? "" : ".") : s; }   // (a sentence: its capital, its full stop)
 function infoParas(parts) {
   const has = (x) => x !== "" && x !== null && x !== undefined && x !== false;
   return parts.filter(p => Array.isArray(p) && p.slice(1).some(has)).map(([label, ...words]) => h("p", {class: "ipara"}, h("b", {class: "ilabel"}, label + ":"), " ", ...words.filter(has)));
@@ -1654,7 +1667,7 @@ function integrations() {
   const keep = view ? inView : (e) => (CATFILTER === "all" || (CATFILTER === "here" ? !away(e) || !!CATQ || OPEN === e.key : CATFILTER === "on" ? onBoard(e) : CATFILTER === "found" ? e.found : !onBoard(e)))
     && (!CATQ || CATQ.toLowerCase().split(/\s+/).every(w => words(e).includes(w)));
   const filter = h("div", {class: "seg small", role: "tablist", "aria-label": "Show"},
-    ...[["here", "This project"], ["on", "On"], ["found", "Found here"], ["off", "Off"], ["all", "All"]].map(([k, label]) =>
+    .../** @type {Array<[string, string]>} */ ([["here", "This project"], ["on", "On"], ["found", "Found here"], ["off", "Off"], ["all", "All"]]).map(([k, label]) =>
       h("button", {role: "tab", "aria-selected": String(CATFILTER === k), onclick: () => { CATFILTER = k; render(); }}, label + " " + counts[k])));
   const search = h("input", {type: "search", id: "catq", class: "catsearch", value: CATQ, placeholder: "Search integrations, tools, languages…", "aria-label": "Search the integrations",
     oninput: (e) => { CATQ = e.target.value; render(); }});   // (render keeps its focus and caret: useAgain)
@@ -3344,7 +3357,7 @@ function runsTool(cmd, tool) { return new RegExp("(?:^|[\\s;&|(])callboard tool 
 // A setting's doc as its row says it: its first clause, never a bracket left open at the end ("… (found where it isn't
 // said" — the rest is the info button's)
 function shortDoc(doc) {
-  let first = String(doc || "").split(/[;:] /)[0];
+  let first = String(doc || "").split(/[;:] /)[0] || "";
   for (let open = first.lastIndexOf("("); open >= 0 && first.indexOf(")", open) < 0; open = first.lastIndexOf("(")) first = first.slice(0, open).trimEnd();
   return first;
 }
@@ -3441,7 +3454,7 @@ function inEffect(s, v, id, name) {   // (the project's stands; else the page's 
 // (+ add); a text's a menu of what was found, Not set and Your own. What's ignored is saved in the file in hand
 // ([ignored.<id>]) and never raised again; what's new is raised at the top of the Integrations page (foundBanner).
 function foundOf(id, name) { return ((CONFIG.found || {})[id] || {})[name] || null; }
-function keyOf(item, match) { return match === "name" ? String(item).split(/[=:]/)[0].trim() : String(item).trim(); }
+function keyOf(item, match) { return match === "name" ? (String(item).split(/[=:]/)[0] || "").trim() : String(item).trim(); }
 function ignoredOf(id, name) {
   const of = (d) => ((((d || {}).ignored || {})[id] || {})[name]) || [];
   return [...new Set([...of(CONFIG.data), ...of(CONFIG.local)])];

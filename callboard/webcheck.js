@@ -165,7 +165,7 @@ function eslintConfig(node = []) {
 const NODE_SCRIPT = /^#!\S*(?:\/env(?:\s+-\S+)*\s+|\/)node(?:\s|$)/;
 function forNode(file) {
   try {
-    return NODE_SCRIPT.test(fs.readFileSync(file, "utf8").split("\n", 1)[0]);
+    return NODE_SCRIPT.test(fs.readFileSync(file, "utf8").split("\n", 1)[0] || "");
   } catch {
     return false;
   }

@@ -22,7 +22,8 @@
 // two by two (placed: the sides the look isn't on, cropped round the same part of their page: anchor).
 // Node runs this (its globals); what a function given to the page reads is the page's, through globalThis.
 "use strict";
-require("./cli.js").front(process.argv.slice(2), "node callboard/style-sample.js", "The style sample's pictures (callboard/style.py sample runs this; not run by hand).",
+const cli = require("./cli.js");
+cli.front(process.argv.slice(2), "node callboard/style-sample.js", "The style sample's pictures (callboard/style.py sample runs this; not run by hand).",
   ["node callboard/style-sample.js <out dir>     # reads <out dir>/plan.json (callboard/style.py writes it)"]);
 const fs = require("fs");
 const os = require("os");
@@ -30,7 +31,7 @@ const path = require("path");
 const { createRequire } = require("module");
 const { SHOT, isData, ofData, dataAt, frozen, fontsFirst, settle, watch, unfinished, crops } = require("./still.js");
 
-const [OUT] = process.argv.slice(2);
+const OUT = cli.needed(process.argv.slice(2), 0, "node callboard/style-sample.js", "the folder to draw in");
 const plan = JSON.parse(fs.readFileSync(path.join(OUT, "plan.json"), "utf-8"));
 // Playwright: the project's own install (plan.packages: [style] packages), else one node finds by itself
 const { chromium } = (() => {
@@ -324,11 +325,11 @@ function ANCHOR([mode, key]) {
 }
 // A look's element on one side and not the other: the nearest key (ANCHOR) found on both, marked on both; whether one was.
 async function anchor(ss) {
-  const has = SIDES.filter((sd) => ss[sd].box), lack = SIDES.filter((sd) => !ss[sd].box);
-  if (!has.length || !lack.length) return false;
-  for (const key of await ss[has[0]].p.evaluate(ANCHOR, ["keys", null])) {
-    if (!(await ss[lack[0]].p.evaluate(ANCHOR, ["mark", key]))) continue;
-    if (await ss[has[0]].p.evaluate(ANCHOR, ["mark", key])) {
+  const has = SIDES.filter((sd) => ss[sd].box), lack = SIDES.filter((sd) => !ss[sd].box), [one] = has, [other] = lack;
+  if (!one || !other) return false;
+  for (const key of await ss[one].p.evaluate(ANCHOR, ["keys", null])) {
+    if (!(await ss[other].p.evaluate(ANCHOR, ["mark", key]))) continue;
+    if (await ss[one].p.evaluate(ANCHOR, ["mark", key])) {
       for (const sd of lack) await frame(ss[sd].p, MAX_H - 2 * PAD, "data-style-anchor", "data-style-part");
       return true;
     }
@@ -619,7 +620,7 @@ async function drained() {
       const got = [];
       // (a look that can't be photographed — its page didn't open, or something on it threw — is said on that look alone,
       // error: why; every other look goes on: the sample isn't lost for one)
-      const why = (e) => String((e && e.message) || e).split("\n")[0].slice(0, 300);
+      const why = (e) => (String((e && e.message) || e).split("\n")[0] || "").slice(0, 300);
       let lookFailed = /** @type {Record<string, any>|null} */ (null);
       try {
         for (const side of SIDES) open_[side] = await open(browser, look, pg, Number(width), side, media);
