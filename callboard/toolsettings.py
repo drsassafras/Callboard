@@ -103,6 +103,12 @@ OPTIONS: dict[str, list[dict]] = {
          "info": "Treats what a catch block catches as unknown, since anything can be thrown, so the code checks it's an Error before it "
                  "reads its message. Strict mode includes it; this turns it on alone. It's TypeScript's \"useUnknownInCatchVariables\", "
                  "under compilerOptions."},
+        {"name": "typescript_returns", "key": "compilerOptions.noImplicitReturns", "label": "Every path returns", "sub": "a function that returns a value always does", "kind": "toggle", "rule": "toggle", "flag": "--noImplicitReturns",
+         "info": "Reports a function that returns a value on some paths and falls off the end on others, handing back undefined where a "
+                 "value was meant. Strict mode doesn't include it. It's TypeScript's \"noImplicitReturns\", under compilerOptions."},
+        {"name": "typescript_fallthrough", "key": "compilerOptions.noFallthroughCasesInSwitch", "label": "No switch fallthrough", "sub": "each case ends before the next", "kind": "toggle", "rule": "toggle", "flag": "--noFallthroughCasesInSwitch",
+         "info": "Reports a case of a switch that runs on into the next one because it has no break or return, which is most often a "
+                 "break forgotten. Strict mode doesn't include it. It's TypeScript's \"noFallthroughCasesInSwitch\", under compilerOptions."},
     ],
     "axe": [
         {"name": "axe_standard", "key": "standard", "label": "Standard it tests against", "sub": "axe-core's WCAG rule sets", "kind": "choice", "rule": "ladder", "default": "all",
