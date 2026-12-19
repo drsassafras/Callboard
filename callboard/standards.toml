@@ -229,6 +229,18 @@ eslint = { "@typescript-eslint/no-floating-promises" = "error", "@typescript-esl
 eslint_plugins = { "@typescript-eslint" = "@typescript-eslint/eslint-plugin" }
 eslint_typed = true
 
+[js_no_any]
+title = "No untyped values in scripts"
+source = "typescript-eslint"
+about = "No value of type any used as if it were known: read a field of, called, handed on, returned or stored, where its type isn't said (what the server answers, read from JSON, until its shape is written down)"
+why = "A value typed any turns TypeScript's check off for everything it touches: a misspelt field of the server's answer, or one the server stopped sending, reads as undefined without a word. With its shape written down (web.d.ts), each is checked where it's read."
+on = false
+tool = "webcheck"
+needs = ["JavaScript", "HTML"]
+eslint = { "@typescript-eslint/no-unsafe-member-access" = "error", "@typescript-eslint/no-unsafe-call" = "error", "@typescript-eslint/no-unsafe-argument" = "error", "@typescript-eslint/no-unsafe-assignment" = "error", "@typescript-eslint/no-unsafe-return" = "error" }
+eslint_plugins = { "@typescript-eslint" = "@typescript-eslint/eslint-plugin" }
+eslint_typed = true
+
 [js_complexity]
 title = "Complexity cap for scripts"
 source = "ESLint's own rules"

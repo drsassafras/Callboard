@@ -9065,6 +9065,34 @@ class WebCheckTests(unittest.TestCase):
             said = re.findall(r"web/a\.css:(\d+):\d+ - error: .*\(Stylelint declaration-property-value-disallowed-list\)", got.stdout)
             self.assertEqual(said, ["2", "4", "5", "6"] if on else [], got.stdout + got.stderr)
 
+    def test_a_value_of_type_any_is_said_where_js_no_any_is_on(self):
+        """[dhtml] js_no_any (standards.toml's, a toggle of DHTML's): ESLint, with typescript-eslint at its pin, says a
+        value typed any read, called, handed on or returned — what JSON.parse gives, read as it comes — and lets by one
+        whose type is said: the project's own declarations (a .d.ts its jsconfig.json names) reach a script it names
+        and a page's own script alike, as they do the TypeScript check, so a global declared there is known in both.
+        Off, nothing is said."""
+        from callboard import checks
+        needs(command="node")()
+        toml = ('[config]\nversion = 2\n\n[integrations.dhtml]\ntitle = "DHTML"\nkind = "checks"\ncmd = "callboard tool webcheck"\n\n'
+                '[dhtml]\njs_no_any = {on}\ninline_scripts = true\nhtmlvalidate = false\ntypescript = false\n\n[dhtml.dev]\nerrors = "fail"\nwarnings = "warn"\ninformation = "info"\n')
+        js = ('/* global SITE */\nconst got = JSON.parse("{}");\nglobalThis.x = got.name;\n'
+              'const known = { name: "x" };\nglobalThis.y = known.name;\nglobalThis.z = SITE.name;\n')
+        page = ('<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>T</title></head><body><p>hi</p>\n'
+                '<script>\n/* global SITE */ globalThis.w = SITE.name;\nglobalThis.v = JSON.parse("{}").name;\n</script></body></html>\n')
+        jsconfig = '{"compilerOptions": {"allowJs": true, "checkJs": true, "noEmit": true, "strict": true}, "include": ["web/*.js", "web.d.ts"]}\n'
+        for on in (True, False):
+            folder = self.project(**{"callboard.toml": toml.replace("{on}", str(on).lower()), "web__a.js": js, "web__index.html": page,
+                                     "jsconfig.json": jsconfig, "web.d.ts": "declare const SITE: { name: string };\n"})
+            cache = os.path.join(checks.home.cache(folder), "tools")
+            needs(tool="eslint,tseslint" if on else "eslint", cache=cache)()
+            got = subprocess.run([sys.executable, os.path.join(DEVLIB, "webcheck.py")], cwd=folder, capture_output=True, text=True, timeout=300,
+                                 env={k: v for k, v in os.environ.items() if not k.startswith("CALLBOARD_")} | {"CALLBOARD_CONFIG": os.path.join(folder, "callboard.toml")})
+            said = re.findall(r"(web/\w+\.\w+):(\d+):\d+ - error: .*\(ESLint ([\w@/-]+)\)", got.stdout)
+            said = [(f, n, rule.removeprefix("@typescript-eslint/")) for f, n, rule in said]   # (and nothing else: SITE known in both)
+            self.assertEqual(sorted(set(said)), [("web/a.js", "2", "no-unsafe-assignment"), ("web/a.js", "3", "no-unsafe-assignment"),
+                                                 ("web/a.js", "3", "no-unsafe-member-access"), ("web/index.html", "5", "no-unsafe-assignment"),
+                                                 ("web/index.html", "5", "no-unsafe-member-access")] if on else [], got.stdout + got.stderr)
+
     def test_html_set_only_through_the_pages_policy_where_its_standard_is_on(self):
         """[dhtml] html_through_policy (standards.toml's, a toggle of DHTML's): ESLint, with eslint-plugin-no-unsanitized
         pinned beside it, says a string set as HTML that doesn't come from the page's policy (trusted(), PCI18N.html())
@@ -10469,7 +10497,7 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("cfgSaidLine(", panel)
         for gone in ('"Save to my standard"', '"Save to Local"', '"Save as Local"', '"Save to callboard.toml"', '"Undo"', 'id: "cat-save"'):
             self.assertNotIn(gone, panel)
-        self.assertIn('CFGSAVE.timer = window.setTimeout(cfgFlush, 800);', html)
+        self.assertIn('CFGSAVE.timer = window.setTimeout(() => void cfgFlush(), 800);', html)
         whose = html[html.index("function whoseBar("):html.index("function shortSay(")]
         self.assertIn("onchange: () => saveOwners()", whose)
         self.assertNotIn('"Save")', whose)
@@ -16825,7 +16853,7 @@ class TourTests(unittest.TestCase):
         saved = html[html.index("function tourBody("):html.index("function tourFlatWas(")]
         for said in ('const shared = /** @type {Row} */ ({}), local = /** @type {Row} */ ({}), to = one ? shared : local;', 'shared.remotes = {}; local.remotes = {};', 'if (draft.def && names.includes(draft.def)) to.default = draft.def;',
                      'if (!r.on) mine.enabled = false;', 'to.remotes[r.name] = mine;', 'await api("/api/tour", body);', "!REMOTE_NAME.test(n) || n === \"all\"",
-                     'if (naming && naming.was) return;', 'draft.remotes.filter((/** @type {Row} */ r) => r !== naming)', 'TOURSAVE.timer = window.setTimeout(() => tourStore(), 800);'):
+                     'if (naming && naming.was) return;', 'draft.remotes.filter((/** @type {Row} */ r) => r !== naming)', 'TOURSAVE.timer = window.setTimeout(() => void tourStore(), 800);'):
             self.assertIn(said, saved)
         for rule in (".remotes{", ".remote{", ".rhead{", ".rbody{", ".remote.add{"):
             self.assertIn(rule, css)
@@ -20951,6 +20979,136 @@ class WardrobeLooksTests(unittest.TestCase):
         self.assertIn(".change.group", style._JS)   # (its Approve waits on each picture having been on screen)
 
     @unittest.skipUnless(shutil.which("node"), "no node here")
+    def test_a_long_rule_changed_a_little_marks_the_words_that_differ_on_each_side(self):
+        """A long look whose code changed in a word or two (a theme script, say) shows those words marked, Before and
+        After, so the change is plain; one that shares little, or a drawing, isn't marked, and the text is escaped."""
+        from callboard import style
+        long_ = "function own(){try{return JSON.parse(x)}catch(e){return null}} " * 6
+        it = {"state": "changed", "look": "mark themes.py script", "was": long_ + "if(a<b)y=1;", "now": long_ + "if(a<b)y=2;"}
+        code = style._code(it)
+        self.assertIn('y=<mark class="was">1</mark>;', code)
+        self.assertIn('y=<mark class="now">2</mark>;', code)
+        self.assertIn("a&lt;b", code)
+        self.assertEqual(code.count("<mark"), 2)
+        self.assertNotIn("<mark", style._code({"state": "changed", "look": ".a color", "was": "red", "now": "blue"}))
+        self.assertNotIn("<mark", style._code({"state": "new", "look": ".a color", "was": None, "now": "blue"}))
+        self.assertEqual(style._marked("a b c d", "a b x d"), ('a b <mark class="was">c</mark> d', 'a b <mark class="now">x</mark> d'))
+
+    def test_a_marks_code_is_shown_as_the_file_spaces_it_and_compared_on_one_line(self):
+        """The theme file's marks are compared with their spacing squeezed out, but the review page shows each side as
+        written (its lines and indents, no comment or docstring); the words that changed are marked, a change of spacing
+        alone isn't, and text that isn't that look's value (another version of the file) is never shown for it."""
+        from callboard import style
+        src = ('import json\n\n\nclass K:\n    pass\n\n\ndef script(x):\n    """Doc."""\n    v = 1  # a note\n\n'
+               '    if x:\n        return ("a;\\n"\n                "b;\\n")\n    return v\n')
+        flat = style.py_marks(src, "themes.py", ("script",))["mark themes.py script"]
+        written = style.py_marks(src, "themes.py", ("script",), written=True)["mark themes.py script"]
+        self.assertEqual(flat, 'def script(x): v = 1 if x: return ("a;\\n" "b;\\n") return v')
+        self.assertEqual(written, 'def script(x):\n    v = 1\n    if x:\n        return ("a;\\n"\n                "b;\\n")\n    return v')
+        now = written.replace("v = 1", "v = 2")
+        now_flat = style.re.sub(r"\s+", " ", now)
+        self.assertIsNone(style._written_as(now, flat))   # (not that side's value: never shown for it)
+        it = {"state": "changed", "look": "mark themes.py script", "was": flat, "now": now_flat,
+              "shown": [style._written_as(written, flat), style._written_as(now, now_flat)]}
+        code = style._code(it)
+        self.assertIn('<pre>def script(x):\n    v = <mark class="was">1</mark>\n    if x:', code)
+        self.assertIn('    v = <mark class="now">2</mark>\n', code)
+        self.assertEqual(code.count("<mark"), 2)
+        self.assertEqual(style._marked("a  b\n  c d", "a b c x"), ("a  b\n  c <mark class=\"was\">d</mark>", "a b c <mark class=\"now\">x</mark>"))
+
+    def test_prepare_starts_the_sample_in_the_background_and_returns_at_once(self):
+        """callboard tool style prepare: the sample made ahead in a process of its own (start_new_session, its output to
+        prepare.log), the command back at once, never waited on: an agent's quick check reports done without it. A
+        second prepare while one is under way starts nothing; nothing waiting, or a sample that shows it already, nothing."""
+        from callboard import style
+        out = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        waiting = {"new": {"css .a": "color: red"}, "changed": {}, "gone": {}}
+        child = mock.Mock(pid=4242)
+        with mock.patch.object(style, "pending", return_value=waiting), mock.patch.object(style, "sample_shows", return_value=False), \
+                mock.patch.object(style.subprocess, "Popen", return_value=child) as popen, mock.patch.object(style, "sample") as made, \
+                contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(style.prepare(out), 0)
+            made.assert_not_called()   # (not made here: the child makes it)
+            cmd, kw = popen.call_args[0][0], popen.call_args[1]
+            self.assertEqual(cmd[-2:], ["prepare", "--now"])
+            self.assertTrue(kw["start_new_session"])
+            self.assertIs(kw["stdin"], subprocess.DEVNULL)
+            self.assertNotIn("CALLBOARD_PROGRESS", kw["env"])
+            child.wait.assert_not_called()
+            st = style._prepared(out)
+            self.assertEqual((st["state"], st["pid"], st["looks"]), ("starting", 4242, 1))
+            self.assertIn("in the background", said.getvalue())
+            with mock.patch.object(style, "_alive", return_value=True):   # (one under way: a second starts nothing)
+                self.assertEqual(style.prepare(out), 0)
+            self.assertEqual(popen.call_count, 1)
+            self.assertIn("being made already", said.getvalue())
+        with mock.patch.object(style, "pending", return_value={"new": {}, "changed": {}, "gone": {}}), \
+                mock.patch.object(style.subprocess, "Popen") as popen, contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(style.prepare(out), 0)
+            popen.assert_not_called()
+            self.assertIn("nothing to prepare", said.getvalue())
+        with mock.patch.object(style, "pending", return_value=waiting), mock.patch.object(style, "sample_shows", return_value=True), \
+                mock.patch.object(style.subprocess, "Popen") as popen, contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(style.prepare(out), 0)
+            popen.assert_not_called()
+            self.assertIn("already shows", said.getvalue())
+
+    def test_prepare_never_approves_what_drew_the_same_the_review_takes_it_in(self):
+        """prepare (--now, what the background process runs) makes the sample with accept off: what drew exactly the same
+        is held in sample.json, never written into the guide by it; the review, the maintainer's, takes it in as it opens
+        (take_held), each only if it still differs from the guide as the sample showed it. prepare --status says how it went."""
+        from callboard import style
+        out = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        waiting = {"new": {"css .a": "color: red"}, "changed": {}, "gone": {}}
+        with mock.patch.object(style, "pending", return_value=waiting), mock.patch.object(style, "sample_shows", return_value=False), \
+                mock.patch.object(style, "sample", return_value=0) as made, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(style.prepare(out, here=True), 0)
+        self.assertEqual(made.call_args[1], {"accept": False})
+        self.assertEqual(style._prepared(out)["state"], "done")
+        with mock.patch.object(style, "pending", return_value=waiting), mock.patch.object(style, "sample_shows", return_value=False), \
+                mock.patch.object(style, "sample", return_value=1), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(style.prepare(out, here=True), 1)
+        with mock.patch.object(style, "pending", return_value=waiting), mock.patch.object(style, "sample_shows", return_value=False), \
+                mock.patch.object(style, "_alive", return_value=False), contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(style.prepare_status(out), 1)
+        self.assertIn("didn't finish", said.getvalue())
+        items = [{"id": 0, "state": "new", "look": "css .a", "was": None, "now": "color: red"},
+                 {"id": 1, "state": "new", "look": "css .b", "was": None, "now": "color: blue"}]
+        with mock.patch.object(style, "approve_looks", return_value=([1], {})) as approve, mock.patch.object(style, "looks", return_value={}):
+            self.assertEqual(style.take_held({"items": items, "held": [1]}, "guide.json"), [1])
+        self.assertEqual(approve.call_args[0][1], [1])
+        self.assertEqual(approve.call_args[1]["on"], "drew the same")
+        with mock.patch.object(style, "approve_looks") as approve:
+            self.assertEqual(style.take_held({"items": items}, "guide.json"), [])   # (a sample made by review or sample: nothing held)
+            approve.assert_not_called()
+        src = _read(os.path.join(DEVLIB, "style.py"), encoding="utf-8")
+        self.assertIn("    if src and accept:\n        accepted = accept_same(", src)
+        self.assertIn("taken = take_held(made, guide_path)", src)
+
+    def test_kept_pictures_are_keyed_by_what_draws_them_and_go_once_long_unused(self):
+        """Pictures kept from one sample to the next (style-sample.js pageKey): the key starts with the tools and settings
+        that draw (cache_key) — a change to them changes it; the plan's pages, items and moment don't (each picture's own
+        key has its page, its look and every answer the page was given, byte for byte). What's unused CACHE_DAYS goes."""
+        from callboard import style
+        cache = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        t = 2_000_000_000.0
+        plan = {"looks": [{"theme": "c", "mode": "light"}], "scenes": {}, "time": 1, "pages": ["a"], "items": [1]}
+        key = style.cache_key(plan)
+        self.assertEqual(style.cache_key(dict(plan, pages=["a", "b"], items=[2], after="http://x", time=2)), key)
+        self.assertNotEqual(style.cache_key(dict(plan, scenes={"s": {"page": "a", "steps": []}})), key)
+        with mock.patch.object(style, "MADE_WITH", (os.path.join(DEVLIB, "still.js"),)):
+            self.assertNotEqual(style.cache_key(plan), key)
+        for name, age in (("old.json", 15), ("old-0.png", 15), ("new.json", 1)):
+            _write(cache, name, "x")
+            os.utime(os.path.join(cache, name), (t - age * 86400, t - age * 86400))
+        self.assertEqual(style.prune_cache(cache, now=t), 2)
+        self.assertEqual(os.listdir(cache), ["new.json"])
+        js = _read(os.path.join(DEVLIB, "style-sample.js"), encoding="utf-8")
+        for bit in ("if (got.some(([, h]) => h === null)) return null;", "const fresh = !!pk && !loadedMore(open_, pk.counts);",
+                    "if (!got.length || got.some((x) => x.error || !x.pair || x.pair.error || x.pair.failed)) return;",
+                    "const pk = CACHE && !got.length && !lookFailed ?"):
+            self.assertIn(bit, js, bit)
+
     def test_the_review_page_read_again_hands_its_policy_only_its_main(self):
         """While the sample's made, the review page reads itself again and hands its <main> to the Trusted Types policy
         (secureheaders.STRICT_HTML), which refuses a <script>. Its own script says '</main>' too, below the main: what's

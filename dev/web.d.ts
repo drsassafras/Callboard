@@ -5,18 +5,25 @@
 // the identicon (ui/identicon.js), devpage.py's beat (it calls the page's pageLost, pageStale and pageFresh), and
 // Trusted Types where the browser has them (the scripts ask first)
 declare function stIdenticon(id: string): string;
-declare const SettingsLib: any;
+// The settings' drawer (settingslib/settings.js: MyStandards' settingslib), as that script makes it
+type SettingsLibrary = typeof import("../callboard/settingslib/settings.js");
+declare const SettingsLib: SettingsLibrary;
+// The theme kit's (ui/theme: theme.js and static/decor.js): a theme and mode as chosen ({"theme", "mode"}: this
+// device's own, or the page's), and the decorations drawn for it
+type ThemeChoice = Record<string, string>;
+interface Theme { apply(): void; use(sel: { theme: string; mode: string }, info?: Record<string, { spots: number; vines: boolean; film: boolean; grapes: boolean }>): void; own(): ThemeChoice | null; setOwn(o: ThemeChoice | null): void; }
+interface Decor { paint(given?: Element): void; themed(): void; tab(px: number): string; }
 interface Window {
-  PCDECOR?: any; PCTHEME?: any; SettingsLib: any;
+  PCDECOR?: Decor; PCTHEME?: Theme; SettingsLib: SettingsLibrary;
   pageLost?(): void; pageStale?(): void; pageFresh?(): void;
-  trustedTypes?: { createPolicy(name: string, rules: { createHTML?(s: string): string; createScriptURL?(s: string): string }): { createHTML(s: string): any; createScriptURL(s: string): any } };
+  trustedTypes?: { createPolicy(name: string, rules: { createHTML?(s: string): string; createScriptURL?(s: string): string }): { createHTML(s: string): string; createScriptURL(s: string): string } };
   // the page checks' own (templates/pagechecks/pagechecks.js), set in the page they draw and read back from it
   __cb: any; __cbDated: any; __cbDatedObserver: any; __cbUsed: any; __cbLoose: any; __cbBlocked: any; __cbTabbed: any; __cbTabId: any; __cbTabLook: any; __cbTabEl: any; __cbTabFirst: any;
 }
 // The settings' drawer keeps its own on the elements it draws: how a row hides, tidies and writes
-interface Element { __setHide?: any; __setShow?: any; __setTidy?: any; __setWrite?: any; }
+interface Element { __setHide?(pinned: boolean): void; __setShow?(pinned: boolean): void; __setTidy?(): void; __setWrite?(value: unknown): void; }
 // A toast's timer, kept on its element
-interface HTMLElement { _t?: any; }
+interface HTMLElement { _t?: ReturnType<typeof setTimeout>; }
 // Chromium's own, where it has it (the page checks ask first)
 interface Document { featurePolicy?: any; }
 

@@ -4,6 +4,10 @@
     callboard tool style check     # what's new, changed or gone since the guide
     callboard tool style sample    # each of those Before (as approved) and After (now), side by side
     callboard tool style sample --before <folder>   # the Before from a folder of the approved look files
+    callboard tool style prepare   # the sample made ahead, in the background (back at once), so the review opens at
+                                   # once: an agent's last quick-check step; never an approval (--status: how it's
+                                   # going; --now: made here, waited for). Pictures whose page, look, theme and every
+                                   # answer the page was given are unchanged are kept from the sample before (cache/)
     callboard tool style review    # the maintainer only, at a terminal: the sample's page with Approve buttons
                                    # (or r on callboard's board: review --board, its output in the sample's review.log;
                                    # or Review looks in the callboard UI, your browser: review --ui, the same)
@@ -107,6 +111,7 @@ changed on screen side by side, what's judged by its code, and, folded away, wha
 
 import ast
 import datetime
+import difflib
 import functools
 import hashlib
 import io
@@ -620,9 +625,11 @@ def _theme_data(themes) -> dict:
     return found
 
 
-def py_marks(src: str, name: str, functions) -> dict:
+def py_marks(src: str, name: str, functions, written: bool = False) -> dict:
     """Python functions that draw a look, as written: comments and docstring left out, however it's spaced (the same
-    on every Python: the source itself, not the parser's rewrite of it)."""
+    on every Python: the source itself, not the parser's rewrite of it). ``written``: spaced as the file has it (its
+    lines and indents, the blank lines left by what's left out taken away), for the review page to show (written_marks),
+    never to compare."""
     lines = src.splitlines(keepends=True)
     starts = [0]
     for line in lines:
@@ -641,8 +648,27 @@ def py_marks(src: str, name: str, functions) -> dict:
                 text.append(src[pos:a])
                 pos = max(pos, b)
             text.append(src[pos:hi])
-            found[f"mark {name} {node.name}"] = re.sub(r"\s+", " ", "".join(text)).strip()
+            found[f"mark {name} {node.name}"] = (_as_written(" " * node.col_offset + "".join(text)) if written
+                                                 else re.sub(r"\s+", " ", "".join(text)).strip())
     return found
+
+
+def _as_written(text: str) -> str:
+    """Code as the file spaces it, its own indent taken off, no blank lines left (what was cut: comments, docstring)."""
+    import textwrap
+    return textwrap.dedent("\n".join(line.rstrip() for line in text.split("\n") if line.strip()))
+
+
+def written_marks(root: str | None = None) -> dict:
+    """The theme file's marks (py_marks) as written, by look: what the review page shows of each, lines and indents as
+    the file has them, where compare has it on one line. {} where it can't be read (it's only for showing)."""
+    if not THEME_FILE or not THEME_FILE.endswith(".py"):
+        return {}
+    try:
+        with open(own_file(os.path.abspath(root or ROOT), THEME_FILE), encoding="utf-8") as f:
+            return py_marks(f.read(), os.path.basename(THEME_FILE), THEME_MARKS, written=True)
+    except (OSError, SyntaxError, ValueError, RuntimeError):
+        return {}
 
 
 IMAGES = (".svg", ".woff2", ".woff", ".ttf", ".otf", ".png", ".jpg", ".gif", ".webp", ".ico")
@@ -1754,39 +1780,19 @@ def _answers(url: str) -> bool:
 
 
 CACHE_DAYS = 14        # (pictures kept for the next sample, unused this long: pruned)
-CLOCK_DAYS = 30        # (the moment every page sees, kept this long so kept pictures still fit; then a new one)
 
 
 def cache_folder(out: str = SAMPLE) -> str:
-    """Where pictures are kept from one sample to the next (style-sample.js keyOf): ``out``/cache."""
+    """Where pictures are kept from one sample to the next (style-sample.js pageKey): ``out``/cache."""
     return os.path.join(out, "cache")
-
-
-def sample_clock(cache: str, now: float | None = None) -> int:
-    """The moment every page of the sample sees (plan.time, in ms): the one kept with the cache while it's under
-    CLOCK_DAYS old, so pictures kept from before were drawn at the same moment as those taken now; else now, kept."""
-    now = time.time() if now is None else now
-    path = os.path.join(cache, "clock.json")
-    try:
-        with open(path, encoding="utf-8") as f:
-            at = int(json.load(f)["time"])
-        if 0 <= now * 1000 - at < CLOCK_DAYS * 86400 * 1000:
-            return at
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
-    at = int(now * 1000)
-    os.makedirs(cache, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump({"time": at}, f)
-    return at
 
 
 def cache_key(plan: dict) -> str:
     """What every kept picture's key starts with: the tools that draw it (MADE_WITH, by their bytes) and the plan's
-    settings that change how a page is drawn (its looks, scenes, theme store, data, parts, what an undrawn page says,
-    and the moment). Its pages, items and demos' addresses aren't in it: each picture's own key says its page and look,
-    and every answer the page was given."""
-    h = hashlib.sha256(json.dumps({k: plan.get(k) for k in ("looks", "first", "store", "data", "opens", "scenes", "not_drawn", "time")},
+    settings that change how a page is drawn (its looks, scenes, theme store, data, parts, what an undrawn page says).
+    Its pages, items, moment and demos' addresses aren't in it: each picture's own key says its page and look, and every
+    answer the page was given, byte for byte — data with a time in it differs at each start, so it's never kept."""
+    h = hashlib.sha256(json.dumps({k: plan.get(k) for k in ("looks", "first", "store", "data", "opens", "scenes", "not_drawn")},
                                   sort_keys=True).encode())
     for path in MADE_WITH:
         try:
@@ -1798,7 +1804,7 @@ def cache_key(plan: dict) -> str:
 
 
 def prune_cache(cache: str, days: float = CACHE_DAYS, now: float | None = None) -> int:
-    """Kept pictures unused for ``days``, removed (each use touches them: style-sample.js kept). How many files went."""
+    """Kept pictures unused for ``days``, removed (each use touches them: style-sample.js keptBefore). How many files went."""
     now = time.time() if now is None else now
     gone = 0
     try:
@@ -1806,8 +1812,6 @@ def prune_cache(cache: str, days: float = CACHE_DAYS, now: float | None = None) 
     except OSError:
         return 0
     for f in names:
-        if f == "clock.json":
-            continue
         path = os.path.join(cache, f)
         try:
             if now - os.path.getmtime(path) > days * 86400:
@@ -1937,6 +1941,7 @@ def _sample(out: str, before: str | None, shown: str, live=None, stop=None, acce
         steps.draw("the Before ready")
         off = compare(approved, looks(tree), root=tree) if tree else None   # (where the Before isn't quite as the guide has it)
         items = []
+        spaced: dict = {}   # (a mark's code as written, each side: {"now": …, "was": …}, read once, where there's one)
         for state in ("new", "changed", "gone"):
             for look, v in diff[state].items():
                 was, now = (None, v) if state == "new" else (v[0], v[1]) if state == "changed" else (v, None)
@@ -1951,6 +1956,10 @@ def _sample(out: str, before: str | None, shown: str, live=None, stop=None, acce
                             find["instead"] = was_file
                 items.append({"id": len(items), "state": state, "look": look, "was": was, "now": now, "find": find,
                               "side": "before" if state == "gone" and tree else "after"})
+                if look.startswith("mark "):
+                    if not spaced:
+                        spaced.update(now=written_marks(), was=written_marks(tree) if tree else {})
+                    items[-1]["shown"] = [_written_as(spaced["was"].get(look), was), _written_as(spaced["now"].get(look), now)]
         fp = fingerprint(diff)
         source = before or (f"the approved files in git ({GUIDE_REL})" if src else None)
         told = {"items": items, "shots": {}, "done": set(), "off": off, "compared": bool(src), "source": source,
@@ -1978,7 +1987,7 @@ def _sample(out: str, before: str | None, shown: str, live=None, stop=None, acce
                     "scenes": SCENES,
                     "not_drawn": list(NOT_DRAWN),
                     "items": items, "after": demos[0][1], "before": demos[1][1] if tree else None,
-                    "time": sample_clock(cache_folder(shown)),   # (both sides see the same moment: "3 min ago" reads alike; kept, so kept pictures fit)
+                    "time": int(time.time() * 1000),   # (both sides see the same moment: "3 min ago" reads alike)
                     "cache": cache_folder(shown)}
             plan["cache_key"] = cache_key(plan)
             with open(os.path.join(out, "plan.json"), "w", encoding="utf-8") as f:
@@ -2052,7 +2061,7 @@ def _no_playwright() -> str:
     return "" if got.returncode == 0 else (got.stderr.strip().splitlines() or ["it isn't found"])[0]
 
 
-KEPT = [0, 0]   # (the last sample's looks on pages: pictures kept from before, and taken — style-sample.js keyOf)
+KEPT = [0, 0]   # (the last sample's looks on pages: pictures kept from before, and taken — style-sample.js pageKey)
 MOVED: list[Any] = [0.0, ""]   # (when the sample last moved, and what it was doing: review's /live says how long it's been quiet)
 
 
@@ -2528,15 +2537,41 @@ def _drawn(markup: str) -> str:
         for px in DRAWN_AT for ground in ("light", "dark")) + "</div>")
 
 
+def _written_as(text: str | None, value: str | None) -> str | None:
+    """A look's code as written (written_marks), where it's that look's value spaced otherwise: else None (shown as compared)."""
+    return text if text and value and re.sub(r"\s+", " ", text).strip() == value else None
+
+
+def _marked(was: str, now: str) -> tuple[str, str] | None:
+    """Before and After of a look's code, escaped, with the words that differ marked on each side (``<mark class="was">``
+    what Before has that After doesn't, ``<mark class="now">`` the other way), so a change in a long, nearly identical
+    rule stands out. None where they share too little for that to help (each side would be all marked) or are the same."""
+    a, b = re.findall(r"\w+|\s+|[^\w\s]", was), re.findall(r"\w+|\s+|[^\w\s]", now)
+    m = difflib.SequenceMatcher(None, a, b, autojunk=False)
+    if a == b or m.ratio() < 0.5:
+        return None
+    sides: tuple[list[str], list[str]] = ([], [])
+    for op, i1, i2, j1, j2 in m.get_opcodes():
+        for out, words, cls in ((sides[0], a[i1:i2], "was"), (sides[1], b[j1:j2], "now")):
+            text = _esc("".join(words))
+            out.append(text if op == "equal" or not text.strip() else f'<mark class="{cls}">{text}</mark>')
+    return "".join(sides[0]), "".join(sides[1])
+
+
 def _code(it) -> str:
     """A look's code, Before and After side by side (a theme colour with its swatch; a drawing drawn, its markup folded
     away under it: _drawn)."""
     drawn = _drawn(it["look"][4:]) if it["look"].startswith("svg ") else ""
 
+    written = it.get("shown") or [None, None]   # (a mark's code as the file spaces it, each side; else as compared)
+    was, now = written[0] or it["was"], written[1] or it["now"]
+    marked = _marked(was, now) if not drawn and was and now else None
+
     def side(name, v):
+        v = (written[name == "After"] or v) if v else v
         text = "(not there)" if v is None else (v or "(as named)")
         sw = _swatch(v) if it["look"].startswith("theme ") else ""
-        shown = f"<pre>{_esc(text)}</pre>"
+        shown = f"<pre>{marked[name == 'After'] if marked else _esc(text)}</pre>"
         if drawn and v is not None:
             shown = f'{drawn}<details class="markup"><summary>Its markup</summary><pre>{_esc(it["look"][4:])}</pre></details>'
         return f'<div><div class="side{" after" if name == "After" else ""}">{name}</div>{sw}{shown}</div>'
@@ -2813,6 +2848,8 @@ _CSS = (devpage.THEME + devpage.BASE +   # (the dev tools' pages' colours: callb
         ".code{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:6px 0}@media (max-width:760px){.code{grid-template-columns:1fr}}"
         ".code>div{min-width:0}pre{white-space:pre-wrap;word-break:break-all;background:var(--code);padding:8px 10px;"
         "border-radius:6px;font-size:12.5px;margin:0}"
+        "mark{color:var(--ink);border-radius:3px;outline:1px solid var(--line)}mark.was{background:var(--before-bg)}"
+        "mark.now{background:var(--after-bg)}"
         ".drawn{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 6px}.tile{display:inline-grid;place-items:center;"
         "padding:10px;border-radius:8px;border:1px solid var(--line)}.tile.light{background:#fff;color:#1d1f24}.tile.dark{background:#1d1f24;color:#f4f4f0}"
         ".markup>summary{color:var(--mute);font-size:13px}"
@@ -3453,6 +3490,117 @@ def guide_line(found: list[str]) -> str:
     return "no look waits; the style guide needs putting right: " + _short(first, 120)
 
 
+PREPARED = "prepare.json"   # (in the sample's folder: how the last prepare went — prepare --status)
+
+
+def _prepared(out: str = SAMPLE) -> dict:
+    try:
+        with open(os.path.join(out, PREPARED), encoding="utf-8") as f:
+            got = json.load(f)
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _note_prepared(out: str = SAMPLE, **said) -> None:
+    os.makedirs(out, exist_ok=True)
+    tmp = os.path.join(out, PREPARED + f".{os.getpid()}")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(said, f, indent=1)
+    os.replace(tmp, os.path.join(out, PREPARED))
+
+
+def _alive(pid) -> bool:
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _sampling(out: str = SAMPLE) -> bool:
+    """Whether a sample is being made in ``out`` now (sample's lock is held: a prepare, a review or callboard's board)."""
+    import fcntl
+    path = os.path.join(out, ".sampling")
+    if not os.path.exists(path):
+        return False
+    with open(path, "a") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        fcntl.flock(fh, fcntl.LOCK_UN)
+    return False
+
+
+def prepare_status(out: str = SAMPLE) -> int:
+    """``prepare --status``: how the sample's preparation is going, or how it went, and whether it shows what waits now."""
+    st = _prepared(out)
+    diff = pending()
+    waiting = sum(len(v) for v in diff.values())
+    if st.get("state") in ("starting", "running") and (_alive(st.get("pid")) or _sampling(out)):
+        print(f"Preparing the sample since {st.get('started', '?')} (process {st.get('pid')}): its log is {os.path.relpath(st.get('log') or '', os.getcwd())}.")
+        return 0
+    if not waiting:
+        print("Every look is in the style guide: nothing to prepare.")
+        return 0
+    if sample_shows(diff, out):
+        made = made_by(diff, out) or {}
+        kept = f", {made.get('kept')} of its looks' pictures kept from before" if made.get("kept") else ""
+        print(f"The sample is ready: {waiting} look{'s' if waiting != 1 else ''}, made {made.get('made', '?')}{kept}. "
+              f"'{REVIEW}' opens it at once.")
+        return 0
+    if st.get("state") == "failed" or (st.get("state") in ("starting", "running")):
+        print(f"The last prepare didn't finish (code {st.get('rc', '?')}): see {os.path.relpath(st.get('log') or '', os.getcwd())}. "
+              "'callboard tool style prepare' tries again.")
+        return 1
+    print(f"No sample shows the {waiting} look{'s' if waiting != 1 else ''} waiting as they are now "
+          "(the code changed since it was made): 'callboard tool style prepare' makes it.")
+    return 0
+
+
+def prepare(out: str = SAMPLE, here: bool = False) -> int:
+    """``callboard tool style prepare``: the sample of whatever waits, made ahead of time so the review opens at once —
+    in the background (a process of its own, the command back at once: an agent's quick check never waits on it), or
+    ``here`` (--now: in this process, as the background one does). Never an approval: it writes nothing into the style
+    guide (what drew the same is held for the review: take_held). Nothing is done when nothing waits, when the sample
+    shows what waits already, or when one is being made now (sample's lock: a second prepare starts nothing)."""
+    diff = pending()
+    waiting = sum(len(v) for v in diff.values())
+    if not waiting:
+        print("Every look is in the style guide: nothing to prepare.")
+        return 0
+    if sample_shows(diff, out):
+        print(f"The sample already shows the {waiting} look{'s' if waiting != 1 else ''} waiting: '{REVIEW}' opens it at once.")
+        return 0
+    st = _prepared(out)
+    if _sampling(out) or (not here and st.get("state") in ("starting", "running") and _alive(st.get("pid"))):
+        print("The sample is being made already: 'callboard tool style prepare --status' says how it's going.")
+        return 0
+    log = os.path.join(out, "prepare.log")
+    os.makedirs(out, exist_ok=True)
+    started = datetime.datetime.now().isoformat(timespec="seconds")
+    if here:
+        _note_prepared(out, state="running", pid=os.getpid(), started=started, log=log, looks=waiting)
+        try:
+            rc = sample(out, accept=False)
+        except Exception:
+            _note_prepared(out, state="failed", pid=os.getpid(), started=started, log=log, looks=waiting, rc=1,
+                           finished=datetime.datetime.now().isoformat(timespec="seconds"))
+            raise
+        _note_prepared(out, state="done" if rc == 0 else "failed", pid=os.getpid(), started=started, log=log, looks=waiting, rc=rc,
+                       kept=KEPT[0], taken=KEPT[1], finished=datetime.datetime.now().isoformat(timespec="seconds"))
+        return rc
+    env = {k: v for k, v in os.environ.items() if k != "CALLBOARD_PROGRESS"}   # (its bars to its log, never a board's)
+    with open(log, "w", encoding="utf-8") as fh:
+        child = subprocess.Popen([sys.executable, os.path.abspath(__file__), "prepare", "--now"], cwd=os.getcwd(), env=env,
+                                 stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
+    _note_prepared(out, state="starting", pid=child.pid, started=started, log=log, looks=waiting)
+    print(f"Preparing the sample of {waiting} look{'s' if waiting != 1 else ''} in the background (process {child.pid}); "
+          f"nothing waits on it. 'callboard tool style prepare --status' says how it's going; once it's done, '{REVIEW}' opens at once.")
+    return 0
+
+
 def main(argv: list[str]) -> int:
     """``callboard tool style``: the looks checked against the guide (or the other commands)."""
     cmd = argv[1] if len(argv) > 1 else "check"
@@ -3518,6 +3666,13 @@ def main(argv: list[str]) -> int:
             print("callboard tool style sample [--before <folder>]", file=sys.stderr)
             return 2
         return sample(before=os.path.abspath(rest[1]) if rest else None)
+    if cmd == "prepare":
+        if argv[2:] not in ([], ["--now"], ["--status"]):
+            print("callboard tool style prepare [--now | --status]", file=sys.stderr)
+            return 2
+        if argv[2:] == ["--status"]:
+            return prepare_status()
+        return prepare(here=argv[2:] == ["--now"])
     if cmd == "approve":
         return approve()
     if cmd == "review":
@@ -3554,7 +3709,7 @@ def main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     from callboard import cli  # (callboard/cli.py: what every tool's command line does the same)
-    _answered = cli.front(sys.argv[1:], __doc__, "callboard tool style", options=("--before=", "--board", "--step", "--ui"), commands=("check", "sample", "approve", "review"))
+    _answered = cli.front(sys.argv[1:], __doc__, "callboard tool style", options=("--before=", "--board", "--step", "--ui", "--now", "--status"), commands=("check", "sample", "prepare", "approve", "review"))
     if _answered is not None:
         sys.exit(_answered)
     try:

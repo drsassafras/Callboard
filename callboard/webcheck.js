@@ -159,7 +159,7 @@ async function stylelint() {
 // language settings and rules. A script Node runs (``node``: the patterns of those, by their #! line, and the modules
 // they load from the project) is read as Node reads it, a CommonJS module with Node's globals; the rest as a page's,
 // with the browser's.
-/** @param {string[]} [node] @param {{ cwd: string, linted: string[] }} [typed] */
+/** @param {string[]} [node] @param {{ cwd: string, linted: string[], pages?: Map<string, string> }} [typed] */
 function eslintConfig(node = [], typed = { cwd: "", linted: [] }) {
   const own = { extends: ["@eslint/js:recommended", "eslint-plugin-compat:flat/recommended"], ecmaVersion: "latest", sourceType: "script", ...(JOB.settings.eslint || {}) };
   if (JOB.nocompat) own.extends = own.extends.filter((/** @type {string} */ name) => !name.startsWith("eslint-plugin-compat"));
@@ -183,30 +183,40 @@ function eslintConfig(node = [], typed = { cwd: "", linted: [] }) {
       settings: { browserslistOpts: { path: JOB.packages }, lintAllEsApis: true, polyfills: graceful }, plugins, rules: { ...(std.rules || {}), ...(own.rules || {}) } },
     { ...(node.length ? { ignores: node } : {}), languageOptions: { globals: { ...globals.browser, ...(own.globals || {}) } } },
     ...(node.length ? [{ files: node, languageOptions: { sourceType: "commonjs", globals: { ...globals.node, ...(own.globals || {}) } } }] : []),
-    ...(std.typed ? [...typedParsing(typed.cwd, typed.linted),   // (a script Node runs: its top level a function's, as Node runs it)
+    ...(std.typed ? [...typedParsing(typed.cwd, typed.linted, typed.pages || new Map()),   // (a script Node runs: its top level a function's, as Node runs it)
       ...(node.length ? [{ files: node, languageOptions: { parserOptions: { ecmaFeatures: { globalReturn: true } } } }] : [])] : []),
   ];
 }
 
-// A rule that reads the scripts' types (a standard's ``eslint_typed``: js_promises) has typescript-eslint's parser read
-// them as TypeScript does (the TypeScript pinned beside it, the version typescript-eslint reads): the scripts the
-// project's jsconfig.json or tsconfig.json names as it names them, together; every other one linted (``linted``: a
-// script it doesn't name, a page's own script by the page's name beside ".js") with its settings, as a script of its own.
-// Each file by its pattern under ESLint's folder (``cwd``).
-/** @param {string} cwd @param {string[]} linted @returns {any[]} */
-function typedParsing(cwd, linted) {
-  if (!JOB.tsconfig) throw new Error("a standard that reads the scripts' types (js_promises) needs the project's jsconfig.json or tsconfig.json");
-  const ts = typedFrom("typescript"), config = path.resolve(JOB.tsconfig), root = path.dirname(config);
-  const read = ts.readConfigFile(config, ts.sys.readFile);
-  const named = new Set(ts.parseJsonConfigFileContent(read.config, ts.sys, root).fileNames.map((/** @type {string} */ f) => path.resolve(f)));
-  const inIt = linted.filter((f) => named.has(f)), own = linted.filter((f) => !named.has(f));
+// A rule that reads the scripts' types (a standard's ``eslint_typed``: js_promises, js_no_any) has typescript-eslint's
+// parser read them as the TypeScript check does (the TypeScript pinned beside it, the version typescript-eslint reads):
+// one program of the project's jsconfig.json or tsconfig.json as it is, with every other file linted laid beside the
+// scripts it names (``linted``: a script it doesn't name, a page's own script by its name — ``pages``, their code, read
+// from the page, no file of their own), so each is read with the globals and types the project declares (its web.d.ts),
+// and Node's own types where the config names them (@types/node, pinned beside it: "types": ["node"]). Each file by its
+// pattern under ESLint's folder (``cwd``).
+/** @type {any} */
+let typedProgram = null;
+/** @param {string} cwd @param {string[]} linted @param {Map<string, string>} pages @returns {any[]} */
+function typedParsing(cwd, linted, pages) {
+  if (!JOB.tsconfig) throw new Error("a standard that reads the scripts' types (js_promises, js_no_any) needs the project's jsconfig.json or tsconfig.json");
+  if (!linted.length) return [];
+  if (!typedProgram) {
+    const ts = typedFrom("typescript"), config = path.resolve(JOB.tsconfig);
+    const parsed = ts.parseJsonConfigFileContent(ts.readConfigFile(config, ts.sys.readFile).config, ts.sys, path.dirname(config));
+    /** @type {string[]} */
+    let typeRoots = [];
+    try { typeRoots = [path.dirname(path.dirname(typedFrom.resolve("@types/node/package.json")))]; } catch { /* (not fetched with it) */ }
+    const options = { ...parsed.options, ...(typeRoots.length ? { typeRoots } : {}) };
+    const host = ts.createCompilerHost(options, true);
+    const { getSourceFile, fileExists, readFile } = host;
+    host.getSourceFile = (/** @type {string} */ f, /** @type {any} */ how, /** @type {any[]} */ ...rest) => (pages.has(path.resolve(f)) ? ts.createSourceFile(f, pages.get(path.resolve(f)), how, true) : getSourceFile.call(host, f, how, ...rest));
+    host.fileExists = (/** @type {string} */ f) => pages.has(path.resolve(f)) || fileExists.call(host, f);
+    host.readFile = (/** @type {string} */ f) => pages.get(path.resolve(f)) ?? readFile.call(host, f);
+    typedProgram = ts.createProgram({ rootNames: [...new Set([...parsed.fileNames.map((/** @type {string} */ f) => path.resolve(f)), ...linted])], options, host });
+  }
   const parser = need("@typescript-eslint/parser");
-  return [
-    ...(inIt.length ? [{ files: inIt.map((f) => asPattern(cwd, f)), languageOptions: { parser, parserOptions: { project: config, tsconfigRootDir: root } } }] : []),
-    ...(own.length ? [{ files: own.map((f) => asPattern(cwd, f)), languageOptions: { parser, parserOptions: { tsconfigRootDir: root, projectService: {
-      defaultProject: path.basename(config), allowDefaultProject: own.map((f) => path.relative(root, f).split(path.sep).join("/")),
-      maximumDefaultProjectFileMatchCount_THIS_WILL_SLOW_DOWN_LINTING: Math.max(8, own.length) } } } }] : []),
-  ];
+  return [{ files: linted.map((f) => asPattern(cwd, f)), languageOptions: { parser, parserOptions: { programs: [typedProgram] } } }];
 }
 
 // A script Node runs: its first line is a #! that names node ("#!/usr/bin/env node"), or it's a module one of those
@@ -293,8 +303,15 @@ async function eslint() {
     const scripts = paths.filter((p) => !/\.html?$/i.test(p));
     const cwd = common(paths);
     const node = forNodeAll(scripts).map((p) => asPattern(cwd, p));
-    const own = paths.map((p) => path.resolve(cwd, p) + (/\.html?$/i.test(p) ? ".js" : ""));   // (each file linted, a page's script by the name it's linted under)
-    const linter = new ESLint({ cwd, overrideConfigFile: true, overrideConfig: eslintConfig(node, { cwd, linted: own }), errorOnUnmatchedPattern: true });
+    // (each file linted, a page's script by the name it's linted under: the page's own beside ".js", its second
+    // beside ".1.js" and so on; ``pages``: each of those names' code)
+    /** @type {Map<string, string>} */
+    const pageCode = new Map();
+    const named = (/** @type {string} */ page, /** @type {number} */ n) => path.resolve(cwd, page) + (n ? `.${n}.js` : ".js");
+    for (const p of paths.filter((one) => /\.html?$/i.test(one))) pageScripts(fs.readFileSync(p, "utf8")).forEach((s, n) => pageCode.set(named(p, n), s.code));
+    const own = [...scripts.map((p) => path.resolve(cwd, p)), ...pageCode.keys()];
+    const typed = { cwd, linted: own, pages: pageCode };
+    const linter = new ESLint({ cwd, overrideConfigFile: true, overrideConfig: eslintConfig(node, typed), errorOnUnmatchedPattern: true });
     /** @type {any} */
     let modules = null;   // (a page's <script type="module">: read as a module, whatever the scripts' own settings say)
     for (const one of paths) {   // (a file at a time, the one linter: each said as it's done)
@@ -302,9 +319,9 @@ async function eslint() {
       /** @type {any[]} */
       const results = [];
       if (!page) results.push(...await linter.lintFiles([one]));
-      for (const s of page ? pageScripts(fs.readFileSync(one, "utf8")) : []) {   // (each said as the page's: a name ESLint lints it under, the page's own beside ".js")
-        if (s.module && !modules) modules = new ESLint({ cwd, overrideConfigFile: true, overrideConfig: [...eslintConfig([], { cwd, linted: own }), { languageOptions: { sourceType: "module" } }] });
-        results.push(...(await (s.module ? modules : linter).lintText(s.code, { filePath: one + ".js" })).map((/** @type {any} */ r) => ({ ...r, filePath: one })));
+      for (const [n, s] of (page ? pageScripts(fs.readFileSync(one, "utf8")) : []).entries()) {   // (each said as the page's: a name ESLint lints it under, as ``named``)
+        if (s.module && !modules) modules = new ESLint({ cwd, overrideConfigFile: true, overrideConfig: [...eslintConfig([], typed), { languageOptions: { sourceType: "module" } }] });
+        results.push(...(await (s.module ? modules : linter).lintText(s.code, { filePath: named(one, n) })).map((/** @type {any} */ r) => ({ ...r, filePath: one })));
       }
       for (const r of results) {
         for (const m of r.messages) found.push(finding(given.get(r.filePath), m.line, m.column, SEVERITY[m.severity] || "error", m.message, m.ruleId || ""));

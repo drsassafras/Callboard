@@ -185,7 +185,7 @@ async function drawnIn(browser, ctx, look, page, width, side, media, job, again)
   const p = await ctx.newPage();
   p.on("dialog", (/** @type {any} */ d) => d.dismiss().catch(() => {}));   // (an alert or confirm the page opens: shut, never left to hold the page)
   /** @type {Array<Promise<[string, string | null]>>} */
-  const loaded = [];   // (everything the page was given, by its content: what its pictures are kept under — keyOf)
+  const loaded = [];   // (everything the page was given, by its content: what its pictures are kept under — pageKey)
   if (CACHE) p.on("response", (/** @type {any} */ r) => { loaded.push(heard(r)); });
   await p.goto(plan.after + "/" + pageOf(page));
   await p.waitForTimeout(again ? WAIT * 3 : WAIT);
@@ -205,10 +205,11 @@ async function drawnIn(browser, ctx, look, page, width, side, media, job, again)
 // The pictures kept from one sample to the next (plan.cache: the folder; callboard/style.py prepare). A look's pictures on
 // a page, in a theme, at a width, are kept under a key made of everything that drew them: the look as it is (state,
 // was, now, where it's found), the page, theme, mode, width and media, the tools and settings that draw it (plan.cache_key:
-// callboard/style.py, the moment the pages see among them), the browser, and every answer each side's page was given as
-// it opened (its pages, scripts, styles, fonts, images and data, each by its SHA-256). Anything that changes any of them
-// changes the key, so a picture is never shown for a page that would now draw otherwise. A page that went on to load
-// more once open (a hover's image, say), or whose answers couldn't all be read, or that didn't finish drawing, isn't kept.
+// callboard/style.py), the browser, and every answer each side's page was given as it opened (its pages, scripts,
+// styles, fonts, images and its data, each by its SHA-256, byte for byte). Anything that changes any of them changes the
+// key, so a picture is never shown for a page that would now draw otherwise; a demo whose data differs at each start
+// (times, ports, paths) has nothing kept. A page that went on to load more once open (a hover's image, say), or whose
+// answers couldn't all be read, or that didn't finish drawing, isn't kept.
 const CACHE = plan.cache || "";
 let BROWSER = "";   // (the browser's version: part of every key)
 const sha = (/** @type {string | Buffer} */ x) => crypto.createHash("sha256").update(x).digest("hex");
@@ -250,7 +251,7 @@ const loadedMore = (opened, counts) => SIDES.some((sd) => !opened[sd] || opened[
 const itemKey = (page, it) => sha(JSON.stringify([page, it.state, it.look, it.was, it.now, it.side, it.find]));
 // A look's kept pictures, put in this sample under its own number: its entries ({label, part, pair}), or null.
 /** @param {string} page @param {any} it @returns {any[] | null} */
-function kept(page, it) {
+function keptBefore(page, it) {
   const k = itemKey(page, it);
   let e;
   try { e = JSON.parse(fs.readFileSync(path.join(CACHE, k + ".json"), "utf-8")); } catch { return null; }
@@ -433,15 +434,15 @@ async function seek(p, at) {
 async function rule(p, look, off) {
   return p.evaluate((/** @type {[string, boolean]} */ [theLook, turnedOff]) => {
     /** @type {{ __sampleOff?: Array<[CSSStyleRule, string] | [CSSStyleSheet | CSSGroupingRule, number, string]> }} */
-    const kept = /** @type {any} */ (globalThis);
+    const win = /** @type {any} */ (globalThis);
     const norm = (/** @type {unknown} */ s) => String(s || "").replace(/'/g, '"').replace(/\s*([,>+~])\s*/g, "$1").replace(/\s+/g, " ").trim();
     const body = theLook.slice(4), cut = body.lastIndexOf(" | ");
     const ctx = cut >= 0 ? norm(body.slice(0, cut)) : "", sel = norm(cut >= 0 ? body.slice(cut + 3) : body);
-    const held = kept.__sampleOff = kept.__sampleOff || [];
+    const held = win.__sampleOff = win.__sampleOff || [];
     if (!turnedOff) {
       for (const x of held) if (x.length === 2) x[0].style.cssText = x[1];
       for (const x of held.slice().reverse()) if (x.length === 3) x[0].insertRule(x[2], x[1]);
-      kept.__sampleOff = [];
+      win.__sampleOff = [];
       return true;
     }
     let found = false;
@@ -722,7 +723,7 @@ async function drained() {
 
 (async () => {
   const browser = bounded(await chromium.launch());
-  BROWSER = String(browser.version());
+  BROWSER = typeof browser.version === "function" ? String(browser.version()) : "";
   judge = await browser.newPage();
   /** @type {any[]} */
   const all = plan.items;
@@ -879,12 +880,12 @@ async function drained() {
       } catch (e) {
         for (const it of list) got.push({ it, pg, g: {}, label: "", part: "", error: "the page didn't open: " + why(e) });
       }
-      // (pictures kept from a sample before, taken of this page as it opened just now: used as they are — keyOf)
+      // (pictures kept from a sample before, taken of this page as it opened just now: used as they are — pageKey)
       job.step = "looking for its pictures kept from before";
       const pk = CACHE && !got.length && !lookFailed ? await pageKey(open_, look, pg, key) : null;
       /** @type {Map<any, any[]>} */
       const hits = new Map();
-      if (pk) for (const it of list) { const e = kept(pk.key, it); if (e) hits.set(it, e.map((x) => ({ it, pg, g: {}, ...x, restored: true }))); }
+      if (pk) for (const it of list) { const e = keptBefore(pk.key, it); if (e) hits.set(it, e.map((x) => ({ it, pg, g: {}, ...x, restored: true }))); }
       /** @param {any} it @param {any} p @param {Record<string, any>} g @param {string} named @param {Record<string, unknown> | null} opts @param {number | null} frameAt */
       async function showsIt(it, p, g, named, opts, frameAt) {   // a stylesheet's look: photographed again without it; the same picture means this spot doesn't show it (false; null: its rule not found to take off)
         if (!(await rule(p, it.look, true))) return null;   // (its rule not found on the page to take off: nothing proves the picture shows it)

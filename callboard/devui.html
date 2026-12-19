@@ -2849,7 +2849,7 @@ function tourNext(name, n, ro) {
     h("div", {class: "nextacts"}, h("button", {class: "btn sm", onclick: () => { tourLook(name, true); render(); }}, "Check again"),
       n.focus && TOUR_FOCUS[n.focus] && !ro ? h("button", {class: "btn sm", onclick: field}, TOUR_FOCUS[n.focus]) : null));
 }
-function tourSoon() { clearTimeout(TOURSAVE.timer); TOURSAVE.timer = window.setTimeout(() => tourStore(), 800); }
+function tourSoon() { clearTimeout(TOURSAVE.timer); TOURSAVE.timer = window.setTimeout(() => void tourStore(), 800); }
 function tourSaidLine() {
   return h("p", {class: TOURSAVE.said ? "seterr" : "hint", id: "tour-said", role: "status"}, TOURSAVE.said ? "Not saved: " + TOURSAVE.said : "Each change here is saved as you make it.");
 }
@@ -4078,7 +4078,7 @@ async function saveConfig(id, overlay, dkey, quiet) {
 // won't take is said under the panel, and the draft kept as typed, saved with the next change.
 const CFGSAVE = {timer: 0, run: /** @type {(() => Promise<any>)|null} */ (null), busy: false, again: false, said: "", stale: false};
 /** @param {(() => Promise<unknown>) | null} run */
-function cfgSoon(run) { clearTimeout(CFGSAVE.timer); CFGSAVE.run = run; CFGSAVE.timer = window.setTimeout(cfgFlush, 800); }
+function cfgSoon(run) { clearTimeout(CFGSAVE.timer); CFGSAVE.run = run; CFGSAVE.timer = window.setTimeout(() => void cfgFlush(), 800); }
 async function cfgFlush() {
   clearTimeout(CFGSAVE.timer); CFGSAVE.timer = 0;
   if (CFGSAVE.busy) { if (CFGSAVE.run) CFGSAVE.again = true; return; }
@@ -4330,14 +4330,14 @@ async function poll() {
   }
 }
 function pickers() {
-  const info = {classic: "Classic", dionysus: "Dionysus"}, own = window.PCTHEME.own() || {};
+  const info = {classic: "Classic", dionysus: "Dionysus"}, theme = window.PCTHEME, own = (theme && theme.own()) || {};
   /** @type {Row} */
   const now = {theme: own.theme || document.documentElement.getAttribute("data-theme"), mode: own.mode || "auto"};   // (the app's default until a choice is made here)
   /** @param {string} id @param {Row} choices @param {string} key */
   const seg = (id, choices, key) => {
     const el = sole("#" + id);
     el.replaceChildren(...Object.entries(choices).map(([v, label]) => h("button", {role: "tab", "aria-selected": String(now[key] === v),
-      onclick: () => { window.PCTHEME.setOwn(Object.assign({}, now, window.PCTHEME.own() || {}, {[key]: v})); pickers(); }}, label)));
+      onclick: () => { if (theme) theme.setOwn(Object.assign({}, now, theme.own() || {}, {[key]: v})); pickers(); }}, label)));
   };
   seg("themepick", info, "theme"); seg("modepick", {auto: "Auto", light: "Light", dark: "Dark"}, "mode");
 }
@@ -4416,7 +4416,7 @@ function drawKept() {   // (the board as the page last had it, drawn till the fi
 }
 if (window.ResizeObserver) new ResizeObserver(fitLogo).observe(sole("#logoname"));   // (a theme's font)
 void poll();
-setInterval(poll, 1000);
+setInterval(() => void poll(), 1000);
 })();
 /*BEAT*/
 </script>
