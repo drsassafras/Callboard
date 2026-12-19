@@ -111,6 +111,16 @@ package = "bandit"
 module = "bandit"
 upstream = "pypi"
 
+# Prettier: the layout a project keeps a Prettier config for (Code Validation's [types] prettier, on where it keeps one),
+# checked, never written. A project that names it in its package.json runs its own install of it instead.
+[prettier]
+name = "Prettier"
+config = ".prettierrc"
+version = "3.10.3"
+get = "npm"
+package = "prettier"
+upstream = "npm"
+
 # The coverage tools Unit Tests runs each language's tests with, for the Coverage block (callboard/unittests.py; the rest
 # come with the language's own toolchain, or are the project's: callboard/languages.toml's coverage). get = "maven": put
 # on for the run by the project's own build tool (Maven or Gradle), which fetches it at this version.

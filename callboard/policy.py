@@ -244,12 +244,18 @@ def _has_file(*names: str) -> Callable[[str, list[str]], bool]:
     return lambda root, files: any(os.path.basename(f) in names for f in files)
 
 
+def is_tsconfig(name: str) -> bool:
+    """Whether a file's name is a TypeScript config's: jsconfig.json, tsconfig.json, or one named for what it builds
+    (tsconfig.server.json), as callboard/webcheck.py's tsconfig finds them."""
+    return name in ("jsconfig.json", "tsconfig.json") or (name.startswith("tsconfig.") and name.endswith(".json"))
+
+
 NEEDS_FILES: dict[str, Callable[[str, list[str]], bool]] = {
     "pyproject.toml": lambda root, files: "pyproject.toml" in files,
     "a requirements file": lambda root, files: any(f.lower().endswith(".txt") and "requirements" in f.lower() for f in files),
     "a typed package (py.typed)": _has_file("py.typed"),
     "package.json": _has_file("package.json"),
-    "a jsconfig.json or tsconfig.json": lambda root, files: any(f.count("/") <= 1 and os.path.basename(f) in ("jsconfig.json", "tsconfig.json") for f in files),
+    "a jsconfig.json or tsconfig.json": lambda root, files: any(f.count("/") <= 1 and is_tsconfig(os.path.basename(f)) for f in files),
 }
 _FOUND_HERE: dict[str, set[str]] = memo.cleared({})   # (emptied at each of the page's reads: callboard/memo.py)
 
@@ -1317,7 +1323,8 @@ class Config:
                 raise ConfigError(f"[{id_}] {k}: a rule is a gate's — say it under " + ", ".join(f"[{id_}.{g}]" for g in TABLES))
             settings[k] = v
         gate = self.rules_gate(id_, ctx)
-        if gate in self.gates_of(id_):
+        gates = self.gates_of(id_)
+        if gate in gates:
             where = f"[{id_}.{gate}]"
             for k, v in self.table(id_, gate).items():
                 s = known(k, where)
@@ -1329,6 +1336,7 @@ class Config:
                         held[k] = rule
                 else:
                     settings[k] = v
+        if gate in gates or not gates:   # (an integration with no gate of its own runs at the dev gate all the same: the baseline holds it there too)
             for k, v in self.baseline(id_).items():   # (the baseline under them: what the project's own tools hold already is never held to less)
                 if k in out_of_git:
                     continue

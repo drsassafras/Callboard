@@ -52,4 +52,27 @@ function needed(args, i, prog, what) {
   return v;
 }
 
-module.exports = { front, usage, version, needed, MISUSE };
+// A package of the tools' folder (req: a require from it) as the script uses it — Packages[name] in dev/web.d.ts, by
+// the name it's loaded by: its own types aren't fetched with TypeScript
+/** @template {keyof Packages} K @param {NodeJS.Require} req @param {K} name @returns {Packages[K]} */
+function loaded(req, name) {
+  return /** @type {Packages[K]} */ (required(req, name));
+}
+
+// A module loaded where it's found (req: a require from there), what it holds unknown until the script says
+/** @param {NodeJS.Require} req @param {string} name @returns {unknown} */
+function required(req, name) {
+  /** @type {unknown} */
+  const got = req(name);
+  return got;
+}
+
+// A JSON file, read: what's in it unknown until the script says what it holds
+/** @param {string} file @returns {unknown} */
+function readJson(file) {
+  /** @type {unknown} */
+  const got = JSON.parse(fs.readFileSync(file, "utf8"));
+  return got;
+}
+
+module.exports = { front, usage, version, needed, loaded, required, readJson, MISUSE };

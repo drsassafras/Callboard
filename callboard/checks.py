@@ -80,9 +80,13 @@ SCHEMA = policy.Schema("checks", "Checks", {
     "isort": policy.Setting("toggle", "isort's import order, checked, never written (on where the project keeps its settings or its hook)", tool="typecheck", needs=("Python",), found="isort"),
     "pydocstyle": policy.Setting("toggle", "pydocstyle's docstring checks with the project's settings (on where it keeps them)", tool="typecheck", needs=("Python",), found="pydocstyle"),
     "bandit": policy.Setting("toggle", "bandit's security checks with the project's settings (on where it keeps them: .bandit, pyproject.toml's [tool.bandit])", tool="typecheck", needs=("Python",), found="bandit"),
+    # the layout the project keeps a Prettier config for: checked, never written
+    "prettier": policy.Setting("toggle", "Prettier's layout, with the project's config, checked, never written: a file it would change is a finding (on where the project keeps a .prettierrc, "
+                               "a prettier.config.* or the package.json's \"prettier\")", tool="typecheck", needs=("Prettier",), found="prettier"),
     # DHTML's (callboard/webcheck.py): each of its tools, run where the project has files for it, and where it looks
     "stylelint": policy.Setting("toggle", "Stylelint on the CSS: as written (its recommended checks, or the project's own stylelint settings) and as the oldest target browsers get it (no feature a target lacks)", tool="webcheck", needs=("CSS",), on=True),
-    "eslint": policy.Setting("toggle", "ESLint on the pages' scripts: its recommended checks (or the project's own eslint settings), and no feature a target browser lacks (eslint-plugin-compat)", tool="webcheck", needs=("JavaScript",), on=True),
+    "eslint": policy.Setting("toggle", "ESLint on the pages' scripts: its recommended checks (or the project's own eslint settings), and no feature a target browser lacks (eslint-plugin-compat); "
+                              "where the project keeps its own eslint.config.*, every script it targets too, as the project runs it, with the standards that are on over it", tool="webcheck", needs=("JavaScript",), on=True),
     "typescript": policy.Setting("toggle", "TypeScript's check of the scripts, where the project keeps a jsconfig.json or tsconfig.json for them", tool="webcheck", needs=("a jsconfig.json or tsconfig.json",), on=True),
     "htmlvalidate": policy.Setting("toggle", "html-validate on the pages: its standard checks (or the project's own htmlvalidate settings), and no element, attribute or input type a target browser lacks (MDN's data)", tool="webcheck", needs=("HTML",), on=True),
     "axe": policy.Setting("toggle", "axe-core's accessibility check of each page, drawn in Chromium by Playwright (a browser of some 150 MB the first time; the pages: the project's plan, else each .html file)", tool="webcheck", needs=("HTML",)),
@@ -98,6 +102,8 @@ SCHEMA = policy.Schema("checks", "Checks", {
     # (and what a layer over the project's takes away from each of their lists of what's left out: <name>_drop)
     **{o["name"] + toolsettings.DROP: policy.Setting("list", o["label"] + ": taken away from the project's", tool=toolsettings.RUNNER[t], grade="union", of=t)
        for t, options in toolsettings.OPTIONS.items() if toolsettings.RUNNER[t] != "unittests" for o in options if o["rule"] == "skips"},
+    "tsconfig": policy.Setting("text", "the TypeScript config the web checks read the scripts with (tsconfig.server.json), from the project's root; not set: a jsconfig.json or tsconfig.json, "
+                               "else the one the package.json's own scripts build with (tsc -p)", tool="webcheck"),
     "plan": policy.Setting("text", "a command of the project's that says what else to check, as JSON: files it makes (a page as the app draws it) and the pages the accessibility check draws", tool="webcheck"),
     # the standards (callboard/standards.toml): the PEPs the Python is held to, the recommended ones on
     **standards.settings(),

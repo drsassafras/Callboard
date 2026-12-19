@@ -39,14 +39,14 @@ const SHOT = Object.freeze({ animations: "disabled", caret: "hide" });
 let DATA = "/api/";   // (where the app serves its data: dataAt, [style] demo_data)
 /** @param {string} [prefix] */
 function dataAt(prefix) { if (prefix) DATA = prefix; }
-// (req, route, page, ctx: Playwright's, whose types aren't fetched with TypeScript: read as they come)
-/** @param {any} req */
+// (req, route, page, ctx: Playwright's, as dev/web.d.ts writes down what of it the dev tools use)
+/** @param {Pw.Request} req */
 function isData(req) {
   return req.method() === "GET" && ofData(req);
 }
 // Whether a request is to the app's data server at all, whatever its method: a page's POST there (a scan started, a
 // setting sent) goes to the one demo whose data every picture is given, never to another side's own.
-/** @param {any} req */
+/** @param {Pw.Request} req */
 function ofData(req) {
   return new URL(req.url()).pathname.startsWith(DATA);
 }
@@ -54,11 +54,11 @@ function ofData(req) {
 /** @typedef {{ status: number, headers: Record<string, string>, body: Buffer }} Answer */
 /** @param {Map<string, Promise<Answer | null>>} answers @param {(key: string, got: Answer) => Answer} [change] */
 function frozen(answers, change) {
-  return async (/** @type {any} */ route) => {
+  return async (/** @type {Pw.Route} */ route) => {
     const req = route.request();
     const key = req.url();
     if (!answers.has(key)) {
-      answers.set(key, route.fetch().then(async (/** @type {any} */ r) => {
+      answers.set(key, route.fetch().then(async (r) => {
         const headers = { ...r.headers() };
         delete headers["content-length"];     // (the body is given as it was read: decoded, its own length)
         delete headers["content-encoding"];
@@ -72,7 +72,7 @@ function frozen(answers, change) {
   };
 }
 
-/** @param {any} target */
+/** @param {Pw.Scripted} target */
 function fontsFirst(target) {
   return target.addInitScript((/** @type {string} */ pageData) => {
     const real = globalThis.fetch;
@@ -87,7 +87,7 @@ function fontsFirst(target) {
   }, DATA);
 }
 
-/** @param {any} page */
+/** @param {Pw.Page} page */
 async function settle(page) {
   await page.evaluate(async () => {
     await globalThis.document.fonts.ready;
@@ -95,7 +95,7 @@ async function settle(page) {
   });
 }
 
-/** @param {any} ctx */
+/** @param {Pw.Context} ctx */
 function watch(ctx) {
   return ctx.addInitScript(() => {
     /** @type {string[]} */
@@ -120,11 +120,11 @@ function watch(ctx) {
   });
 }
 
-/** @param {any} page @param {string[]} [words] */
+/** @param {Pw.Page} page @param {string[]} [words] */
 async function unfinished(page, words) {
   return page.evaluate((/** @type {string[]} */ sought) => {
     /** @type {string[]} */
-    const blocked = /** @type {any} */ (globalThis).__stillBlocked || [];
+    const blocked = globalThis.__stillBlocked || [];
     if (blocked.length) return "its security policy blocked " + blocked.slice(0, 3).join("; ") + (blocked.length > 3 ? ` (and ${blocked.length - 3} more)` : "");
     const want = new Set((sought || []).map((w) => String(w).replace(/\s+/g, " ").trim()).filter(Boolean));
     if (!want.size || !globalThis.document.body) return "";
@@ -135,7 +135,7 @@ async function unfinished(page, words) {
       const r = el.getBoundingClientRect(), cs = globalThis.getComputedStyle(el);
       if (r.width > 0 && r.height > 0 && cs.visibility !== "hidden") {
         /** @type {string[]} */
-        const thrown = /** @type {any} */ (globalThis).__stillThrown || [];
+        const thrown = globalThis.__stillThrown || [];
         return `it still said "${text}" (the page hadn't finished drawing` + (thrown.length ? `: a script of it failed, ${thrown[0]}` : "") + ")";
       }
     }

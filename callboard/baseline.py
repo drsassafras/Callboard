@@ -17,6 +17,7 @@ tool, or the tool's setting, goes from the project.
 from __future__ import annotations
 
 import configparser
+import json
 import os
 import tomllib
 
@@ -80,11 +81,14 @@ def warnings_are_errors(root: str) -> str:
 # [tool.<id>] table in pyproject.toml or a key of that name in package.json): with one, the tool is the project's, and
 # what it calls an error fails. A tool callboard brings on its own account holds nothing until a config says so.
 OWN = {"ruff": (".ruff.toml",), "mypy": ("mypy.ini", ".mypy.ini"), "pyright": (), "flake8": ("tox.ini", "setup.cfg"),
-       "eslint": ("eslint.config.js", "eslint.config.mjs", "eslint.config.cjs", ".eslintrc", ".eslintrc.json", ".eslintrc.js", ".eslintrc.cjs", ".eslintrc.yml"),
+       "eslint": ("eslint.config.js", "eslint.config.mjs", "eslint.config.cjs", "eslint.config.ts", "eslint.config.mts", "eslint.config.cts", ".eslintrc", ".eslintrc.json", ".eslintrc.js", ".eslintrc.cjs", ".eslintrc.yml"),
        "stylelint": (".stylelintrc", ".stylelintrc.json", ".stylelintrc.js", ".stylelintrc.cjs", ".stylelintrc.yml", "stylelint.config.js", "stylelint.config.mjs", "stylelint.config.cjs"),
-       "htmlvalidate": (".htmlvalidate.json", ".htmlvalidate.js", ".htmlvalidate.cjs"), "typescript": ("tsconfig.json",),
+       "htmlvalidate": (".htmlvalidate.json", ".htmlvalidate.js", ".htmlvalidate.cjs"), "typescript": ("tsconfig.json", "jsconfig.json"),
+       "editorconfig": (".editorconfig",),
+       "prettier": (".prettierrc", ".prettierrc.json", ".prettierrc.json5", ".prettierrc.yaml", ".prettierrc.yml", ".prettierrc.toml", ".prettierrc.js", ".prettierrc.cjs",
+                    ".prettierrc.mjs", "prettier.config.js", "prettier.config.cjs", "prettier.config.mjs"),
        "shellcheck": (".shellcheckrc",), "actionlint": (".github/actionlint.yaml", ".github/actionlint.yml")}
-PACKAGE_KEYS = {"eslint": ("eslintConfig",), "stylelint": ("stylelint",), "htmlvalidate": ("htmlvalidate", "html-validate")}   # (html-validate's: as callboard/webcheck.py reads it, and by the tool's own name)
+PACKAGE_KEYS = {"prettier": ("prettier",), "eslint": ("eslintConfig",), "stylelint": ("stylelint",), "htmlvalidate": ("htmlvalidate", "html-validate")}   # (html-validate's: as callboard/webcheck.py reads it, and by the tool's own name)
 SECTIONS = {"flake8": "flake8"}   # (in tox.ini or setup.cfg: only with its section)
 REQUIRES = ("pyproject.toml", "requirements.txt", "requirements-dev.txt", "setup.cfg", "setup.py", "package.json", "go.mod")
 
@@ -111,6 +115,14 @@ def own_settings(root: str, tool: str, config: str = "") -> str:
                 return name
             continue
         return name
+    if tool == "typescript":   # (a config named for what it builds: tsconfig.server.json, as callboard/webcheck.py finds it)
+        from callboard import policy
+        try:
+            named = sorted(n for n in os.listdir(root) if policy.is_tsconfig(n))
+        except OSError:
+            named = []
+        if named:
+            return named[0]
     return "pyproject.toml" if _table(_toml(root, "pyproject.toml"), "tool", tool) else ""
 
 
@@ -179,10 +191,44 @@ def unedited_said(root: str) -> tuple[str, str]:
     from callboard import unedited
     got = unedited.newest(root, unedited.path(root))
     if not got:
-        said = "measured on the first run"
+        said = unedited_why(root)
         return said, said
     files = got[1].get("files") or {}
     return f"{got[1].get('every_line', 0):.1f}%", (f"{min(files.values()):.1f}%" if files else "no files")
+
+
+def unedited_why(root: str) -> str:
+    """Why there's no number for the unedited code yet, as Baseline says it: "measured on the first run" where its tests
+    have saved no coverage here; else what stood in the way — the tests failing (no coverage kept from a failed run), a
+    language's tests that saved none and why, or no commit to measure; else that Coverage's next run measures it (on a
+    copy of the commit before the edits, where the code is edited: callboard/coverage.py)."""
+    from callboard import home, unedited
+    folder = home.cache(root)
+    saved = []
+    try:
+        names = sorted(n for n in os.listdir(folder) if n == "coverage.json" or (n.startswith("coverage-") and n.endswith(".json") and n != "coverage-unedited.json"))
+    except OSError:
+        names = []
+    for name in names:
+        try:
+            with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                one = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if isinstance(one, dict):
+            saved.append(one)
+    if not saved:
+        return "measured on the first run"
+    if not any(x.get("hit") or x.get("files") for x in saved):   # (nothing reached was kept: why)
+        if any(x.get("tests") == "failed" for x in saved):
+            return "not yet: the tests failed on their last run, and a failed run keeps no coverage"
+        why = next((str(x["why"]) for x in saved if x.get("why")), "")
+        if why:
+            return f"not yet: {why}"
+    at = unedited.head(root)
+    if not at:
+        return "not yet: there's no commit to measure the code before the edits on"
+    return f"not yet: Coverage runs the tests on {at[:7]}, the code before the edits, on its next run"
 
 
 def held(found: dict[str, list[dict]], kind: str, cmd: str, settings: dict, configured: bool = False) -> list[dict]:

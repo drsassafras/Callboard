@@ -17,7 +17,10 @@ files and passed as its flags. Every other language callboard
 runs tests for has its linter here too (callboard/languages.toml's validation), on where that language's tests are set
 up: Clippy (Rust), dotnet format (C#), php -l, perl -cw and swift-format, each its toolchain's own; RuboCop (Ruby),
 luacheck (Lua), clang-tidy (C/C++), ktlint (Kotlin) and PMD (Java), each at its pin. Each reads the project's own
-settings for it where it keeps them, and checks, never writes.
+settings for it where it keeps them, and checks, never writes. The EditorConfig standard ([types] editorconfig: on, where the
+project keeps an .editorconfig) holds each file to what it asks of an editor saving it (callboard/editorconfig.py), whatever its
+language; Prettier ([types] prettier: on where it keeps a Prettier config) checks its layout as ``prettier --check .``
+does there, never writing.
 
 pyright (pyrightconfig.json, --warnings: a warning fails it, as an error does) runs through npx. Ruff (ruff.toml: unused
 imports and variables, likely bugs, what Python 3.15 says more simply, the import order, the security rules; kept at
@@ -1059,6 +1062,69 @@ def ruff_files() -> list[str]:
     return checks.project_files("*.py", skip=tuple(config.get("extend-exclude") or ()))
 
 
+def editorconfig_files() -> list[str]:
+    """The files the project's .editorconfig names (callboard/editorconfig.py's), from its root."""
+    from callboard import editorconfig as ec
+    return ec.files(ROOT, checks.project_files("*"))
+
+
+def editorconfig() -> Outcome:
+    """The EditorConfig standard's check (standards.toml's [editorconfig]: callboard/standards.py's editorconfig): each
+    file held to what the project's .editorconfig asks of an editor saving it, each finding a warning, as a formatter's
+    layout is (black's)."""
+    found = [Finding("EditorConfig", path, line, col, "warning", message, code) for path, line, col, message, code in standards.editorconfig(ROOT, checks.project_files("*"))]
+    return Outcome("EditorConfig", "", found)
+
+
+PRETTIER_READS = ("*.js", "*.mjs", "*.cjs", "*.jsx", "*.ts", "*.mts", "*.cts", "*.tsx", "*.json", "*.json5", "*.css", "*.scss", "*.less", "*.html", "*.vue",
+                  "*.md", "*.mdx", "*.yaml", "*.yml", "*.graphql", "*.gql", "*.hbs", "*.handlebars")   # (the languages Prettier lays out)
+PRETTIER_ERROR = re.compile(r"^\[error\] (.+?): (.*?) \((\d+):(\d+)\)")
+
+
+def prettier_files() -> list[str]:
+    """The files Prettier may lay out (from the root): those of its languages, git's."""
+    return checks.project_files(*PRETTIER_READS)
+
+
+def prettier() -> Outcome:
+    """Prettier's check, as ``prettier --check .`` runs in the project (its config, its .prettierignore and .gitignore),
+    never writing: each file it would change a warning, as black's are; one it can't read an error. The project's own
+    install where its package.json names it, else callboard's at its pin."""
+    try:
+        with open(os.path.join(ROOT, "package.json"), encoding="utf-8") as fh:
+            package = json.load(fh)
+    except (OSError, ValueError):
+        package = {}
+    named = {**(package.get("dependencies") or {}), **(package.get("devDependencies") or {})} if isinstance(package, dict) else {}
+    if "prettier" in named:
+        where: str | None = ROOT
+        if not os.path.isfile(os.path.join(ROOT, "node_modules", "prettier", "package.json")):
+            return Outcome("Prettier", "", None, "prettier isn't installed: 'npm ci'")
+    else:
+        where, why = checks.packages("prettier")
+        if not where:
+            return Outcome("Prettier", "", None, why)
+    if not shutil.which("node"):
+        return Outcome("Prettier", "", None, "Prettier needs Node, which isn't installed")
+    home_ = os.path.join(where, "node_modules", "prettier")
+    try:
+        with open(os.path.join(home_, "package.json"), encoding="utf-8") as fh:
+            version = str(json.load(fh).get("version") or "")
+    except (OSError, ValueError):
+        version = ""
+    run = checks.call(["node", os.path.join(home_, "bin", "prettier.cjs"), "--list-different", "--no-error-on-unmatched-pattern", "."], cwd=ROOT,
+                      capture_output=True, text=True, timeout=checks.TIMEOUT, stdin=subprocess.DEVNULL)
+    found = [Finding("Prettier", checks.rel(os.path.join(ROOT, line.strip())), 1, 1, "warning", "Prettier would change this file ('npx prettier --write' it to see how)", "format")
+             for line in run.stdout.splitlines() if line.strip()]
+    for line in run.stderr.splitlines():
+        m = PRETTIER_ERROR.match(line)
+        if m:
+            found.append(Finding("Prettier", checks.rel(os.path.join(ROOT, m.group(1))), int(m.group(3)), int(m.group(4)), "error", m.group(2), "syntax"))
+    if run.returncode not in (0, 1) and not found:
+        return Outcome("Prettier", version, None, f"Prettier didn't run: {checks.last_line(run)}")
+    return Outcome("Prettier", version, found)
+
+
 # Each language's linter as main runs it: its toggle, its name on the board, its run, and the files it reads.
 LANG_LINTERS = (("clippy", "Clippy", clippy, lambda: checks.project_files("*.rs")),
                 ("dotnetformat", "dotnet format", dotnetformat, lambda: checks.project_files("*.cs")),
@@ -1087,7 +1153,7 @@ def main() -> int:
           "clippy": checks.ticked(rules, "clippy"), "dotnetformat": checks.ticked(rules, "dotnetformat"), "phplint": checks.ticked(rules, "phplint"),
           "perlwarn": checks.ticked(rules, "perlwarn"), "swiftformat": checks.ticked(rules, "swiftformat"), "rubocop": checks.ticked(rules, "rubocop"),
           "luacheck": checks.ticked(rules, "luacheck"), "clangtidy": checks.ticked(rules, "clangtidy"), "ktlint": checks.ticked(rules, "ktlint"),
-          "pmd": checks.ticked(rules, "pmd")}
+          "pmd": checks.ticked(rules, "pmd"), "prettier": checks.ticked(rules, "prettier")}
     # (the standards on: those Ruff has rules for, in Ruff's run — in place of its own lint where that's turned off — and
     # the rest the Standards check's, PEP 561 pyright's)
     held = standards_on(rules)
@@ -1130,7 +1196,7 @@ def main() -> int:
         SCORE.append(float(bar))
     lint = on["ruff"] or bool(extra)
     fixed = ruff(True, extra) if args.fix and lint else None
-    by_check = [c for c in held if standards.catalog()[c].get("check") and c != "pep561"]
+    by_check = [c for c in held if standards.catalog()[c].get("check") and c not in ("pep561", "editorconfig")]   # (each of those a check of its own)
     ran = [*([Check("pyright", (lambda: pyright(pyright_over_)) if pyright_over_ else pyright, pyright_files)] if on["pyright"] else []),
            *([Check("Ruff", (lambda: fixed) if fixed is not None else (lambda: ruff(False, extra)), ruff_files)] if lint else []),
            *([Check("mypy", mypy, mypy_files)] if on["mypy"] else []),
@@ -1144,9 +1210,12 @@ def main() -> int:
            *([Check("bandit", bandit, _py_files)] if on["bandit"] else []),
            *([Check("go vet", (lambda: govet(govet_over)) if govet_over else govet, govet_files)] if on["govet"] else []),
            *([Check("gosec", (lambda: gosec(gosec_flags)) if gosec_flags else gosec, govet_files)] if on["gosec"] else []),
-           *[Check(name, run, files) for key, name, run, files in LANG_LINTERS if on[key] and files()]]
+           *[Check(name, run, files) for key, name, run, files in LANG_LINTERS if on[key] and files()],
+           *([Check("EditorConfig", editorconfig, editorconfig_files)] if "editorconfig" in held and editorconfig_files() else []),
+           *([Check("Prettier", prettier, prettier_files)] if on["prettier"] and prettier_files() else [])]
     if not ran:
-        print("Validation: every tool is turned off, or has nothing here to read ([types] pyright, ruff, mypy, govet, gosec, each language's linter, the Python linters and the standards): nothing to check")
+        print("Validation: every tool is turned off, or has nothing here to read ([types] pyright, ruff, mypy, govet, gosec, each language's linter, the Python linters, "
+              "the standards, editorconfig and prettier): nothing to check")
         return 0
     try:
         return checks.run(ran, bar="types", rules=rules)

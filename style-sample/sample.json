@@ -1,0 +1,4856 @@
+{
+ "fingerprint": "bdbaf48b98f91471fe79986ef082f62d2c8957ccc1516d4f11d3857cb7e591da",
+ "made_from": "6d9f9b047b7e13f18c3f38ef7ad316eac4ea7ee516f547d8010d7a5565cc1f3a",
+ "made": "2026-12-19T01:08:45",
+ "looks": 686,
+ "workers": 8,
+ "took": 8,
+ "seen": 41,
+ "code": 645,
+ "same": 0,
+ "failed": 0,
+ "shots": [
+  "look156-default-light-f0-state-after.png",
+  "look156-default-light-f25-state-after.png",
+  "look156-default-light-f50-state-after.png",
+  "look156-default-light-f75-state-after.png",
+  "look285-default-light-after.png",
+  "look291-default-light-after.png",
+  "look292-default-light-after.png",
+  "look293-default-light-after.png",
+  "look295-default-light-after.png",
+  "look350-default-light-after.png",
+  "look351-default-light-after.png",
+  "look355-default-light-after.png",
+  "look356-default-light-after.png",
+  "look358-default-light-state-after.png",
+  "look447-default-light-after.png",
+  "look448-default-light-after.png",
+  "look449-default-light-after.png",
+  "look458-default-light-after.png",
+  "look620-default-light-after.png",
+  "look65-default-light-after.png",
+  "look659-file-after.png",
+  "look66-default-light-after.png",
+  "look660-file-after.png",
+  "look661-file-after.png",
+  "look662-file-after.png",
+  "look663-file-after.png",
+  "look664-file-after.png",
+  "look665-file-after.png",
+  "look676-file-after.png",
+  "look677-file-after.png",
+  "look678-file-after.png",
+  "look679-file-after.png",
+  "look680-file-after.png",
+  "look685-default-light-after.png",
+  "page-devui.html-default-light-after.png"
+ ],
+ "held": [],
+ "kept": 0,
+ "taken": 19,
+ "items": [
+  {
+   "id": 0,
+   "state": "new",
+   "look": "css .acts .seennote",
+   "was": null,
+   "now": "align-self:center;padding:8px 14px;border-radius:999px;background:var(--run-bg);color:var(--run);font-weight:600"
+  },
+  {
+   "id": 1,
+   "state": "new",
+   "look": "css .addr",
+   "was": null,
+   "now": "display:flex;gap:8px;align-items:center;flex-wrap:wrap;width:100%;padding:11px 16px;background:none;border:0;text-align:left;font:600 14px var(--sans);color:var(--accent)"
+  },
+  {
+   "id": 2,
+   "state": "new",
+   "look": "css .addr .muted,.addr.muted",
+   "was": null,
+   "now": "font-weight:400;color:var(--muted)"
+  },
+  {
+   "id": 3,
+   "state": "new",
+   "look": "css .addr .plus",
+   "was": null,
+   "now": "display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border:1.5px solid currentcolor;border-radius:50%;font-size:14px;line-height:1"
+  },
+  {
+   "id": 4,
+   "state": "new",
+   "look": "css .addr input[type=\"text\"]",
+   "was": null,
+   "now": "width:240px;min-height:32px;font:inherit;font-size:14px;border:1px solid var(--line);border-radius:8px;padding:0 8px;background:var(--panel);color:var(--ink)"
+  },
+  {
+   "id": 5,
+   "state": "new",
+   "look": "css .addr.gadd",
+   "was": null,
+   "now": "padding-left:0"
+  },
+  {
+   "id": 6,
+   "state": "new",
+   "look": "css .addr.quiet",
+   "was": null,
+   "now": "font-weight:500;border-top:1px solid var(--line2)"
+  },
+  {
+   "id": 7,
+   "state": "new",
+   "look": "css .adv",
+   "was": null,
+   "now": "display:flex;gap:10px;align-items:baseline;padding:11px 0 4px;font-size:13.5px"
+  },
+  {
+   "id": 8,
+   "state": "new",
+   "look": "css .adv .what",
+   "was": null,
+   "now": "font-weight:600;flex:none"
+  },
+  {
+   "id": 9,
+   "state": "new",
+   "look": "css .autobox",
+   "was": null,
+   "now": "display:inline-flex;gap:10px;align-items:center;flex-wrap:wrap"
+  },
+  {
+   "id": 10,
+   "state": "new",
+   "look": "css .autowhy",
+   "was": null,
+   "now": "font-size:12.5px;color:var(--muted);font-style:italic"
+  },
+  {
+   "id": 11,
+   "state": "new",
+   "look": "css .badge.lvl",
+   "was": null,
+   "now": "margin-left:8px;min-width:0"
+  },
+  {
+   "id": 12,
+   "state": "new",
+   "look": "css .banner.bn-run",
+   "was": null,
+   "now": "background:var(--run-bg);color:var(--run);border-color:transparent"
+  },
+  {
+   "id": 13,
+   "state": "new",
+   "look": "css .banner.bn-wait",
+   "was": null,
+   "now": "background:var(--panel);color:var(--muted)"
+  },
+  {
+   "id": 14,
+   "state": "new",
+   "look": "css .banner.state",
+   "was": null,
+   "now": "font-size:17px;padding:16px 20px"
+  },
+  {
+   "id": 15,
+   "state": "new",
+   "look": "css .banner.state .says",
+   "was": null,
+   "now": "font-weight:500;opacity:.9"
+  },
+  {
+   "id": 16,
+   "state": "new",
+   "look": "css .banner.state .word",
+   "was": null,
+   "now": "text-transform:capitalize;font-weight:700"
+  },
+  {
+   "id": 17,
+   "state": "new",
+   "look": "css .banner.unsetup",
+   "was": null,
+   "now": "align-items:center;gap:12px"
+  },
+  {
+   "id": 18,
+   "state": "new",
+   "look": "css .banner.unsetup .grow",
+   "was": null,
+   "now": "flex:1"
+  },
+  {
+   "id": 19,
+   "state": "new",
+   "look": "css .barbox",
+   "was": null,
+   "now": "margin:2px 0"
+  },
+  {
+   "id": 20,
+   "state": "new",
+   "look": "css .barline",
+   "was": null,
+   "now": "display:flex;justify-content:space-between;gap:12px;font-size:13px;min-width:0"
+  },
+  {
+   "id": 21,
+   "state": "new",
+   "look": "css .barline>.mono",
+   "was": null,
+   "now": "flex:none;white-space:nowrap"
+  },
+  {
+   "id": 22,
+   "state": "new",
+   "look": "css .barline>.muted",
+   "was": null,
+   "now": "min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
+  },
+  {
+   "id": 23,
+   "state": "new",
+   "look": "css .bbig",
+   "was": null,
+   "now": "font:700 34px var(--sans);color:var(--ink);font-variant-numeric:tabular-nums"
+  },
+  {
+   "id": 24,
+   "state": "new",
+   "look": "css .bchips",
+   "was": null,
+   "now": "display:flex;gap:6px 16px;flex-wrap:wrap"
+  },
+  {
+   "id": 25,
+   "state": "new",
+   "look": "css .before",
+   "was": null,
+   "now": "font-size:13px"
+  },
+  {
+   "id": 26,
+   "state": "new",
+   "look": "css .belong td",
+   "was": null,
+   "now": "vertical-align:middle"
+  },
+  {
+   "id": 27,
+   "state": "new",
+   "look": "css .bfix",
+   "was": null,
+   "now": "display:grid;gap:6px;justify-items:end;text-align:right"
+  },
+  {
+   "id": 28,
+   "state": "new",
+   "look": "css .bfix small",
+   "was": null,
+   "now": "display:block"
+  },
+  {
+   "id": 29,
+   "state": "new",
+   "look": "css .bhead .what,.bphead .what",
+   "was": null,
+   "now": "font-weight:700"
+  },
+  {
+   "id": 30,
+   "state": "new",
+   "look": "css .bhead,.bphead",
+   "was": null,
+   "now": "display:flex;gap:10px;align-items:baseline;flex-wrap:wrap"
+  },
+  {
+   "id": 31,
+   "state": "new",
+   "look": "css .block",
+   "was": null,
+   "now": "display:flex;flex-direction:column;gap:10px;border-top:4px solid var(--line)"
+  },
+  {
+   "id": 32,
+   "state": "new",
+   "look": "css .block .acts",
+   "was": null,
+   "now": "margin-top:auto;padding-top:4px"
+  },
+  {
+   "id": 33,
+   "state": "new",
+   "look": "css .block .det",
+   "was": null,
+   "now": "min-height:1.4em"
+  },
+  {
+   "id": 34,
+   "state": "new",
+   "look": "css .block .head",
+   "was": null,
+   "now": "justify-content:flex-start"
+  },
+  {
+   "id": 35,
+   "state": "new",
+   "look": "css .block .head .glights",
+   "was": null,
+   "now": "position:absolute;top:0;right:-4px"
+  },
+  {
+   "id": 36,
+   "state": "new",
+   "look": "css .block .head .took",
+   "was": null,
+   "now": "margin-left:auto;font-variant-numeric:tabular-nums"
+  },
+  {
+   "id": 37,
+   "state": "new",
+   "look": "css .block h2 a",
+   "was": null,
+   "now": "color:inherit;text-decoration:none"
+  },
+  {
+   "id": 38,
+   "state": "new",
+   "look": "css .block h2 a:hover",
+   "was": null,
+   "now": "text-decoration:underline"
+  },
+  {
+   "id": 39,
+   "state": "new",
+   "look": "css .block.st-fail",
+   "was": null,
+   "now": "border-top-color:var(--bad)"
+  },
+  {
+   "id": 40,
+   "state": "new",
+   "look": "css .block.st-pass",
+   "was": null,
+   "now": "border-top-color:var(--ok)"
+  },
+  {
+   "id": 41,
+   "state": "new",
+   "look": "css .block.st-running",
+   "was": null,
+   "now": "border-top-color:var(--run)"
+  },
+  {
+   "id": 42,
+   "state": "new",
+   "look": "css .block.st-warn,.block.st-stopped",
+   "was": null,
+   "now": "border-top-color:var(--warn)"
+  },
+  {
+   "id": 43,
+   "state": "new",
+   "look": "css .blocks",
+   "was": null,
+   "now": "display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px;margin-top:20px"
+  },
+  {
+   "id": 44,
+   "state": "new",
+   "look": "css .blocks+.card",
+   "was": null,
+   "now": "margin-top:16px"
+  },
+  {
+   "id": 45,
+   "state": "new",
+   "look": "css .bmeter",
+   "was": null,
+   "now": "height:8px;border-radius:8px;background:var(--track);margin:6px 0;overflow:hidden"
+  },
+  {
+   "id": 46,
+   "state": "new",
+   "look": "css .bmeter .fill",
+   "was": null,
+   "now": "display:block;height:100%;border-radius:8px;background:var(--ink)"
+  },
+  {
+   "id": 47,
+   "state": "new",
+   "look": "css .bmeter .fill.baseline",
+   "was": null,
+   "now": "background:var(--ui-baseline)"
+  },
+  {
+   "id": 48,
+   "state": "new",
+   "look": "css .bmeter .fill.mine",
+   "was": null,
+   "now": "background:var(--ui-mine)"
+  },
+  {
+   "id": 49,
+   "state": "new",
+   "look": "css .bmeter .fill.project",
+   "was": null,
+   "now": "background:var(--ui-project)"
+  },
+  {
+   "id": 50,
+   "state": "new",
+   "look": "css .bmeter .fill.standard",
+   "was": null,
+   "now": "background:var(--ui-standard)"
+  },
+  {
+   "id": 51,
+   "state": "new",
+   "look": "css .bmeter .fill.was",
+   "was": null,
+   "now": "background:var(--muted);opacity:.35;z-index:1"
+  },
+  {
+   "id": 52,
+   "state": "new",
+   "look": "css .bmeter.two",
+   "was": null,
+   "now": "position:relative"
+  },
+  {
+   "id": 53,
+   "state": "new",
+   "look": "css .bmeter.two .fill",
+   "was": null,
+   "now": "position:absolute;left:0;top:0"
+  },
+  {
+   "id": 54,
+   "state": "new",
+   "look": "css .bmeter.two .fill:not(.was)",
+   "was": null,
+   "now": "z-index:0;opacity:.9"
+  },
+  {
+   "id": 55,
+   "state": "new",
+   "look": "css .bmore",
+   "was": null,
+   "now": "display:flex;align-items:baseline;gap:10px;width:100%;padding:11px 0;background:none;border:0;border-bottom:1px solid var(--line2);color:inherit;font:inherit;text-align:left;cursor:pointer"
+  },
+  {
+   "id": 56,
+   "state": "new",
+   "look": "css .bmore .chev",
+   "was": null,
+   "now": "flex:none;width:12px;text-align:center;font-size:20px"
+  },
+  {
+   "id": 57,
+   "state": "new",
+   "look": "css .bmore .gsub",
+   "was": null,
+   "now": "margin-top:0"
+  },
+  {
+   "id": 58,
+   "state": "new",
+   "look": "css .bmore .what",
+   "was": null,
+   "now": "font-weight:600;font-size:13.5px"
+  },
+  {
+   "id": 59,
+   "state": "new",
+   "look": "css .bmore:focus-visible",
+   "was": null,
+   "now": "outline:2px solid var(--accent);outline-offset:2px"
+  },
+  {
+   "id": 60,
+   "state": "new",
+   "look": "css .bmore[aria-expanded=\"true\"] .chev",
+   "was": null,
+   "now": "transform:rotate(90deg)"
+  },
+  {
+   "id": 61,
+   "state": "new",
+   "look": "css .bpass",
+   "was": null,
+   "now": "margin:10px 0 4px;border:1px solid var(--line);border-radius:10px;padding:8px 12px 2px"
+  },
+  {
+   "id": 62,
+   "state": "new",
+   "look": "css .bpre",
+   "was": null,
+   "now": "flex-wrap:wrap"
+  },
+  {
+   "id": 63,
+   "state": "new",
+   "look": "css .bpre button small",
+   "was": null,
+   "now": "font:400 11px var(--mono);margin-left:5px;opacity:.75"
+  },
+  {
+   "id": 64,
+   "state": "new",
+   "look": "css .bprow",
+   "was": null,
+   "now": "display:grid;grid-template-columns:1fr auto;gap:12px;align-items:center;padding:9px 0;border-top:1px solid var(--line2)"
+  },
+  {
+   "id": 65,
+   "state": "new",
+   "look": "css .brand",
+   "was": null,
+   "now": "flex-direction:column;align-items:flex-start;gap:6px"
+  },
+  {
+   "id": 66,
+   "state": "new",
+   "look": "css .brand small",
+   "was": null,
+   "now": "margin-top:0"
+  },
+  {
+   "id": 67,
+   "state": "new",
+   "look": "css .bregion",
+   "was": null,
+   "now": "display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:10px 0 0"
+  },
+  {
+   "id": 68,
+   "state": "new",
+   "look": "css .bres",
+   "was": null,
+   "now": "line-height:1.6"
+  },
+  {
+   "id": 69,
+   "state": "new",
+   "look": "css .brow",
+   "was": null,
+   "now": "display:grid;grid-template-columns:190px 1fr auto;gap:14px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line2)"
+  },
+  {
+   "id": 70,
+   "state": "new",
+   "look": "css .brow .what",
+   "was": null,
+   "now": "font-weight:600;font-size:13.5px"
+  },
+  {
+   "id": 71,
+   "state": "new",
+   "look": "css .brow input[type=\"text\"],.brow textarea",
+   "was": null,
+   "now": "width:100%;box-sizing:border-box"
+  },
+  {
+   "id": 72,
+   "state": "new",
+   "look": "css .brow.ib",
+   "was": null,
+   "now": "grid-template-columns:18px 172px 1fr auto"
+  },
+  {
+   "id": 73,
+   "state": "new",
+   "look": "css .brow.trow,.brow.trow.ib",
+   "was": null,
+   "now": "grid-template-columns:18px 190px minmax(0,1fr);align-items:start;padding:14px 0"
+  },
+  {
+   "id": 74,
+   "state": "new",
+   "look": "css .brow.trow>.info,.brow.trow>.tlab",
+   "was": null,
+   "now": "margin-top:4px"
+  },
+  {
+   "id": 75,
+   "state": "new",
+   "look": "css .bshare",
+   "was": null,
+   "now": "display:grid;grid-template-columns:auto 1fr;gap:16px;align-items:center;padding:10px 0 12px;border-bottom:1px solid var(--line2)"
+  },
+  {
+   "id": 76,
+   "state": "new",
+   "look": "css .btargets",
+   "was": null,
+   "now": "border:1px solid var(--line2);border-radius:10px;padding:10px 14px 6px;background:var(--panel);margin-bottom:14px"
+  },
+  {
+   "id": 77,
+   "state": "new",
+   "look": "css .btargets .grow",
+   "was": null,
+   "now": "flex:1"
+  },
+  {
+   "id": 78,
+   "state": "new",
+   "look": "css .card.cat",
+   "was": null,
+   "now": "padding:6px 0;overflow:hidden"
+  },
+  {
+   "id": 79,
+   "state": "new",
+   "look": "css .card.cat>.hint",
+   "was": null,
+   "now": "padding:10px 24px 16px;margin:0"
+  },
+  {
+   "id": 80,
+   "state": "new",
+   "look": "css .card.cat>.starts",
+   "was": null,
+   "now": "display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:4px 24px 14px;font-size:13.5px"
+  },
+  {
+   "id": 81,
+   "state": "new",
+   "look": "css .cards3",
+   "was": null,
+   "now": "display:grid;grid-template-columns:repeat(3,1fr);gap:12px"
+  },
+  {
+   "id": 82,
+   "state": "new",
+   "look": "css .casw",
+   "was": null,
+   "now": "display:inline-flex;gap:6px;align-items:center;white-space:nowrap"
+  },
+  {
+   "id": 83,
+   "state": "new",
+   "look": "css .catacts",
+   "was": null,
+   "now": "grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:14px;padding-top:14px;border-top:1px solid var(--guide-line)"
+  },
+  {
+   "id": 84,
+   "state": "new",
+   "look": "css .catacts .grow",
+   "was": null,
+   "now": "flex:1"
+  },
+  {
+   "id": 85,
+   "state": "new",
+   "look": "css .catbar",
+   "was": null,
+   "now": "display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:16px"
+  },
+  {
+   "id": 86,
+   "state": "new",
+   "look": "css .catbar .seg",
+   "was": null,
+   "now": "margin:0"
+  },
+  {
+   "id": 87,
+   "state": "new",
+   "look": "css .catbody",
+   "was": null,
+   "now": "min-width:0"
+  },
+  {
+   "id": 88,
+   "state": "new",
+   "look": "css .catbody .det",
+   "was": null,
+   "now": "margin-top:5px"
+  },
+  {
+   "id": 89,
+   "state": "new",
+   "look": "css .catdetail",
+   "was": null,
+   "now": "background:var(--guide-bg);border-top:1px solid var(--guide-line);padding:6px 24px 20px 52px;display:grid;grid-template-columns:1fr 1fr;gap:4px 32px"
+  },
+  {
+   "id": 90,
+   "state": "new",
+   "look": "css .catdetail.one",
+   "was": null,
+   "now": "grid-template-columns:1fr"
+  },
+  {
+   "id": 91,
+   "state": "new",
+   "look": "css .catdetail.one .fields .what",
+   "was": null,
+   "now": "white-space:nowrap"
+  },
+  {
+   "id": 92,
+   "state": "new",
+   "look": "css .cathead",
+   "was": null,
+   "now": "font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);padding:18px 24px 6px"
+  },
+  {
+   "id": 93,
+   "state": "new",
+   "look": "css .catline",
+   "was": null,
+   "now": "display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px"
+  },
+  {
+   "id": 94,
+   "state": "new",
+   "look": "css .catline .what",
+   "was": null,
+   "now": "font-size:16px;margin-right:4px"
+  },
+  {
+   "id": 95,
+   "state": "new",
+   "look": "css .catline kbd",
+   "was": null,
+   "now": "font:600 11px/1 var(--mono);border:1px solid currentcolor;border-radius:4px;padding:2px 5px;margin-right:4px"
+  },
+  {
+   "id": 96,
+   "state": "new",
+   "look": "css .catnone",
+   "was": null,
+   "now": "padding:18px 24px;margin:0"
+  },
+  {
+   "id": 97,
+   "state": "new",
+   "look": "css .catrow",
+   "was": null,
+   "now": "display:grid;grid-template-columns:28px 1fr 20px;gap:14px;align-items:start;padding:14px 24px;border-top:1px solid var(--line2);cursor:pointer"
+  },
+  {
+   "id": 98,
+   "state": "new",
+   "look": "css .catrow .lyr",
+   "was": null,
+   "now": "align-self:center"
+  },
+  {
+   "id": 99,
+   "state": "new",
+   "look": "css .catrow.add .plus",
+   "was": null,
+   "now": "width:20px;height:20px;border:1.5px dashed var(--muted);border-radius:5px;display:flex;align-items:center;justify-content:center;color:var(--muted);font-weight:700;margin-top:1px"
+  },
+  {
+   "id": 100,
+   "state": "new",
+   "look": "css .catrow.haslyr",
+   "was": null,
+   "now": "grid-template-columns:14px 28px 1fr auto"
+  },
+  {
+   "id": 101,
+   "state": "new",
+   "look": "css .catrow.off .catbody",
+   "was": null,
+   "now": "opacity:.72"
+  },
+  {
+   "id": 102,
+   "state": "new",
+   "look": "css .catrow.open .chev",
+   "was": null,
+   "now": "transform:rotate(90deg)"
+  },
+  {
+   "id": 103,
+   "state": "new",
+   "look": "css .catrow.open>button.chev>span",
+   "was": null,
+   "now": "transform:rotate(90deg)"
+  },
+  {
+   "id": 104,
+   "state": "new",
+   "look": "css .catrow:focus-visible",
+   "was": null,
+   "now": "outline:2px solid var(--accent);outline-offset:-2px"
+  },
+  {
+   "id": 105,
+   "state": "new",
+   "look": "css .catrow:has(>.chev)",
+   "was": null,
+   "now": "grid-template-columns:14px 28px 1fr"
+  },
+  {
+   "id": 106,
+   "state": "new",
+   "look": "css .catrow:hover,.catrow.open",
+   "was": null,
+   "now": "background:var(--guide-bg)"
+  },
+  {
+   "id": 107,
+   "state": "new",
+   "look": "css .catrow>.chev",
+   "was": null,
+   "now": "order:-1;justify-self:start"
+  },
+  {
+   "id": 108,
+   "state": "new",
+   "look": "css .catrow>button.chev,.catrow.open>button.chev",
+   "was": null,
+   "now": "transform:none;transition:none"
+  },
+  {
+   "id": 109,
+   "state": "new",
+   "look": "css .catrow>button.chev,.catrow>button.plus",
+   "was": null,
+   "now": "font-family:inherit;background:none;padding:0;cursor:pointer"
+  },
+  {
+   "id": 110,
+   "state": "new",
+   "look": "css .catrow>button.chev>span",
+   "was": null,
+   "now": "display:inline-block;transition:transform .15s"
+  },
+  {
+   "id": 111,
+   "state": "new",
+   "look": "css .catrow>button.plus",
+   "was": null,
+   "now": "font-size:inherit;line-height:inherit"
+  },
+  {
+   "id": 112,
+   "state": "new",
+   "look": "css .catrow>input",
+   "was": null,
+   "now": "width:18px;height:18px;margin:3px 0 0;accent-color:var(--accent)"
+  },
+  {
+   "id": 113,
+   "state": "new",
+   "look": "css .catsearch",
+   "was": null,
+   "now": "flex:1;min-width:220px;max-width:360px;font:inherit;font-size:14px;min-height:40px;border:1px solid var(--line);border-radius:8px;padding:0 12px;background:var(--panel);color:var(--ink)"
+  },
+  {
+   "id": 114,
+   "state": "new",
+   "look": "css .catsec",
+   "was": null,
+   "now": "min-width:0"
+  },
+  {
+   "id": 115,
+   "state": "new",
+   "look": "css .catsec .hint",
+   "was": null,
+   "now": "margin:2px 0 4px"
+  },
+  {
+   "id": 116,
+   "state": "new",
+   "look": "css .catsec .row",
+   "was": null,
+   "now": "padding:9px 0"
+  },
+  {
+   "id": 117,
+   "state": "new",
+   "look": "css .catsec .row .det",
+   "was": null,
+   "now": "font-size:13px"
+  },
+  {
+   "id": 118,
+   "state": "new",
+   "look": "css .catsec .what .lyr",
+   "was": null,
+   "now": "margin-left:8px"
+  },
+  {
+   "id": 119,
+   "state": "new",
+   "look": "css .catsec h3",
+   "was": null,
+   "now": "font-size:14px;margin:16px 0 4px"
+  },
+  {
+   "id": 120,
+   "state": "new",
+   "look": "css .catsec input.short",
+   "was": null,
+   "now": "width:60px"
+  },
+  {
+   "id": 121,
+   "state": "new",
+   "look": "css .catsec input.wide",
+   "was": null,
+   "now": "width:340px"
+  },
+  {
+   "id": 122,
+   "state": "new",
+   "look": "css .catsec input[type=\"text\"]",
+   "was": null,
+   "now": "width:220px"
+  },
+  {
+   "id": 123,
+   "state": "new",
+   "look": "css .cbx",
+   "was": null,
+   "now": "display:inline-flex;gap:7px;align-items:center;font-size:14px;white-space:nowrap;cursor:pointer"
+  },
+  {
+   "id": 124,
+   "state": "new",
+   "look": "css .cbx input",
+   "was": null,
+   "now": "width:17px;height:17px;accent-color:var(--accent)"
+  },
+  {
+   "id": 125,
+   "state": "new",
+   "look": "css .cbx.no",
+   "was": null,
+   "now": "opacity:.42;cursor:default"
+  },
+  {
+   "id": 126,
+   "state": "new",
+   "look": "css .cfg .card>.roles",
+   "was": null,
+   "now": "margin-bottom:10px"
+  },
+  {
+   "id": 127,
+   "state": "new",
+   "look": "css .cfg .dfound .b",
+   "was": null,
+   "now": "color:var(--bad);font-weight:600"
+  },
+  {
+   "id": 128,
+   "state": "new",
+   "look": "css .cfg .dfound .w",
+   "was": null,
+   "now": "color:var(--warn);font-weight:600"
+  },
+  {
+   "id": 129,
+   "state": "new",
+   "look": "css .cfg .dfound b",
+   "was": null,
+   "now": "color:var(--soft);font-weight:600"
+  },
+  {
+   "id": 130,
+   "state": "new",
+   "look": "css .cfg .dpick input.mini[type=\"text\"]",
+   "was": null,
+   "now": "width:100%;min-height:30px;font-size:13px"
+  },
+  {
+   "id": 131,
+   "state": "new",
+   "look": "css .cfg .dpick select",
+   "was": null,
+   "now": "width:100%"
+  },
+  {
+   "id": 132,
+   "state": "new",
+   "look": "css .cfg .fields .row",
+   "was": null,
+   "now": "align-items:center"
+  },
+  {
+   "id": 133,
+   "state": "new",
+   "look": "css .cfg .fields .row:has(>.dpick) .what",
+   "was": null,
+   "now": "white-space:nowrap"
+  },
+  {
+   "id": 134,
+   "state": "new",
+   "look": "css .cfg .fields .row>.dpick",
+   "was": null,
+   "now": "flex:none;width:420px;max-width:100%;display:flex;flex-direction:column;align-items:flex-end;gap:6px"
+  },
+  {
+   "id": 135,
+   "state": "new",
+   "look": "css .cfg .pair",
+   "was": null,
+   "now": "display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end"
+  },
+  {
+   "id": 136,
+   "state": "new",
+   "look": "css .cfg .reveal",
+   "was": null,
+   "now": "display:flex;align-items:center;gap:8px;margin-top:14px;padding:6px 0;background:none;border:0;color:var(--accent,inherit);cursor:pointer"
+  },
+  {
+   "id": 137,
+   "state": "new",
+   "look": "css .cfg .reveal .arrow",
+   "was": null,
+   "now": "display:inline-block;transition:transform .15s"
+  },
+  {
+   "id": 138,
+   "state": "new",
+   "look": "css .cfg .reveal .muted",
+   "was": null,
+   "now": "font-weight:400"
+  },
+  {
+   "id": 139,
+   "state": "new",
+   "look": "css .cfg .reveal[aria-expanded=\"true\"] .arrow",
+   "was": null,
+   "now": "transform:rotate(90deg)"
+  },
+  {
+   "id": 140,
+   "state": "new",
+   "look": "css .cfg .roles",
+   "was": null,
+   "now": "display:flex;flex-wrap:wrap;align-items:center;gap:8px"
+  },
+  {
+   "id": 141,
+   "state": "new",
+   "look": "css .cfg .roles .seg",
+   "was": null,
+   "now": "margin:0"
+  },
+  {
+   "id": 142,
+   "state": "new",
+   "look": "css .cfg .roles select",
+   "was": null,
+   "now": "width:auto"
+  },
+  {
+   "id": 143,
+   "state": "new",
+   "look": "css .cfg .rule select.lv",
+   "was": null,
+   "now": "width:auto;field-sizing:content;min-height:0;height:26px;font:700 11.5px/1 var(--sans);padding:0 6px;border:0;border-radius:5px;letter-spacing:.04em;text-transform:uppercase"
+  },
+  {
+   "id": 144,
+   "state": "new",
+   "look": "css .cfg .rule select.lv-fail",
+   "was": null,
+   "now": "background:var(--bad-bg);color:var(--bad)"
+  },
+  {
+   "id": 145,
+   "state": "new",
+   "look": "css .cfg .rule select.lv-info",
+   "was": null,
+   "now": "background:var(--info-bg);color:var(--info)"
+  },
+  {
+   "id": 146,
+   "state": "new",
+   "look": "css .cfg .rule select.lv-warn",
+   "was": null,
+   "now": "background:var(--warn-bg);color:var(--warn)"
+  },
+  {
+   "id": 147,
+   "state": "new",
+   "look": "css .cfg .tbl.targets",
+   "was": null,
+   "now": "margin-top:8px;width:auto"
+  },
+  {
+   "id": 148,
+   "state": "new",
+   "look": "css .cfg .tbl.targets td",
+   "was": null,
+   "now": "padding:4px 12px 4px 0"
+  },
+  {
+   "id": 149,
+   "state": "new",
+   "look": "css .cfg details",
+   "was": null,
+   "now": "margin-top:14px"
+  },
+  {
+   "id": 150,
+   "state": "new",
+   "look": "css .cfg h2.tname",
+   "was": null,
+   "now": "margin:4px 0 2px"
+  },
+  {
+   "id": 151,
+   "state": "new",
+   "look": "css .cfg input.wide",
+   "was": null,
+   "now": "min-width:340px"
+  },
+  {
+   "id": 152,
+   "state": "new",
+   "look": "css .cfg input[type=\"number\"]",
+   "was": null,
+   "now": "width:110px"
+  },
+  {
+   "id": 153,
+   "state": "new",
+   "look": "css .cfg input[type=\"text\"]",
+   "was": null,
+   "now": "width:260px;max-width:100%"
+  },
+  {
+   "id": 154,
+   "state": "new",
+   "look": "css .cfg select,.cfg input[type=\"text\"],.cfg input[type=\"number\"]",
+   "was": null,
+   "now": "font:inherit;font-size:14px;min-height:38px;border:1px solid var(--line);border-radius:8px;padding:0 10px;background:var(--panel);color:var(--ink)"
+  },
+  {
+   "id": 155,
+   "state": "new",
+   "look": "css .cfg summary",
+   "was": null,
+   "now": "cursor:pointer;font-weight:600"
+  },
+  {
+   "id": 156,
+   "state": "new",
+   "look": "css .chev",
+   "was": null,
+   "now": "color:var(--muted);font-size:22px;line-height:1;margin-top:1px;transition:transform .15s;justify-self:end;width:auto;height:auto;border:0;transform:none"
+  },
+  {
+   "id": 157,
+   "state": "new",
+   "look": "css .conn",
+   "was": null,
+   "now": "display:flex;flex-direction:column;gap:12px;margin-top:20px"
+  },
+  {
+   "id": 158,
+   "state": "new",
+   "look": "css .conn .acts",
+   "was": null,
+   "now": "align-items:center;margin-top:0"
+  },
+  {
+   "id": 159,
+   "state": "new",
+   "look": "css .conn .acts .seg",
+   "was": null,
+   "now": "margin:0"
+  },
+  {
+   "id": 160,
+   "state": "new",
+   "look": "css .conn .acts .tally",
+   "was": null,
+   "now": "margin-left:auto"
+  },
+  {
+   "id": 161,
+   "state": "new",
+   "look": "css .conn .banner",
+   "was": null,
+   "now": "margin:0"
+  },
+  {
+   "id": 162,
+   "state": "new",
+   "look": "css .conn .connpic",
+   "was": null,
+   "now": "display:flex;color:var(--ink)"
+  },
+  {
+   "id": 163,
+   "state": "new",
+   "look": "css .conn .connpic:empty",
+   "was": null,
+   "now": "display:none"
+  },
+  {
+   "id": 164,
+   "state": "new",
+   "look": "css .conn .fp",
+   "was": null,
+   "now": "font-weight:600;letter-spacing:.04em"
+  },
+  {
+   "id": 165,
+   "state": "new",
+   "look": "css .conn .head",
+   "was": null,
+   "now": "justify-content:space-between"
+  },
+  {
+   "id": 166,
+   "state": "new",
+   "look": "css .conn .head .pushed",
+   "was": null,
+   "now": "margin-left:auto"
+  },
+  {
+   "id": 167,
+   "state": "new",
+   "look": "css .conn .idtext",
+   "was": null,
+   "now": "display:flex;flex-direction:column;gap:4px;min-width:0"
+  },
+  {
+   "id": 168,
+   "state": "new",
+   "look": "css .conn .idtext .fp",
+   "was": null,
+   "now": "font-weight:600;letter-spacing:.04em"
+  },
+  {
+   "id": 169,
+   "state": "new",
+   "look": "css .conn .idtext .what",
+   "was": null,
+   "now": "font-size:16px"
+  },
+  {
+   "id": 170,
+   "state": "new",
+   "look": "css .conn .idtile",
+   "was": null,
+   "now": "display:flex;flex-direction:column;align-items:center;gap:6px;flex:none;min-width:64px;color:var(--ink)"
+  },
+  {
+   "id": 171,
+   "state": "new",
+   "look": "css .conn .idtile .idn",
+   "was": null,
+   "now": "font:600 12px/1 var(--mono);letter-spacing:.06em"
+  },
+  {
+   "id": 172,
+   "state": "new",
+   "look": "css .conn .what .appicon",
+   "was": null,
+   "now": "width:20px;height:20px;vertical-align:-4px;margin-right:7px;border-radius:4px"
+  },
+  {
+   "id": 173,
+   "state": "new",
+   "look": "css .conn .what .flogo",
+   "was": null,
+   "now": "display:inline-flex;vertical-align:-3px;margin-right:5px"
+  },
+  {
+   "id": 174,
+   "state": "new",
+   "look": "css .conn .what .flogo svg",
+   "was": null,
+   "now": "width:17px;height:17px"
+  },
+  {
+   "id": 175,
+   "state": "new",
+   "look": "css .conn .who",
+   "was": null,
+   "now": "display:flex;gap:14px;align-items:center;min-width:0"
+  },
+  {
+   "id": 176,
+   "state": "new",
+   "look": "css .conn .who .det",
+   "was": null,
+   "now": "overflow-wrap:anywhere"
+  },
+  {
+   "id": 177,
+   "state": "new",
+   "look": "css .conn .who .grow",
+   "was": null,
+   "now": "min-width:0"
+  },
+  {
+   "id": 178,
+   "state": "new",
+   "look": "css .conn .who.held .det .phline",
+   "was": null,
+   "now": "width:240px;max-width:100%;height:.85em"
+  },
+  {
+   "id": 179,
+   "state": "new",
+   "look": "css .conn .who.held .idn.phline",
+   "was": null,
+   "now": "width:48px;height:12px"
+  },
+  {
+   "id": 180,
+   "state": "new",
+   "look": "css .conn .who.held .phline",
+   "was": null,
+   "now": "display:inline-block;vertical-align:middle;border-radius:5px;background:var(--line2)"
+  },
+  {
+   "id": 181,
+   "state": "new",
+   "look": "css .conn .who.held .phpic",
+   "was": null,
+   "now": "display:block;width:40px;height:40px;border-radius:6px;background:var(--line2)"
+  },
+  {
+   "id": 182,
+   "state": "new",
+   "look": "css .conn .who.held .what .phline",
+   "was": null,
+   "now": "width:340px;max-width:100%;height:1em"
+  },
+  {
+   "id": 183,
+   "state": "new",
+   "look": "css .conn .who.unsure .idtile,.conn .who.unsure .det",
+   "was": null,
+   "now": "opacity:.55"
+  },
+  {
+   "id": 184,
+   "state": "new",
+   "look": "css .dchips",
+   "was": null,
+   "now": "display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end"
+  },
+  {
+   "id": 185,
+   "state": "new",
+   "look": "css .dfound",
+   "was": null,
+   "now": "font-size:12.5px;color:var(--muted);text-align:right"
+  },
+  {
+   "id": 186,
+   "state": "new",
+   "look": "css .dot.run",
+   "was": null,
+   "now": "background:var(--ui-run);animation:pulse 1s ease-in-out infinite"
+  },
+  {
+   "id": 187,
+   "state": "new",
+   "look": "css .dot.wait",
+   "was": null,
+   "now": "background:var(--ui-idle)"
+  },
+  {
+   "id": 188,
+   "state": "new",
+   "look": "css .efoot",
+   "was": null,
+   "now": "display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;margin-left:auto"
+  },
+  {
+   "id": 189,
+   "state": "new",
+   "look": "css .eline",
+   "was": null,
+   "now": "display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center"
+  },
+  {
+   "id": 190,
+   "state": "new",
+   "look": "css .fold",
+   "was": null,
+   "now": "grid-column:1/-1;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:0 16px;margin-top:10px"
+  },
+  {
+   "id": 191,
+   "state": "new",
+   "look": "css .fold>.catsec",
+   "was": null,
+   "now": "padding-bottom:8px"
+  },
+  {
+   "id": 192,
+   "state": "new",
+   "look": "css .fold>summary",
+   "was": null,
+   "now": "list-style:none;cursor:pointer;display:flex;align-items:baseline;gap:10px;padding:12px 0;min-width:0"
+  },
+  {
+   "id": 193,
+   "state": "new",
+   "look": "css .fold>summary .now",
+   "was": null,
+   "now": "font-size:13px;font-weight:400;margin-left:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
+  },
+  {
+   "id": 194,
+   "state": "new",
+   "look": "css .fold>summary .why",
+   "was": null,
+   "now": "font-size:13.5px;font-weight:400;color:var(--muted);white-space:nowrap"
+  },
+  {
+   "id": 195,
+   "state": "new",
+   "look": "css .fold>summary h3",
+   "was": null,
+   "now": "font-size:15px;margin:0;white-space:nowrap"
+  },
+  {
+   "id": 196,
+   "state": "new",
+   "look": "css .fold>summary::-webkit-details-marker",
+   "was": null,
+   "now": "display:none"
+  },
+  {
+   "id": 197,
+   "state": "new",
+   "look": "css .fold>summary::before",
+   "was": null,
+   "now": "content:\"\u203a\";flex:none;width:12px;text-align:center;color:var(--muted);font-size:20px;line-height:1;transition:transform .15s"
+  },
+  {
+   "id": 198,
+   "state": "new",
+   "look": "css .fold[open]>summary::before",
+   "was": null,
+   "now": "transform:rotate(90deg)"
+  },
+  {
+   "id": 199,
+   "state": "new",
+   "look": "css .gate",
+   "was": null,
+   "now": "background:var(--panel);border:1px solid var(--line);border-radius:12px;margin:12px 0;overflow:hidden"
+  },
+  {
+   "id": 200,
+   "state": "new",
+   "look": "css .gate.casc .ghead .gname,.gate.casc .gclosed .gname",
+   "was": null,
+   "now": "min-width:64px"
+  },
+  {
+   "id": 201,
+   "state": "new",
+   "look": "css .gate.casc .lbl>.lv",
+   "was": null,
+   "now": "min-width:84px;text-align:center;box-sizing:border-box"
+  },
+  {
+   "id": 202,
+   "state": "new",
+   "look": "css .gatesec",
+   "was": null,
+   "now": "grid-column:1/-1"
+  },
+  {
+   "id": 203,
+   "state": "new",
+   "look": "css .gatesec h3 .muted",
+   "was": null,
+   "now": "font-weight:400;font-size:13px"
+  },
+  {
+   "id": 204,
+   "state": "new",
+   "look": "css .gatesec>.picker",
+   "was": null,
+   "now": "margin-left:0"
+  },
+  {
+   "id": 205,
+   "state": "new",
+   "look": "css .gbar",
+   "was": null,
+   "now": "position:relative;flex:1;min-width:0;height:28px;border-radius:999px;overflow:hidden"
+  },
+  {
+   "id": 206,
+   "state": "new",
+   "look": "css .gbar .gfill",
+   "was": null,
+   "now": "position:absolute;inset:0 auto 0 0;background:currentcolor;opacity:.22;transition:width .3s"
+  },
+  {
+   "id": 207,
+   "state": "new",
+   "look": "css .gbar .gtext",
+   "was": null,
+   "now": "position:absolute;inset:0;display:flex;align-items:center;gap:8px;padding:0 12px;font-size:13px;white-space:nowrap"
+  },
+  {
+   "id": 208,
+   "state": "new",
+   "look": "css .gbar .gtext span",
+   "was": null,
+   "now": "min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:600"
+  },
+  {
+   "id": 209,
+   "state": "new",
+   "look": "css .gbar,.gdot",
+   "was": null,
+   "now": "color:var(--info);background:var(--info-bg)"
+  },
+  {
+   "id": 210,
+   "state": "new",
+   "look": "css .gbar.g-fail,.gdot.g-fail",
+   "was": null,
+   "now": "color:var(--bad);background:var(--bad-bg)"
+  },
+  {
+   "id": 211,
+   "state": "new",
+   "look": "css .gbar.g-pass,.gdot.g-pass",
+   "was": null,
+   "now": "color:var(--ok);background:var(--ok-bg)"
+  },
+  {
+   "id": 212,
+   "state": "new",
+   "look": "css .gbar.g-run,.gbar.g-wait,.gdot.g-run,.gdot.g-wait",
+   "was": null,
+   "now": "color:var(--run);background:var(--run-bg)"
+  },
+  {
+   "id": 213,
+   "state": "new",
+   "look": "css .gbar.g-warn,.gdot.g-warn",
+   "was": null,
+   "now": "color:var(--warn);background:var(--warn-bg)"
+  },
+  {
+   "id": 214,
+   "state": "new",
+   "look": "css .gcb",
+   "was": null,
+   "now": "width:19px;height:19px;accent-color:var(--accent);margin:0"
+  },
+  {
+   "id": 215,
+   "state": "new",
+   "look": "css .gcell dd",
+   "was": null,
+   "now": "margin:0"
+  },
+  {
+   "id": 216,
+   "state": "new",
+   "look": "css .gcell dl",
+   "was": null,
+   "now": "margin:10px 0 0;font-size:13px;display:grid;grid-template-columns:auto 1fr;gap:4px 10px"
+  },
+  {
+   "id": 217,
+   "state": "new",
+   "look": "css .gcell dt",
+   "was": null,
+   "now": "color:var(--muted)"
+  },
+  {
+   "id": 218,
+   "state": "new",
+   "look": "css .gcell h2",
+   "was": null,
+   "now": "margin:0 0 2px"
+  },
+  {
+   "id": 219,
+   "state": "new",
+   "look": "css .gclosed",
+   "was": null,
+   "now": "display:flex;gap:8px 10px;align-items:center;flex-wrap:wrap;padding:12px 16px"
+  },
+  {
+   "id": 220,
+   "state": "new",
+   "look": "css .gclosed .chev",
+   "was": null,
+   "now": "order:-1"
+  },
+  {
+   "id": 221,
+   "state": "new",
+   "look": "css .gclosed:focus-visible,.ghead .gname:focus-visible",
+   "was": null,
+   "now": "outline:2px solid var(--accent);outline-offset:2px"
+  },
+  {
+   "id": 222,
+   "state": "new",
+   "look": "css .gdot",
+   "was": null,
+   "now": "flex:none;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:50%;font:700 12px/1 var(--mono);font-style:normal;cursor:pointer"
+  },
+  {
+   "id": 223,
+   "state": "new",
+   "look": "css .gdot.g-off",
+   "was": null,
+   "now": "background:none;color:var(--ui-idle);border:1px solid var(--line)"
+  },
+  {
+   "id": 224,
+   "state": "new",
+   "look": "css .gdot.g-run",
+   "was": null,
+   "now": "animation:pulse 1s ease-in-out infinite"
+  },
+  {
+   "id": 225,
+   "state": "new",
+   "look": "css .gdot.g-wait",
+   "was": null,
+   "now": "opacity:.6"
+  },
+  {
+   "id": 226,
+   "state": "new",
+   "look": "css .gdot:hover,.gdot:focus-visible",
+   "was": null,
+   "now": "box-shadow:0 0 0 3px var(--track)"
+  },
+  {
+   "id": 227,
+   "state": "new",
+   "look": "css .gh",
+   "was": null,
+   "now": "font-size:11.5px;font-weight:600;border-radius:5px;padding:2px 6px;background:var(--run-bg);color:var(--run);white-space:nowrap"
+  },
+  {
+   "id": 228,
+   "state": "new",
+   "look": "css .gh.off",
+   "was": null,
+   "now": "background:var(--info-bg);color:var(--muted)"
+  },
+  {
+   "id": 229,
+   "state": "new",
+   "look": "css .ghead",
+   "was": null,
+   "now": "display:flex;gap:12px;align-items:baseline;padding:12px 16px;border-bottom:1px solid var(--line2)"
+  },
+  {
+   "id": 230,
+   "state": "new",
+   "look": "css .ghead .gname[role=\"button\"],.gclosed",
+   "was": null,
+   "now": "cursor:pointer"
+  },
+  {
+   "id": 231,
+   "state": "new",
+   "look": "css .ghead .gsub",
+   "was": null,
+   "now": "flex:1;margin-top:0"
+  },
+  {
+   "id": 232,
+   "state": "new",
+   "look": "css .gitm .no",
+   "was": null,
+   "now": "font-size:18px"
+  },
+  {
+   "id": 233,
+   "state": "new",
+   "look": "css .gitm td",
+   "was": null,
+   "now": "vertical-align:middle"
+  },
+  {
+   "id": 234,
+   "state": "new",
+   "look": "css .gitm th:not(:first-child),.gitm td:not(:first-child)",
+   "was": null,
+   "now": "text-align:center"
+  },
+  {
+   "id": 235,
+   "state": "new",
+   "look": "css .glegend",
+   "was": null,
+   "now": "display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;margin:14px 0 16px"
+  },
+  {
+   "id": 236,
+   "state": "new",
+   "look": "css .glegend .gdot",
+   "was": null,
+   "now": "width:14px;height:14px;font-size:10px;cursor:default"
+  },
+  {
+   "id": 237,
+   "state": "new",
+   "look": "css .glegend .gdot:hover",
+   "was": null,
+   "now": "box-shadow:none"
+  },
+  {
+   "id": 238,
+   "state": "new",
+   "look": "css .glegend .gkey",
+   "was": null,
+   "now": "display:inline-flex;align-items:center;gap:6px"
+  },
+  {
+   "id": 239,
+   "state": "new",
+   "look": "css .glegend .glight",
+   "was": null,
+   "now": "padding:0;cursor:default"
+  },
+  {
+   "id": 240,
+   "state": "new",
+   "look": "css .glegend .glight:hover",
+   "was": null,
+   "now": "background:none"
+  },
+  {
+   "id": 241,
+   "state": "new",
+   "look": "css .glight",
+   "was": null,
+   "now": "display:inline-flex;flex-direction:column;align-items:center;gap:4px;padding:2px 5px;border:0;border-radius:6px;background:none;color:inherit;font:inherit;cursor:pointer"
+  },
+  {
+   "id": 242,
+   "state": "new",
+   "look": "css .glight .gl",
+   "was": null,
+   "now": "font:700 11px/1 var(--mono)"
+  },
+  {
+   "id": 243,
+   "state": "new",
+   "look": "css .glight.at",
+   "was": null,
+   "now": "flex-direction:row;align-items:center;gap:6px;padding:4px 9px;margin-right:6px;border:1px solid var(--line);border-radius:999px"
+  },
+  {
+   "id": 244,
+   "state": "new",
+   "look": "css .glight.at .gl",
+   "was": null,
+   "now": "font-weight:600;font-size:12px;line-height:1;font-family:inherit;white-space:nowrap"
+  },
+  {
+   "id": 245,
+   "state": "new",
+   "look": "css .glight.g-fail>i",
+   "was": null,
+   "now": "background:var(--bad)"
+  },
+  {
+   "id": 246,
+   "state": "new",
+   "look": "css .glight.g-info>i,.glight.g-notrun>i,.glight.g-unk>i",
+   "was": null,
+   "now": "background:var(--ui-idle)"
+  },
+  {
+   "id": 247,
+   "state": "new",
+   "look": "css .glight.g-off .gl",
+   "was": null,
+   "now": "opacity:.4"
+  },
+  {
+   "id": 248,
+   "state": "new",
+   "look": "css .glight.g-off>i",
+   "was": null,
+   "now": "width:10px;height:2px;margin:5px 1px;border-radius:1px;background:var(--ui-idle)"
+  },
+  {
+   "id": 249,
+   "state": "new",
+   "look": "css .glight.g-pass>i",
+   "was": null,
+   "now": "background:var(--ok)"
+  },
+  {
+   "id": 250,
+   "state": "new",
+   "look": "css .glight.g-run>i",
+   "was": null,
+   "now": "background:var(--ui-run);animation:pulse 1s ease-in-out infinite"
+  },
+  {
+   "id": 251,
+   "state": "new",
+   "look": "css .glight.g-wait>i",
+   "was": null,
+   "now": "background:var(--ui-run);opacity:.45"
+  },
+  {
+   "id": 252,
+   "state": "new",
+   "look": "css .glight.g-warn>i",
+   "was": null,
+   "now": "background:var(--warn)"
+  },
+  {
+   "id": 253,
+   "state": "new",
+   "look": "css .glight:hover,.glight:focus-visible",
+   "was": null,
+   "now": "background:var(--track)"
+  },
+  {
+   "id": 254,
+   "state": "new",
+   "look": "css .glight>i",
+   "was": null,
+   "now": "display:block;box-sizing:border-box;width:12px;height:12px;border-radius:50%;background:var(--line)"
+  },
+  {
+   "id": 255,
+   "state": "new",
+   "look": "css .glights",
+   "was": null,
+   "now": "display:flex;gap:2px;align-items:center"
+  },
+  {
+   "id": 256,
+   "state": "new",
+   "look": "css .gname",
+   "was": null,
+   "now": "font-weight:600;font-size:15px"
+  },
+  {
+   "id": 257,
+   "state": "new",
+   "look": "css .grow",
+   "was": null,
+   "now": "display:flex;align-items:center;gap:6px;margin-bottom:6px"
+  },
+  {
+   "id": 258,
+   "state": "new",
+   "look": "css .gsec",
+   "was": null,
+   "now": "padding:8px 16px;font:700 11.5px var(--sans);letter-spacing:.06em;text-transform:uppercase;color:var(--muted);border-bottom:1px solid var(--line2);background:var(--guide-bg)"
+  },
+  {
+   "id": 259,
+   "state": "new",
+   "look": "css .gsub",
+   "was": null,
+   "now": "font-size:12.5px;color:var(--muted);margin-top:2px"
+  },
+  {
+   "id": 260,
+   "state": "new",
+   "look": "css .hqsub",
+   "was": null,
+   "now": "margin-top:6px"
+  },
+  {
+   "id": 261,
+   "state": "new",
+   "look": "css .info",
+   "was": null,
+   "now": "display:inline-flex;align-items:center;justify-content:center;flex:none;position:relative;width:18px;height:18px;padding:0;border-radius:50%;border:1px solid var(--muted);background:transparent;color:var(--muted);font:700 11px/1 var(--sans);cursor:pointer"
+  },
+  {
+   "id": 262,
+   "state": "new",
+   "look": "css .info::before",
+   "was": null,
+   "now": "content:\"\";position:absolute;inset:-9px"
+  },
+  {
+   "id": 263,
+   "state": "new",
+   "look": "css .info:focus-visible",
+   "was": null,
+   "now": "outline:2px solid var(--accent);outline-offset:2px"
+  },
+  {
+   "id": 264,
+   "state": "new",
+   "look": "css .info:hover,.info[aria-expanded=\"true\"]",
+   "was": null,
+   "now": "border-color:var(--accent);color:var(--accent);background:var(--guide-bg)"
+  },
+  {
+   "id": 265,
+   "state": "new",
+   "look": "css .infopop .ilabel",
+   "was": null,
+   "now": "font-weight:700"
+  },
+  {
+   "id": 266,
+   "state": "new",
+   "look": "css .infopop .ipara",
+   "was": null,
+   "now": "margin:0"
+  },
+  {
+   "id": 267,
+   "state": "new",
+   "look": "css .infopop .ipara+.ipara",
+   "was": null,
+   "now": "margin-top:6px"
+  },
+  {
+   "id": 268,
+   "state": "new",
+   "look": "css .inh",
+   "was": null,
+   "now": "padding:12px 16px;font-size:13.5px;color:var(--muted);font-style:italic;border-bottom:1px solid var(--line2)"
+  },
+  {
+   "id": 269,
+   "state": "new",
+   "look": "css .into",
+   "was": null,
+   "now": "border-top:1px solid var(--line);background:var(--guide-bg)"
+  },
+  {
+   "id": 270,
+   "state": "new",
+   "look": "css .ipill",
+   "was": null,
+   "now": "cursor:default"
+  },
+  {
+   "id": 271,
+   "state": "new",
+   "look": "css .ipill:focus-visible",
+   "was": null,
+   "now": "outline:2px solid var(--accent);outline-offset:2px"
+  },
+  {
+   "id": 272,
+   "state": "new",
+   "look": "css .kids",
+   "was": null,
+   "now": "margin:2px 0 8px"
+  },
+  {
+   "id": 273,
+   "state": "new",
+   "look": "css .knob",
+   "was": null,
+   "now": "box-sizing:border-box;position:absolute;top:14px;width:22px;height:22px;margin:-11px 0 0 -11px;border-radius:50%;background:var(--panel);border:2px solid var(--accent);box-shadow:0 1px 4px var(--ui-shade-30);z-index:2;cursor:grab;transition:left .12s ease"
+  },
+  {
+   "id": 274,
+   "state": "new",
+   "look": "css .knob.unset",
+   "was": null,
+   "now": "border-style:dashed;box-shadow:none"
+  },
+  {
+   "id": 275,
+   "state": "new",
+   "look": "css .knob:focus-visible",
+   "was": null,
+   "now": "outline:2px solid var(--ink);outline-offset:3px"
+  },
+  {
+   "id": 276,
+   "state": "new",
+   "look": "css .lead",
+   "was": null,
+   "now": "max-width:800px;margin:0 0 4px"
+  },
+  {
+   "id": 277,
+   "state": "new",
+   "look": "css .legend",
+   "was": null,
+   "now": "display:flex;gap:8px 18px;font-size:13px;color:var(--muted);padding:12px 16px;border-top:1px solid var(--line);flex-wrap:wrap"
+  },
+  {
+   "id": 278,
+   "state": "new",
+   "look": "css .legend>span",
+   "was": null,
+   "now": "display:inline-flex;align-items:center;gap:6px"
+  },
+  {
+   "id": 279,
+   "state": "new",
+   "look": "css .light.l-run",
+   "was": null,
+   "now": "background:var(--ui-run);box-shadow:0 0 0 3px var(--track)"
+  },
+  {
+   "id": 280,
+   "state": "new",
+   "look": "css .light.l-wait",
+   "was": null,
+   "now": "background:var(--ui-idle);box-shadow:0 0 0 3px var(--track)"
+  },
+  {
+   "id": 281,
+   "state": "new",
+   "look": "css .linkbtn",
+   "was": null,
+   "now": "background:none;border:0;padding:6px 0;color:var(--accent);font:600 14px var(--sans);cursor:pointer"
+  },
+  {
+   "id": 282,
+   "state": "new",
+   "look": "css .linkbtn.reset",
+   "was": null,
+   "now": "font-size:13px;padding:0"
+  },
+  {
+   "id": 283,
+   "state": "new",
+   "look": "css .lock",
+   "was": null,
+   "now": "width:11px;height:11px;flex:none;color:var(--muted)"
+  },
+  {
+   "id": 284,
+   "state": "new",
+   "look": "css .log.out",
+   "was": null,
+   "now": "white-space:pre-wrap;max-height:60vh;overflow:auto;margin:0;padding:14px 16px;border-radius:8px"
+  },
+  {
+   "id": 285,
+   "state": "new",
+   "look": "css .logo",
+   "was": null,
+   "now": "display:flex;align-items:flex-end;gap:10px"
+  },
+  {
+   "id": 286,
+   "state": "new",
+   "look": "css .logo .edge",
+   "was": null,
+   "now": "position:relative;height:4px;border-radius:2px;background:var(--ui-logo-edge)"
+  },
+  {
+   "id": 287,
+   "state": "new",
+   "look": "css .logo .edge .g",
+   "was": null,
+   "now": "right:0;width:7px;height:7px;background:var(--ui-logo-green);box-shadow:0 0 0 2.5px var(--ui-logo-glow)"
+  },
+  {
+   "id": 288,
+   "state": "new",
+   "look": "css .logo .edge .r",
+   "was": null,
+   "now": "right:22px;background:var(--ui-logo-red)"
+  },
+  {
+   "id": 289,
+   "state": "new",
+   "look": "css .logo .edge .y",
+   "was": null,
+   "now": "right:12px;background:var(--ui-logo-yellow)"
+  },
+  {
+   "id": 290,
+   "state": "new",
+   "look": "css .logo .edge i",
+   "was": null,
+   "now": "position:absolute;top:50%;width:6px;height:6px;border-radius:50%;transform:translate(-50%,-50%)"
+  },
+  {
+   "id": 291,
+   "state": "new",
+   "look": "css .logo .mark",
+   "was": null,
+   "now": "flex:none;display:block"
+  },
+  {
+   "id": 292,
+   "state": "new",
+   "look": "css .logo .name",
+   "was": null,
+   "now": "font-family:var(--head);font-weight:700;font-size:23px;line-height:1.1;letter-spacing:-.2px;color:var(--ui-logo-name);white-space:nowrap;--side-accent:#3FA596"
+  },
+  {
+   "id": 293,
+   "state": "new",
+   "look": "css .logo .name .b",
+   "was": null,
+   "now": "color:var(--side-accent)"
+  },
+  {
+   "id": 294,
+   "state": "new",
+   "look": "css .logo .name .base",
+   "was": null,
+   "now": "display:inline-block;width:0;height:0"
+  },
+  {
+   "id": 295,
+   "state": "new",
+   "look": "css .logo .stage",
+   "was": null,
+   "now": "display:flex;flex-direction:column;gap:3px;width:max-content"
+  },
+  {
+   "id": 296,
+   "state": "new",
+   "look": "css .lv",
+   "was": null,
+   "now": "font:700 11.5px/1 var(--sans);border-radius:5px;padding:4px 7px;text-transform:uppercase;letter-spacing:.04em;white-space:nowrap;border:0"
+  },
+  {
+   "id": 297,
+   "state": "new",
+   "look": "css .lv-fail",
+   "was": null,
+   "now": "background:var(--bad-bg);color:var(--bad)"
+  },
+  {
+   "id": 298,
+   "state": "new",
+   "look": "css .lv-info",
+   "was": null,
+   "now": "background:var(--info-bg);color:var(--info)"
+  },
+  {
+   "id": 299,
+   "state": "new",
+   "look": "css .lv-off",
+   "was": null,
+   "now": "background:var(--panel);color:var(--muted);box-shadow:inset 0 0 0 1.5px var(--line)"
+  },
+  {
+   "id": 300,
+   "state": "new",
+   "look": "css .lv-warn",
+   "was": null,
+   "now": "background:var(--warn-bg);color:var(--warn)"
+  },
+  {
+   "id": 301,
+   "state": "new",
+   "look": "css .lyr",
+   "was": null,
+   "now": "display:inline-block;min-width:96px;box-sizing:border-box;text-align:center;border-radius:999px;padding:4px 11px;font:600 12px var(--sans);white-space:nowrap;color:var(--ui-on-layer)"
+  },
+  {
+   "id": 302,
+   "state": "new",
+   "look": "css .lyr.defaults,.lyrkey i.defaults",
+   "was": null,
+   "now": "background:var(--ui-defaults)"
+  },
+  {
+   "id": 303,
+   "state": "new",
+   "look": "css .lyr.rlocal",
+   "was": null,
+   "now": "min-width:0"
+  },
+  {
+   "id": 304,
+   "state": "new",
+   "look": "css .lyr.setby",
+   "was": null,
+   "now": "background:var(--panel);color:var(--ink);box-shadow:inset 0 0 0 1px var(--line)"
+  },
+  {
+   "id": 305,
+   "state": "new",
+   "look": "css .lyrkey",
+   "was": null,
+   "now": "position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px 16px;align-items:center;padding:8px 14px;margin:-4px 0 12px;background:var(--panel);border:1px solid var(--line2);border-radius:10px;font:500 12px var(--sans);color:var(--muted)"
+  },
+  {
+   "id": 306,
+   "state": "new",
+   "look": "css .lyrkey i",
+   "was": null,
+   "now": "display:inline-block;width:12px;height:12px;border-radius:4px;margin-right:6px;vertical-align:-2px"
+  },
+  {
+   "id": 307,
+   "state": "new",
+   "look": "css .lyrkey i.setby",
+   "was": null,
+   "now": "background:var(--panel);box-shadow:inset 0 0 0 1px var(--muted)"
+  },
+  {
+   "id": 308,
+   "state": "new",
+   "look": "css .lyrs",
+   "was": null,
+   "now": "display:flex;gap:6px;align-self:center"
+  },
+  {
+   "id": 309,
+   "state": "new",
+   "look": "css .matrix",
+   "was": null,
+   "now": "width:100%;border-collapse:collapse;font-size:14px"
+  },
+  {
+   "id": 310,
+   "state": "new",
+   "look": "css .matrix .linkbtn",
+   "was": null,
+   "now": "font-size:12.5px;padding:2px 0;white-space:nowrap"
+  },
+  {
+   "id": 311,
+   "state": "new",
+   "look": "css .matrix .no",
+   "was": null,
+   "now": "color:var(--muted);opacity:.6"
+  },
+  {
+   "id": 312,
+   "state": "new",
+   "look": "css .matrix .r",
+   "was": null,
+   "now": "font-size:13.5px;margin:2px 0 7px;display:flex;align-items:center;flex-wrap:wrap;gap:4px 6px"
+  },
+  {
+   "id": 313,
+   "state": "new",
+   "look": "css .matrix td",
+   "was": null,
+   "now": "padding:12px 16px;border-bottom:1px solid var(--line2);vertical-align:top"
+  },
+  {
+   "id": 314,
+   "state": "new",
+   "look": "css .matrix th",
+   "was": null,
+   "now": "text-align:left;padding:12px 16px;border-bottom:1px solid var(--line);font-size:13px;vertical-align:bottom"
+  },
+  {
+   "id": 315,
+   "state": "new",
+   "look": "css .matrix th .gsub",
+   "was": null,
+   "now": "font-weight:400"
+  },
+  {
+   "id": 316,
+   "state": "new",
+   "look": "css .matrix th:first-child",
+   "was": null,
+   "now": "width:170px"
+  },
+  {
+   "id": 317,
+   "state": "new",
+   "look": "css .matrix tr:last-child td",
+   "was": null,
+   "now": "border-bottom:0"
+  },
+  {
+   "id": 318,
+   "state": "new",
+   "look": "css .mkproject",
+   "was": null,
+   "now": "border-color:var(--accent)"
+  },
+  {
+   "id": 319,
+   "state": "new",
+   "look": "css .mkproject .acts",
+   "was": null,
+   "now": "display:flex;gap:10px"
+  },
+  {
+   "id": 320,
+   "state": "new",
+   "look": "css .mkproject .cbx",
+   "was": null,
+   "now": "white-space:normal;line-height:1.45;display:flex;gap:10px;align-items:flex-start;margin:0 0 14px;font-size:14px"
+  },
+  {
+   "id": 321,
+   "state": "new",
+   "look": "css .mkproject .cbx input",
+   "was": null,
+   "now": "flex:none;margin-top:3px"
+  },
+  {
+   "id": 322,
+   "state": "new",
+   "look": "css .mkproject .cbx span",
+   "was": null,
+   "now": "min-width:0"
+  },
+  {
+   "id": 323,
+   "state": "new",
+   "look": "css .mkproject ul",
+   "was": null,
+   "now": "margin:0 0 12px;padding-left:20px"
+  },
+  {
+   "id": 324,
+   "state": "new",
+   "look": "css .multi",
+   "was": null,
+   "now": "position:relative;width:220px"
+  },
+  {
+   "id": 325,
+   "state": "new",
+   "look": "css .multi summary",
+   "was": null,
+   "now": "list-style:none;cursor:pointer;font-size:14px;min-height:36px;display:flex;align-items:center;border:1px solid var(--line);border-radius:8px;padding:0 30px 0 10px;background:var(--panel);overflow:hidden;white-space:nowrap;text-overflow:ellipsis"
+  },
+  {
+   "id": 326,
+   "state": "new",
+   "look": "css .multi summary::-webkit-details-marker",
+   "was": null,
+   "now": "display:none"
+  },
+  {
+   "id": 327,
+   "state": "new",
+   "look": "css .multi summary::after",
+   "was": null,
+   "now": "content:\"\u25be\";position:absolute;right:10px;color:var(--muted)"
+  },
+  {
+   "id": 328,
+   "state": "new",
+   "look": "css .multilist",
+   "was": null,
+   "now": "position:absolute;z-index:5;left:0;right:0;margin-top:4px;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 10px;box-shadow:0 4px 14px var(--ui-shade-12)"
+  },
+  {
+   "id": 329,
+   "state": "new",
+   "look": "css .multilist input",
+   "was": null,
+   "now": "width:16px;height:16px;accent-color:var(--accent)"
+  },
+  {
+   "id": 330,
+   "state": "new",
+   "look": "css .multilist label",
+   "was": null,
+   "now": "display:flex;align-items:center;gap:8px;min-height:32px;font-size:14px;cursor:pointer"
+  },
+  {
+   "id": 331,
+   "state": "new",
+   "look": "css .nav .icon .pic",
+   "was": null,
+   "now": "margin-right:0;opacity:.85"
+  },
+  {
+   "id": 332,
+   "state": "new",
+   "look": "css .nav kbd",
+   "was": null,
+   "now": "margin-left:auto;font:600 11px/1 var(--mono);color:var(--side-ink);opacity:.7;border:1px solid currentcolor;border-radius:4px;padding:2px 5px"
+  },
+  {
+   "id": 333,
+   "state": "new",
+   "look": "css .nav.kid",
+   "was": null,
+   "now": "padding:7px 12px 7px 30px;min-height:34px;font-size:13.5px;gap:10px"
+  },
+  {
+   "id": 334,
+   "state": "new",
+   "look": "css .nav.kid .pic",
+   "was": null,
+   "now": "width:16px;height:16px"
+  },
+  {
+   "id": 335,
+   "state": "new",
+   "look": "css .note.attn",
+   "was": null,
+   "now": "display:flex;gap:12px;align-items:center;margin:0 0 14px"
+  },
+  {
+   "id": 336,
+   "state": "new",
+   "look": "css .note.attn .grow",
+   "was": null,
+   "now": "flex:1"
+  },
+  {
+   "id": 337,
+   "state": "new",
+   "look": "css .peg",
+   "was": null,
+   "now": "color:var(--muted);font-size:13px"
+  },
+  {
+   "id": 338,
+   "state": "new",
+   "look": "css .peg b",
+   "was": null,
+   "now": "color:var(--ink);font-weight:500"
+  },
+  {
+   "id": 339,
+   "state": "new",
+   "look": "css .pick",
+   "was": null,
+   "now": "display:flex;gap:14px;align-items:center;flex-wrap:wrap;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin:14px 0 10px"
+  },
+  {
+   "id": 340,
+   "state": "new",
+   "look": "css .pick .lab",
+   "was": null,
+   "now": "font-size:13px;color:var(--muted);font-weight:600"
+  },
+  {
+   "id": 341,
+   "state": "new",
+   "look": "css .pick .say",
+   "was": null,
+   "now": "font-size:13px;color:var(--muted);flex:1 1 100%;min-width:0"
+  },
+  {
+   "id": 342,
+   "state": "new",
+   "look": "css .picker",
+   "was": null,
+   "now": "margin:0 16px 14px;border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px var(--ui-shade-12);overflow:hidden;max-width:620px;background:var(--panel)"
+  },
+  {
+   "id": 343,
+   "state": "new",
+   "look": "css .picker .mi",
+   "was": null,
+   "now": "display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;width:100%;padding:9px 14px;border:0;border-top:1px solid var(--line2);background:none;text-align:left;font:inherit;font-size:14px;color:var(--ink)"
+  },
+  {
+   "id": 344,
+   "state": "new",
+   "look": "css .picker .mi .gsub",
+   "was": null,
+   "now": "margin-top:0"
+  },
+  {
+   "id": 345,
+   "state": "new",
+   "look": "css .picker .mi.dim",
+   "was": null,
+   "now": "opacity:.6"
+  },
+  {
+   "id": 346,
+   "state": "new",
+   "look": "css .picker .mi.pickhead",
+   "was": null,
+   "now": "font:600 11px var(--sans);letter-spacing:.06em;text-transform:uppercase;color:var(--muted);background:var(--guide-bg);padding:7px 14px"
+  },
+  {
+   "id": 347,
+   "state": "new",
+   "look": "css .picker .mi:first-child",
+   "was": null,
+   "now": "border-top:0"
+  },
+  {
+   "id": 348,
+   "state": "new",
+   "look": "css .picker button.mi",
+   "was": null,
+   "now": "cursor:pointer"
+  },
+  {
+   "id": 349,
+   "state": "new",
+   "look": "css .picker button.mi:hover",
+   "was": null,
+   "now": "background:var(--guide-bg)"
+  },
+  {
+   "id": 350,
+   "state": "new",
+   "look": "css .pico",
+   "was": null,
+   "now": "flex:none;width:25px;height:25px;border-radius:5px;display:block;overflow:hidden"
+  },
+  {
+   "id": 351,
+   "state": "new",
+   "look": "css .pico img",
+   "was": null,
+   "now": "display:block;width:100%;height:100%"
+  },
+  {
+   "id": 352,
+   "state": "new",
+   "look": "css .pico.mono",
+   "was": null,
+   "now": "display:grid;place-items:center;font:700 15px var(--sans,system-ui);color:var(--ui-proj-letter)"
+  },
+  {
+   "id": 353,
+   "state": "new",
+   "look": "css .pinnew",
+   "was": null,
+   "now": "display:inline-flex;align-items:center;gap:8px"
+  },
+  {
+   "id": 354,
+   "state": "new",
+   "look": "css .pinnew .btn.sm",
+   "was": null,
+   "now": "min-height:28px;padding:0 10px;font-size:13px"
+  },
+  {
+   "id": 355,
+   "state": "new",
+   "look": "css .proj",
+   "was": null,
+   "now": "display:flex;align-items:center;gap:10px;margin:4px -10px 0;padding:7px 12px;border:0;border-radius:8px;background:var(--ui-proj);width:calc(100%+20px);box-sizing:border-box;font:inherit;color:inherit;text-align:left;cursor:pointer"
+  },
+  {
+   "id": 356,
+   "state": "new",
+   "look": "css .proj .chev",
+   "was": null,
+   "now": "font-size:18px;color:var(--ui-proj-chev)"
+  },
+  {
+   "id": 357,
+   "state": "new",
+   "look": "css .proj .pn",
+   "was": null,
+   "now": "font:600 14px/1.2 var(--sans,system-ui);color:var(--ui-proj-name);min-width:0;overflow-wrap:anywhere;flex:1"
+  },
+  {
+   "id": 358,
+   "state": "new",
+   "look": "css .proj:hover,.proj:focus-visible",
+   "was": null,
+   "now": "background:var(--ui-proj-hover)"
+  },
+  {
+   "id": 359,
+   "state": "new",
+   "look": "css .proj[aria-expanded=\"true\"] .chev",
+   "was": null,
+   "now": "transform:rotate(90deg)"
+  },
+  {
+   "id": 360,
+   "state": "new",
+   "look": "css .projlist",
+   "was": null,
+   "now": "margin:2px -10px 0;width:calc(100%+20px);font-weight:400"
+  },
+  {
+   "id": 361,
+   "state": "new",
+   "look": "css .projlist .nav.kid",
+   "was": null,
+   "now": "padding-left:12px"
+  },
+  {
+   "id": 362,
+   "state": "new",
+   "look": "css .projlist .pico",
+   "was": null,
+   "now": "width:16px;height:16px;border-radius:3px"
+  },
+  {
+   "id": 363,
+   "state": "new",
+   "look": "css .projlist .pico.mono",
+   "was": null,
+   "now": "font-size:10px"
+  },
+  {
+   "id": 364,
+   "state": "new",
+   "look": "css .projlist small",
+   "was": null,
+   "now": "padding:4px 12px"
+  },
+  {
+   "id": 365,
+   "state": "new",
+   "look": "css .pseg",
+   "was": null,
+   "now": "display:inline-flex;background:var(--track);border-radius:9px;padding:3px"
+  },
+  {
+   "id": 366,
+   "state": "new",
+   "look": "css .pseg button",
+   "was": null,
+   "now": "padding:7px 14px;border:0;border-radius:7px;background:none;font:600 14px var(--sans);color:var(--muted);white-space:nowrap;text-align:left;cursor:pointer"
+  },
+  {
+   "id": 367,
+   "state": "new",
+   "look": "css .pseg button small",
+   "was": null,
+   "now": "display:block;font:400 11.5px var(--mono)"
+  },
+  {
+   "id": 368,
+   "state": "new",
+   "look": "css .pseg button.on",
+   "was": null,
+   "now": "color:var(--ui-on-layer);box-shadow:0 1px 2px var(--ui-shade-20)"
+  },
+  {
+   "id": 369,
+   "state": "new",
+   "look": "css .pseg button.on.baseline,.stripe.baseline,.lyr.baseline,.lyrkey i.baseline",
+   "was": null,
+   "now": "background:var(--ui-baseline)"
+  },
+  {
+   "id": 370,
+   "state": "new",
+   "look": "css .pseg button.on.effect,.stripe.effect",
+   "was": null,
+   "now": "background:var(--ink);color:var(--panel)"
+  },
+  {
+   "id": 371,
+   "state": "new",
+   "look": "css .pseg button.on.mine,.stripe.mine,.lyr.mine,.lyrkey i.mine",
+   "was": null,
+   "now": "background:var(--ui-mine)"
+  },
+  {
+   "id": 372,
+   "state": "new",
+   "look": "css .pseg button.on.project,.stripe.project,.lyr.project,.lyrkey i.project",
+   "was": null,
+   "now": "background:var(--ui-project)"
+  },
+  {
+   "id": 373,
+   "state": "new",
+   "look": "css .pseg button.on.standard,.stripe.standard,.lyr.standard,.lyrkey i.standard",
+   "was": null,
+   "now": "background:var(--ui-standard)"
+  },
+  {
+   "id": 374,
+   "state": "new",
+   "look": "css .pv",
+   "was": null,
+   "now": "font-size:12.5px;color:var(--muted);display:inline-flex;gap:6px;align-items:center;white-space:nowrap"
+  },
+  {
+   "id": 375,
+   "state": "new",
+   "look": "css .pv b",
+   "was": null,
+   "now": "color:var(--soft);font-weight:600"
+  },
+  {
+   "id": 376,
+   "state": "new",
+   "look": "css .racts",
+   "was": null,
+   "now": "display:grid;grid-template-columns:28px 44px;gap:4px;place-items:center center"
+  },
+  {
+   "id": 377,
+   "state": "new",
+   "look": "css .rbody",
+   "was": null,
+   "now": "border-top:1px solid var(--line2);padding:2px 16px 14px"
+  },
+  {
+   "id": 378,
+   "state": "new",
+   "look": "css .rbody h3",
+   "was": null,
+   "now": "font-size:13px;margin:14px 0 2px"
+  },
+  {
+   "id": 379,
+   "state": "new",
+   "look": "css .rbody>.racts",
+   "was": null,
+   "now": "display:flex;gap:8px;flex-wrap:wrap;margin-top:12px"
+  },
+  {
+   "id": 380,
+   "state": "new",
+   "look": "css .rbody>.racts .grow",
+   "was": null,
+   "now": "flex:1"
+  },
+  {
+   "id": 381,
+   "state": "new",
+   "look": "css .remote",
+   "was": null,
+   "now": "background:var(--panel);border:1px solid var(--line);border-radius:10px;min-width:0"
+  },
+  {
+   "id": 382,
+   "state": "new",
+   "look": "css .remote.add",
+   "was": null,
+   "now": "border-style:dashed;background:transparent"
+  },
+  {
+   "id": 383,
+   "state": "new",
+   "look": "css .remote.add .plus",
+   "was": null,
+   "now": "width:20px;height:20px;border:1.5px dashed var(--muted);border-radius:5px;display:flex;align-items:center;justify-content:center;font-weight:700"
+  },
+  {
+   "id": 384,
+   "state": "new",
+   "look": "css .remote.add .rhead",
+   "was": null,
+   "now": "color:var(--muted);font-weight:600"
+  },
+  {
+   "id": 385,
+   "state": "new",
+   "look": "css .remote.off .rhead>*:not(.ron)",
+   "was": null,
+   "now": "opacity:.6"
+  },
+  {
+   "id": 386,
+   "state": "new",
+   "look": "css .remotes",
+   "was": null,
+   "now": "display:grid;gap:10px;margin:8px 0 4px"
+  },
+  {
+   "id": 387,
+   "state": "new",
+   "look": "css .revert",
+   "was": null,
+   "now": "display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;margin-left:6px;padding:0;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--muted);font:600 13px/1 var(--sans);cursor:pointer;vertical-align:1px"
+  },
+  {
+   "id": 388,
+   "state": "new",
+   "look": "css .revert:disabled",
+   "was": null,
+   "now": "opacity:.4;cursor:default"
+  },
+  {
+   "id": 389,
+   "state": "new",
+   "look": "css .revert:focus-visible",
+   "was": null,
+   "now": "outline:2px solid var(--accent);outline-offset:2px"
+  },
+  {
+   "id": 390,
+   "state": "new",
+   "look": "css .revert:hover",
+   "was": null,
+   "now": "color:var(--ink);border-color:var(--muted)"
+  },
+  {
+   "id": 391,
+   "state": "new",
+   "look": "css .rhead",
+   "was": null,
+   "now": "display:flex;gap:12px;align-items:center;padding:12px 16px;cursor:pointer;flex-wrap:wrap"
+  },
+  {
+   "id": 392,
+   "state": "new",
+   "look": "css .rhead .chev",
+   "was": null,
+   "now": "flex:none;font-size:20px;margin:0"
+  },
+  {
+   "id": 393,
+   "state": "new",
+   "look": "css .rhead .light",
+   "was": null,
+   "now": "margin-top:0"
+  },
+  {
+   "id": 394,
+   "state": "new",
+   "look": "css .rhead .rname",
+   "was": null,
+   "now": "font-weight:700;font-size:15px"
+  },
+  {
+   "id": 395,
+   "state": "new",
+   "look": "css .rhead .ron",
+   "was": null,
+   "now": "display:flex;gap:6px;align-items:center;font-size:13px;color:var(--muted);cursor:pointer"
+  },
+  {
+   "id": 396,
+   "state": "new",
+   "look": "css .rhead .ron input",
+   "was": null,
+   "now": "width:16px;height:16px;accent-color:var(--accent)"
+  },
+  {
+   "id": 397,
+   "state": "new",
+   "look": "css .rhead .rwhere",
+   "was": null,
+   "now": "flex:1;min-width:0;color:var(--muted)"
+  },
+  {
+   "id": 398,
+   "state": "new",
+   "look": "css .rhead input.rname",
+   "was": null,
+   "now": "width:160px;min-height:32px;font-weight:600;border:1px solid var(--line);border-radius:8px;padding:0 8px;background:var(--panel);color:var(--ink)"
+  },
+  {
+   "id": 399,
+   "state": "new",
+   "look": "css .rhead:focus-visible",
+   "was": null,
+   "now": "outline:2px solid var(--accent);outline-offset:-2px;border-radius:10px"
+  },
+  {
+   "id": 400,
+   "state": "new",
+   "look": "css .rlook",
+   "was": null,
+   "now": "min-width:0;overflow:hidden;margin:4px 0 14px;padding:10px 14px;border:1px solid var(--line2);border-radius:10px;background:var(--panel)"
+  },
+  {
+   "id": 401,
+   "state": "new",
+   "look": "css .rlook .lightrow",
+   "was": null,
+   "now": "padding:7px 0"
+  },
+  {
+   "id": 402,
+   "state": "new",
+   "look": "css .rlook .lookhead",
+   "was": null,
+   "now": "display:flex;align-items:center;gap:10px;margin-bottom:4px"
+  },
+  {
+   "id": 403,
+   "state": "new",
+   "look": "css .rlook .lookhead h3",
+   "was": null,
+   "now": "margin:0;flex:1"
+  },
+  {
+   "id": 404,
+   "state": "new",
+   "look": "css .rnext",
+   "was": null,
+   "now": "min-width:0;overflow:hidden;margin:2px 0 10px 24px;padding:12px 14px;border-left:3px solid var(--accent);background:var(--guide-bg);border-radius:0 8px 8px 0"
+  },
+  {
+   "id": 405,
+   "state": "new",
+   "look": "css .rnext .nextacts",
+   "was": null,
+   "now": "display:flex;gap:8px;margin:10px 0 0 18px"
+  },
+  {
+   "id": 406,
+   "state": "new",
+   "look": "css .rnext .nextcopy",
+   "was": null,
+   "now": "display:flex;gap:8px;align-items:center;margin:0 0 10px 18px"
+  },
+  {
+   "id": 407,
+   "state": "new",
+   "look": "css .rnext .nextcopy code",
+   "was": null,
+   "now": "flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel)"
+  },
+  {
+   "id": 408,
+   "state": "new",
+   "look": "css .rnext>.det",
+   "was": null,
+   "now": "margin-bottom:6px"
+  },
+  {
+   "id": 409,
+   "state": "new",
+   "look": "css .rnext>.what",
+   "was": null,
+   "now": "margin-bottom:8px"
+  },
+  {
+   "id": 410,
+   "state": "new",
+   "look": "css .row.ib",
+   "was": null,
+   "now": "flex-wrap:wrap"
+  },
+  {
+   "id": 411,
+   "state": "new",
+   "look": "css .row.ib>.info",
+   "was": null,
+   "now": "align-self:center;margin-right:10px"
+  },
+  {
+   "id": 412,
+   "state": "new",
+   "look": "css .row.ib>.revert",
+   "was": null,
+   "now": "align-self:center;margin-left:-6px"
+  },
+  {
+   "id": 413,
+   "state": "new",
+   "look": "css .row.ib>.tfact",
+   "was": null,
+   "now": "flex-basis:100%;margin:0 0 4px 28px"
+  },
+  {
+   "id": 414,
+   "state": "new",
+   "look": "css .rsub",
+   "was": null,
+   "now": "display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;margin-top:8px;font-size:14px"
+  },
+  {
+   "id": 415,
+   "state": "new",
+   "look": "css .rsub .lang",
+   "was": null,
+   "now": "display:inline-flex;gap:8px;align-items:center"
+  },
+  {
+   "id": 416,
+   "state": "new",
+   "look": "css .rsub select",
+   "was": null,
+   "now": "font:inherit;font-size:13px;min-height:32px;border:1px solid var(--line);border-radius:8px;padding:0 8px;background:var(--panel);color:var(--ink)"
+  },
+  {
+   "id": 417,
+   "state": "new",
+   "look": "css .rule",
+   "was": null,
+   "now": "display:grid;grid-template-columns:1fr auto auto auto minmax(28px,auto);gap:12px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--line2)"
+  },
+  {
+   "id": 418,
+   "state": "new",
+   "look": "css .rule .btn.sm",
+   "was": null,
+   "now": "min-height:30px;padding:0 12px;font-size:13px"
+  },
+  {
+   "id": 419,
+   "state": "new",
+   "look": "css .rule .lbl",
+   "was": null,
+   "now": "display:flex;gap:8px 10px;align-items:center;flex-wrap:wrap;font-size:14.5px"
+  },
+  {
+   "id": 420,
+   "state": "new",
+   "look": "css .rule .lk",
+   "was": null,
+   "now": "opacity:.7"
+  },
+  {
+   "id": 421,
+   "state": "new",
+   "look": "css .rule .src",
+   "was": null,
+   "now": "font:12px var(--mono);color:var(--muted)"
+  },
+  {
+   "id": 422,
+   "state": "new",
+   "look": "css .rule .val",
+   "was": null,
+   "now": "font:700 14.5px var(--sans);color:var(--ink);font-variant-numeric:tabular-nums"
+  },
+  {
+   "id": 423,
+   "state": "new",
+   "look": "css .rule select.lv option",
+   "was": null,
+   "now": "background:var(--panel);color:var(--ink);text-transform:none;font-weight:400"
+  },
+  {
+   "id": 424,
+   "state": "new",
+   "look": "css .rule.editing",
+   "was": null,
+   "now": "grid-template-columns:1fr;gap:10px;background:var(--guide-bg);box-shadow:inset 3px 0 0 var(--accent)"
+  },
+  {
+   "id": 425,
+   "state": "new",
+   "look": "css .rule.editing .ehead",
+   "was": null,
+   "now": "font-size:14.5px;font-weight:600"
+  },
+  {
+   "id": 426,
+   "state": "new",
+   "look": "css .rule.editing .rsub",
+   "was": null,
+   "now": "margin-top:0"
+  },
+  {
+   "id": 427,
+   "state": "new",
+   "look": "css .rule.editing.ib",
+   "was": null,
+   "now": "grid-template-columns:auto 1fr;column-gap:12px"
+  },
+  {
+   "id": 428,
+   "state": "new",
+   "look": "css .rule.editing.ib>.info",
+   "was": null,
+   "now": "grid-row:1;align-self:center"
+  },
+  {
+   "id": 429,
+   "state": "new",
+   "look": "css .rule.editing.ib>:not(.info)",
+   "was": null,
+   "now": "grid-column:2"
+  },
+  {
+   "id": 430,
+   "state": "new",
+   "look": "css .rule.hastset .gsub",
+   "was": null,
+   "now": "padding-left:20px"
+  },
+  {
+   "id": 431,
+   "state": "new",
+   "look": "css .rule.ib",
+   "was": null,
+   "now": "grid-template-columns:18px 1fr auto auto auto minmax(28px,auto)"
+  },
+  {
+   "id": 432,
+   "state": "new",
+   "look": "css .rule.ro",
+   "was": null,
+   "now": "background:var(--guide-bg)"
+  },
+  {
+   "id": 433,
+   "state": "new",
+   "look": "css .rx",
+   "was": null,
+   "now": "background:none;border:0;color:var(--muted);font-size:20px;line-height:1;width:28px;height:28px;border-radius:6px;cursor:pointer"
+  },
+  {
+   "id": 434,
+   "state": "new",
+   "look": "css .rx.pen",
+   "was": null,
+   "now": "font-size:16px"
+  },
+  {
+   "id": 435,
+   "state": "new",
+   "look": "css .rx:hover",
+   "was": null,
+   "now": "background:var(--line2);color:var(--ink)"
+  },
+  {
+   "id": 436,
+   "state": "new",
+   "look": "css .scope",
+   "was": null,
+   "now": "grid-column:1/-1;display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:10px"
+  },
+  {
+   "id": 437,
+   "state": "new",
+   "look": "css .scope .muted",
+   "was": null,
+   "now": "flex:1;min-width:220px"
+  },
+  {
+   "id": 438,
+   "state": "new",
+   "look": "css .scope .seg",
+   "was": null,
+   "now": "margin:0"
+  },
+  {
+   "id": 439,
+   "state": "new",
+   "look": "css .seterr",
+   "was": null,
+   "now": "flex-basis:100%;margin:2px 0 0 28px;color:var(--bad);font-size:12px"
+  },
+  {
+   "id": 440,
+   "state": "new",
+   "look": "css .seterr[hidden]",
+   "was": null,
+   "now": "display:none"
+  },
+  {
+   "id": 441,
+   "state": "new",
+   "look": "css .setf",
+   "was": null,
+   "now": "display:flex;align-items:center;gap:6px;flex:none"
+  },
+  {
+   "id": 442,
+   "state": "new",
+   "look": "css .setrow",
+   "was": null,
+   "now": "cursor:default;grid-template-columns:28px 1fr auto;align-items:center"
+  },
+  {
+   "id": 443,
+   "state": "new",
+   "look": "css .setrow .acts",
+   "was": null,
+   "now": "margin:0;display:flex;gap:8px"
+  },
+  {
+   "id": 444,
+   "state": "new",
+   "look": "css .setrow .ic",
+   "was": null,
+   "now": "width:24px;height:24px;border-radius:6px;background:var(--info-bg);color:var(--info);display:flex;align-items:center;justify-content:center;font-size:13px"
+  },
+  {
+   "id": 445,
+   "state": "new",
+   "look": "css .setrow:hover",
+   "was": null,
+   "now": "background:none"
+  },
+  {
+   "id": 446,
+   "state": "new",
+   "look": "css .shell.collapsed .nav.kid",
+   "was": null,
+   "now": "padding:7px 0"
+  },
+  {
+   "id": 447,
+   "state": "new",
+   "look": "css .side",
+   "was": null,
+   "now": "position:sticky;top:0;max-height:100vh;overflow:auto"
+  },
+  {
+   "id": 448,
+   "state": "new",
+   "look": "css .sidepick",
+   "was": null,
+   "now": "margin-top:18px;display:flex;flex-direction:column;gap:8px"
+  },
+  {
+   "id": 449,
+   "state": "new",
+   "look": "css .sidepick .seg",
+   "was": null,
+   "now": "margin:0"
+  },
+  {
+   "id": 450,
+   "state": "new",
+   "look": "css .sl",
+   "was": null,
+   "now": "--n:4;position:relative;display:grid;grid-template-columns:repeat(var(--n),var(--col));grid-template-rows:28px auto;place-items:center center;touch-action:none;user-select:none;cursor:pointer;width:max-content;margin-top:20px"
+  },
+  {
+   "id": 451,
+   "state": "new",
+   "look": "css .sl .band",
+   "was": null,
+   "now": "position:absolute;left:var(--half);top:-14px;height:10px;border-radius:5px;background:repeating-linear-gradient(135deg,var(--track)0 4px,color-mix(in srgb,var(--muted)55%,transparent)4px 6px)"
+  },
+  {
+   "id": 452,
+   "state": "new",
+   "look": "css .sl .mk",
+   "was": null,
+   "now": "position:absolute;top:-14px;height:10px;align-items:center;transform:translateX(-50%);display:flex;gap:5px;z-index:1"
+  },
+  {
+   "id": 453,
+   "state": "new",
+   "look": "css .sl .rail",
+   "was": null,
+   "now": "position:absolute;left:var(--half);right:var(--half);top:11px;height:6px;border-radius:3px;background:linear-gradient(90deg,color-mix(in srgb,var(--accent)30%,var(--track)),var(--accent))"
+  },
+  {
+   "id": 454,
+   "state": "new",
+   "look": "css .sl .rung",
+   "was": null,
+   "now": "grid-row:2;font:600 13px var(--sans);color:var(--ink);white-space:nowrap"
+  },
+  {
+   "id": 455,
+   "state": "new",
+   "look": "css .sl .tick",
+   "was": null,
+   "now": "grid-row:1;width:2px;height:12px;border-radius:1px;background:var(--line);z-index:1"
+  },
+  {
+   "id": 456,
+   "state": "new",
+   "look": "css .sl.ro",
+   "was": null,
+   "now": "cursor:default"
+  },
+  {
+   "id": 457,
+   "state": "new",
+   "look": "css .sl.ro .knob",
+   "was": null,
+   "now": "cursor:default"
+  },
+  {
+   "id": 458,
+   "state": "new",
+   "look": "css .small",
+   "was": null,
+   "now": "font-size:13px"
+  },
+  {
+   "id": 459,
+   "state": "new",
+   "look": "css .srcl",
+   "was": null,
+   "now": "font:12px var(--sans);color:var(--muted)"
+  },
+  {
+   "id": 460,
+   "state": "new",
+   "look": "css .srcl b",
+   "was": null,
+   "now": "color:var(--ink);font-weight:600"
+  },
+  {
+   "id": 461,
+   "state": "new",
+   "look": "css .start",
+   "was": null,
+   "now": "display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding:12px 14px;border:1px dashed var(--line);border-radius:12px;background:var(--panel)"
+  },
+  {
+   "id": 462,
+   "state": "new",
+   "look": "css .start .btn.sm",
+   "was": null,
+   "now": "min-height:30px;padding:0 12px;font-size:13px"
+  },
+  {
+   "id": 463,
+   "state": "new",
+   "look": "css .start .gsub",
+   "was": null,
+   "now": "margin:0"
+  },
+  {
+   "id": 464,
+   "state": "new",
+   "look": "css .starthead",
+   "was": null,
+   "now": "display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center"
+  },
+  {
+   "id": 465,
+   "state": "new",
+   "look": "css .starthead>*",
+   "was": null,
+   "now": "white-space:nowrap"
+  },
+  {
+   "id": 466,
+   "state": "new",
+   "look": "css .starts",
+   "was": null,
+   "now": "display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin:14px 0 0"
+  },
+  {
+   "id": 467,
+   "state": "new",
+   "look": "css .stripe",
+   "was": null,
+   "now": "height:4px;border-radius:4px;margin-bottom:14px"
+  },
+  {
+   "id": 468,
+   "state": "new",
+   "look": "css .t-bad",
+   "was": null,
+   "now": "background:var(--bad-bg);color:var(--bad)"
+  },
+  {
+   "id": 469,
+   "state": "new",
+   "look": "css .t-info",
+   "was": null,
+   "now": "background:var(--run-bg);color:var(--run)"
+  },
+  {
+   "id": 470,
+   "state": "new",
+   "look": "css .t-kind",
+   "was": null,
+   "now": "background:var(--panel);border:1px solid var(--line);color:var(--soft);font-family:var(--mono);font-weight:500"
+  },
+  {
+   "id": 471,
+   "state": "new",
+   "look": "css .t-ok",
+   "was": null,
+   "now": "background:var(--ok-bg);color:var(--ok)"
+  },
+  {
+   "id": 472,
+   "state": "new",
+   "look": "css .t-plain",
+   "was": null,
+   "now": "background:var(--info-bg);color:var(--info)"
+  },
+  {
+   "id": 473,
+   "state": "new",
+   "look": "css .t-warn",
+   "was": null,
+   "now": "background:var(--warn-bg);color:var(--warn)"
+  },
+  {
+   "id": 474,
+   "state": "new",
+   "look": "css .tag",
+   "was": null,
+   "now": "font-size:12px;font-weight:600;line-height:1;border-radius:999px;padding:4px 9px;white-space:nowrap"
+  },
+  {
+   "id": 475,
+   "state": "new",
+   "look": "css .tag.auto",
+   "was": null,
+   "now": "display:inline-block;min-width:118px;box-sizing:border-box;text-align:center;background:var(--run-bg);color:var(--run);font-size:11px;font-weight:700;letter-spacing:.03em;text-transform:uppercase"
+  },
+  {
+   "id": 476,
+   "state": "new",
+   "look": "css .tag.auto.none",
+   "was": null,
+   "now": "visibility:hidden"
+  },
+  {
+   "id": 477,
+   "state": "new",
+   "look": "css .tag.cas",
+   "was": null,
+   "now": "background:var(--info-bg);color:var(--info);font-size:11px;font-weight:700;letter-spacing:.03em"
+  },
+  {
+   "id": 478,
+   "state": "new",
+   "look": "css .tally",
+   "was": null,
+   "now": "display:flex;flex-wrap:wrap;align-items:center;gap:6px 18px;font-size:14px"
+  },
+  {
+   "id": 479,
+   "state": "new",
+   "look": "css .tally .minibar",
+   "was": null,
+   "now": "display:inline-block;width:90px;height:8px;border-radius:999px;background:var(--track);overflow:hidden"
+  },
+  {
+   "id": 480,
+   "state": "new",
+   "look": "css .tally .minibar.m-fail>i",
+   "was": null,
+   "now": "background:var(--bad)"
+  },
+  {
+   "id": 481,
+   "state": "new",
+   "look": "css .tally .minibar.m-ok>i",
+   "was": null,
+   "now": "background:var(--ok)"
+  },
+  {
+   "id": 482,
+   "state": "new",
+   "look": "css .tally .minibar.m-warn>i",
+   "was": null,
+   "now": "background:var(--warn)"
+  },
+  {
+   "id": 483,
+   "state": "new",
+   "look": "css .tally .minibar>i",
+   "was": null,
+   "now": "display:block;height:100%;background:var(--run);transition:width .3s"
+  },
+  {
+   "id": 484,
+   "state": "new",
+   "look": "css .tally .n",
+   "was": null,
+   "now": "display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:24px;padding:0 6px;border-radius:999px;font:600 12px/1 var(--mono)"
+  },
+  {
+   "id": 485,
+   "state": "new",
+   "look": "css .tally .n.fail",
+   "was": null,
+   "now": "background:var(--bad-bg);color:var(--bad)"
+  },
+  {
+   "id": 486,
+   "state": "new",
+   "look": "css .tally .n.ok",
+   "was": null,
+   "now": "background:var(--ok-bg);color:var(--ok)"
+  },
+  {
+   "id": 487,
+   "state": "new",
+   "look": "css .tally .n.warn",
+   "was": null,
+   "now": "background:var(--warn-bg);color:var(--warn)"
+  },
+  {
+   "id": 488,
+   "state": "new",
+   "look": "css .tally .pill",
+   "was": null,
+   "now": "display:inline-flex;align-items:center;gap:8px"
+  },
+  {
+   "id": 489,
+   "state": "new",
+   "look": "css .tally .pill.btn",
+   "was": null,
+   "now": "gap:8px;padding:4px 10px 4px 5px"
+  },
+  {
+   "id": 490,
+   "state": "new",
+   "look": "css .tally .pill.btn.on",
+   "was": null,
+   "now": "box-shadow:inset 0 0 0 2px currentcolor"
+  },
+  {
+   "id": 491,
+   "state": "new",
+   "look": "css .tally .runbox",
+   "was": null,
+   "now": "gap:10px;padding:0 12px;min-height:34px;border:1px solid var(--line);border-radius:8px;box-sizing:border-box;background:var(--panel);font-size:13px"
+  },
+  {
+   "id": 492,
+   "state": "new",
+   "look": "css .tally .runbox.first",
+   "was": null,
+   "now": "margin-left:auto"
+  },
+  {
+   "id": 493,
+   "state": "new",
+   "look": "css .tallyline",
+   "was": null,
+   "now": "margin-bottom:16px"
+  },
+  {
+   "id": 494,
+   "state": "new",
+   "look": "css .tallyline.blockshead",
+   "was": null,
+   "now": "margin:20px 0 0"
+  },
+  {
+   "id": 495,
+   "state": "new",
+   "look": "css .tbl .dot",
+   "was": null,
+   "now": "display:inline-block;width:12px;height:12px;vertical-align:middle"
+  },
+  {
+   "id": 496,
+   "state": "new",
+   "look": "css .tbl kbd",
+   "was": null,
+   "now": "font:600 12px/1 var(--mono);border:1px solid currentcolor;border-radius:4px;padding:2px 5px"
+  },
+  {
+   "id": 497,
+   "state": "new",
+   "look": "css .tbl td.c,.tbl th.c",
+   "was": null,
+   "now": "text-align:center"
+  },
+  {
+   "id": 498,
+   "state": "new",
+   "look": "css .tbl td.fwhat",
+   "was": null,
+   "now": "min-width:18em"
+  },
+  {
+   "id": 499,
+   "state": "new",
+   "look": "css .tbl td.fwhere",
+   "was": null,
+   "now": "font-family:var(--mono);font-size:13px;max-width:34ch"
+  },
+  {
+   "id": 500,
+   "state": "new",
+   "look": "css .tbl td.fwhere .at",
+   "was": null,
+   "now": "white-space:nowrap"
+  },
+  {
+   "id": 501,
+   "state": "new",
+   "look": "css .tbl td.fwhere .dir,.tbl td.fwhere .at",
+   "was": null,
+   "now": "color:var(--muted)"
+  },
+  {
+   "id": 502,
+   "state": "new",
+   "look": "css .tbl th.hqtier",
+   "was": null,
+   "now": "padding-top:18px"
+  },
+  {
+   "id": 503,
+   "state": "new",
+   "look": "css .tchip",
+   "was": null,
+   "now": "display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:999px;padding:3px 10px;font:500 12.5px var(--mono);background:var(--panel);color:var(--ink)"
+  },
+  {
+   "id": 504,
+   "state": "new",
+   "look": "css .tchip .ok",
+   "was": null,
+   "now": "color:var(--accent);font:700 12px var(--sans)"
+  },
+  {
+   "id": 505,
+   "state": "new",
+   "look": "css .tchip .x",
+   "was": null,
+   "now": "border:0;background:none;color:var(--muted);font:600 14px/1 var(--sans);padding:0 0 1px;cursor:pointer"
+  },
+  {
+   "id": 506,
+   "state": "new",
+   "look": "css .tchip .x:disabled",
+   "was": null,
+   "now": "opacity:.4;cursor:not-allowed"
+  },
+  {
+   "id": 507,
+   "state": "new",
+   "look": "css .tchip .x:hover",
+   "was": null,
+   "now": "color:var(--ink)"
+  },
+  {
+   "id": 508,
+   "state": "new",
+   "look": "css .tchip.add",
+   "was": null,
+   "now": "border-style:dashed;color:var(--accent);font:600 12.5px var(--sans);cursor:pointer;background:none"
+  },
+  {
+   "id": 509,
+   "state": "new",
+   "look": "css .tchip.add:focus-visible,.tchip .x:focus-visible",
+   "was": null,
+   "now": "outline:2px solid var(--accent);outline-offset:2px"
+  },
+  {
+   "id": 510,
+   "state": "new",
+   "look": "css .tchip.add[aria-disabled=\"true\"]",
+   "was": null,
+   "now": "color:var(--muted);cursor:not-allowed"
+  },
+  {
+   "id": 511,
+   "state": "new",
+   "look": "css .tchip.gone",
+   "was": null,
+   "now": "color:var(--muted);text-decoration:line-through;border-style:dashed;background:none"
+  },
+  {
+   "id": 512,
+   "state": "new",
+   "look": "css .tchip.gone .x",
+   "was": null,
+   "now": "text-decoration:none"
+  },
+  {
+   "id": 513,
+   "state": "new",
+   "look": "css .tchip.held",
+   "was": null,
+   "now": "background:var(--guide-bg)"
+  },
+  {
+   "id": 514,
+   "state": "new",
+   "look": "css .tchip.held.auto",
+   "was": null,
+   "now": "background:none;border-style:dashed"
+  },
+  {
+   "id": 515,
+   "state": "new",
+   "look": "css .tchip.new",
+   "was": null,
+   "now": "border:1px dashed var(--warn);background:var(--warn-bg);color:var(--warn)"
+  },
+  {
+   "id": 516,
+   "state": "new",
+   "look": "css .tchip.new .act",
+   "was": null,
+   "now": "border:0;background:var(--panel);color:var(--accent);font:600 11.5px var(--sans);border-radius:999px;padding:1px 8px;cursor:pointer"
+  },
+  {
+   "id": 517,
+   "state": "new",
+   "look": "css .tchip.new .act.ign",
+   "was": null,
+   "now": "color:var(--soft)"
+  },
+  {
+   "id": 518,
+   "state": "new",
+   "look": "css .tchip.new .act:focus-visible",
+   "was": null,
+   "now": "outline:2px solid var(--accent);outline-offset:1px"
+  },
+  {
+   "id": 519,
+   "state": "new",
+   "look": "css .tchip.new .nd",
+   "was": null,
+   "now": "width:7px;height:7px;border-radius:50%;background:var(--warn);flex:none"
+  },
+  {
+   "id": 520,
+   "state": "new",
+   "look": "css .tchip.offer",
+   "was": null,
+   "now": "cursor:pointer;color:var(--soft)"
+  },
+  {
+   "id": 521,
+   "state": "new",
+   "look": "css .tchip.offer:focus-visible",
+   "was": null,
+   "now": "outline:2px solid var(--accent);outline-offset:2px"
+  },
+  {
+   "id": 522,
+   "state": "new",
+   "look": "css .tchip.offer:hover",
+   "was": null,
+   "now": "border-color:var(--accent);color:var(--ink)"
+  },
+  {
+   "id": 523,
+   "state": "new",
+   "look": "css .tchip.stale,.cfg .dpick input.stale",
+   "was": null,
+   "now": "border-color:var(--bad);background:var(--bad-bg);color:var(--bad)"
+  },
+  {
+   "id": 524,
+   "state": "new",
+   "look": "css .tchips",
+   "was": null,
+   "now": "display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:4px"
+  },
+  {
+   "id": 525,
+   "state": "new",
+   "look": "css .tchips .tadd",
+   "was": null,
+   "now": "width:150px;padding:3px 8px;font-size:12.5px"
+  },
+  {
+   "id": 526,
+   "state": "new",
+   "look": "css .tctl",
+   "was": null,
+   "now": "--col:96px;--half:calc(var(--col)/2);display:flex;flex-direction:column;gap:10px;min-width:0;overflow-x:auto;padding:2px 8px 6px;margin:0 -8px"
+  },
+  {
+   "id": 527,
+   "state": "new",
+   "look": "css .tdot",
+   "was": null,
+   "now": "display:inline-block;width:9px;height:9px;border-radius:50%;background:currentcolor;flex:none"
+  },
+  {
+   "id": 528,
+   "state": "new",
+   "look": "css .tdot.glow",
+   "was": null,
+   "now": "box-shadow:0 0 0 3px color-mix(in srgb,currentcolor 30%,transparent),0 0 10px 3px color-mix(in srgb,currentcolor 55%,transparent)"
+  },
+  {
+   "id": 529,
+   "state": "new",
+   "look": "css .tdot.mine",
+   "was": null,
+   "now": "color:var(--ui-dot-mine)"
+  },
+  {
+   "id": 530,
+   "state": "new",
+   "look": "css .tdot.project",
+   "was": null,
+   "now": "color:var(--ui-dot-project)"
+  },
+  {
+   "id": 531,
+   "state": "new",
+   "look": "css .tdot.standard",
+   "was": null,
+   "now": "color:var(--ui-dot-standard)"
+  },
+  {
+   "id": 532,
+   "state": "new",
+   "look": "css .tfact",
+   "was": null,
+   "now": "display:inline-flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:4px;font:600 13.5px var(--sans)"
+  },
+  {
+   "id": 533,
+   "state": "new",
+   "look": "css .tfact .from",
+   "was": null,
+   "now": "font:400 12.5px var(--sans);color:var(--muted)"
+  },
+  {
+   "id": 534,
+   "state": "new",
+   "look": "css .tlab .revert",
+   "was": null,
+   "now": "flex:none;margin:-1px 0 0"
+  },
+  {
+   "id": 535,
+   "state": "new",
+   "look": "css .tlab .what",
+   "was": null,
+   "now": "display:flex;align-items:flex-start;gap:6px"
+  },
+  {
+   "id": 536,
+   "state": "new",
+   "look": "css .tmaybe",
+   "was": null,
+   "now": "display:flex;gap:7px;align-items:baseline;font-size:12.5px;color:var(--muted)"
+  },
+  {
+   "id": 537,
+   "state": "new",
+   "look": "css .tmaybe .bang",
+   "was": null,
+   "now": "display:inline-flex;align-items:center;justify-content:center;flex:none;width:12px;height:12px;border-radius:50%;border:1.2px solid currentcolor;font:700 9px/1 var(--sans)"
+  },
+  {
+   "id": 538,
+   "state": "new",
+   "look": "css .tmaybe code",
+   "was": null,
+   "now": "font:12px var(--mono);color:var(--ink);background:var(--guide-bg);border-radius:4px;padding:1px 5px"
+  },
+  {
+   "id": 539,
+   "state": "new",
+   "look": "css .tmpl",
+   "was": null,
+   "now": "display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:6px"
+  },
+  {
+   "id": 540,
+   "state": "new",
+   "look": "css .tmpl .linkbtn",
+   "was": null,
+   "now": "padding:0"
+  },
+  {
+   "id": 541,
+   "state": "new",
+   "look": "css .tnote",
+   "was": null,
+   "now": "font-size:12.5px;color:var(--muted)"
+  },
+  {
+   "id": 542,
+   "state": "new",
+   "look": "css .toollist .picker .mi",
+   "was": null,
+   "now": "display:block"
+  },
+  {
+   "id": 543,
+   "state": "new",
+   "look": "css .toollist .tline",
+   "was": null,
+   "now": "display:flex;gap:10px;align-items:center"
+  },
+  {
+   "id": 544,
+   "state": "new",
+   "look": "css .toollist .tmi",
+   "was": null,
+   "now": "display:flex;flex-direction:column;gap:2px;min-width:0"
+  },
+  {
+   "id": 545,
+   "state": "new",
+   "look": "css .toollist .tmi .gsub",
+   "was": null,
+   "now": "margin:0"
+  },
+  {
+   "id": 546,
+   "state": "new",
+   "look": "css .toolname",
+   "was": null,
+   "now": "display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px"
+  },
+  {
+   "id": 547,
+   "state": "new",
+   "look": "css .toolrow",
+   "was": null,
+   "now": "display:flex;gap:12px;align-items:flex-start;padding:11px 0;border-top:1px solid var(--guide-line);cursor:pointer"
+  },
+  {
+   "id": 548,
+   "state": "new",
+   "look": "css .toolrow .det",
+   "was": null,
+   "now": "font-size:13px"
+  },
+  {
+   "id": 549,
+   "state": "new",
+   "look": "css .toolrow .toolfix",
+   "was": null,
+   "now": "width:18px;flex:none;text-align:center;color:var(--muted)"
+  },
+  {
+   "id": 550,
+   "state": "new",
+   "look": "css .toolrow input",
+   "was": null,
+   "now": "width:18px;height:18px;margin:2px 0 0;flex:none;accent-color:var(--accent)"
+  },
+  {
+   "id": 551,
+   "state": "new",
+   "look": "css .toolrow.dim>div",
+   "was": null,
+   "now": "opacity:.6"
+  },
+  {
+   "id": 552,
+   "state": "new",
+   "look": "css .toolrow.fixed",
+   "was": null,
+   "now": "cursor:default"
+  },
+  {
+   "id": 553,
+   "state": "new",
+   "look": "css .toolrow:first-child",
+   "was": null,
+   "now": "border-top:0"
+  },
+  {
+   "id": 554,
+   "state": "new",
+   "look": "css .toolrow>.lyr",
+   "was": null,
+   "now": "margin-left:auto;align-self:center;flex:none"
+  },
+  {
+   "id": 555,
+   "state": "new",
+   "look": "css .tools",
+   "was": null,
+   "now": "display:flex;flex-direction:column;margin-top:4px"
+  },
+  {
+   "id": 556,
+   "state": "new",
+   "look": "css .tools>.tsub",
+   "was": null,
+   "now": "padding-left:28px;border-bottom:0"
+  },
+  {
+   "id": 557,
+   "state": "new",
+   "look": "css .toolshead",
+   "was": null,
+   "now": "display:flex;align-items:baseline;justify-content:space-between;gap:12px"
+  },
+  {
+   "id": 558,
+   "state": "new",
+   "look": "css .toolshead .linkbtn",
+   "was": null,
+   "now": "font-size:13px;padding:0"
+  },
+  {
+   "id": 559,
+   "state": "new",
+   "look": "css .top .acts",
+   "was": null,
+   "now": "margin-top:0"
+  },
+  {
+   "id": 560,
+   "state": "new",
+   "look": "css .top .sub",
+   "was": null,
+   "now": "overflow-wrap:anywhere"
+  },
+  {
+   "id": 561,
+   "state": "new",
+   "look": "css .top>div",
+   "was": null,
+   "now": "min-width:0"
+  },
+  {
+   "id": 562,
+   "state": "new",
+   "look": "css .tset",
+   "was": null,
+   "now": "display:inline-flex;align-items:center;justify-content:center;flex:none;width:16px;height:20px;padding:0;margin:0 -2px 0 -4px;background:none;border:0;cursor:pointer;position:relative"
+  },
+  {
+   "id": 563,
+   "state": "new",
+   "look": "css .tset .chev",
+   "was": null,
+   "now": "font-size:20px;margin:0"
+  },
+  {
+   "id": 564,
+   "state": "new",
+   "look": "css .tset::before",
+   "was": null,
+   "now": "content:\"\";position:absolute;inset:-8px"
+  },
+  {
+   "id": 565,
+   "state": "new",
+   "look": "css .tset:focus-visible",
+   "was": null,
+   "now": "outline:2px solid var(--accent);outline-offset:2px;border-radius:4px"
+  },
+  {
+   "id": 566,
+   "state": "new",
+   "look": "css .tset[aria-expanded=\"true\"] .chev,.remote.open .rhead .chev",
+   "was": null,
+   "now": "transform:rotate(90deg)"
+  },
+  {
+   "id": 567,
+   "state": "new",
+   "look": "css .tsub",
+   "was": null,
+   "now": "padding:0 16px 8px 36px;border-bottom:1px solid var(--line2)"
+  },
+  {
+   "id": 568,
+   "state": "new",
+   "look": "css .whose",
+   "was": null,
+   "now": "display:flex;flex-direction:column;gap:8px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin:0 0 10px"
+  },
+  {
+   "id": 569,
+   "state": "new",
+   "look": "css .whose ul.short",
+   "was": null,
+   "now": "margin:2px 0 0 18px;padding:0;font-size:13px;color:var(--ink);font-family:var(--mono,ui-monospace,monospace)"
+  },
+  {
+   "id": 570,
+   "state": "new",
+   "look": "css .whose ul.short li",
+   "was": null,
+   "now": "margin:2px 0"
+  },
+  {
+   "id": 571,
+   "state": "new",
+   "look": "css .whoseline",
+   "was": null,
+   "now": "display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:13.5px"
+  },
+  {
+   "id": 572,
+   "state": "new",
+   "look": "css .whoseline .muted",
+   "was": null,
+   "now": "flex:1;min-width:220px"
+  },
+  {
+   "id": 573,
+   "state": "new",
+   "look": "css .whoseline .owners",
+   "was": null,
+   "now": "flex:1;min-width:200px;max-width:420px"
+  },
+  {
+   "id": 574,
+   "state": "new",
+   "look": "css .why",
+   "was": null,
+   "now": "color:var(--muted);font-size:13px;margin-top:3px"
+  },
+  {
+   "id": 575,
+   "state": "new",
+   "look": "css .ws",
+   "was": null,
+   "now": "display:flex;flex-direction:column;gap:14px"
+  },
+  {
+   "id": 576,
+   "state": "new",
+   "look": "css .ws .wsrow.ib",
+   "was": null,
+   "now": "display:grid;grid-template-columns:18px minmax(0,280px)minmax(0,1fr);grid-auto-flow:column;grid-auto-columns:auto;column-gap:12px;align-items:center;min-height:26px;padding:2px 0"
+  },
+  {
+   "id": 577,
+   "state": "new",
+   "look": "css .ws .wsrow.ib>.info",
+   "was": null,
+   "now": "margin:0"
+  },
+  {
+   "id": 578,
+   "state": "new",
+   "look": "css .ws .wssec .hint",
+   "was": null,
+   "now": "margin:2px 0 0"
+  },
+  {
+   "id": 579,
+   "state": "new",
+   "look": "css .ws .wssec h3",
+   "was": null,
+   "now": "margin:0;font-size:17px"
+  },
+  {
+   "id": 580,
+   "state": "new",
+   "look": "css .ws .wstitle.ib",
+   "was": null,
+   "now": "display:flex;align-items:center;gap:10px;flex-wrap:wrap"
+  },
+  {
+   "id": 581,
+   "state": "new",
+   "look": "css .ws .wswhy.ib",
+   "was": null,
+   "now": "display:flex;align-items:center;gap:8px;flex-wrap:wrap"
+  },
+  {
+   "id": 582,
+   "state": "new",
+   "look": "css .wsabout",
+   "was": null,
+   "now": "margin:0"
+  },
+  {
+   "id": 583,
+   "state": "new",
+   "look": "css .wsall",
+   "was": null,
+   "now": "flex:1;min-width:0;background:none;border:0;padding:0;font:inherit;color:inherit;text-align:left;cursor:pointer"
+  },
+  {
+   "id": 584,
+   "state": "new",
+   "look": "css .wsall:disabled",
+   "was": null,
+   "now": "cursor:default"
+  },
+  {
+   "id": 585,
+   "state": "new",
+   "look": "css .wsall:focus-visible",
+   "was": null,
+   "now": "outline:2px solid var(--accent);outline-offset:2px"
+  },
+  {
+   "id": 586,
+   "state": "new",
+   "look": "css .wschecks",
+   "was": null,
+   "now": "display:flex;flex-direction:column;gap:2px"
+  },
+  {
+   "id": 587,
+   "state": "new",
+   "look": "css .wsfilter",
+   "was": null,
+   "now": "display:flex;flex-direction:column;gap:6px"
+  },
+  {
+   "id": 588,
+   "state": "new",
+   "look": "css .wsfilter+.wssec",
+   "was": null,
+   "now": "margin-top:4px;padding-top:0;border-top:0"
+  },
+  {
+   "id": 589,
+   "state": "new",
+   "look": "css .wsfiltlab",
+   "was": null,
+   "now": "font-size:13px;font-weight:600;color:var(--soft)"
+  },
+  {
+   "id": 590,
+   "state": "new",
+   "look": "css .wsfound",
+   "was": null,
+   "now": "margin-left:26px;white-space:normal"
+  },
+  {
+   "id": 591,
+   "state": "new",
+   "look": "css .wsgate",
+   "was": null,
+   "now": "flex:none;font:600 12px var(--sans);color:var(--warn);background:var(--warn-bg);border:1px solid var(--warn);border-radius:999px;padding:2px 10px;cursor:pointer;white-space:nowrap"
+  },
+  {
+   "id": 592,
+   "state": "new",
+   "look": "css .wsgate:focus-visible",
+   "was": null,
+   "now": "outline:2px solid var(--accent);outline-offset:2px"
+  },
+  {
+   "id": 593,
+   "state": "new",
+   "look": "css .wsgate:hover",
+   "was": null,
+   "now": "background:var(--warn);color:var(--panel)"
+  },
+  {
+   "id": 594,
+   "state": "new",
+   "look": "css .wsgroup",
+   "was": null,
+   "now": "border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:6px"
+  },
+  {
+   "id": 595,
+   "state": "new",
+   "look": "css .wsgroup.on,.wsgroup.part",
+   "was": null,
+   "now": "border-color:var(--accent);background:var(--guide-bg)"
+  },
+  {
+   "id": 596,
+   "state": "new",
+   "look": "css .wsgroup.part",
+   "was": null,
+   "now": "border-style:dashed"
+  },
+  {
+   "id": 597,
+   "state": "new",
+   "look": "css .wsgrow",
+   "was": null,
+   "now": "display:flex;align-items:flex-start;gap:10px"
+  },
+  {
+   "id": 598,
+   "state": "new",
+   "look": "css .wshead",
+   "was": null,
+   "now": "flex:1;min-width:0;display:flex;align-items:flex-start;gap:10px"
+  },
+  {
+   "id": 599,
+   "state": "new",
+   "look": "css .wshead>span:last-child",
+   "was": null,
+   "now": "display:flex;flex-direction:column;min-width:0"
+  },
+  {
+   "id": 600,
+   "state": "new",
+   "look": "css .wsline",
+   "was": null,
+   "now": "flex:none"
+  },
+  {
+   "id": 601,
+   "state": "new",
+   "look": "css .wsmark",
+   "was": null,
+   "now": "flex:none;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;border:2px solid var(--line);font:700 12px/1 var(--sans);color:transparent"
+  },
+  {
+   "id": 602,
+   "state": "new",
+   "look": "css .wsmark.on",
+   "was": null,
+   "now": "background:var(--accent);border-color:var(--accent);color:var(--panel)"
+  },
+  {
+   "id": 603,
+   "state": "new",
+   "look": "css .wsmark.part",
+   "was": null,
+   "now": "border-color:var(--accent);color:var(--accent)"
+  },
+  {
+   "id": 604,
+   "state": "new",
+   "look": "css .wsname",
+   "was": null,
+   "now": "flex:1;min-width:0;display:flex;flex-direction:column;font-size:16px"
+  },
+  {
+   "id": 605,
+   "state": "new",
+   "look": "css .wsnote",
+   "was": null,
+   "now": "flex-basis:100%;font-size:12.5px;color:var(--warn)"
+  },
+  {
+   "id": 606,
+   "state": "new",
+   "look": "css .wsreason",
+   "was": null,
+   "now": "flex:1;min-width:0;font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:6px 9px"
+  },
+  {
+   "id": 607,
+   "state": "new",
+   "look": "css .wsrev",
+   "was": null,
+   "now": "margin:0"
+  },
+  {
+   "id": 608,
+   "state": "new",
+   "look": "css .wsrow .cbx input,.wssaid .wsmark",
+   "was": null,
+   "now": "flex:none"
+  },
+  {
+   "id": 609,
+   "state": "new",
+   "look": "css .wsrow .cbx,.wssaid",
+   "was": null,
+   "now": "flex:1;min-width:0;white-space:normal;display:inline-flex;gap:7px;align-items:center;font-size:14px"
+  },
+  {
+   "id": 610,
+   "state": "new",
+   "look": "css .wsrow .wstag",
+   "was": null,
+   "now": "min-width:0;overflow-wrap:anywhere"
+  },
+  {
+   "id": 611,
+   "state": "new",
+   "look": "css .wsrow.cant .cbx,.wsrow.cant .wssaid",
+   "was": null,
+   "now": "color:var(--muted);cursor:default"
+  },
+  {
+   "id": 612,
+   "state": "new",
+   "look": "css .wssaid .wsmark",
+   "was": null,
+   "now": "width:16px;height:16px;border-width:1.5px;font-size:10px"
+  },
+  {
+   "id": 613,
+   "state": "new",
+   "look": "css .wssec",
+   "was": null,
+   "now": "margin-top:8px;padding-top:12px;border-top:1px solid var(--line)"
+  },
+  {
+   "id": 614,
+   "state": "new",
+   "look": "css .wsset",
+   "was": null,
+   "now": "border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:14px 16px;display:flex;flex-direction:column;gap:10px;min-width:0"
+  },
+  {
+   "id": 615,
+   "state": "new",
+   "look": "css .wstag",
+   "was": null,
+   "now": "font:12px var(--mono,ui-monospace,monospace);color:var(--muted)"
+  },
+  {
+   "id": 616,
+   "state": "new",
+   "look": "css .wsthr",
+   "was": null,
+   "now": "font-size:11px;padding:3px 8px"
+  },
+  {
+   "id": 617,
+   "state": "new",
+   "look": "css .wsthrs",
+   "was": null,
+   "now": "display:inline-flex;flex-wrap:wrap;gap:4px;justify-content:flex-end"
+  },
+  {
+   "id": 618,
+   "state": "new",
+   "look": "css .wswhy",
+   "was": null,
+   "now": "background:var(--warn-bg);border-radius:10px;padding:10px 12px"
+  },
+  {
+   "id": 619,
+   "state": "new",
+   "look": "css .wswhy label",
+   "was": null,
+   "now": "flex:1 1 calc(100% - 40px);font-weight:600;font-size:13px;color:var(--warn)"
+  },
+  {
+   "id": 620,
+   "state": "new",
+   "look": "css :root",
+   "was": null,
+   "now": "--ui-run:#6B8FB5;--ui-idle:#A3ABA6;--ui-shade-12:rgb(0 0 0 / 12%);--ui-on-layer:#fff;--ui-shade-20:rgb(0 0 0 / 20%);--ui-baseline:#5B3B86;--ui-project:#0B6F8E;--ui-mine:#2C4A7C;--ui-defaults:#8E5CC2;--ui-standard:#A3336F;--ui-logo-name:#E7EAE6;--ui-logo-edge:#8a6a3c;--ui-logo-red:#dc9a8c;--ui-logo-yellow:#ead795;--ui-logo-green:#3fb060;--ui-logo-glow:rgb(63 176 96 / 38%);--ui-proj:rgb(255 255 255 / 6%);--ui-proj-hover:#2A302D;--ui-proj-letter:#fff;--ui-proj-name:#E7EAE6;--ui-dot-project:#0B6F8E;--ui-dot-mine:#2C4A7C;--ui-dot-standard:#A3336F;--ui-shade-30:rgb(0 0 0 / 30%);--ui-proj-chev:#A3ABA6"
+  },
+  {
+   "id": 621,
+   "state": "new",
+   "look": "css :root[data-mode=\"dark\"]",
+   "was": null,
+   "now": "--ui-dot-project:#2A93B4;--ui-dot-mine:#5A7FBF;--ui-dot-standard:#C9548F"
+  },
+  {
+   "id": 622,
+   "state": "new",
+   "look": "css :root[data-theme=\"dionysus\"] .logo .name",
+   "was": null,
+   "now": "font-size:22px;letter-spacing:.3px;--side-accent:#B5558A"
+  },
+  {
+   "id": 623,
+   "state": "new",
+   "look": "css @media (max-width:600px) | .pseg",
+   "was": null,
+   "now": "flex-wrap:wrap;max-width:100%"
+  },
+  {
+   "id": 624,
+   "state": "new",
+   "look": "css @media (max-width:700px) | .ws .wsrow.ib",
+   "was": null,
+   "now": "grid-template-columns:18px minmax(0,1fr);grid-auto-flow:row"
+  },
+  {
+   "id": 625,
+   "state": "new",
+   "look": "css @media (max-width:700px) | .ws .wsrow.ib>.wstag",
+   "was": null,
+   "now": "grid-column:2"
+  },
+  {
+   "id": 626,
+   "state": "new",
+   "look": "css @media (max-width:700px) | .ws .wsrow.ib>:nth-child(n+4)",
+   "was": null,
+   "now": "grid-column:2;justify-self:start"
+  },
+  {
+   "id": 627,
+   "state": "new",
+   "look": "css @media (max-width:720px) | .blocks",
+   "was": null,
+   "now": "grid-template-columns:1fr"
+  },
+  {
+   "id": 628,
+   "state": "new",
+   "look": "css @media (max-width:720px) | .catsec input[type=\"text\"],.multi",
+   "was": null,
+   "now": "width:160px"
+  },
+  {
+   "id": 629,
+   "state": "new",
+   "look": "css @media (max-width:720px) | .cfg .fields .row>.dpick",
+   "was": null,
+   "now": "width:100%;align-items:stretch"
+  },
+  {
+   "id": 630,
+   "state": "new",
+   "look": "css @media (max-width:720px) | .cfg input.wide",
+   "was": null,
+   "now": "min-width:0"
+  },
+  {
+   "id": 631,
+   "state": "new",
+   "look": "css @media (max-width:720px) | .conn .acts .tally",
+   "was": null,
+   "now": "margin-left:0;width:100%"
+  },
+  {
+   "id": 632,
+   "state": "new",
+   "look": "css @media (max-width:720px) | .dchips",
+   "was": null,
+   "now": "justify-content:flex-start"
+  },
+  {
+   "id": 633,
+   "state": "new",
+   "look": "css @media (max-width:720px) | .dfound",
+   "was": null,
+   "now": "text-align:left"
+  },
+  {
+   "id": 634,
+   "state": "new",
+   "look": "css @media (max-width:720px) | .main",
+   "was": null,
+   "now": "padding:20px 16px 40px"
+  },
+  {
+   "id": 635,
+   "state": "new",
+   "look": "css @media (max-width:720px) | .shell.collapsed .nav.kid",
+   "was": null,
+   "now": "padding:7px 12px 7px 30px"
+  },
+  {
+   "id": 636,
+   "state": "new",
+   "look": "css @media (max-width:900px) | .bfix",
+   "was": null,
+   "now": "justify-items:start;text-align:left"
+  },
+  {
+   "id": 637,
+   "state": "new",
+   "look": "css @media (max-width:900px) | .bprow",
+   "was": null,
+   "now": "grid-template-columns:1fr"
+  },
+  {
+   "id": 638,
+   "state": "new",
+   "look": "css @media (max-width:900px) | .brow",
+   "was": null,
+   "now": "grid-template-columns:1fr"
+  },
+  {
+   "id": 639,
+   "state": "new",
+   "look": "css @media (max-width:900px) | .brow.ib",
+   "was": null,
+   "now": "grid-template-columns:18px 1fr"
+  },
+  {
+   "id": 640,
+   "state": "new",
+   "look": "css @media (max-width:900px) | .brow.ib>:nth-child(n+3)",
+   "was": null,
+   "now": "grid-column:2"
+  },
+  {
+   "id": 641,
+   "state": "new",
+   "look": "css @media (max-width:900px) | .brow.trow,.brow.trow.ib",
+   "was": null,
+   "now": "grid-template-columns:18px 1fr"
+  },
+  {
+   "id": 642,
+   "state": "new",
+   "look": "css @media (max-width:900px) | .brow.trow>.tctl",
+   "was": null,
+   "now": "grid-column:2"
+  },
+  {
+   "id": 643,
+   "state": "new",
+   "look": "css @media (max-width:900px) | .cards3",
+   "was": null,
+   "now": "grid-template-columns:1fr"
+  },
+  {
+   "id": 644,
+   "state": "new",
+   "look": "css @media (max-width:900px) | .catdetail",
+   "was": null,
+   "now": "grid-template-columns:1fr;padding-left:24px"
+  },
+  {
+   "id": 645,
+   "state": "new",
+   "look": "css @media (max-width:900px) | .cathead",
+   "was": null,
+   "now": "padding-left:16px"
+  },
+  {
+   "id": 646,
+   "state": "new",
+   "look": "css @media (max-width:900px) | .catrow",
+   "was": null,
+   "now": "padding:14px 16px"
+  },
+  {
+   "id": 647,
+   "state": "new",
+   "look": "css @media (max-width:900px) | .rule",
+   "was": null,
+   "now": "grid-template-columns:1fr auto"
+  },
+  {
+   "id": 648,
+   "state": "new",
+   "look": "css @media (max-width:900px) | .rule .cbx,.rule .pv",
+   "was": null,
+   "now": "grid-column:1"
+  },
+  {
+   "id": 649,
+   "state": "new",
+   "look": "css @media (max-width:900px) | .tctl",
+   "was": null,
+   "now": "--col:72px"
+  },
+  {
+   "id": 650,
+   "state": "new",
+   "look": "css @media (prefers-reduced-motion:reduce) | .catrow>button.chev>span",
+   "was": null,
+   "now": "transition:none"
+  },
+  {
+   "id": 651,
+   "state": "new",
+   "look": "css [data-set-opens]",
+   "was": null,
+   "now": "cursor:default"
+  },
+  {
+   "id": 652,
+   "state": "new",
+   "look": "css [data-set-opens]:focus-visible",
+   "was": null,
+   "now": "outline:2px solid var(--accent);outline-offset:2px"
+  },
+  {
+   "id": 653,
+   "state": "new",
+   "look": "css button.addr",
+   "was": null,
+   "now": "cursor:pointer"
+  },
+  {
+   "id": 654,
+   "state": "new",
+   "look": "css h1 .letter,.nav .letter,.block h2 .letter",
+   "was": null,
+   "now": "text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:3px"
+  },
+  {
+   "id": 655,
+   "state": "new",
+   "look": "css h3 .lyr.rlocal",
+   "was": null,
+   "now": "margin-left:10px;vertical-align:1px"
+  },
+  {
+   "id": 656,
+   "state": "new",
+   "look": "css input.num,.catsec input.num",
+   "was": null,
+   "now": "width:76px;min-height:32px;font:inherit;font-size:14px;border:1px solid var(--line);border-radius:8px;padding:0 8px;background:var(--panel);color:var(--ink)"
+  },
+  {
+   "id": 657,
+   "state": "new",
+   "look": "css select.lv",
+   "was": null,
+   "now": "min-height:0;height:24px;padding:0 4px;cursor:pointer"
+  },
+  {
+   "id": 658,
+   "state": "new",
+   "look": "css select.pick",
+   "was": null,
+   "now": "font:inherit;font-size:14px;font-weight:600;min-height:44px;border:1px solid var(--line);border-radius:8px;padding:0 12px;background:var(--panel);color:var(--ink);cursor:pointer"
+  },
+  {
+   "id": 659,
+   "state": "new",
+   "look": "file callboard/formulas/logos/home-assistant.svg",
+   "was": null,
+   "now": "b48e1b80fcd8634cabe86f75cec7b3b0a3b1af098cff7f5ec4b44804f6f96658"
+  },
+  {
+   "id": 660,
+   "state": "new",
+   "look": "file callboard/formulas/logos/truenas.svg",
+   "was": null,
+   "now": "1a663bdee02e53c2e6c881755aa1a24686a8d6d9fb84ef437907d38dc9ba0edc"
+  },
+  {
+   "id": 661,
+   "state": "new",
+   "look": "file callboard/icon-128.svg",
+   "was": null,
+   "now": "8946f4a393774d2a1c5074437f800cc7e664473ae7d0b7c16d2489c32df0ed87"
+  },
+  {
+   "id": 662,
+   "state": "new",
+   "look": "file callboard/icon-16.svg",
+   "was": null,
+   "now": "9dde5e2e031b7e52622c54de1982cffaba90e3842ae5d730aff4a2ad20d0554b"
+  },
+  {
+   "id": 663,
+   "state": "new",
+   "look": "file callboard/icon-32.svg",
+   "was": null,
+   "now": "6c848e7e4bf94b04c78dadcf6dc36d8183205c86a332fe4e9ad868e7a792464b"
+  },
+  {
+   "id": 664,
+   "state": "new",
+   "look": "file callboard/icon-48.svg",
+   "was": null,
+   "now": "94864040b05cf09eeb21e5eb65e2d9d968ed4bd27ae006bf79f50df42e7bda77"
+  },
+  {
+   "id": 665,
+   "state": "new",
+   "look": "file callboard/icon-64.svg",
+   "was": null,
+   "now": "29f93996169cc09f9c6f316c8437cd7d6328d177d91c0e36d0c310dfe77af647"
+  },
+  {
+   "id": 666,
+   "state": "new",
+   "look": "file callboard/ui/theme/static/fonts/cinzel-latin-ext.woff2",
+   "was": null,
+   "now": "8fc2606f8ae6c569f444e138dba052d9a6e3f0657f9031796503bbb94eced600"
+  },
+  {
+   "id": 667,
+   "state": "new",
+   "look": "file callboard/ui/theme/static/fonts/cinzel-latin.woff2",
+   "was": null,
+   "now": "09941fb1c169c38fd414536b37690057fc01b3117a5c63dd6571186540c8f370"
+  },
+  {
+   "id": 668,
+   "state": "new",
+   "look": "file callboard/ui/theme/static/fonts/sourcesans3-cyrillic.woff2",
+   "was": null,
+   "now": "b6b721e08d0324b9e743858e8260463085d4c5e1e684f036f9d4a8ca6c62996f"
+  },
+  {
+   "id": 669,
+   "state": "new",
+   "look": "file callboard/ui/theme/static/fonts/sourcesans3-greek.woff2",
+   "was": null,
+   "now": "dd6ec3878cf37dc8b864562acf1a37bd8c9e0ca638d7f75a7cd6b6f7ae16cf3d"
+  },
+  {
+   "id": 670,
+   "state": "new",
+   "look": "file callboard/ui/theme/static/fonts/sourcesans3-italic-cyrillic.woff2",
+   "was": null,
+   "now": "747ba5266ef049efc6d67eaa99058a81efa134ec00483c246ed388ef288186d2"
+  },
+  {
+   "id": 671,
+   "state": "new",
+   "look": "file callboard/ui/theme/static/fonts/sourcesans3-italic-greek.woff2",
+   "was": null,
+   "now": "7ebcf40b8c0e5576c16546bd3e94a3fd7f5f0a410c268af74e9cbcf444f32cf8"
+  },
+  {
+   "id": 672,
+   "state": "new",
+   "look": "file callboard/ui/theme/static/fonts/sourcesans3-italic-latin-ext.woff2",
+   "was": null,
+   "now": "6fe10a66ec416f77a26309b645471d032ad8175063bb605b886e9b7e57efaaa8"
+  },
+  {
+   "id": 673,
+   "state": "new",
+   "look": "file callboard/ui/theme/static/fonts/sourcesans3-italic-latin.woff2",
+   "was": null,
+   "now": "5fbc14d56cea35e60596c72ca969b349443c6a536f74e11748eed8b3a396e61d"
+  },
+  {
+   "id": 674,
+   "state": "new",
+   "look": "file callboard/ui/theme/static/fonts/sourcesans3-latin-ext.woff2",
+   "was": null,
+   "now": "a85a7459bdb3cdc1136751e151a506bae653fc29ada3ca86237477df6f1b59e6"
+  },
+  {
+   "id": 675,
+   "state": "new",
+   "look": "file callboard/ui/theme/static/fonts/sourcesans3-latin.woff2",
+   "was": null,
+   "now": "19143dca075972bc84e3fd9eab7416dd40cc565dccb2435a044bdfabe060c7d5"
+  },
+  {
+   "id": 676,
+   "state": "new",
+   "look": "file callboard/wardrobe-icon-128.svg",
+   "was": null,
+   "now": "be46ab17a7d2a00e0fd37f52de71a251c811d3060044e27cc3909d46721f3b06"
+  },
+  {
+   "id": 677,
+   "state": "new",
+   "look": "file callboard/wardrobe-icon-16.svg",
+   "was": null,
+   "now": "e17ccf9a2b29a9cc816e5f3ffa06bdaeed894641f57047df5990f54fa1072a11"
+  },
+  {
+   "id": 678,
+   "state": "new",
+   "look": "file callboard/wardrobe-icon-32.svg",
+   "was": null,
+   "now": "b80b4d44e6211cacd914dfae1470d6fb572edfce8ccec9fbf253186b44009996"
+  },
+  {
+   "id": 679,
+   "state": "new",
+   "look": "file callboard/wardrobe-icon-48.svg",
+   "was": null,
+   "now": "a913b5643e3c5d54dd020ec4bf06f3cdbe673ded806268e2d2dab8077c2d2241"
+  },
+  {
+   "id": 680,
+   "state": "new",
+   "look": "file callboard/wardrobe-icon-64.svg",
+   "was": null,
+   "now": "6953d4e9bbe0d3d1f87064149667866d964160ab2bbff14471b7a46562b51bb5"
+  },
+  {
+   "id": 681,
+   "state": "new",
+   "look": "inline margin:0;display:grid;place-items:center;height:100vh;background:#fff",
+   "was": null,
+   "now": ""
+  },
+  {
+   "id": 682,
+   "state": "new",
+   "look": "inline max-width:160px;max-height:160px",
+   "was": null,
+   "now": ""
+  },
+  {
+   "id": 683,
+   "state": "new",
+   "look": "inline \u2026",
+   "was": null,
+   "now": ""
+  },
+  {
+   "id": 684,
+   "state": "new",
+   "look": "scripted cssText",
+   "was": null,
+   "now": ""
+  },
+  {
+   "id": 685,
+   "state": "new",
+   "look": "svg <svg class=\"mark\" id=\"logotile\" viewBox=\"0 0 16 16\" width=\"34\" height=\"34\" aria-hidden=\"true\" focusable=\"false\"><defs><clipPath id=\"logoclip\"><rect width=\"16\" height=\"16\" rx=\"3\"/></clipPath></defs><g clip-path=\"url(#logoclip)\"><rect width=\"16\" height=\"16\" fill=\"#f6e7c8\"/><g><path d=\"M0 0h5.4c0 6-1.3 10.5-5.4 13z\" fill=\"#a8232c\"/><path d=\"M1.05 0C1.05 4.0 0.87 7.5 0 10C1.53 7.5 2.15 4.0 2.15 0z\" fill=\"#7a1820\"/><path d=\"M2.98 0C2.98 3.4 2.63 6.4 1.4 9C3.37 6.4 4.22 3.4 4.22 0z\" fill=\"#7a1820\"/></g><g transform=\"matrix(-1 0 0 1 16 0)\"><path d=\"M0 0h5.4c0 6-1.3 10.5-5.4 13z\" fill=\"#a8232c\"/><path d=\"M1.05 0C1.05 4.0 0.87 7.5 0 10C1.53 7.5 2.15 4.0 2.15 0z\" fill=\"#7a1820\"/><path d=\"M2.98 0C2.98 3.4 2.63 6.4 1.4 9C3.37 6.4 4.22 3.4 4.22 0z\" fill=\"#7a1820\"/></g><path d=\"M0 0h16v2.2a2 2 0 0 1-4 0a2 2 0 0 1-4 0a2 2 0 0 1-4 0a2 2 0 0 1-4 0z\" fill=\"#7a1820\"/><rect y=\"13.6\" width=\"16\" height=\"2.4\" fill=\"#8a6a3c\"/><circle cx=\"4.0\" cy=\"13.6\" r=\"1.25\" fill=\"#dc9a8c\"/><circle cx=\"7.5\" cy=\"13.6\" r=\"1.25\" fill=\"#ead795\"/><circle cx=\"11.8\" cy=\"13.4\" r=\"2.0\" fill=\"#3fb060\" opacity=\".38\"/><circle cx=\"11.8\" cy=\"13.4\" r=\"1.35\" fill=\"#3fb060\"/><path d=\"M6.9 5.5l3 2.65-3 2.65\" fill=\"none\" stroke=\"#2a2620\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></g></svg>",
+   "was": null,
+   "now": ""
+  }
+ ]
+}

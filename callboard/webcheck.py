@@ -23,6 +23,15 @@ What it reads:
                        tool's own settings (not set: its recommended checks). A tool that package.json names (in its
                        dependencies) is the project's own install of it, with what goes with it; else each is fetched
                        at its pin in callboard/tools.toml the first time it runs.
+    [dhtml] tsconfig   the TypeScript config the scripts are read with (tsconfig.server.json), from the root; not set,
+                       the package folder's jsconfig.json or tsconfig.json, else the root's, else the one the
+                       package.json's own scripts build with (tsc -p), else a tsconfig.<what>.json kept alone
+
+A project's own ESLint flat config (eslint.config.js, .mjs…: the package folder's, else the root's) is run as the
+project runs it (eslint .): every script of the project's it targets, with its rules as it sets them, and the
+standards that are on laid over it where it sets nothing (the scripts beside the pages, no feature a target lacks
+too); the scripts beside the pages it leaves out are still linted as in a project with none.
+
     [dhtml] plan       a command of the project's that prints, as JSON, what else there is to check: {"files": [{"path",
                        "as"}]} (files it made in $CALLBOARD_WEB_OUT: a page as the app draws it, a script the server
                        makes) and {"a11y": {"servers", "pages", "wait_for", "settle"}} (the pages the accessibility check
@@ -44,6 +53,7 @@ import contextlib
 import functools
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -164,15 +174,60 @@ def web_files(folders: list[str]) -> list[str]:
     return [f for f in got if ".min." not in os.path.basename(f)]
 
 
-def tsconfig(folder: str) -> str:
-    """The project's jsconfig.json or tsconfig.json for its scripts ("" when it keeps none): the package folder's, else
-    the root's."""
+def tsconfig(folder: str, named: str = "", package: dict | None = None) -> str:
+    """The project's TypeScript config for its scripts ("" when it keeps none): the one [dhtml] tsconfig names
+    (``named``, from the project's root); else a jsconfig.json or tsconfig.json, the package folder's before the root's;
+    else the one the package.json's own scripts build with (``tsc -p tsconfig.server.json``: ``package``'s), as the
+    project checks its own code; else a tsconfig.<what>.json, where it keeps one alone."""
+    if named:
+        path = os.path.join(ROOT, named)
+        return path if os.path.isfile(path) else ""
     for where in dict.fromkeys((folder or ".", ".")):
         for name in ("jsconfig.json", "tsconfig.json"):
             path = os.path.join(ROOT, where, name)
             if os.path.isfile(path):
                 return path
+    for cmd in ((package or {}).get("scripts") or {}).values():
+        for m in TSC_PROJECT.finditer(str(cmd)):
+            path = os.path.join(ROOT, folder or ".", m.group(1).strip("'\""))
+            if os.path.isfile(path):
+                return os.path.normpath(path)
+    from callboard import policy
+    for where in dict.fromkeys((folder or ".", ".")):   # (else the one config named for what it builds, where there's one alone)
+        try:
+            named_for = sorted(n for n in os.listdir(os.path.join(ROOT, where)) if policy.is_tsconfig(n) and os.path.isfile(os.path.join(ROOT, where, n)))
+        except OSError:
+            continue
+        if len(named_for) == 1:
+            return os.path.normpath(os.path.join(ROOT, where, named_for[0]))
     return ""
+
+
+TSC_PROJECT = re.compile(r"\btsc\b[^&|;]*?(?:-p|--project)[ =](\S+\.json)")   # (a package.json script's tsc -p <config>)
+ESLINT_CONFIGS = tuple(f"eslint.config.{ext}" for ext in ("js", "mjs", "cjs", "ts", "mts", "cts"))   # (ESLint's flat config, as it looks for it)
+
+
+def eslint_config(folder: str) -> str:
+    """The project's own ESLint flat config (eslint.config.js, .mjs…: "" when it keeps none), the package folder's
+    before the root's, as ESLint finds it from there."""
+    for where in dict.fromkeys((folder or ".", ".")):
+        for name in ESLINT_CONFIGS:
+            path = os.path.join(ROOT, where, name)
+            if os.path.isfile(path):
+                return os.path.normpath(path)
+    return ""
+
+
+def own_eslint(folder: str) -> dict | None:
+    """ESLint as the project runs it, where it keeps its own flat config: {"config", "files"} — the config, and every
+    script of the project's (what git keeps, never a minified copy) for it to lint the ones it targets, as ``eslint .``
+    does. callboard/webcheck.js lays the standards that are on over it, and still lints the scripts beside the pages
+    that config leaves out, as it does in a project with none. None where it keeps none."""
+    config = eslint_config(folder)
+    if not config:
+        return None
+    scripts = [f for f in checks.project_files(*(f"*{ext}" for ext in SCRIPTS)) if ".min." not in os.path.basename(f)]
+    return {"config": config, "files": [{"path": os.path.join(ROOT, f), "as": f} for f in scripts]}
 
 
 def planned(cmd: str, out: str) -> tuple[dict, str]:
@@ -355,6 +410,12 @@ def eslint(job: dict) -> Outcome:
         if not where:
             return Outcome(TOOLS["eslint"][0], "", None, f"{TOOLS['eslint'][0]} didn't run: {why}")
         job = dict(job, typed=where)
+    # (the project's own ESLint: what callboard lays over it — its presets, the browsers' plugin, the standards' plugins —
+    # from callboard's own at its pin, where the project's install hasn't them: ``beside``)
+    if TOOLS["eslint"][1] in {**(job["package"].get("dependencies") or {}), **(job["package"].get("devDependencies") or {})}:
+        beside, _ = checks.packages("eslint")
+        if beside:
+            job = dict(job, beside=beside)
     return tool_run("eslint", job, lambda: checks.packages("eslint"))
 
 
@@ -473,7 +534,8 @@ def main() -> int:
         made = [{"path": str(f["path"]), "as": str(f.get("as") or os.path.basename(str(f["path"]))), "made": True}
                 for f in plan.get("files") or [] if isinstance(f, dict) and f.get("path")]
         every: list[dict] = [{"path": os.path.join(ROOT, f), "as": f} for f in files] + made
-        ts = tsconfig(folder)
+        ts = tsconfig(folder, checks.setting(rules, "tsconfig").strip(), package)
+        on_eslint = checks.ticked(rules, "eslint")
         a11y = plan.get("a11y") if isinstance(plan.get("a11y"), dict) else None
         if a11y is None:   # (no plan for it: each page as it is, from its file)
             pages = [f for f in files if f.endswith(TOOLS["axe"][2])]
@@ -518,11 +580,17 @@ def main() -> int:
         def ends(key: str) -> tuple[str, ...]:   # (what a tool reads: ESLint and TypeScript each page too, where they read their own scripts)
             return TOOLS[key][2] + (TOOLS["htmlvalidate"][2] if key in ("eslint", "typescript") and job["inline"] else ())
 
+        # (ESLint with the project's own config: every script it may target too — webcheck.js lints the ones it does)
+        own = own_eslint(folder) if on_eslint else None
+        own_scripts = [f["as"] for f in own["files"]] if own else []
+        job["eslint_own"] = own
+
         def reads(key: str) -> list[str]:
-            return [f for f in files if f.endswith(ends(key))]
+            return list(dict.fromkeys([*(f for f in files if f.endswith(ends(key))), *(own_scripts if key == "eslint" else [])]))
 
         def any_of(key: str) -> bool:
-            return any(f["path"].endswith(ends(key)) for f in every) or (key == "htmlvalidate" and bool(job["drawn"] and a11y.get("pages")))
+            return (any(f["path"].endswith(ends(key)) for f in every) or (key == "eslint" and bool(own_scripts))
+                    or (key == "htmlvalidate" and bool(job["drawn"] and a11y.get("pages"))))
 
         # (the tools the project has on, each only where it has something to read: a project with no page has no
         # html-validate to run, one with no jsconfig no TypeScript; the accessibility check where it's ticked)

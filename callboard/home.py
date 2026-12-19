@@ -11,7 +11,9 @@ and the code it checks is the project's.
                 callboard runs each check in the code it checks (a copy from git has its own callboard.toml), so a
                 check's project is the copy.
     cache()     where the project's tools keep what they fetched and saved: CALLBOARD_CACHE, else ~/.cache/<name>, the
-                name callboard.toml's [config] cache ("callboard" when it doesn't say)
+                name callboard.toml's [config] cache; where it doesn't say, a folder of the project's own under
+                ~/.cache/callboard/projects (by its first commit, so a copy of it from git is the same project), the
+                tools callboard fetches kept once beside them
 """
 
 from __future__ import annotations
@@ -159,18 +161,40 @@ def setting(name: str, root: str | None = None) -> str:
 
 
 def cache(root: str | None = None, own: bool = True) -> str:
-    """The project's cache folder: $CALLBOARD_CACHE, else the one its settings name ("callboard"
-    by default), under the user's cache. In defaults mode, the folder of the defaults callboard wrote for it, so two
-    projects never share a saved result; ``own`` False: the one they'd share (the tools callboard fetches, kept once)."""
+    """The project's cache folder: $CALLBOARD_CACHE, else the one its settings name, under the user's cache. In defaults
+    mode, the folder of the defaults callboard wrote for it; where its settings name none, a folder of its own under
+    callboard's (``project_id``): two projects never share a saved result (one's coverage, test counts, kept answers
+    read as another's). ``own`` False: the one they'd share (the tools callboard fetches, kept once)."""
     named = os.environ.get("CALLBOARD_CACHE", "")
     if named:
         return named
     if own and setting("defaults", root):   # (defaults mode: beside the defaults callboard wrote for it, that project's alone)
         return os.path.dirname(settings_file(root))
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
     name = setting("cache", root)
-    if not name or os.sep in name or name.startswith("."):
-        name = "callboard"
-    return os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), name)
+    if name and os.sep not in name and not name.startswith("."):
+        return os.path.join(base, name)
+    if not own:
+        return os.path.join(base, "callboard")
+    return os.path.join(base, "callboard", "projects", project_id(root or project()))
+
+
+_IDS: dict[str, str] = {}
+
+
+def project_id(root: str) -> str:
+    """A project's own name in the cache: its first commit (the oldest with no parent: every copy and checkout of it
+    from git has it, wherever it's put), else, outside git, its folder's path, hashed."""
+    import hashlib
+    where = os.path.realpath(root)
+    if where not in _IDS:
+        try:
+            got = subprocess.run(["git", "-C", where, "rev-list", "--max-parents=0", "HEAD"], capture_output=True, text=True, timeout=30)
+            first = min(got.stdout.split()) if got.returncode == 0 and got.stdout.split() else ""
+        except (OSError, subprocess.SubprocessError):
+            first = ""
+        _IDS[where] = first[:16] if first else "path-" + hashlib.sha256(where.encode()).hexdigest()[:16]
+    return _IDS[where]
 
 
 def off_path(path: str) -> str:

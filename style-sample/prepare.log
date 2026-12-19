@@ -1,0 +1,9 @@
+    1/4 steps done
+    2/4 steps done
+    3/4 steps done
+    4/4 steps done
+    6/6 steps done
+    7/7 steps done
+The sample of 686 looks: style-sample/index.html
+  No Before to compare with (approve keeps the approved files in git; or give one: sample --before <folder>).
+For the maintainer to see and approve them: 'callboard tool style review'

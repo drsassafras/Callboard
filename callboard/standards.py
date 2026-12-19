@@ -279,7 +279,30 @@ def found(root: str) -> dict[str, str]:
         where = linter_setting(root, key)
         if where:
             out[key] = where
+    if os.path.isfile(os.path.join(root, ".editorconfig")):   # (the editors' settings the project keeps: Code Validation's EditorConfig check)
+        out["editorconfig"] = ".editorconfig"
+    where = prettier_config(root)
+    if where:   # (the layout it keeps a Prettier config for: Code Validation's Prettier check)
+        out["prettier"] = where
     return out
+
+
+PRETTIER_FILES = tuple(f".prettierrc{ext}" for ext in ("", ".json", ".json5", ".yaml", ".yml", ".toml", ".js", ".cjs", ".mjs", ".ts", ".cts", ".mts")) + \
+    tuple(f"prettier.config.{ext}" for ext in ("js", "cjs", "mjs", "ts", "cts", "mts"))
+
+
+def prettier_config(root: str) -> str:
+    """Where the project keeps its Prettier config, as Prettier finds it at the root ("" none): a .prettierrc (any of
+    its kinds), a prettier.config.*, or the package.json's "prettier" key."""
+    for name in PRETTIER_FILES:
+        if os.path.isfile(os.path.join(root, name)):
+            return name
+    try:
+        with open(os.path.join(root, "package.json"), encoding="utf-8") as fh:
+            package = json.load(fh)
+    except (OSError, ValueError):
+        return ""
+    return 'package.json "prettier"' if isinstance(package, dict) and "prettier" in package else ""
 
 
 _FOUND: dict[str, dict[str, str]] = memo.cleared({})   # (read anew at each of the page's reads)
@@ -481,6 +504,13 @@ def pep508(root: str, files: list[str] | None = None) -> list[Problem]:
 
 
 SCRIPT = re.compile(r"(?m)^# /// (?P<type>[a-zA-Z0-9-]+)$\s(?P<content>(^#(| .*)$\s)+)^# ///$")
+
+
+def editorconfig(root: str, files: list[str]) -> list[Problem]:
+    """The project's .editorconfig (callboard/editorconfig.py): each of ``files`` held to what it asks of an editor
+    saving it."""
+    from callboard import editorconfig as ec
+    return [(name, line, col, message, code) for name in ec.files(root, files) for line, col, message, code in ec.check(root, name)]
 
 
 def pep723(root: str, files: list[str]) -> list[Problem]:

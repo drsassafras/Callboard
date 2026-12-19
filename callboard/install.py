@@ -316,7 +316,15 @@ def evidence(root: str, files: list[str] | None = None) -> dict[str, list[dict]]
         from callboard import standards
         cat = standards.catalog()
         for key, where in standards.found(root).items():
+            if key in ("editorconfig", "prettier"):
+                continue   # (any project's, not the Python's: below)
             types.append({"what": cat[key]["title"] if key in cat else key, "from": where, "needs": "", "option": key})
+    if ".editorconfig" in has:   # (the editors' settings the project keeps, whatever its languages: callboard/editorconfig.py)
+        types.append({"what": "EditorConfig", "from": ".editorconfig", "needs": "", "option": "editorconfig"})
+    from callboard import standards as std
+    pretty = std.prettier_config(root)
+    if pretty:   # (the layout it keeps a Prettier config for, whatever its languages)
+        types.append({"what": "Prettier", "from": pretty, "needs": "npm", "option": "prettier"})
     if "go.mod" in has:
         types.append({"what": "Go", "from": "go.mod · " + _n(sum(f.endswith(".go") for f in files), ".go file"), "needs": "go", "option": "govet"})
     linted = set(unit_found(root, files)) if any(f.endswith(tuple(e for v in LINTED.values() for _, ends, _, _ in v for e in ends)) for f in files) else set()
@@ -335,7 +343,11 @@ def evidence(root: str, files: list[str] | None = None) -> dict[str, list[dict]]
     js = [f for f in files if f.endswith((".js", ".mjs", ".cjs")) and os.path.dirname(f) in beside and ".min." not in f]
     if css:
         web.append({"what": "CSS", "from": _n(len(css), "stylesheet"), "needs": "npm", "option": "stylelint"})
-    if js:
+    own = sorted(f for f in files if f.count("/") <= 1 and os.path.basename(f).startswith("eslint.config."))   # (the project's own ESLint config: callboard/webcheck.py's eslint_config)
+    if own:
+        n = sum(f.endswith((".js", ".mjs", ".cjs")) and ".min." not in f for f in files)
+        web.append({"what": "JavaScript", "from": f"{own[0]} · " + _n(n, "script"), "needs": "npm", "option": "eslint"})
+    elif js:
         web.append({"what": "JavaScript", "from": _n(len(js), "script") + " beside the pages", "needs": "npm", "option": "eslint"})
     if pages:
         web.append({"what": "HTML", "from": _n(len(pages), "page"), "needs": "npm", "option": "htmlvalidate"})

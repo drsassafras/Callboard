@@ -185,6 +185,15 @@ on = false
 ruff = ["C901", "PLR0915"]
 limits = { "lint.mccabe.max-complexity" = 40, "lint.pylint.max-statements" = 150 }
 
+[editorconfig]
+title = "EditorConfig"
+source = "the project's .editorconfig (editorconfig.org's properties)"
+about = "Each file as the project's .editorconfig asks an editor to save it: its charset, line endings and final newline, no whitespace at a line's end, the indentation's kind, max_line_length"
+why = "A project that keeps an .editorconfig says how its files are written: a file that strays shows up as noise in every diff and review, whoever's editor touches it next."
+on = true
+needs = ["EditorConfig"]
+check = "editorconfig"
+
 # ---------------------------------------------------------------- DHTML's (callboard/webcheck.py): toggles of [dhtml]
 [inline_scripts]
 title = "Scripts inside pages"

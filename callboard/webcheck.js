@@ -12,7 +12,9 @@
 // "settings" (the tool's own, from the project's package.json), "inline" (ESLint reads each page's own script too),
 // "drawn" (html-validate reads each of the "a11y" pages as Chromium draws it too, by the Playwright in "drawer"),
 // "standards" (the rules the standards that are on lay over ESLint's and Stylelint's own: {"eslint": {"rules",
-// "plugins"}, "stylelint": {"rules"}}), and for TypeScript "tsconfig", for axe-core "a11y".
+// "plugins"}, "stylelint": {"rules"}}), "beside" (callboard's own install of the tool, for what it lays over the project's
+// own: ESLint's presets and plugins), "eslint_own" (the project's own ESLint flat config and every script it may
+// target: {"config", "files"}), and for TypeScript "tsconfig", for axe-core "a11y".
 // What it prints: one JSON object, {"version", "findings": [{"path", "line", "col", "severity", "message", "code"}]}
 // or {"error": why it couldn't run}. Nothing here decides what a finding is held as: callboard.toml's rules do.
 //
@@ -27,18 +29,37 @@
 // the page checks (pages) use each page as a person would, there too.
 "use strict";
 
-require("./cli.js").front(process.argv.slice(2), "node callboard/webcheck.js", "DHTML's checks, the part of them Node runs (callboard/webcheck.py runs this, one tool a run).",
+const cli = require("./cli.js");
+cli.front(process.argv.slice(2), "node callboard/webcheck.js", "DHTML's checks, the part of them Node runs (callboard/webcheck.py runs this, one tool a run).",
   ["node callboard/webcheck.js <tool> <job.json>     # the tool one of stylelint, eslint, typescript, htmlvalidate, axe, pages: its findings, as JSON on stdout"]);
 const fs = require("fs");
 const path = require("path");
 const { createRequire } = require("module");
 
 const [TOOL, JOB_FILE] = process.argv.slice(2);
-// (the job: JSON, each field read as the tool that uses it reads it — files typed, the rest as it comes)
+// (the job: JSON from callboard/webcheck.py, each field as the header above says)
 /** @typedef {{ path: string, as: string, made?: boolean }} JobFile */
 /** @typedef {{ path: string, line: number, col: number, severity: string, message: string, code: string }} Finding */
-/** @type {Record<string, any> & { files?: JobFile[] }} */
-let JOB = {};
+/** @typedef {{ cmd: string[], env?: Record<string, string>, ready?: string }} ServerSpec */
+/** @typedef {{ url?: string, server?: string, path?: string, label?: string, scheme?: string, storage?: Record<string, string> }} PageJob */
+/** @typedef {{ servers?: Record<string, ServerSpec>, pages?: PageJob[], wait_for?: string, settle?: number }} DrawPlan */
+/** @typedef {{ extends?: string | string[], rules?: Record<string, unknown>, ignoreFiles?: string | string[] } & Record<string, unknown>} StylelintSettings */
+/** @typedef {{ extends?: string[], ecmaVersion?: string | number, sourceType?: string, globals?: Record<string, boolean | string>, rules?: Record<string, unknown>, reportUnusedDisableDirectives?: boolean }} EslintSettings */
+/**
+ * @typedef {{ packages: string, typed?: string, root: string, files?: JobFile[], targets: string[], layers?: string[][],
+ *   graceful?: Record<string, string>, settings: { stylelint?: StylelintSettings, eslint?: EslintSettings, htmlvalidate?: Record<string, unknown> },
+ *   beside?: string, inline?: boolean, drawn?: boolean, drawer?: string, a11y?: DrawPlan, nocompat?: boolean, tsconfig?: string, eslint_own?: { config: string, files: JobFile[] } | null,
+ *   standards?: { eslint?: { rules?: Record<string, unknown>, plugins?: Record<string, string>, typed?: boolean }, stylelint?: { rules?: Record<string, unknown> } },
+ *   flags?: Record<string, string[]>, axe?: { standard?: string, skip?: string[], opened?: boolean }, chromium?: string, workers?: number,
+ *   template?: string, skip?: unknown }} Job
+ */
+// (the page checks' template, as this runs it: callboard/templates/pagechecks/pagechecks.js, or the person's own copy)
+/**
+ * @typedef {{ run(plan: DrawPlan, opts: Record<string, unknown>): Promise<{ error?: string, pages?: number, findings?: { severity: string, message: string, code: string }[] }>,
+ *   startServer(name: string, spec: ServerSpec, root: string): Promise<{ url: string, stop(): void }>, inPage(leave?: string[]): void }} PageChecks
+ */
+/** @type {Job} */
+let JOB = { packages: "", root: "", targets: [], settings: {} };
 let from = require;
 // The packages that read the scripts' types (typescript-eslint's parser and plugin): from their own folder at their pin
 // (``typed``: tools.toml's [tseslint]), with the TypeScript they read, whatever ESLint runs — a project's own install
@@ -46,21 +67,36 @@ let from = require;
 const TYPED = ["@typescript-eslint/parser", "@typescript-eslint/eslint-plugin"];
 let typedFrom = require;
 
-/** @param {string} name */
-function need(name) {
+// (a package of the tools' folder, as the script uses it: dev/web.d.ts Packages. needAny: one it doesn't name — a
+// plugin a standard names — what it holds unknown)
+/** @param {string} name @returns {unknown} */
+function needAny(name) {
   const typed = TYPED.includes(name);
+  const missing = (/** @type {unknown} */ e) => e instanceof Error && "code" in e && e.code === "MODULE_NOT_FOUND";
   try {
-    return (typed ? typedFrom : from)(name);
+    return cli.required(typed ? typedFrom : from, name);
   } catch (e) {
-    if (!(e instanceof Error && "code" in e && e.code === "MODULE_NOT_FOUND")) throw e;
-    throw new Error(`${name} isn't installed in ${typed ? JOB.typed : JOB.packages}`, { cause: e });
+    if (!missing(e)) throw e;
+    if (!typed && JOB.beside) {   // (what callboard lays over the project's own install: from callboard's, at its pin)
+      try {
+        return cli.required(createRequire(path.join(JOB.beside, "x.js")), name);
+      } catch (e2) {
+        if (!missing(e2)) throw e2;
+      }
+    }
+    throw new Error(`${name} isn't installed in ${typed ? JOB.typed || JOB.packages : JOB.packages}`, { cause: e });
   }
+}
+/** @template {keyof Packages} K @param {K} name @returns {Packages[K]} */
+function need(name) {
+  return /** @type {Packages[K]} */ (needAny(name));
 }
 
 /** @param {string} name */
 function versionOf(name) {
   try {
-    return String(JSON.parse(fs.readFileSync(from.resolve(`${name}/package.json`), "utf8")).version || "");
+    const pkg = /** @type {{ version?: unknown }} */ (cli.readJson(from.resolve(`${name}/package.json`)));
+    return String(pkg.version || "");
   } catch {
     return "";
   }
@@ -99,7 +135,7 @@ async function forTargets(file) {
   const result = await need("postcss")([preset]).process(fs.readFileSync(file, "utf8"),
     { from: file, map: { inline: false, annotation: false, sourcesContent: false } });
   const postcssDir = path.dirname(from.resolve("postcss/package.json"));
-  const { SourceMapConsumer } = createRequire(path.join(postcssDir, "x.js"))("source-map-js");   // (postcss's own)
+  const { SourceMapConsumer } = cli.loaded(createRequire(path.join(postcssDir, "x.js")), "source-map-js");   // (postcss's own)
   const map = new SourceMapConsumer(result.map.toJSON());
   return { css: result.css, at: (/** @type {number} */ line, /** @type {number} */ column) => map.originalPositionFor({ line, column: Math.max(0, column - 1) }) };
 }
@@ -144,7 +180,7 @@ async function stylelint() {
       for (const w of r.warnings) {
         const at = built.at(w.line, w.column);
         const text = w.text.replace(/\s*\([\w/-]+\)$/, "");
-        found.push(at.line ? finding(file, at.line, at.column + 1, "error", text, w.rule)
+        found.push(at.line ? finding(file, at.line, (at.column || 0) + 1, "error", text, w.rule)
           : finding(file, 0, 0, "error", `${text} (as the targets get it, line ${w.line})`, w.rule));
       }
     }
@@ -163,12 +199,12 @@ async function stylelint() {
 function eslintConfig(node = [], typed = { cwd: "", linted: [] }) {
   const own = { extends: ["@eslint/js:recommended", "eslint-plugin-compat:flat/recommended"], ecmaVersion: "latest", sourceType: "script", ...(JOB.settings.eslint || {}) };
   if (JOB.nocompat) own.extends = own.extends.filter((/** @type {string} */ name) => !name.startsWith("eslint-plugin-compat"));
-  /** @type {Record<string, () => any>} */
+  /** @type {Record<string, () => unknown>} */
   const presets = { "@eslint/js:recommended": () => need("@eslint/js").configs.recommended,
     "eslint-plugin-compat:flat/recommended": () => need("eslint-plugin-compat").configs["flat/recommended"] };
   const globals = need("globals");
   const std = (JOB.standards || {}).eslint || {};   // (the standards' rules, and the plugins they're from: under the project's own)
-  const plugins = Object.fromEntries(Object.entries(/** @type {Record<string, string>} */ (std.plugins || {})).map(([prefix, pkg]) => [prefix, need(pkg)]));
+  const plugins = Object.fromEntries(Object.entries(/** @type {Record<string, string>} */ (std.plugins || {})).map(([prefix, pkg]) => [prefix, needAny(pkg)]));
   // (what a target lacks but the scripts can do without, as "graceful" names it: js.<what the script asks for>, the
   // name eslint-plugin-compat finds it by. The script asks whether it's there first: that's what makes it one)
   const graceful = Object.keys(JOB.graceful || {}).filter((id) => id.startsWith("js.")).map((id) => id.slice(3));
@@ -183,7 +219,7 @@ function eslintConfig(node = [], typed = { cwd: "", linted: [] }) {
       settings: { browserslistOpts: { path: JOB.packages }, lintAllEsApis: true, polyfills: graceful }, plugins, rules: { ...(std.rules || {}), ...(own.rules || {}) } },
     { ...(node.length ? { ignores: node } : {}), languageOptions: { globals: { ...globals.browser, ...(own.globals || {}) } } },
     ...(node.length ? [{ files: node, languageOptions: { sourceType: "commonjs", globals: { ...globals.node, ...(own.globals || {}) } } }] : []),
-    ...(std.typed ? [...typedParsing(typed.cwd, typed.linted, typed.pages || new Map()),   // (a script Node runs: its top level a function's, as Node runs it)
+    ...(std.typed ? [...typedParsing(typed.cwd, typed.linted, typed.pages || /** @type {Map<string, string>} */ (new Map())),   // (a script Node runs: its top level a function's, as Node runs it)
       ...(node.length ? [{ files: node, languageOptions: { parserOptions: { ecmaFeatures: { globalReturn: true } } } }] : [])] : []),
   ];
 }
@@ -195,14 +231,14 @@ function eslintConfig(node = [], typed = { cwd: "", linted: [] }) {
 // from the page, no file of their own), so each is read with the globals and types the project declares (its web.d.ts),
 // and Node's own types where the config names them (@types/node, pinned beside it: "types": ["node"]). Each file by its
 // pattern under ESLint's folder (``cwd``).
-/** @type {any} */
+/** @type {unknown} */
 let typedProgram = null;
-/** @param {string} cwd @param {string[]} linted @param {Map<string, string>} pages @returns {any[]} */
+/** @param {string} cwd @param {string[]} linted @param {Map<string, string>} pages @returns {object[]} */
 function typedParsing(cwd, linted, pages) {
   if (!JOB.tsconfig) throw new Error("a standard that reads the scripts' types (js_promises, js_no_any) needs the project's jsconfig.json or tsconfig.json");
   if (!linted.length) return [];
   if (!typedProgram) {
-    const ts = typedFrom("typescript"), config = path.resolve(JOB.tsconfig);
+    const ts = cli.loaded(typedFrom, "typescript"), config = path.resolve(JOB.tsconfig);
     const parsed = ts.parseJsonConfigFileContent(ts.readConfigFile(config, ts.sys.readFile).config, ts.sys, path.dirname(config));
     /** @type {string[]} */
     let typeRoots = [];
@@ -210,10 +246,13 @@ function typedParsing(cwd, linted, pages) {
     const options = { ...parsed.options, ...(typeRoots.length ? { typeRoots } : {}) };
     const host = ts.createCompilerHost(options, true);
     const { getSourceFile, fileExists, readFile } = host;
-    host.getSourceFile = (/** @type {string} */ f, /** @type {any} */ how, /** @type {any[]} */ ...rest) => (pages.has(path.resolve(f)) ? ts.createSourceFile(f, pages.get(path.resolve(f)), how, true) : getSourceFile.call(host, f, how, ...rest));
+    host.getSourceFile = (/** @type {string} */ f, /** @type {unknown} */ how, /** @type {unknown[]} */ ...rest) => {
+      const code = pages.get(path.resolve(f));
+      return code === undefined ? getSourceFile.call(host, f, how, ...rest) : ts.createSourceFile(f, code, how, true);
+    };
     host.fileExists = (/** @type {string} */ f) => pages.has(path.resolve(f)) || fileExists.call(host, f);
     host.readFile = (/** @type {string} */ f) => pages.get(path.resolve(f)) ?? readFile.call(host, f);
-    typedProgram = ts.createProgram({ rootNames: [...new Set([...parsed.fileNames.map((/** @type {string} */ f) => path.resolve(f)), ...linted])], options, host });
+    typedProgram = ts.createProgram({ rootNames: [...new Set([...parsed.fileNames.map((f) => path.resolve(f)), ...linted])], options, host });
   }
   const parser = need("@typescript-eslint/parser");
   return [{ files: linted.map((f) => asPattern(cwd, f)), languageOptions: { parser, parserOptions: { programs: [typedProgram] } } }];
@@ -291,14 +330,56 @@ function pageScripts(html) {
   return out;
 }
 
+// The project's own flat config (``eslint_own``: its eslint.config.*), as ``eslint .`` runs it, with callboard's on top:
+// the standards that are on — each rule the project's config doesn't set for any file it lints, as over its package.json
+// settings — the rules mine and my standard set, and, on the scripts beside the pages, no feature a target lacks.
+// Each of the project's scripts its config targets is linted so; the scripts beside the pages it leaves out are still
+// linted as in a project with none.
+/** @param {Eslint} base @param {string[]} linted @param {string[]} web @param {string} cwd @returns {Promise<object[]>} */
+async function ownLayer(base, linted, web, cwd) {
+  const std = (JOB.standards || {}).eslint || {}, mine = JOB.settings.eslint || {};
+  /** @type {Set<string>} */
+  const theirs = new Set();
+  for (const f of linted) Object.keys(((await base.calculateConfigForFile(f)) || {}).rules || {}).forEach((r) => theirs.add(r));
+  const plugins = Object.fromEntries(Object.entries(/** @type {Record<string, string>} */ (std.plugins || {})).map(([prefix, pkg]) => [prefix, needAny(pkg)]));
+  const graceful = Object.keys(JOB.graceful || {}).filter((id) => id.startsWith("js.")).map((id) => id.slice(3));
+  const rules = { ...Object.fromEntries(Object.entries(std.rules || {}).filter(([r]) => !theirs.has(r))), ...(mine.rules || {}) };
+  const onWeb = web.filter((f) => linted.includes(f)).map((f) => asPattern(cwd, f));
+  return [
+    ...(Object.keys(plugins).length || Object.keys(rules).length ? [{ plugins, rules }] : []),
+    ...(!JOB.nocompat && onWeb.length ? [{ .../** @type {object} */ (need("eslint-plugin-compat").configs["flat/recommended"]), files: onWeb,
+      settings: { browserslistOpts: { path: JOB.packages }, lintAllEsApis: true, polyfills: graceful } }] : []),
+    ...(std.typed ? typedParsing(cwd, linted, /** @type {Map<string, string>} */ (new Map())) : []),
+  ];
+}
+
 async function eslint() {
   const { ESLint } = need("eslint");
   const files = filesOf(".js", ".mjs", ".cjs");
   const pages = JOB.inline ? filesOf(".html", ".htm") : [];
-  const given = byPath([...files, ...pages]);
+  const ownJob = JOB.eslint_own || null;
+  const ownGiven = byPath(ownJob ? ownJob.files : []);
+  /** @type {Eslint | null} */
+  let ownLinter = null;
+  /** @type {Set<string>} */
+  const ownLints = new Set();   // (the project's scripts its config targets: linted by it)
+  if (ownJob) {
+    const cwd = path.dirname(path.resolve(ownJob.config));
+    const base = new ESLint({ cwd, overrideConfigFile: ownJob.config });
+    for (const p of ownGiven.keys()) if (!await base.isPathIgnored(p)) ownLints.add(p);
+    const web = [...byPath(files).keys()];
+    ownLinter = new ESLint({ cwd, overrideConfigFile: ownJob.config, overrideConfig: await ownLayer(base, [...ownLints], web, cwd) });
+  }
+  const given = byPath([...files.filter((f) => !ownLints.has(fs.existsSync(f.path) ? fs.realpathSync(f.path) : f.path)), ...pages]);
   /** @type {Finding[]} */
   const found = [];
-  if (files.length || pages.length) {
+  for (const one of ownLints) {   // (the project's own config, with callboard's on top: each said as it's done)
+    for (const r of await /** @type {Eslint} */ (ownLinter).lintFiles([one])) {
+      for (const m of r.messages) found.push(finding(ownGiven.get(r.filePath), m.line, m.column, SEVERITY[m.severity] || "error", m.message, m.ruleId || ""));
+    }
+    seen(ownGiven.get(one));
+  }
+  if (given.size) {
     const paths = [...given.keys()];
     const scripts = paths.filter((p) => !/\.html?$/i.test(p));
     const cwd = common(paths);
@@ -312,16 +393,17 @@ async function eslint() {
     const own = [...scripts.map((p) => path.resolve(cwd, p)), ...pageCode.keys()];
     const typed = { cwd, linted: own, pages: pageCode };
     const linter = new ESLint({ cwd, overrideConfigFile: true, overrideConfig: eslintConfig(node, typed), errorOnUnmatchedPattern: true });
-    /** @type {any} */
+    /** @type {Eslint | null} */
     let modules = null;   // (a page's <script type="module">: read as a module, whatever the scripts' own settings say)
     for (const one of paths) {   // (a file at a time, the one linter: each said as it's done)
       const page = /\.html?$/i.test(one);
-      /** @type {any[]} */
+      /** @type {LintResult[]} */
       const results = [];
       if (!page) results.push(...await linter.lintFiles([one]));
       for (const [n, s] of (page ? pageScripts(fs.readFileSync(one, "utf8")) : []).entries()) {   // (each said as the page's: a name ESLint lints it under, as ``named``)
         if (s.module && !modules) modules = new ESLint({ cwd, overrideConfigFile: true, overrideConfig: [...eslintConfig([], typed), { languageOptions: { sourceType: "module" } }] });
-        results.push(...(await (s.module ? modules : linter).lintText(s.code, { filePath: named(one, n) })).map((/** @type {any} */ r) => ({ ...r, filePath: one })));
+        const by = s.module && modules ? modules : linter;
+        results.push(...(await by.lintText(s.code, { filePath: named(one, n) })).map((r) => ({ ...r, filePath: one })));
       }
       for (const r of results) {
         for (const m of r.messages) found.push(finding(given.get(r.filePath), m.line, m.column, SEVERITY[m.severity] || "error", m.message, m.ruleId || ""));
@@ -333,19 +415,35 @@ async function eslint() {
 }
 
 // ---------------------------------------------------------------- TypeScript
+// Whether a TypeScript config (or one it extends) builds incrementally: "incremental" or "composite" on. TypeScript 7
+// has no API to read it with, and takes --tsBuildInfoFile whatever the config says: there, always
+/** @param {string} config @returns {boolean} */
+function incremental(config) {
+  if (Number(versionOf("typescript").split(".")[0]) >= 7) return true;
+  try {
+    const ts = cli.loaded(from, "typescript");
+    const o = ts.parseJsonConfigFileContent(ts.readConfigFile(config, ts.sys.readFile).config, ts.sys, path.dirname(config)).options;
+    return !!(o.incremental || o.composite);
+  } catch {
+    return false;
+  }
+}
+
 // tsc on the project's jsconfig.json or tsconfig.json (checkJs: the scripts as they are, no build): what it finds in any
 // of the scripts it names counts, since they share their globals. With "inline", each page's own scripts are checked
 // with them, each on its own (a module of its own, so two pages' names never meet) and laid where it stands in the
 // page, so what tsc says is at the page's line and column. Node's own types ride beside TypeScript (@types/node, pinned
 // with it): a config that names them ("types": ["node"]) gets them.
 function typescript() {
+  const tsconfig = JOB.tsconfig;
+  if (!tsconfig) return { error: "TypeScript's check needs the project's jsconfig.json or tsconfig.json" };
   const tsc = path.join(path.dirname(from.resolve("typescript/package.json")), "bin", "tsc");
-  const base = path.dirname(JOB.tsconfig);
+  const base = path.dirname(tsconfig);
   /** @type {Map<string, string>} */
   const pages = new Map();
   /** @type {string[]} */
   const made = [];   // (a page's script, as tsc reads it -> the page; the scripts laid out)
-  let config = JOB.tsconfig, scratch = "";
+  let config = tsconfig, scratch = "";
   for (const page of JOB.inline ? filesOf(".html", ".htm").map((f) => path.resolve(f.path)) : []) {
     pageScripts(fs.readFileSync(page, "utf8")).forEach((s, n) => {
       if (!scratch) scratch = fs.mkdtempSync(path.join(require("os").tmpdir(), "webcheck-ts-"));
@@ -357,16 +455,21 @@ function typescript() {
   }
   if (scratch) {   // (the project's config, its scripts and settings as they are, with the pages' laid beside them)
     config = path.join(scratch, "tsconfig.json");
-    fs.writeFileSync(config, JSON.stringify({ extends: path.resolve(JOB.tsconfig), files: made }));
+    fs.writeFileSync(config, JSON.stringify({ extends: path.resolve(tsconfig), files: made }));
   }
   /** @type {string[]} */
   let types = [];
   try { types = ["--typeRoots", path.dirname(path.dirname(from.resolve("@types/node/package.json")))]; } catch { /* (not fetched with it) */ }
+  // (a config that builds incrementally keeps tsc's notes of its build in the project: --noEmit writes them too, so
+  // this run's go to a folder of its own, gone after — the project's next build reads only its own)
+  const notes = incremental(path.resolve(tsconfig)) ? fs.mkdtempSync(path.join(require("os").tmpdir(), "webcheck-tsinfo-")) : "";
   let got;
   try {
-    got = require("child_process").spawnSync(process.execPath, [tsc, "-p", config, "--noEmit", "--pretty", "false", ...types, ...((JOB.flags || {}).typescript || [])], { encoding: "utf8", cwd: base });
+    got = require("child_process").spawnSync(process.execPath, [tsc, "-p", config, "--noEmit", "--pretty", "false", ...types,
+      ...(notes ? ["--tsBuildInfoFile", path.join(notes, "tsbuildinfo")] : []), ...((JOB.flags || {}).typescript || [])], { encoding: "utf8", cwd: base });
   } finally {
     if (scratch) fs.rmSync(scratch, { recursive: true, force: true });
+    if (notes) fs.rmSync(notes, { recursive: true, force: true });
   }
   if (got.error) throw got.error;
   const shown = (/** @type {string} */ p) => {
@@ -397,9 +500,9 @@ function oldestTargets() {
   /** @type {Record<string, number>} */
   const oldest = {};
   for (const entry of need("browserslist")(JOB.targets)) {
-    const [name, version] = entry.split(" ");
+    const [name = "", version = ""] = entry.split(" ");
     const bcd = BCD_BROWSERS[name];
-    const v = parseFloat((version || "").split("-")[0] || "");
+    const v = parseFloat(version.split("-")[0] || "");
     if (bcd && !Number.isNaN(v) && !((oldest[bcd] ?? Infinity) <= v)) oldest[bcd] = v;
   }
   return oldest;
@@ -407,10 +510,10 @@ function oldestTargets() {
 
 // Which of the targets lack a feature (an element, an attribute, an input type): from its MDN support statements, a
 // version it's in (not behind a flag, not prefixed or under another name, not removed since) no newer than the oldest target.
-/** @param {any} compat @param {Record<string, number>} oldest @param {any} bcd @returns {string[]} */
+/** @param {BcdCompat | undefined} compat @param {Record<string, number>} oldest @param {Bcd} bcd @returns {string[]} */
 function lacking(compat, oldest, bcd) {
   if (!compat) return [];
-  const has = (/** @type {any} */ stmt, /** @type {number} */ v) => {
+  const has = (/** @type {BcdStatement | undefined} */ stmt, /** @type {number} */ v) => {
     if (!stmt || stmt.flags || stmt.prefix || stmt.alternative_name) return false;
     const added = stmt.version_added;
     if (added === true) return true;
@@ -421,8 +524,21 @@ function lacking(compat, oldest, bcd) {
   return Object.entries(oldest).filter(([b, v]) => {
     const support = compat.support[b];
     if (support === undefined) return false;  // (no data for it)
-    return !/** @type {any[]} */ ([]).concat(support).some((stmt) => has(stmt, v));
-  }).map(([b, v]) => `${bcd.browsers[b].name} ${v}`);
+    return !/** @type {BcdStatement[]} */ ([]).concat(support).some((stmt) => has(stmt, v));
+  }).map(([b, v]) => `${(bcd.browsers[b] || { name: b }).name} ${v}`);
+}
+
+// A feature of MDN's data by its path (html.elements.input.type_date), or undefined where it has none
+/** @param {BcdNode} bcd @param {string} id @returns {BcdNode | undefined} */
+function bcdAt(bcd, id) {
+  /** @type {BcdNode | undefined} */
+  let o = bcd;
+  for (const k of id.split(".")) {
+    const next = o[k];
+    if (!next || typeof next !== "object") return undefined;
+    o = /** @type {BcdNode} */ (next);
+  }
+  return o;
 }
 
 // html-validate's check of the pages against the targets: each element, attribute and input type in a version of every
@@ -435,20 +551,20 @@ function compatPlugin() {
   class Compat extends Rule {
     setup() {
       // a feature: its MDN path (as "graceful" names it) and data
-      const at = (/** @type {string} */ id) => /** @type {[string, any]} */ ([id, id.split(".").reduce((/** @type {any} */ o, k) => (o ? o[k] : undefined), bcd)]);
-      /** @param {any} node @param {string} what @param {[string, any]} feature @param {any} [location] */
+      const at = (/** @type {string} */ id) => /** @type {[string, BcdNode | undefined]} */ ([id, bcdAt(bcd, id)]);
+      /** @param {unknown} node @param {string} what @param {[string, BcdNode | undefined]} feature @param {unknown} [location] */
       const check = (node, what, [id, data], location) => {
         if (!data || graceful[id]) return;
         const missing = lacking(data.__compat, oldest, bcd);
         if (missing.length) this.report(node, `${what} isn't in ${missing.join(", ")} (${id})`, location);
       };
-      this.on("tag:start", (/** @type {any} */ event) => {
-        const el = event.target;
-        if (!el || !el.tagName) return;
-        const tag = el.tagName.toLowerCase();
+      this.on("tag:start", (event) => {
+        const el = event.target, name = el && el.tagName;
+        if (!el || !name) return;
+        const tag = name.toLowerCase();
         check(el, `<${tag}>`, at(bcd.html.elements[tag] ? `html.elements.${tag}` : `svg.elements.${tag}`));
       });
-      this.on("attr", (/** @type {any} */ event) => {
+      this.on("attr", (event) => {
         const el = event.target, key = String(event.key || "").toLowerCase();
         const tag = el && el.tagName ? el.tagName.toLowerCase() : "";
         const html = bcd.html.elements[tag];
@@ -456,7 +572,7 @@ function compatPlugin() {
         let id = html[key] ? `html.elements.${tag}.${key}` : `html.global_attributes.${key}`;
         const type = tag === "input" && key === "type" && event.value ? `type_${String(event.value).toLowerCase()}` : "";
         if (type && html[type]) id = `html.elements.input.${type}`;
-        check(el, `${tag}[${key}${type ? `=${event.value}` : ""}]`, at(id), event.keyLocation);
+        check(el, `${tag}[${key}${type ? `=${String(event.value)}` : ""}]`, at(id), event.keyLocation);
       });
     }
   }
@@ -496,16 +612,18 @@ const AS_WRITTEN = ["doctype-style", "attribute-boolean-style", "attribute-empty
 // paints painted, read by html-validate as the browser has the document then — the HTML a page's script makes, which no
 // file holds. A finding is the rule, the element (its selector: the drawn page's lines are the browser's, not the
 // project's) and the pages it's on, as axe-core's are.
-/** @param {any} hv @returns {Promise<{ findings: Finding[], error?: undefined } | { error: string, findings?: undefined }>} */
+/** @param {HtmlValidator} hv @returns {Promise<{ findings: Finding[], error?: undefined } | { error: string, findings?: undefined }>} */
 async function asDrawn(hv) {
+  /** @type {Map<string, { m: LintMessage, where: string[] }>} */
   const found = new Map();   // rule + element + message -> { m, where: [] }
-  const got = await drawEach(JOB.a11y || {}, async (/** @type {any} */ p, /** @type {string} */ label) => {
+  const got = await drawEach(JOB.a11y || {}, async (p, label) => {
     const html = await p.evaluate(() => { const d = globalThis.document; return (d.doctype ? `<!DOCTYPE ${d.doctype.name}>\n` : "") + d.documentElement.outerHTML; });
     const report = await hv.validateString(html, label);
     for (const r of report.results) for (const m of r.messages) {
       const key = `${m.ruleId}\t${m.selector || ""}\t${m.message}`;
-      if (!found.has(key)) found.set(key, { m, where: [] });
-      found.get(key).where.push(label);
+      let one = found.get(key);
+      if (!one) found.set(key, one = { m, where: [] });
+      one.where.push(label);
     }
   });
   if (got.error) return { error: got.error };
@@ -526,18 +644,20 @@ async function asDrawn(hv) {
 const IMPACT = { critical: "error", serious: "error", moderate: "warning", minor: "warning" };
 
 // (the template's: one way to start a page's server, for the page checks and axe-core alike)
-const startServer = (/** @type {string} */ name, /** @type {any} */ spec) => require(path.join(__dirname, "templates", "pagechecks", "pagechecks.js")).startServer(name, spec, JOB.root);
+/** @param {string} [file] @returns {PageChecks} */
+const pageChecks = (file) => /** @type {PageChecks} */ (cli.required(require, file || path.join(__dirname, "templates", "pagechecks", "pagechecks.js")));
+const startServer = (/** @type {string} */ name, /** @type {ServerSpec} */ spec) => pageChecks().startServer(name, spec, JOB.root);
 
 // axe-core's own options for a run, from the job's "axe" (callboard's layers: it has no settings file): the standard it
 // tests against (runOnly, by tag: a level takes in the ones under it) and the rules left out (each enabled: false)
 /** @type {Record<string, string[]>} */
 const AXE_TAGS = { wcag2a: ["wcag2a", "wcag21a"], wcag2aa: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"], wcag22aa: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] };
 function axeOptions() {
-  const said = JOB.axe || {}, tags = AXE_TAGS[said.standard];
+  const said = JOB.axe || {}, tags = said.standard ? AXE_TAGS[said.standard] : undefined;
   /** @type {{ runOnly?: { type: string, values: string[] }, rules?: Record<string, { enabled: boolean }> }} */
   const opts = {};
   if (tags) opts.runOnly = { type: "tag", values: tags };
-  if ((said.skip || []).length) opts.rules = Object.fromEntries(said.skip.map((/** @type {string} */ id) => [id, { enabled: false }]));
+  if (said.skip && said.skip.length) opts.rules = Object.fromEntries(said.skip.map((id) => [id, { enabled: false }]));
   return opts;
 }
 
@@ -546,18 +666,18 @@ function axeOptions() {
 // html-validate's pages as drawn read alike. A page that never shows its "wait_for" isn't visited: what's read of it
 // would only be a page not drawn yet, so the run says which pages didn't draw and that it didn't run. {"pages": how many
 // were visited} or {"error"}.
-/** @param {any} plan @param {(p: any, label: string) => Promise<void>} visit @returns {Promise<{ pages: number, error?: undefined } | { error: string, pages?: undefined }>} */
+/** @param {DrawPlan} plan @param {(p: Pw.Page, label: string) => Promise<void>} visit @returns {Promise<{ pages: number, error?: undefined } | { error: string, pages?: undefined }>} */
 async function drawEach(plan, visit) {
   // (Playwright from the job's "drawer" where the tool reading the pages isn't the one that draws them — html-validate's,
   // with the accessibility check's install — else the tool's own)
-  const { chromium } = JOB.drawer ? createRequire(path.join(JOB.drawer, "x.js"))("playwright") : need("playwright");
+  const { chromium } = JOB.drawer ? cli.loaded(createRequire(path.join(JOB.drawer, "x.js")), "playwright") : need("playwright");
   let browser;
   try {
     browser = await chromium.launch(JOB.chromium ? { executablePath: JOB.chromium } : {});
   } catch (e) {
     return { error: `Chromium won't start for Playwright ('npx --prefix ${JOB.drawer || JOB.packages} playwright install chromium', or CALLBOARD_CHROMIUM: a Chromium of this computer's): ${String(e instanceof Error ? e.message : e).split("\n")[0]}` };
   }
-  /** @type {Record<string, any>} */
+  /** @type {Record<string, { url: string, stop(): void }>} */
   const servers = {};
   let pages = 0;
   /** @type {string[]} */
@@ -565,7 +685,7 @@ async function drawEach(plan, visit) {
   try {
     for (const [name, spec] of Object.entries(plan.servers || {})) servers[name] = await startServer(name, spec);
     const jobs = plan.pages || [];
-    const one = async (/** @type {any} */ job) => {
+    const one = async (/** @type {PageJob} */ job) => {
       // bypassCSP: a page may forbid inline scripts, and what reads it (axe-core) is put in the page as one
       const ctx = await browser.newContext({ colorScheme: job.scheme === "dark" ? "dark" : "light", bypassCSP: true, viewport: { width: 1280, height: 900 } });
       try {
@@ -573,15 +693,16 @@ async function drawEach(plan, visit) {
           await ctx.addInitScript((/** @type {Record<string, string>} */ o) => { try { for (const [k, v] of Object.entries(o)) localStorage.setItem(k, v); } catch { /* none */ } }, job.storage);
         }
         const p = await ctx.newPage();
-        await p.goto(job.url || `${servers[job.server].url}${job.path}`);
+        const server = job.server ? servers[job.server] : undefined;
+        await p.goto(job.url || `${server ? server.url : ""}${job.path || ""}`);
         // the page drawn (slower on a busy machine), then what it paints on the next frames
         if (plan.wait_for && !(await p.waitForSelector(plan.wait_for, { timeout: 30000 }).then(() => true, () => false))) {
-          undrawn.push(job.label || job.url || job.path);
+          undrawn.push(job.label || job.url || job.path || "");
           part(pages + undrawn.length, jobs.length);
           return;
         }
         if (plan.settle) await p.waitForTimeout(plan.settle);
-        await visit(p, job.label || job.url || job.path);
+        await visit(p, job.label || job.url || job.path || "");
         pages++;
         part(pages + undrawn.length, jobs.length);   // (each page as it's drawn and read)
       } finally {
@@ -592,12 +713,12 @@ async function drawEach(plan, visit) {
     // for it to draw and settle; four where it doesn't say)
     const atOnce = Math.max(1, Math.floor(Number(JOB.workers)) || 4);
     let next = 0;
-    await Promise.all(Array.from({ length: Math.min(atOnce, jobs.length) }, async () => { while (next < jobs.length) await one(jobs[next++]); }));
+    await Promise.all(Array.from({ length: Math.min(atOnce, jobs.length) }, async () => { for (let j = jobs[next++]; j; j = jobs[next++]) await one(j); }));
   } finally {
     await browser.close();
     for (const s of Object.values(servers)) s.stop();
   }
-  if (undrawn.length) return { error: `${undrawn.length} of ${(plan.pages || []).length} pages never drew (no ${plan.wait_for} in 30 seconds: a busy computer, or a page that doesn't draw): ${shownPages(undrawn)}` };
+  if (undrawn.length) return { error: `${undrawn.length} of ${(plan.pages || []).length} pages never drew (no ${plan.wait_for || "page"} in 30 seconds: a busy computer, or a page that doesn't draw): ${shownPages(undrawn)}` };
   return { pages };
 }
 
@@ -609,12 +730,12 @@ const shownPages = (/** @type {string[]} */ where) => where.slice(0, 3).join(", 
 // <details>' summary), found the same way — opened in turn, what it opened checked (the element it controls, the
 // <details> it opens, else what appeared beside it), then closed again. At most OPENED_MOST a page. [[what, violations]]
 const OPENED_MOST = 40;
-/** @param {any} p @returns {Promise<Array<[string, { id: string, impact: string, help: string, nodes: string[] }[]]>>} */
+/** @param {Pw.Page} p @returns {Promise<Array<[string, { id: string, impact: string, help: string, nodes: string[] }[]]>>} */
 async function opened(p) {
-  const { inPage } = require(path.join(__dirname, "templates", "pagechecks", "pagechecks.js"));
+  const { inPage } = pageChecks();
   await p.evaluate(inPage, []);
   /** @type {Array<{ tag: string, w: string, k: string, n?: number }>} */
-  const closed = await p.evaluate(() => globalThis.__cb.list("toggle").filter((/** @type {any} */ f) => !globalThis.__cb.open(globalThis.__cb.find("toggle", f))));
+  const closed = await p.evaluate(() => globalThis.__cb.list("toggle").filter((f) => !globalThis.__cb.open(globalThis.__cb.find("toggle", f))));
   /** @type {Array<[string, { id: string, impact: string, help: string, nodes: string[] }[]]>} */
   const out = [];
   for (const f of closed.slice(0, OPENED_MOST)) {
@@ -643,7 +764,7 @@ async function axe() {
   const source = fs.readFileSync(from.resolve("axe-core/axe.min.js"), "utf8");
   /** @type {Map<string, { id: string, el: string, impact: string, help: string, where: string[] }>} */
   const found = new Map();   // rule + element -> { id, el, impact, help, where: [] }
-  const got = await drawEach(JOB.a11y || {}, async (/** @type {any} */ p, /** @type {string} */ label) => {
+  const got = await drawEach(JOB.a11y || {}, async (p, label) => {
     await p.addScriptTag({ content: source });
     // (run in the page, not here: what it reads is the page's, through globalThis)
     /** @type {{ id: string, impact: string, help: string, nodes: string[] }[]} */
@@ -671,12 +792,12 @@ async function axe() {
 // pagechecks/pagechecks.js): what a project keeps a copy of (its own tests run it), run here on the
 // job's "a11y" pages too, for a project that has no copy (someone else's: what a person's standard holds them to there)
 async function probes() {
-  const { run } = require(JOB.template || path.join(__dirname, "templates", "pagechecks", "pagechecks.js"));
+  const { run } = pageChecks(JOB.template);
   const got = await run(JOB.a11y || {}, { root: JOB.root, skip: JOB.skip, chromium: JOB.chromium, playwright: need("playwright") });
-  return got.error ? got : { version: versionOf("playwright"), pages: got.pages, findings: got.findings.map((/** @type {any} */ f) => ({ path: "", line: 0, col: 0, ...f })) };
+  return got.error ? got : { version: versionOf("playwright"), pages: got.pages, findings: (got.findings || []).map((f) => ({ path: "", line: 0, col: 0, ...f })) };
 }
 
-/** @type {Record<string, () => any>} */
+/** @type {Record<string, () => unknown>} */
 const TOOLS = { stylelint, eslint, typescript, htmlvalidate, axe, pages: probes };
 
 async function main() {
@@ -685,7 +806,7 @@ async function main() {
     console.error(`usage: node webcheck.js <${Object.keys(TOOLS).join("|")}> <job.json>`);
     return 2;
   }
-  JOB = JSON.parse(fs.readFileSync(JOB_FILE, "utf8"));
+  JOB = /** @type {Job} */ (cli.readJson(JOB_FILE));
   JOB.settings = JOB.settings || {};
   from = createRequire(path.join(JOB.packages, "x.js"));
   typedFrom = createRequire(path.join(JOB.typed || JOB.packages, "x.js"));
@@ -693,14 +814,17 @@ async function main() {
   // Browserslist looks at first.
   // (several layers name the targets: the browsers of each, together — said one by one, so no layer's "not" takes
   // another's away)
-  if ((JOB.layers || []).length) {
+  const layers = JOB.layers || [];
+  if (layers.length) {
+    /** @type {Set<string>} */
     const all = new Set();
     try {
-      for (const queries of JOB.layers) for (const b of need("browserslist")(queries, { path: JOB.packages })) all.add(b);
+      for (const queries of layers) for (const b of need("browserslist")(queries, { path: JOB.packages })) all.add(b);
       JOB.targets = [...all].sort();
     } catch { /* (a tool that never reads the targets, installed without Browserslist: TypeScript) */ }
   }
   process.env.BROWSERSLIST = JOB.targets.join(", ");
+  /** @type {unknown} */
   let got;
   try {
     got = await tool();
@@ -711,4 +835,4 @@ async function main() {
   return 0;
 }
 
-if (require.main === module) main().then((code) => { process.exitCode = code; }, (e) => { console.error(e.message || e); process.exitCode = 2; });
+if (require.main === module) main().then((code) => { process.exitCode = code; }, (/** @type {unknown} */ e) => { console.error(e instanceof Error ? e.message : e); process.exitCode = 2; });

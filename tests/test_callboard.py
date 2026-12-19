@@ -78,6 +78,14 @@ def bare_env() -> dict[str, str]:
         "CALLBOARD_STANDARD": os.environ["CALLBOARD_STANDARD"], "CALLBOARD_MYSTANDARDS": ""}
 
 
+def own_cache(cache: str, folder: str) -> str:
+    """The folder callboard keeps ``folder``'s own results in, under the cache folder ``cache`` (its XDG_CACHE_HOME):
+    worked out afresh, as the project's git history now stands (callboard/home.py's cache)."""
+    from callboard import home
+    home._IDS.pop(os.path.realpath(folder), None)
+    return os.path.join(cache, "callboard", "projects", home.project_id(folder))
+
+
 def tearDownModule():
     shutil.rmtree(_TMP_BASE, ignore_errors=True)
 
@@ -3293,6 +3301,28 @@ class PolicyTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {"CALLBOARD_GATE": "push"}):
                 self.assertEqual(policy.find_file(alone), "")
 
+    def test_an_integration_with_no_gate_of_its_own_is_held_to_the_baseline(self):
+        """An integration with no gate table (the local file alone, its integrations brought by my standard) runs at
+        the dev gate all the same, and the project's own rules hold it there, as the Integrations page shows them: a
+        failing npm test fails the Unit Tests block, never "Passed" beside "1 failed"."""
+        import json
+
+        from callboard import policy, unittests
+        alone = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        with open(os.path.join(alone, "package.json"), "w", encoding="utf-8") as fh:
+            json.dump({"scripts": {"test": "mocha"}}, fh)
+        with open(os.path.join(alone, policy.LOCAL), "w", encoding="utf-8") as fh:
+            fh.write('[integrations.unit]\ntitle = "Unit Tests"\nkind = "tests"\ncmd = "callboard tool unittests"\n')
+        with mock.patch.dict(os.environ, {"CALLBOARD_GATE": "", "GITHUB_ACTIONS": "", "CALLBOARD_LOCAL": "", "CALLBOARD_STANDARD": os.path.join(alone, "none.toml")}):
+            cfg = policy.Config(policy.find_file(alone))
+            self.assertTrue(cfg.local_only)
+            self.assertEqual(cfg.gates_of("unit"), [])
+            self.assertEqual(cfg.baseline("unit"), {"failures": "fail"})
+            held = cfg.rules("unit", policy.Context())
+            self.assertEqual(held.level("failures"), "fail")
+            self.assertEqual(unittests.verdict(held, 1, 0, 0)[0], policy.FAIL)   # (one failed test: the block fails)
+            self.assertEqual(unittests.verdict(held, 0, 0, 0)[0], 0)
+
 
 def _call_args(text: str, at: int) -> list[str]:
     """The top-level arguments of the call in ``text`` whose "(" is at ``at``, however many lines it runs over (what's
@@ -6286,7 +6316,7 @@ class InstallTests(unittest.TestCase):
             self.assertEqual((home.setting("package", root), home.cache(root)), ("pkg", os.path.dirname(made)))
             self.assertEqual(home.cache(root, own=False), os.path.join(cache, "callboard"))   # (the tools: fetched once)
             other = self.repo(**{"tests__test_b.py": ""})
-            self.assertEqual((home.setting("package", other), home.cache(other)), ("", os.path.join(cache, "callboard")))   # (another project's)
+            self.assertEqual((home.setting("package", other), os.path.dirname(home.cache(other))), ("", os.path.join(cache, "callboard", "projects")))   # (another project's: its own)
 
     def test_what_a_project_has_is_found(self):
         from callboard import install
@@ -6398,7 +6428,7 @@ class GuestModeTests(unittest.TestCase):
                 out.add(spec["id"])
                 continue
             for name in tools:
-                if name == "typescript" and not files & {"jsconfig.json", "tsconfig.json"}:
+                if name == "typescript" and not any(policy.is_tsconfig(f) for f in files):
                     continue   # (callboard/webcheck.py runs TypeScript only where the project keeps one of those)
                 if rules.on(name, root):
                     out.add(f"{spec['id']}:{name}")
@@ -7647,6 +7677,31 @@ class CoverageTests(unittest.TestCase):
             ("dionysus/new.py", 2, "fail", "unedited_each_file", "50.0% of its lines run: the unedited code's lowest file had 75.0% (not run: 2)")])
         self.assertEqual((lines.facts, each.facts), (["every line 80.0% → 50.0% (before: abcdef1)"], ["lowest file 75.0% → 50.0%", "2 files under their own"]))
 
+    def test_baseline_says_why_the_unedited_code_has_no_number_yet(self):
+        """No number kept for the code before the edits: Baseline says why — no coverage saved yet (its first run), the
+        tests failing (a failed run keeps none), a language's tests that saved none and why, no commit, or that Coverage
+        measures it on its next run — never the same words for all of them."""
+        from callboard import baseline, unedited
+        root = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        cache = os.path.join(root, ".cache-here")
+        with mock.patch.dict(os.environ, {"CALLBOARD_CACHE": cache}), mock.patch.object(unedited, "newest", return_value=None):
+            self.assertEqual(baseline.unedited_said(root), ("measured on the first run",) * 2)
+            _write(cache, "coverage-node.json", json.dumps({"tests": "failed", "files": {}}))
+            self.assertEqual(baseline.unedited_said(root)[0], "not yet: the tests failed on their last run, and a failed run keeps no coverage")
+            _write(cache, "coverage-node.json", json.dumps({"tests": "passed", "files": {}, "why": "nyc saved no report"}))
+            self.assertEqual(baseline.unedited_said(root)[0], "not yet: nyc saved no report")
+            _write(cache, "coverage-node.json", json.dumps({"tests": "passed", "files": {"a.js": {"code": [1], "ran": [1]}}}))
+            self.assertEqual(baseline.unedited_said(root)[0], "not yet: there's no commit to measure the code before the edits on")
+            _git_in(root, "init", "-q")
+            _write(root, "a.js", "x\n")
+            _git_in(root, "add", "a.js")
+            _git_in(root, "commit", "-qm", "one")
+            head = _git_in(root, "rev-parse", "HEAD").strip()
+            with mock.patch.object(unedited, "head", return_value=head):
+                self.assertEqual(baseline.unedited_said(root)[1], f"not yet: Coverage runs the tests on {head[:7]}, the code before the edits, on its next run")
+        page = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
+        self.assertIn('vs.unset && /^measured/.test(vs.source || "") ? "after its first run" : vs.source || ""', page)   # (the page says the reason as it's given)
+
     def test_the_unedited_code_is_kept_once_and_found_from_the_edits(self):
         import subprocess
 
@@ -7975,7 +8030,7 @@ class UnitTestsToolTests(unittest.TestCase):
         with open(os.path.join(folder, "pkg", "m.py"), "w", encoding="utf-8") as fh:
             fh.write("def used():\n    return 1\n\n\ndef unused():\n    return 2\n")
         cache = os.path.join(folder, "cache")
-        saved = os.path.join(cache, "callboard", "coverage.json")
+        saved = os.path.join(own_cache(cache, folder), "coverage.json")
         env = bare_env()
         env["XDG_CACHE_HOME"] = cache
 
@@ -8016,7 +8071,7 @@ class UnitTestsToolTests(unittest.TestCase):
         self.assertIn("1 test not run: no_such_package_here not on this computer ('callboard install-missing' puts it here)", got.stdout)
         self.assertRegex(got.stdout.rstrip().splitlines()[-1], r"^2 skipped · 1 passed · 0 failed · 0 warnings · 3 total · Python \S+ · 1 test needs no_such_package_here")   # (a skip ends as run, counted as skipped: never as passed)
         from callboard.needs import saved_name
-        with open(os.path.join(cache, "callboard", "needs", saved_name(folder)), encoding="utf-8") as fh:   # (the project's own record)
+        with open(os.path.join(own_cache(cache, folder), "needs", saved_name(folder)), encoding="utf-8") as fh:   # (the project's own record)
             self.assertEqual(json.load(fh)["missing"], [{"what": "no_such_package_here", "kind": "package", "tests": ["T.test_b"]}])
         with open(os.path.join(folder, "callboard.toml"), "w", encoding="utf-8") as fh:
             fh.write(unset)   # (not set: no config says so, and nothing in the project does — it holds nothing)
@@ -8104,9 +8159,9 @@ class UnitTestsToolTests(unittest.TestCase):
         got = subprocess.run([sys.executable, os.path.join(DEVLIB, "unittests.py")], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
         self.assertRegex(got.stdout.rstrip().splitlines()[-1], r"^6 passed · 0 failed · 0 warnings · 6 total · Python \S+ \(\d+ s, 3 workers\)$")
-        with open(os.path.join(cache, "callboard", "coverage.json"), encoding="utf-8") as fh:
+        with open(os.path.join(own_cache(cache, folder), "coverage.json"), encoding="utf-8") as fh:
             self.assertEqual(json.load(fh)["hit"], {os.path.join("pkg", "m.py"): [1, 2]})   # (every worker's, merged)
-        with open(os.path.join(cache, "callboard", "test-times.json"), encoding="utf-8") as fh:
+        with open(os.path.join(own_cache(cache, folder), "test-times.json"), encoding="utf-8") as fh:
             self.assertEqual(sorted(json.load(fh)), [f"test_x.T{c}.test_{t}" for c in "ABC" for t in "ab"])   # (every test's time, for the next run's order)
         self.assertEqual([x for x in os.listdir(tempfile.gettempdir()) if x.startswith("callboard-queue-")], [])   # (the queue gone with the run)
         got = subprocess.run([sys.executable, os.path.join(DEVLIB, "unittests.py"), "--workers", "1"], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
@@ -8158,14 +8213,14 @@ class UnitTestsToolTests(unittest.TestCase):
         got = run()
         self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
         self.assertRegex(got.stdout.rstrip().splitlines()[-1], r"^6 passed · 1 failed · 0 warnings · 7 total")
-        os.unlink(os.path.join(cache, "callboard", "coverage.json"))
+        os.unlink(os.path.join(own_cache(cache, folder), "coverage.json"))
         got = run("--exclude", "TB", "--exclude=TC")
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
         self.assertRegex(got.stdout.rstrip().splitlines()[-1], r"^3 passed · 0 failed · 0 warnings · 3 total")
-        self.assertFalse(os.path.exists(os.path.join(cache, "callboard", "coverage.json")))   # (not asked: none saved)
+        self.assertFalse(os.path.exists(os.path.join(own_cache(cache, folder), "coverage.json")))   # (not asked: none saved)
         got = run("--coverage", "--exclude", "TB", "--exclude=TC")
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
-        with open(os.path.join(cache, "callboard", "coverage.json"), encoding="utf-8") as fh:
+        with open(os.path.join(own_cache(cache, folder), "coverage.json"), encoding="utf-8") as fh:
             self.assertEqual(json.load(fh)["hit"], {os.path.join("pkg", "m.py"): [1, 2]})   # (the whole suite, as this run has it: its coverage saved)
         got = run("--exclude", "TB", "--workers", "2")
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
@@ -8299,7 +8354,7 @@ class UnitTestsToolTests(unittest.TestCase):
         got = subprocess.run([sys.executable, os.path.join(DEVLIB, "unittests.py"), "--workers", "3"], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
         self.assertRegex(got.stdout.rstrip().splitlines()[-1], r"^9 passed · 0 failed · 0 warnings · 9 total · Python \S+ · pytest \S+ \(\d+ s, 3 workers\)$")
-        with open(os.path.join(cache, "callboard", "test-times.json"), encoding="utf-8") as fh:
+        with open(os.path.join(own_cache(cache, folder), "test-times.json"), encoding="utf-8") as fh:
             self.assertEqual(sorted(json.load(fh)), ["tests/test_x.py", *(f"tests/test_x.py::Test{c}" for c in "ABCD")])
 
     @needs(package="pytest")   # (callboard needs nothing from PyPI: its tests do, pyproject.toml's dev group)
@@ -8788,6 +8843,45 @@ class WebCheckTests(unittest.TestCase):
             self.assertEqual(webcheck.package_folder(None), ".")   # (the root's own first)
         self.assertEqual(webcheck.package_json(""), {})
 
+    def test_the_projects_own_eslint_and_typescript_configs_are_found(self):
+        """ESLint's flat config (eslint.config.mjs…), the package folder's before the root's, with every script of the
+        project's for it (never a minified copy); the TypeScript config [dhtml] tsconfig names, else a jsconfig.json or
+        tsconfig.json, else the one the package.json's own scripts build with (tsc -p)."""
+        from callboard import checks, webcheck
+        folder = self.project(**{"eslint.config.mjs": "export default [];\n", "server__a.js": "", "server__b.cjs": "", "lib__x.min.js": "",
+                                 "tsconfig.server.json": "{}", "dev__tsconfig.build.json": "{}"})
+        with mock.patch.object(webcheck, "ROOT", folder), mock.patch.object(checks, "ROOT", folder):
+            own = webcheck.own_eslint("") or {}
+            self.assertEqual((own.get("config"), [f["as"] for f in own.get("files") or []]), (os.path.join(folder, "eslint.config.mjs"), ["eslint.config.mjs", "server/a.js", "server/b.cjs"]))
+            _write(folder, "dev/eslint.config.js", "module.exports = [];\n")
+            self.assertEqual(webcheck.eslint_config("dev"), os.path.join(folder, "dev", "eslint.config.js"))   # (the package folder's first)
+            os.unlink(os.path.join(folder, "eslint.config.mjs"))
+            self.assertIsNone(webcheck.own_eslint(""))
+            # TypeScript's: named, else found, else the one the package.json's scripts build with
+            self.assertEqual(webcheck.tsconfig("", "tsconfig.server.json"), os.path.join(folder, "tsconfig.server.json"))
+            self.assertEqual(webcheck.tsconfig("", "no-such.json"), "")
+            scripts = {"scripts": {"build:server": "tsc -p tsconfig.server.json", "watch": "nodemon --exec \"npm run build:server && node x\""}}
+            self.assertEqual(webcheck.tsconfig("", "", scripts), os.path.join(folder, "tsconfig.server.json"))
+            self.assertEqual(webcheck.tsconfig("dev", "", {"scripts": {"b": "tsc --project=tsconfig.build.json"}}), os.path.join(folder, "dev", "tsconfig.build.json"))
+            self.assertEqual(webcheck.tsconfig("", "", {"scripts": {"b": "tsc -p missing.json"}}), os.path.join(folder, "tsconfig.server.json"))   # (the one config named for what it builds)
+            _write(folder, "tsconfig.client.json", "{}")
+            self.assertEqual(webcheck.tsconfig("", "", {}), "")   # (two of them: which is the scripts' isn't known)
+            _write(folder, "tsconfig.json", "{}")
+            self.assertEqual(webcheck.tsconfig("", "", scripts), os.path.join(folder, ".", "tsconfig.json"))   # (a tsconfig.json first)
+
+    def test_a_projects_own_eslint_gets_what_callboard_lays_over_it_from_callboards(self):
+        """A project that installs ESLint itself runs its own, with ESLint's presets and the plugins callboard lays over it
+        from callboard's install at its pin (``beside``), where the project's install hasn't them."""
+        from callboard import checks, webcheck
+        job = {"package": {"devDependencies": {"eslint": "^10"}}, "standards": {}}
+        with mock.patch.object(checks, "packages", return_value=("/cache/eslint", "")), mock.patch.object(webcheck, "tool_run") as ran:
+            webcheck.eslint(job)
+            self.assertEqual(ran.call_args[0][1]["beside"], "/cache/eslint")
+            webcheck.eslint({"package": {}, "standards": {}})
+            self.assertNotIn("beside", ran.call_args[0][1])   # (callboard's own ESLint: everything is beside it already)
+        harness = _read(os.path.join(DEVLIB, "webcheck.js"), encoding="utf-8")
+        self.assertIn("cli.required(createRequire(path.join(JOB.beside, \"x.js\")), name)", harness)
+
     def test_findings_are_said_as_every_check_says_them(self):
         """What callboard/webcheck.js prints, as findings: a file's by its line, one with no file (a page as the app draws
         it, an accessibility finding) by its message; a severity it doesn't know is an error."""
@@ -9011,6 +9105,49 @@ class WebCheckTests(unittest.TestCase):
             said = ("ESLint no-promise-executor-return", "ESLint regexp/no-obscure-range")
             for what in said:
                 (self.assertIn if on else self.assertNotIn)(what, got.stdout, got.stdout + got.stderr)
+
+    def test_a_projects_own_eslint_config_is_run_with_the_standards_on_top(self):
+        """A project with its own ESLint flat config (eslint.config.mjs): ESLint lints every script that config targets
+        (not only the ones beside the pages), with its rules as it sets them — one it turns off stays off — and the
+        standards that are on laid over it where it sets nothing; a script it ignores is left alone, unless it's beside a
+        page, where it's linted as in a project with no config of its own."""
+        from callboard import checks
+        needs(command="node")()
+        toml = ('[config]\nversion = 2\n\n[integrations.dhtml]\ntitle = "DHTML"\nkind = "checks"\ncmd = "callboard tool webcheck"\n\n'
+                '[dhtml]\njs_likely_bugs = true\nhtmlvalidate = false\nstylelint = false\ntypescript = false\n\n[dhtml.dev]\nerrors = "fail"\nwarnings = "warn"\ninformation = "info"\n')
+        config = ('export default [\n  { ignores: ["vendor/**"] },\n  { files: ["server/**/*.js"], languageOptions: { sourceType: "commonjs" },\n'
+                  '    rules: { "no-var": "error", "no-promise-executor-return": "off" } }\n]\n')
+        page = '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>T</title></head><body><p>hi</p></body></html>\n'
+        folder = self.project(**{"callboard.toml": toml, "eslint.config.mjs": config,
+                                 "server__app.js": "var a = 1;\nglobalThis.w = () => new Promise((ok) => ok(a));\n",
+                                 "tools__build.js": 'globalThis.t = (s) => s.replace(/[^!-\uffff]+/g, "");\n',
+                                 "vendor__index.html": page, "vendor__lib.js": "globalThis.w = () => new Promise((ok) => ok(1));\n"})
+        cache = os.path.join(checks.home.cache(folder), "tools")
+        needs(tool="eslint", cache=cache)()
+        got = subprocess.run([sys.executable, os.path.join(DEVLIB, "webcheck.py"), "--only", "eslint"], cwd=folder, capture_output=True, text=True, timeout=300,
+                             env={k: v for k, v in os.environ.items() if not k.startswith("CALLBOARD_")} | {"CALLBOARD_CONFIG": os.path.join(folder, "callboard.toml")})
+        said = sorted(re.findall(r"(\S+\.js):(\d+):\d+ - \w+: .*\(ESLint ([\w/-]+)\)", got.stdout))
+        self.assertEqual(said, [("server/app.js", "1", "no-var"),   # (the project's own rule; the one it turns off stays off)
+                                ("tools/build.js", "1", "regexp/no-obscure-range"),   # (a script no page has: the project's config targets it, the standard on top)
+                                ("vendor/lib.js", "1", "no-promise-executor-return")],   # (ignored by its config, but beside a page: callboard's own)
+                         got.stdout + got.stderr)
+
+    def test_typescripts_check_leaves_an_incremental_builds_notes_alone(self):
+        """A TypeScript config that builds incrementally (tsc keeps notes of its build: tsBuildInfoFile): the check, run
+        with --noEmit, writes none of its own there, so the project's next build reads only its own."""
+        from callboard import checks
+        needs(command="node")()
+        toml = ('[config]\nversion = 2\n\n[integrations.dhtml]\ntitle = "DHTML"\nkind = "checks"\ncmd = "callboard tool webcheck"\n\n'
+                '[dhtml]\ntsconfig = "tsconfig.server.json"\n\n[dhtml.dev]\nerrors = "fail"\nwarnings = "warn"\ninformation = "info"\n')
+        ts = ('{"compilerOptions": {"allowJs": true, "checkJs": true, "strict": true, "outDir": "out", "incremental": true, "tsBuildInfoFile": "out/.tsbuildinfo"},'
+              ' "include": ["server/*.js"]}\n')
+        folder = self.project(**{"callboard.toml": toml, "tsconfig.server.json": ts, "server__a.js": "const n = 1;\nn.push(2);\n"})
+        cache = os.path.join(checks.home.cache(folder), "tools")
+        needs(tool="typescript", cache=cache)()
+        got = subprocess.run([sys.executable, os.path.join(DEVLIB, "webcheck.py"), "--only", "typescript"], cwd=folder, capture_output=True, text=True, timeout=300,
+                             env={k: v for k, v in os.environ.items() if not k.startswith("CALLBOARD_")} | {"CALLBOARD_CONFIG": os.path.join(folder, "callboard.toml")})
+        self.assertRegex(got.stdout, r"server/a\.js:2:3 - error: .*\(TypeScript TS2339\)", got.stdout + got.stderr)
+        self.assertFalse(os.path.exists(os.path.join(folder, "out")), os.listdir(folder))
 
     def test_a_promise_nobody_waits_for_is_said_where_js_promises_is_on(self):
         """[dhtml] js_promises (standards.toml's, a toggle of DHTML's): ESLint, with typescript-eslint's parser and plugin
@@ -9291,12 +9428,12 @@ class EnvironmentTests(unittest.TestCase):
         folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
         from callboard.needs import saved_name
         cache = os.path.join(folder, "cache")
-        os.makedirs(os.path.join(cache, "callboard", "needs"))
+        os.makedirs(os.path.join(own_cache(cache, folder), "needs"))
         files = {"pyproject.toml": pyproject,
                  "callboard.toml": '[config]\nversion = 2\n\n[integrations.env]\ntitle = "Environment"\nkind = "checks"\ncmd = "callboard tool envcheck"\n\n'
                                    '[integrations.web]\ntitle = "Web"\nkind = "checks"\ncmd = "true"\nrequires = ["no-such-command-here"]\n\n'
                                    '[env.dev]\nerrors = "fail"\nwarnings = "warn"\ninformation = "info"\n',
-                 os.path.join("cache", "callboard", "needs", saved_name(folder)): json.dumps({"missing": [{"what": "json", "kind": "package", "tests": ["T.test_here"]},
+                 os.path.join(own_cache(cache, folder), "needs", saved_name(folder)): json.dumps({"missing": [{"what": "json", "kind": "package", "tests": ["T.test_here"]},
                                                                                          {"what": "no_such_package_here", "kind": "package", "tests": ["T.test_a", "T.test_b"]}]})}
         for rel, text in files.items():
             with open(os.path.join(folder, rel), "w", encoding="utf-8") as fh:
@@ -9348,7 +9485,7 @@ class EnvironmentTests(unittest.TestCase):
             toml = fh.read()
         with open(os.path.join(folder, "callboard.toml"), "w", encoding="utf-8") as fh:
             fh.write(toml.replace('requires = ["no-such-command-here"]\n', ""))
-        needs_dir = os.path.join(folder, "cache", "callboard", "needs")
+        needs_dir = os.path.join(own_cache(os.path.join(folder, "cache"), folder), "needs")
         os.replace(os.path.join(needs_dir, saved_name(folder)), os.path.join(needs_dir, saved_name(folder + "-other")))   # (another project's)
         run = [sys.executable, os.path.join(DEVLIB, "setup.py"), "--dry-run"]
         got = subprocess.run(run, cwd=folder, env=env, capture_output=True, text=True, timeout=120)
@@ -9461,7 +9598,7 @@ class EnvironmentTests(unittest.TestCase):
 
         from callboard.needs import saved_name
         folder, env = self.project("")
-        with open(os.path.join(folder, "cache", "callboard", "needs", saved_name(folder)), "w", encoding="utf-8") as fh:
+        with open(os.path.join(own_cache(os.path.join(folder, "cache"), folder), "needs", saved_name(folder)), "w", encoding="utf-8") as fh:
             json.dump({"missing": [{"what": "luacheck", "kind": "tool", "tests": ["T.test_lua"]}]}, fh)
         bin_ = os.path.join(folder, "bin")
         os.makedirs(bin_)
@@ -9610,7 +9747,7 @@ class StandardsTests(unittest.TestCase):
                 self.assertTrue(st["check"] == "pep561" or callable(getattr(standards, st["check"], None)), key)
             s = checks.SCHEMA.settings[key]
             self.assertEqual((s.kind, s.tool, s.on), ("toggle", "typecheck", bool(st.get("on"))), key)
-        self.assertEqual([k for k, st in cat.items() if st.get("on")], ["pep8", "pep257", "pep585", "pep621", "pep440", "pep508", "pep723"])
+        self.assertEqual([k for k, st in cat.items() if st.get("on")], ["pep8", "pep257", "pep585", "pep621", "pep440", "pep508", "pep723", "editorconfig"])
         for key in standards.LINTERS:
             s = checks.SCHEMA.settings[key]
             self.assertEqual((s.kind, s.tool, s.found), ("toggle", "typecheck", key), key)
@@ -9875,6 +10012,9 @@ class CatalogTests(unittest.TestCase):
         ev = install.evidence(repo)["dhtml"]
         self.assertEqual([(x["what"], x["from"], x["option"]) for x in ev],
                          [("CSS", "1 stylesheet", "stylelint"), ("JavaScript", "1 script beside the pages", "eslint"), ("HTML", "1 page", "htmlvalidate")])
+        # a project with its own ESLint config: its scripts are ESLint's, every one, page or no page
+        own = self.project(self.BASE, **{"eslint.config.mjs": "export default [];\n", "server__a.js": "", "server__b.cjs": ""})
+        self.assertEqual([(x["what"], x["from"], x["option"]) for x in install.evidence(own)["dhtml"]], [("JavaScript", "eslint.config.mjs · 3 scripts", "eslint")])
         found = next(d for d in install.detect(repo) if d["catalog"] == "dhtml")
         self.assertEqual((found["id"], found["kind"], found["cmd"], found["requires"]), ("dhtml", "checks", "callboard tool webcheck", ["node", "npm"]))
         pins = catalog.tool_pins(repo)
@@ -9916,7 +10056,7 @@ class CatalogTests(unittest.TestCase):
         # the tools Python Validation runs: their pins, and each one's toggle (pyright and Ruff on unless set, mypy off)
         self.assertEqual([(t["id"], t["option"], t["default"]) for t in got["types"]["tools"]],
                          [("pyright", "pyright", True), ("ruff", "ruff", True), ("mypy", "mypy", False), ("govet", "govet", False), ("gosec", "gosec", False),
-                      *[(t, t, False) for t in ("flake8", "pylint", "black", "isort", "pydocstyle", "bandit", "pmd", "ktlint", "dotnetformat", "rubocop", "phplint", "clippy", "swiftformat", "clangtidy", "perlwarn", "luacheck")]])   # (go vet: on with a go.mod; the linters where kept; each language's where its tests are)
+                      *[(t, t, False) for t in ("flake8", "pylint", "black", "isort", "pydocstyle", "bandit", "pmd", "ktlint", "dotnetformat", "rubocop", "phplint", "clippy", "swiftformat", "clangtidy", "perlwarn", "luacheck", "prettier")]])   # (go vet: on with a go.mod; the linters where kept; each language's where its tests are)
         self.assertEqual([t["option"] for t in got["catalog:build"]["tools"]], ["", "", ""])   # (always run: no toggle)
         # Unit Tests' runners: a toggle each, on where the project has tests in that language; one whose toolchain isn't here, said
         with mock.patch.object(shutil, "which", lambda n: None if n == "go" else "/bin/" + n):
@@ -10072,7 +10212,8 @@ class CatalogTests(unittest.TestCase):
             self.assertEqual(got["types"]["to_fetch"], ["pyright", "Ruff"])   # (mypy off: not fetched, not said; go vet comes with Go)
             self.assertEqual([(t["id"], t["fetched"]) for t in got["types"]["tools"]], [("pyright", False), ("ruff", False), ("mypy", False), ("govet", True), ("gosec", False),
                           *[(t, False) for t in ("flake8", "pylint", "black", "isort", "pydocstyle", "bandit")],
-                          *[(t, t in checks.TOOLCHAIN) for t in ("pmd", "ktlint", "dotnetformat", "rubocop", "phplint", "clippy", "swiftformat", "clangtidy", "perlwarn", "luacheck")]])   # (a toolchain's own: always here)
+                          *[(t, t in checks.TOOLCHAIN) for t in ("pmd", "ktlint", "dotnetformat", "rubocop", "phplint", "clippy", "swiftformat", "clangtidy", "perlwarn", "luacheck")],
+                  ("prettier", False)])   # (a toolchain's own: always here)
             # (only a tool with something here to run on: no shell script, workflow or Dockerfile, nothing waits; with a
             # script, ShellCheck alone — not ticked yet, said all the same — and the others' rows say they're not needed here)
             self.assertEqual(got["catalog:build"]["to_fetch"], [])
@@ -10449,10 +10590,10 @@ class CatalogTests(unittest.TestCase):
                              {"gosec", "govet", "rubocop", "luacheck", "clangtidy", "ktlint", "pmd", "clippy", "dotnetformat", "phplint", "perlwarn", "swiftformat"})
             self.assertIn("for Go: this project has none", why["gosec"])
             # the Python linters and the standards can be, but a typed package's check (no py.typed) and the requirements' (none here)
-            self.assertEqual([n for n in ("pyright", "ruff", "mypy", "flake8", "pylint", "black", "isort", "pydocstyle", "bandit", *standards.catalog("typecheck")) if why[n]], ["pep508", "pep561"])
+            self.assertEqual([n for n in ("pyright", "ruff", "mypy", "flake8", "pylint", "black", "isort", "pydocstyle", "bandit", *standards.catalog("typecheck")) if why[n]], ["pep508", "pep561", "editorconfig"])   # (no .editorconfig here)
             # pyright's rules alone run through pyright: with it off they can't be used, Ruff's (and the Standards check's) can
             off = {"pyright": False}
-            self.assertEqual([k for k in standards.catalog("typecheck") if policy.unavailable(checks.SCHEMA.settings[k], py, lambda t: off.get(t, True))], ["pep508", "pep561", "dead_code", "strict_inference"])
+            self.assertEqual([k for k in standards.catalog("typecheck") if policy.unavailable(checks.SCHEMA.settings[k], py, lambda t: off.get(t, True))], ["pep508", "pep561", "dead_code", "strict_inference", "editorconfig"])
             self.assertEqual(checks.SCHEMA.settings["dead_code"].through, ("pyright",))
             self.assertEqual(checks.SCHEMA.settings["likely_bugs"].through, ())
             # each upkeep setting for a kind of file the project hasn't got
@@ -13200,7 +13341,7 @@ console.log(JSON.stringify([
         self.assertNotIn("placed", plain)
         self.assertEqual(plain["clips"]["before"], plain["clips"]["after"])   # (no anchor: the same spot, as before)
         js = _read(os.path.join(DEVLIB, "style-sample.js"), encoding="utf-8")
-        for bit in ("if (!opened && await anchor(ss))", 'anchor: s.anchored ? await box(s.p, "data-style-anchor") : null', "x.g.placed"):
+        for bit in ("if (!opened && await anchor(sided))", 'anchor: s.anchored ? await box(s.p, "data-style-anchor") : null', "x.g.placed"):
             self.assertIn(bit, js, bit)
 
     def test_a_new_part_is_pictured_whole_with_the_part_of_the_page_both_sides_have(self):
@@ -13237,7 +13378,7 @@ console.log(JSON.stringify([
         self.assertEqual((card["clips"]["before"]["y"], card["clips"]["before"]["height"]), (680 - 24, 300 + 2 * 24))   # (round the card its anchor is in)
         self.assertEqual(card["clips"]["after"]["y"], 2200 - 24)
         js = _read(os.path.join(DEVLIB, "style-sample.js"), encoding="utf-8")
-        for bit in ("if (there === true) await frame(p, MAX_H - 2 * PAD);", 'await frame(ss[sd].p, MAX_H - 2 * PAD, "data-style-anchor", "data-style-part");',
+        for bit in ("if (there === true) await frame(p, MAX_H - 2 * PAD);", 'await frame(s.p, MAX_H - 2 * PAD, "data-style-anchor", "data-style-part");',
                     'one.part = await box(s.p, "data-style-anchor", "data-style-part");'):
             self.assertIn(bit, js, bit)
 
@@ -13316,7 +13457,7 @@ module.exports = { chromium: { launch: async () => new Browser() } };
         self.assertIn("Couldn't be photographed: " + style._esc(late), html)
         self.assertIn("Capture failed, not a change in the look: " + style._esc("After: " + late), html)
         js = _read(os.path.join(DEVLIB, "style-sample.js"), encoding="utf-8")
-        for bit in ('const browser = bounded(await chromium.launch());', 'p.on("dialog", (/** @type {any} */ d) => d.dismiss().catch(() => {}));',
+        for bit in ('const browser = bounded(await chromium.launch());', 'p.on("dialog", (d) => d.dismiss().catch(() => {}));',
                     "}, () => looked(at, [])));", "}, list.length);"):
             self.assertIn(bit, js, bit)
 
@@ -13744,7 +13885,7 @@ class PreviewsTests(unittest.TestCase):
         self.assertEqual(rc, 1, lines)
         self.assertRegex(lines[-1], rf"^1 passed · 1 failed · 0 warnings · 2 total · Python {re.escape(here)}")
         self.assertTrue(any("DeprecationWarning: going away" in x for x in lines), lines)
-        made = os.path.join(folder, "cache", "callboard", "previews")
+        made = os.path.join(own_cache(os.path.join(folder, "cache"), folder), "previews")
         (version,) = os.listdir(made)
         kept = os.path.join(made, version, "callboard-previews.json")
         stamp = os.path.getmtime(kept)
@@ -14088,7 +14229,7 @@ class PreviewsHomeAssistantTests(unittest.TestCase):
         from callboard import previewsha as ha
         here = f"{sys.version_info[0]}.{sys.version_info[1]}"
         cache = os.path.join(folder, "cache")
-        made = os.path.join(cache, "callboard", "previews")
+        made = os.path.join(own_cache(cache, folder), "previews")
         fake = os.path.join(folder, "fakebin")
         os.makedirs(fake, exist_ok=True)
         with open(os.path.join(fake, f"python{here}"), "w", encoding="utf-8") as fh:
@@ -16052,7 +16193,7 @@ class PreviewsImageTests(unittest.TestCase):
                            (["--only", "B", "--exclude", "B"], "0 passed · 0 failed · 0 warnings · 0 total")):
             got = subprocess.run([sys.executable, os.path.join(DEVLIB, "unittests.py"), *args], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
             self.assertIn(want, (got.stdout + got.stderr).rstrip("\n").split("\n")[-1], got.stdout + got.stderr)
-        self.assertFalse(os.path.exists(os.path.join(folder, "cache", "callboard", "test-counts.json")))
+        self.assertFalse(os.path.exists(os.path.join(own_cache(os.path.join(folder, "cache"), folder), "test-counts.json")))
         from callboard import unittests
         self.assertEqual(unittests.only_of(["--only", "A", "-k", "x", "--only=B", "--only", "A"]), (("A", "B"), ["-k", "x"]))
 
@@ -18213,6 +18354,128 @@ class LanguageCoverageTests(unittest.TestCase):
         self.assertEqual(covreport.read("lines_json", [os.path.join(out, f) for f in os.listdir(out)], folder), {"lib/m.rb": {"code": [1, 2], "ran": [1, 2]}})
 
 
+class EditorConfigTests(unittest.TestCase):
+    """The project's .editorconfig (callboard/editorconfig.py), read as editors read it and held up against its files in
+    Code Validation (callboard/typecheck.py): on where the project keeps one, whatever its languages."""
+
+    def project(self, **files: str) -> str:
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        for rel, text in files.items():
+            _write(folder, rel.replace("__", "/"), text)
+        return folder
+
+    def test_sections_are_globs_and_the_nearest_file_wins(self):
+        """Each section's name a glob (*, **, ?, [..], {a,b}, {1..3}); one with no / names a file in any folder below,
+        one with a / is from its own file's folder. The files from the file's folder up, stopping at root = true; the
+        nearer one's say last, and "unset" takes a property away."""
+        from callboard import editorconfig as ec
+        for glob, path, hit in (("*", "a/b.js", True), ("*.{js,py}", "x/y.py", True), ("*.{js,py}", "x/y.rb", False), ("lib/**.js", "lib/a/b.js", True),
+                                ("/lib/*.js", "x/lib/a.js", False), ("lib/*.js", "lib/a/b.js", False), ("[Mm]akefile", "Makefile", True), ("[!M]akefile", "Makefile", False),
+                                ("f{1..3}.txt", "f2.txt", True), ("f{1..3}.txt", "f4.txt", False), ("?.md", "a.md", True), ("?.md", "ab.md", False)):
+            self.assertEqual(bool(ec._glob(glob).match(path)), hit, (glob, path))
+        folder = self.project(**{"../outside__.editorconfig": "[*]\nindent_style = tab\n",
+                                 ".editorconfig": "root = true\n\n[*]\nindent_style = space\nindent_size = 2\n[*.md]\ntrim_trailing_whitespace = false\n",
+                                 "web__.editorconfig": "[*.js]\nindent_size = 4\n[vendor/*]\nindent_style = unset\n"})
+        self.assertEqual(ec.settings(folder, "README.md"), {"indent_style": "space", "indent_size": "2", "trim_trailing_whitespace": "false"})
+        self.assertEqual(ec.settings(folder, "web/a.js"), {"indent_style": "space", "indent_size": "4"})
+        self.assertEqual(ec.settings(folder, "web/vendor/x.css"), {"indent_size": "2"})
+
+    def test_each_property_an_editor_keeps_is_held(self):
+        """What an editor makes true on saving: the charset, the line endings, the final newline, no trailing
+        whitespace, the indentation's kind (a block comment's lone space before * let by), max_line_length. indent_size
+        isn't held; a binary file, and one a tool writes (a lock file, a minified copy), aren't read."""
+        from callboard import editorconfig as ec
+        folder = self.project(**{".editorconfig": "root = true\n[*]\ncharset = utf-8\nend_of_line = lf\ninsert_final_newline = true\n"
+                                                  "trim_trailing_whitespace = true\nindent_style = space\nindent_size = 2\nmax_line_length = 20\n"
+                                                  "[*.go]\nindent_style = tab\ninsert_final_newline = false\n[*.bom]\ncharset = utf-8-bom\n",
+                                 "ok.js": "const a = 1;\n   const b = 2;\n", "bad.js": "if (x) {\n\tgo(); \n}\nconst long = 'aaaaaaaaaaaa';",
+                                 "crlf.txt": "a\r\nb\r\n", "t.go": "func f() {\n\treturn\n/* x\n * y\n */\n  x()\n}\n", "b.bom": "x\n"})
+        with open(os.path.join(folder, "img.png"), "wb") as fh:
+            fh.write(b"\x89PNG\x00\x00 \t \n")
+        with open(os.path.join(folder, "latin.txt"), "wb") as fh:
+            fh.write(b"caf\xe9\n")
+        _write(folder, "package-lock.json", "{ }  \n")
+        self.assertEqual(ec.check(folder, "ok.js"), [])   # (three spaces in: indent_size isn't held)
+        self.assertEqual([(line, code) for line, _, _, code in ec.check(folder, "bad.js")],
+                         [(4, "insert_final_newline"), (2, "trim_trailing_whitespace"), (2, "indent_style"), (4, "max_line_length")])
+        self.assertEqual(ec.check(folder, "crlf.txt"), [(1, 1, "ends with CRLF: end_of_line is lf", "end_of_line")])   # (said once: one fix for all)
+        self.assertEqual([(line, code) for line, _, _, code in ec.check(folder, "t.go")], [(7, "insert_final_newline"), (6, "indent_style")])
+        self.assertEqual([code for *_, code in ec.check(folder, "b.bom")], ["charset"])
+        self.assertEqual([(line, code) for line, _, _, code in ec.check(folder, "latin.txt")], [(1, "charset")])
+        self.assertEqual(ec.check(folder, "img.png"), [])
+        self.assertNotIn("package-lock.json", ec.files(folder, ["package-lock.json", "ok.js", ".editorconfig", "a.min.js"]))
+        self.assertEqual(ec.files(folder, ["package-lock.json", "ok.js", ".editorconfig", "a.min.js"]), ["ok.js"])
+        self.assertEqual(ec.files(folder, ["ok.js"]), [])   # (no .editorconfig among the project's files: nothing held)
+
+    def test_code_validation_runs_it_where_the_project_keeps_one(self):
+        """[types] editorconfig: a standard of Code Validation's (standards.toml's, checked by callboard's own code), on,
+        with something to hold where the project keeps an .editorconfig (callboard init finds it, whatever the project's
+        languages) and nothing where it hasn't; each finding a warning, said as every check says it."""
+        from callboard import catalog, checks, install, standards, typecheck
+        s = checks.SCHEMA.settings["editorconfig"]
+        self.assertEqual((s.kind, s.tool, s.on, s.needs), ("toggle", "typecheck", True, ("EditorConfig",)))
+        self.assertEqual(standards.catalog()["editorconfig"]["check"], "editorconfig")
+        self.assertIn("EditorConfig", catalog.catalog()["types"]["langs"])
+        folder = self.project(**{".editorconfig": "root = true\n[*]\ntrim_trailing_whitespace = true\n", "server__a.js": "x(); \n"})
+        _git_in(folder, "init", "-q")
+        self.assertEqual(standards.found(folder).get("editorconfig"), ".editorconfig")
+        self.assertIn({"what": "EditorConfig", "from": ".editorconfig", "needs": "", "option": "editorconfig"}, install.evidence(folder)["types"])
+        with _run_in(folder, checks, typecheck, **_QUIET):
+            got = typecheck.editorconfig()
+        self.assertEqual([checks.say(f) for f in got.findings or []],
+                         ["  server/a.js:1:5 - warning: whitespace at the end of the line: trim_trailing_whitespace is true (EditorConfig trim_trailing_whitespace)"])
+        bare = self.project(**{"a.js": "x(); \n"})
+        with _run_in(bare, checks, typecheck, **_QUIET):
+            self.assertEqual(typecheck.editorconfig_files(), [])   # (none kept: nothing for it to hold)
+        self.assertNotIn("types", install.evidence(bare))
+
+
+class PrettierTests(unittest.TestCase):
+    """Prettier in Code Validation (callboard/typecheck.py): on where the project keeps a Prettier config, run as
+    ``prettier --check .`` runs there, never writing; the project's own install where its package.json names it."""
+
+    def test_its_on_where_the_project_keeps_a_config(self):
+        from callboard import catalog, checks, install, policy, standards
+        s = checks.SCHEMA.settings["prettier"]
+        self.assertEqual((s.kind, s.tool, s.found), ("toggle", "typecheck", "prettier"))
+        self.assertIn("prettier", catalog.catalog()["types"]["tools"])
+        self.assertEqual(checks.tools()["prettier"]["get"], "npm")
+        for files, said in (({".prettierrc": "{}"}, ".prettierrc"), ({"prettier.config.mjs": "export default {}"}, "prettier.config.mjs"),
+                            ({"package.json": '{"prettier": {"semi": false}}'}, 'package.json "prettier"'), ({"package.json": "{}"}, "")):
+            folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+            for rel, text in files.items():
+                _write(folder, rel, text)
+            self.assertEqual(standards.prettier_config(folder), said, files)
+            self.assertEqual(policy.toggle_default(s, folder), bool(said), files)
+            types = install.evidence(folder).get("types") or []
+            self.assertEqual([x["from"] for x in types if x["what"] == "Prettier"], [said] if said else [], files)
+
+    def test_what_it_would_change_is_a_warning_and_what_it_cant_read_an_error(self):
+        from callboard import checks, typecheck
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        _write(folder, ".prettierrc", "{}")
+        tool = os.path.join(folder, ".tools")
+        _write(tool, "node_modules/prettier/package.json", '{"version": "3.10.3"}')
+        run = subprocess.CompletedProcess([], 2, "server/a.js\nREADME.md\n", "[error] web/b.js: SyntaxError: Unexpected token (3:7)\n")
+        with _run_in(folder, checks, typecheck, **_QUIET), mock.patch.object(checks, "packages", return_value=(tool, "")), \
+                mock.patch.object(checks, "call", return_value=run) as called, mock.patch.object(shutil, "which", return_value="/bin/node"):
+            got = typecheck.prettier()
+        self.assertEqual(called.call_args[0][0][-3:], ["--list-different", "--no-error-on-unmatched-pattern", "."])   # (checked, never written)
+        self.assertEqual([(f.path, f.line, f.col, f.severity, f.code) for f in got.findings or []],
+                         [("server/a.js", 1, 1, "warning", "format"), ("README.md", 1, 1, "warning", "format"), ("web/b.js", 3, 7, "error", "syntax")])
+        self.assertEqual(got.version, "3.10.3")
+        with _run_in(folder, checks, typecheck, **_QUIET), mock.patch.object(checks, "packages", return_value=(None, "Prettier 3.10.3 couldn't be installed: no network")):
+            self.assertEqual(typecheck.prettier().why, "Prettier 3.10.3 couldn't be installed: no network")
+        with _run_in(folder, checks, typecheck, **_QUIET), mock.patch.object(checks, "packages", return_value=(tool, "")), mock.patch.object(shutil, "which", return_value="/bin/node"), \
+                mock.patch.object(checks, "call", return_value=subprocess.CompletedProcess([], 2, "", "Error: something broke\n")):
+            self.assertIn("Prettier didn't run", typecheck.prettier().why)
+        # the project's own, where its package.json names it: said where it isn't installed, never fetched in its place
+        _write(folder, "package.json", '{"devDependencies": {"prettier": "^3"}}')
+        with _run_in(folder, checks, typecheck, **_QUIET), mock.patch.object(checks, "packages") as fetched:
+            self.assertEqual(typecheck.prettier().why, "prettier isn't installed: 'npm ci'")
+        fetched.assert_not_called()
+
+
 class LanguageLintTests(unittest.TestCase):
     """Each language's linter in Code Validation (callboard/typecheck.py): one for every language callboard runs tests for
     (callboard/languages.toml's validation), each a toggle of [types] on where that language's tests are set up, run through
@@ -19758,7 +20021,8 @@ class ShippedPageChecksTests(unittest.TestCase):
         self.assertEqual(sorted(t.id().rsplit(".", 1)[1] for t, _ in got.failures), ["test_page_1_x", "test_page_3_z"])
         self.assertIn("the menu closed on a redraw, on /x", {t.id().rsplit(".", 1)[1]: w for t, w in got.failures}["test_page_1_x"])
         self.assertIn("the page checks ended with this page not checked", {t.id().rsplit(".", 1)[1]: w for t, w in got.failures}["test_page_3_z"])
-        self.assertEqual(len(ran), 1)   # (one run for every page's test)
+        ran = [r for r in ran if r[0] == "node"]   # (not git's, asked once for the project's cache folder: callboard/home.py's project_id)
+        self.assertEqual(len(ran), 1, ran)   # (one run for every page's test)
         self.assertEqual(ran[0][3:], ["--stream", "--skip=focus_holds," + ",".join(self.NEEDS), "--leave-out=.clock"])
         for said, kind, why in (("not JSON at all", "failed", "the page checks didn't run: not JSON at all"),
                                 (json.dumps({"error": "Cannot find module 'playwright'"}), "skipped", "the page checks need Playwright: Cannot find module 'playwright'"),
@@ -26057,6 +26321,16 @@ class WebCheckEdgeTests(unittest.TestCase):
             if on:
                 self.assertTrue(self.jobs["eslint"]["inline"])
 
+    def test_a_projects_own_eslint_config_brings_every_script_it_may_target(self):
+        """A project with its own eslint.config.*: the job hands ESLint that config and every script the project has, and
+        ESLint runs though no script is beside a page; the TypeScript config [dhtml] tsconfig names is the job's."""
+        folder = self.project("[dhtml]\ntsconfig = \"tsconfig.server.json\"\n\n", **{"eslint.config.mjs": "export default [];\n", "server/app.js": "var a;\n",
+                                                                                     "tsconfig.server.json": "{}"})
+        self.web(folder)
+        own = self.jobs["eslint"]["eslint_own"]
+        self.assertEqual((own["config"], [f["as"] for f in own["files"]]), (os.path.join(folder, "eslint.config.mjs"), ["eslint.config.mjs", "server/app.js"]))
+        self.assertEqual(self.jobs["typescript"]["tsconfig"], os.path.join(folder, "tsconfig.server.json"))
+
     def test_pages_as_drawn_are_html_validates_where_the_standard_says(self):
         """[dhtml] html_as_drawn on: the job tells html-validate to read each page the accessibility check draws too
         (with no plan, each .html file drawn as it is); off (as where it isn't said), only the files."""
@@ -26214,7 +26488,7 @@ class WebCheckEdgeTests(unittest.TestCase):
         rc, said = self.web(folder, standard_reads=True)
         self.assertEqual((rc, planned(), again in said), (0, 1, False), said)
         tools = sorted(self.jobs)
-        answers = os.path.join(folder, ".cache", "*", "answers")
+        answers = os.path.join(folder, ".cache", "callboard", "projects", "*", "answers")
         every, = glob.glob(os.path.join(answers, "clean-webcheck-all-*.json"))
         whole, = set(glob.glob(os.path.join(answers, "clean-webcheck-*.json"))) - {every}
         real, waits = checks.under_way, []
@@ -26629,6 +26903,33 @@ class SmallToolEdgeTests(unittest.TestCase):
             self.assertEqual(home.settings_file(folder), "")   # (another project's file: not this folder's)
             _write(folder, "elsewhere/callboard.toml", "[config\n")   # (one that can't be read: nothing said)
             self.assertEqual((home.settings_file(folder), home.setting("cache")), ("", ""))
+
+    def test_a_project_that_names_no_cache_has_one_of_its_own(self):
+        """[config] cache names the project's cache folder; where it names none, the project has one of its own under
+        callboard's, by its first commit (a copy of it from git is the same project; outside git, by its path), so two
+        projects never read each other's saved results. The tools callboard fetches are kept once, for them all."""
+        from callboard import home
+        base = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        one, two = os.path.join(base, "one"), os.path.join(base, "two")
+        for folder in (one, two):
+            _write(folder, "callboard.local.toml", "[tour]\n")
+            _git_in(folder, "init", "-q")
+            _write(folder, "a.txt", folder + "\n")
+            _git_in(folder, "add", "a.txt")
+            _git_in(folder, "commit", "-qm", "first")
+        copy = os.path.join(base, "copy")
+        _git_in(base, "clone", "-q", one, copy)
+        bare = os.path.join(base, "bare")
+        _write(bare, "callboard.local.toml", "[tour]\n")
+        with mock.patch.dict(os.environ, {**_QUIET, "CALLBOARD_CACHE": "", "XDG_CACHE_HOME": os.path.join(base, ".cache")}):
+            first = _git_in(one, "rev-list", "--max-parents=0", "HEAD").strip()
+            self.assertEqual(home.cache(one), os.path.join(base, ".cache", "callboard", "projects", first[:16]))
+            self.assertNotEqual(home.cache(one), home.cache(two))
+            self.assertEqual(home.cache(copy), home.cache(one))   # (a copy from git: the same project)
+            self.assertRegex(home.cache(bare), r"/callboard/projects/path-[0-9a-f]{16}$")
+            self.assertEqual(home.cache(one, own=False), os.path.join(base, ".cache", "callboard"))   # (the fetched tools: kept once)
+            _write(one, "callboard.toml", '[config]\ncache = "named"\n')
+            self.assertEqual(home.cache(one), os.path.join(base, ".cache", "named"))   # (named: that one, as before)
 
     def test_a_build_tool_that_cant_run_is_said(self):
         from callboard import checks, toolsettings
@@ -28263,7 +28564,7 @@ class RunSpeedTests(unittest.TestCase):
         of some of the tests leaves the rest as they were."""
         folder = self.project("import unittest\n\nclass A(unittest.TestCase):\n    def test_a(self):\n        pass\n\n"
                               "class B(unittest.TestCase):\n    def test_b(self):\n        pass\n")
-        times = os.path.join(folder, "cache", "callboard", "test-times.json")
+        times = os.path.join(own_cache(os.path.join(folder, "cache"), folder), "test-times.json")
         kept = lambda: json.loads(_read(times, encoding="utf-8"))
         self.assertEqual(self.run_tool(folder, "--fresh", "--workers", "2")[0], 0)
         first = set(kept())
@@ -28551,7 +28852,7 @@ class RunSpeedTests(unittest.TestCase):
         folder = self.project("import os\nimport unittest\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n\n"
                               "    def test_b(self):\n        self.assertFalse(os.path.exists('broken'))\n\n"
                               "    def test_c(self):\n        self.assertFalse(os.path.exists('broken') or os.path.exists('broken-c'))\n")
-        kept = os.path.join(folder, "cache", "callboard", "test-failed.json")
+        kept = os.path.join(own_cache(os.path.join(folder, "cache"), folder), "test-failed.json")
         rc, lines = self.run_tool(folder, "--failed")
         self.assertEqual((rc, lines[-1]), (0, "No test failed the last time it ran: nothing to run again"))
         _write(folder, "broken", "")
