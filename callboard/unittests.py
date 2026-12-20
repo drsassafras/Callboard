@@ -815,12 +815,21 @@ def go_missing(why: str) -> str:
 
 
 def run_node(t: Tally) -> None:
-    """npm test: the project's own test script, which says nothing callboard can count — one test, passed or failed."""
+    """npm test: the project's own test script, which says nothing callboard can count — one test, passed or failed. It
+    runs on the Node the project asks for (callboard/nodever.py: its .nvmrc, .node-version, engines…), that Node's folder
+    first on its PATH where the PATH's own isn't one; where none here is, it doesn't run, and says what to install."""
     import shutil
-    if not shutil.which("npm"):
+
+    from callboard import nodever  # (the Node the project asks for: .nvmrc, .node-version, engines…, found where it's installed)
+    node = nodever.pick(ROOT)
+    if node and not node.ok:
+        t.broken.append(f"the Node tests didn't run: {node.why}")
+        return
+    env = nodever.env(_env(), node)
+    if not shutil.which("npm", path=env.get("PATH")):
         t.broken.append("the Node tests didn't run: npm isn't installed")
         return
-    t.ran.append("npm test")
+    t.ran += [*([node.said] if node else []), "npm test"]
     t.grow(1)
     folder, c8 = "", []
     if COVERING:   # (c8, at its pin: V8's own coverage of every Node process the tests start, written as LCOV)
@@ -831,16 +840,25 @@ def run_node(t: Tally) -> None:
             c8 = []
         else:
             folder = tempfile.mkdtemp(prefix="callboard-c8-")
-            c8 = [*c8, "--reporter=lcovonly", "--report-dir", folder, "--temp-directory", os.path.join(folder, "tmp")]
+            c8 = [*nodever.on(c8, node), "--reporter=lcovonly", "--report-dir", folder, "--temp-directory", os.path.join(folder, "tmp")]
     try:
-        got = subprocess.run([*c8, "npm", "test", "--silent"], cwd=ROOT, env=_env(), stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace")
-        t.end("npm test", got.returncode != 0, False, (got.stdout + got.stderr).strip()[-4000:] or f"exit {got.returncode}")
+        got = subprocess.run([*c8, "npm", "test", "--silent"], cwd=ROOT, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace")
+        said = (got.stdout + got.stderr).strip()[-4000:] or f"exit {got.returncode}"
+        t.end("npm test", got.returncode != 0, False, said + (node_broken_note() if got.returncode else ""))
         if folder:
             covered("node", "lcov", [os.path.join(folder, "lcov.info")], got.returncode)
     finally:
         if folder:
             import shutil
             shutil.rmtree(folder, ignore_errors=True)
+
+
+def node_broken_note() -> str:
+    """Where the PATH's Node can't run (a Homebrew Node whose libraries were taken from under it), the line that says
+    so after a Node run that failed, with what mends it: what started that Node was the PATH's, not the project's."""
+    from callboard import nodever
+    node, why = nodever.path_broken()
+    return f"\n\ncallboard: this computer's Node ({node}) can't run ({why}): {nodever.repair(node)}" if node else ""
 
 
 # ---------------------------------------------------------------- the other languages' runners

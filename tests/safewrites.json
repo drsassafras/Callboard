@@ -40,6 +40,7 @@
   "callboard/previewsha.py": "runs a Home Assistant integration's tests on Home Assistant's releases and in containers of its images, its environments and the day's answers kept in the cache",
   "callboard/previewsimage.py": "builds the project's image for the previews and runs its tests in containers of it, its choices kept in the cache",
   "callboard/progress.py": "keeps how long each step took, for the progress bar",
+  "callboard/readset.py": "keeps a drawing's clean answer in the cache, with what its servers read, and asks git which files the project has",
   "callboard/release.py": "runs the release checks, and writes the release's own notes",
   "callboard/setup.py": "installs what the Environment block says is missing, only when asked",
   "callboard/standard.py": "a person's own standard in their home folder, and its git checkout",

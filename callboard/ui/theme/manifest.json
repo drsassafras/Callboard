@@ -3,7 +3,9 @@
  "format": 1,
  "from": {
   "repo": "Dionysus-Media-Server-Manager",
-  "commit": "6d760c327a07ef8e7c7d99a6ff33ffba397d7e15"
+  "commit": "ebaaacfafe0db22acc062f85bf6958e1b94b5da6",
+  "worktree": true,
+  "sources": "65e0ab231c38eeba6c1bbae7b5e6adc02ea3093e86473a19e13fa9411489f4a1"
  },
  "default": {
   "theme": "classic",
@@ -26,7 +28,7 @@
   "static/fonts/sourcesans3-italic-latin.woff2": "5fbc14d56cea35e60596c72ca969b349443c6a536f74e11748eed8b3a396e61d",
   "static/fonts/sourcesans3-latin-ext.woff2": "a85a7459bdb3cdc1136751e151a506bae653fc29ada3ca86237477df6f1b59e6",
   "static/fonts/sourcesans3-latin.woff2": "19143dca075972bc84e3fd9eab7416dd40cc565dccb2435a044bdfabe060c7d5",
-  "theme.js": "576c2b49979c481fb5e001fc1a536d9c78bddceea080dcae0af427a099afb635",
+  "theme.js": "fd22ca1a5e0b9fb3b4c991a7f21a6dbf17a2a0e6f12e271a3affe1f197d5f5c6",
   "themes.css": "ca76031bbbc6df68a96259d498a58fe1ca856cf3e2aaec904466c205a86a9cc7",
   "themes.json": "9636d75c151e638f701fc1c4f885138f610334e4495d7a7fc178654c5dd147f1"
  }

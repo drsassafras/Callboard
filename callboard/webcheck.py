@@ -59,6 +59,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # (the callboard install: its ``callboard`` package is this folder)
 if HOME not in sys.path:
@@ -377,13 +379,17 @@ def tool_run(key: str, job: dict, pinned) -> Outcome:
     if not where:
         return Outcome(name, "", None, why)
     path = os.path.join(job["scratch"], f"{key}.json")
-    sent = {k: v for k, v in job.items() if k not in ("package", "folder", "scratch", "lacks")} | {"packages": where}
+    sent = {k: v for k, v in job.items() if k not in ("package", "folder", "scratch", "lacks", "once")} | {"packages": where}
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(sent, fh)
-    # (what it's done with, as it goes: the bar; a tool that only reads files, with nothing it reads changed since its
-    # last run here, says that run's answer again and isn't run — the shared code's, checks.json_out)
-    got, run = checks.json_out(["node", HARNESS, key, path], timeout=TOOL_TIMEOUT, streaming=True, unless=job["scratch"],
-                               kept=(f"webcheck-{key}", lambda: tool_reads(key, sent, job["scratch"])) if key in KEPT and not job.get("drawer") else None)   # (pages it draws: read anew, as axe-core's are)
+    cmd = ["node", HARNESS, key, path]
+    if key in DRAWS or job.get("drawer"):   # (it draws the pages: kept by what the pages' servers read — drawn_run)
+        got, run = drawn_run(key, sent, job["scratch"], cmd)
+    else:
+        # (what it's done with, as it goes: the bar; a tool that only reads files, with nothing it reads changed since its
+        # last run here, says that run's answer again and isn't run — the shared code's, checks.json_out)
+        got, run = checks.json_out(cmd, timeout=TOOL_TIMEOUT, streaming=True, unless=job["scratch"],
+                                   kept=(f"webcheck-{key}", lambda: tool_reads(key, sent, job["scratch"])) if key in KEPT and not job.get("drawn_from") else None)   # (pages it reads as drawn: read anew)
     if not isinstance(got, dict):
         return Outcome(name, "", None, f"{name} didn't run: {checks.last_line(run)}")
     if got.get("error"):
@@ -393,6 +399,64 @@ def tool_run(key: str, job: dict, pinned) -> Outcome:
         job["lacks"].extend(f.message for f in found if f.code in COMPAT)
         found = [f for f in found if f.code not in COMPAT]
     return Outcome(name, str(got.get("version") or ""), found)
+
+
+DRAWS = ("axe", "pages")   # (the tools that draw the plan's pages in a browser; html-validate too, with a "drawer")
+
+
+def drawn_said(key: str, sent: dict, scratch: str) -> list[object] | None:
+    """What a drawing tool's run is told and runs with, beside what the pages' servers read (callboard/readset.py's
+    context): the job (its folder for this run left out), each file it's handed by what's in it, callboard's harness and
+    the page checks' code that starts the servers, the tool's install and the Playwright that draws, Node and what of
+    the environment it goes by. None where that can't be known: the tool is simply run."""
+    from callboard import readset, templates
+    where, drawer = str(sent.get("packages") or ""), str(sent.get("drawer") or "")
+    installs = [os.path.join(where, x) for x in ("package.json", "package-lock.json", os.path.join("node_modules", ".package-lock.json"),
+                                                 os.path.join("node_modules", *TOOLS[key][1].split("/"), "package.json"), os.path.join("node_modules", "playwright-core", "package.json"))]
+    if drawer:   # (the Playwright that draws html-validate's pages: the accessibility check's install)
+        installs.append(os.path.join(drawer, "node_modules", "playwright-core", "package.json"))
+    template = str(sent.get("template") or os.path.join(templates.source("pagechecks")[0], "pagechecks.js"))
+    files = [(str(f.get("as")), str(f.get("path"))) for f in sent.get("files") or []] + [
+        ("<harness>", HARNESS), ("<cli>", os.path.join(home.LIB, "cli.js")), ("<pagechecks>", template)]
+    job = json.dumps({k: v for k, v in sent.items() if k not in ("files", "capture", "drawn_from")}, sort_keys=True, default=str).replace(scratch, "<scratch>")
+    return readset.context((sent.get("a11y") or {}).get("servers") or {}, files, installs, node_version(),
+                           ["webcheck-drawn", key, job, [(k, os.environ.get(k)) for k in PART_ENV]])
+
+
+def drawn_run(key: str, sent: dict, scratch: str, cmd: list[str]) -> tuple[object | None, subprocess.CompletedProcess]:
+    """A drawing tool's run, or its last clean one said again: where the plan's pages are drawn from servers that are
+    all Python, each says what it read as it runs (callboard/readset.py), and a run that found nothing is kept with all
+    of that; the next with the same job and the same files read, within the day, is that run (its pages as drawn too,
+    where it keeps them: "capture"), nothing drawn. Anything else — a finding, a page that didn't draw, a server that
+    didn't say what it read, a file changed while it ran — keeps nothing, and the next run draws them all again."""
+    from callboard import readset
+    servers = (sent.get("a11y") or {}).get("servers") or {}
+    said = drawn_said(key, sent, scratch) if servers else None
+    kept_as = f"webcheck-{key}-drawn"
+    capture = str(sent.get("capture") or "")
+    if said is not None:
+        hit = readset.kept(kept_as, said)
+        if hit is not None and isinstance(hit["answer"], dict) and (not capture or isinstance(hit["extra"], str)):
+            if capture:
+                with open(capture, "w", encoding="utf-8") as fh:
+                    fh.write(hit["extra"])
+            return hit["answer"], subprocess.CompletedProcess(cmd, 0, json.dumps(hit["answer"]), "")
+    records = os.path.join(scratch, f"reads-{key}")
+    started = time.time()
+    got, run = checks.json_out(cmd, timeout=TOOL_TIMEOUT, streaming=True, env=readset.recording(records) if said is not None else None)
+    clean = isinstance(got, dict) and not got.get("error") and not got.get("findings")
+    if said is not None and clean:
+        read = readset.collect(records)
+        if read is not None and readset.covers(read, servers):
+            extra = None
+            if capture:
+                try:
+                    with open(capture, encoding="utf-8") as fh:
+                        extra = fh.read()
+                except OSError:
+                    return got, run   # (its pages as drawn weren't kept: nothing kept)
+            readset.keep(kept_as, said, read, got, extra, started)
+    return got, run
 
 
 # Each tool's run: the project's own install of it, else callboard's at its pin (checks.packages).
@@ -424,12 +488,36 @@ def typescript(job: dict) -> Outcome:
     return tool_run("typescript", job, lambda: checks.packages("typescript"))
 
 
+class DrawnOnce:
+    """One drawing of the plan's pages for both the tools that read them as drawn, where a run has both: axe-core's
+    pass keeps each page's document as it drew it (before axe-core is put in it: the job's "capture"), and html-validate
+    reads those (its "drawn_from") instead of drawing every page again. Whichever of the two asks first runs the pass;
+    the other waits for it, and has its outcome."""
+
+    def __init__(self, scratch: str):
+        """A run's one drawing, its pages as drawn kept in ``scratch`` (the run's own folder)."""
+        self.capture = os.path.join(scratch, "drawn.json")
+        self._lock = threading.Lock()
+        self._axe: Outcome | None = None
+
+    def axe(self, job: dict) -> Outcome:
+        """axe-core's outcome, its pass run (once) with the pages as drawn kept."""
+        with self._lock:
+            if self._axe is None:
+                self._axe = axe_pass(dict(job, capture=self.capture))
+            return self._axe
+
+
 def htmlvalidate(job: dict) -> Outcome:
     """html-validate on the pages; with html_as_drawn, on each page as Chromium draws it too — by the accessibility
     check's Playwright (its install: the project's own, else callboard's at its pin), its pages at once borrowed as
-    axe-core's are."""
+    axe-core's are. Where the same run checks them with axe-core too, the pages as its pass drew them (DrawnOnce)."""
     if not (job.get("drawn") and (job.get("a11y") or {}).get("pages")):
         return tool_run("htmlvalidate", job, lambda: checks.packages("htmlvalidate"))
+    once = job.get("once")
+    if isinstance(once, DrawnOnce):
+        once.axe(job)   # (its own outcome is axe-core's to say: a pass that couldn't draw leaves no pages, said below)
+        return tool_run("htmlvalidate", dict(job, drawn_from=once.capture), lambda: checks.packages("htmlvalidate"))
     drawer, why = own_install("axe", job["package"], job["folder"], lambda: checks.packages("axe"))
     if not drawer:
         return Outcome(TOOLS["htmlvalidate"][0], "", None, f"{TOOLS['htmlvalidate'][0]} can't draw the pages: {why}")
@@ -439,8 +527,15 @@ def htmlvalidate(job: dict) -> Outcome:
 
 
 def axe(job: dict) -> Outcome:
-    """axe-core's accessibility check of each page, drawn in Chromium by Playwright: its pages at once borrowed from
-    the computer's workers while it draws them (budget.Borrowed), so they count against the other checks' and runs'."""
+    """axe-core's accessibility check of each page, drawn in Chromium by Playwright (the one pass html-validate's pages
+    as drawn are read from too, where the run has both: DrawnOnce)."""
+    once = job.get("once")
+    return once.axe(job) if isinstance(once, DrawnOnce) else axe_pass(job)
+
+
+def axe_pass(job: dict) -> Outcome:
+    """axe-core's pass over the pages: its pages at once borrowed from the computer's workers while it draws them
+    (budget.Borrowed), so they count against the other checks' and runs'."""
     from callboard import budget
     with budget.Borrowed(job["workers"]) as held:
         return tool_run("axe", dict(job, workers=held.count), lambda: checks.packages("axe"))
@@ -597,6 +692,9 @@ def main() -> int:
         on = {"stylelint": checks.ticked(rules, "stylelint"), "eslint": checks.ticked(rules, "eslint"), "typescript": checks.ticked(rules, "typescript"),
               "htmlvalidate": checks.ticked(rules, "htmlvalidate"), "axe": checks.ticked(rules, "axe"), "pages": checks.ticked(rules, "pages")}
         on = {key: ticked and (not args.only or key in args.only) and key not in args.skip for key, ticked in on.items()}   # (by hand: fewer of them)
+        # (axe-core and html-validate's pages as drawn, both in this run: the pages drawn once for the two — DrawnOnce)
+        if on["axe"] and a11y.get("pages") and on["htmlvalidate"] and job["drawn"] and any_of("htmlvalidate"):
+            job["once"] = DrawnOnce(scratch)
         ran = [*([Check("Stylelint", lambda: stylelint(job), lambda: reads("stylelint"))] if on["stylelint"] and any_of("stylelint") else []),
                *([Check("ESLint", lambda: eslint(job), lambda: reads("eslint"))] if on["eslint"] and any_of("eslint") else []),
                *([Check("TypeScript", lambda: typescript(job), lambda: reads("typescript"))] if on["typescript"] and ts else []),

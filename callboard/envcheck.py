@@ -12,6 +12,9 @@ Through callboard/checks.py, as every check says it: what's missing or the wrong
 * Packages: the project's development packages (pyproject.toml's [dependency-groups] dev, PEP 735) in that Python, each at
   a version its requirement takes. One missing or the wrong version is a warning: ``callboard install-missing`` installs them into
   .venv (making it where there's none).
+* Node: the Node the project asks for (.nvmrc, .node-version, .tool-versions, package.json's volta or engines:
+  callboard/nodever.py), and which Node on this computer its Node code runs on. None here that it takes is a warning,
+  with what installs one (Homebrew's node@N, else nvm's).
 * Commands: each integration's ``requires`` (callboard.toml) on the PATH: a warning for each that isn't (a command is the
   computer's to install: callboard install-missing can't).
 * Test needs: what the last whole run of the tests was missing (callboard/needs.py, kept by callboard/unittests.py): a
@@ -33,7 +36,7 @@ if HOME not in sys.path:
 from callboard import home  # noqa: E402 — where the install is, and the project being checked
 
 ROOT = home.on_path()   # (the project: the folder with the callboard.toml, the code a check reads)
-from callboard import checks, needs, plan, policy  # noqa: E402 — the check tools' shared code; what the tests were missing; .venv; callboard.toml
+from callboard import checks, needs, nodever, plan, policy  # noqa: E402 — the check tools' shared code; what the tests were missing; the Node asked for; .venv; callboard.toml
 from callboard.checks import Check, Finding, Outcome  # noqa: E402
 from callboard.progress import counted  # noqa: E402 — the dev tools' words for a count
 
@@ -223,6 +226,24 @@ def packages_check() -> Outcome:
     return Outcome("Packages", "", found, facts=[f"{len(reqs) - len(found)} of {counted(len(reqs), 'development package')} here"])
 
 
+def node_check() -> Outcome:
+    """The Node the project asks for (callboard/nodever.py: .nvmrc, .node-version, .tool-versions, package.json's volta
+    and engines), against the Nodes on this computer: the one its Node code runs on, or what installs one."""
+    node, why = nodever.path_broken()
+    broken = [Finding("Node", "", 0, 0, "warning", f"This computer's Node ({node}) can't run ({why}): {nodever.repair(node)}"
+                      + (", or 'callboard install-missing' does" if nodever.brew_formula(node) else ""), "version")] if node else []
+    got = nodever.pick(ROOT)
+    if got is None:
+        return Outcome("Node", "", broken, facts=["no Node version asked for"])
+    w = got.wanted
+    src = "package.json" if w.source.startswith("package.json") else w.source
+    if not got.ok:
+        return Outcome("Node", "", [Finding("Node", src, _line(src, '"node"' if src == "package.json" else "node") or 1, 0, "warning",
+                                            f"{got.why[0].upper()}{got.why[1:]}", "version"), *broken], facts=[f"no Node {w.spec} here ({w.source})"])
+    where = f" from {got.folder}" if got.folder else ""
+    return Outcome("Node", nodever.dotted(got.version), broken, facts=[f"Node {nodever.dotted(got.version)}{where} ({w.source}: {w.spec})"])
+
+
 def commands_check() -> Outcome:
     """Each integration's commands, on the PATH."""
     path = policy.find_file()
@@ -273,7 +294,8 @@ def here_now(what: str, kind: str) -> bool:
 
 def main() -> int:
     """``callboard tool envcheck``: each check, and the result said."""
-    todo = [Check("Python", python_check), Check("Packages", packages_check), Check("Commands", commands_check), Check("Test needs", needs_check)]
+    todo = [Check("Python", python_check), Check("Packages", packages_check), *([Check("Node", node_check)] if nodever.wanted(ROOT) or nodever.path_broken()[0] else []),   # (Node: where the project asks for one, or the PATH's can't run)
+            Check("Commands", commands_check), Check("Test needs", needs_check)]
     return checks.run(todo, bar="env")
 
 

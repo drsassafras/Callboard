@@ -988,12 +988,17 @@ class Check:
 
 def project_files(*patterns: str, under: tuple[str, ...] = ("",), skip: tuple[str, ...] = ()) -> list[str]:
     """The project's files (from its root) whose names match one of ``patterns`` (fnmatch: "*.py", "Dockerfile"), in the
-    folders ``under`` ("" the whole project), none in ``skip``: what git keeps or would (not what it ignores), or, with
-    no git, every file but .git, node_modules and __pycache__."""
+    folders ``under`` ("" the whole project), none in ``skip``: what git keeps or would (not what it ignores — a file it
+    ignores that was committed anyway included: made output such as Wardrobe's sample, which ignores itself, is never
+    the project's code, kept by mistake or not), or, with no git, every file but .git, node_modules and __pycache__."""
     import fnmatch
     try:
         got = subprocess.run(["git", "-C", ROOT, "ls-files", "-z", "-co", "--exclude-standard"], capture_output=True, timeout=30)
         listed = [p for p in got.stdout.decode("utf-8", "replace").split("\0") if p] if got.returncode == 0 else None
+        if listed:
+            kept = subprocess.run(["git", "-C", ROOT, "ls-files", "-z", "-ci", "--exclude-standard"], capture_output=True, timeout=30)
+            ignored = {p for p in kept.stdout.decode("utf-8", "replace").split("\0") if p} if kept.returncode == 0 else set()
+            listed = [p for p in listed if p not in ignored]
     except (OSError, subprocess.TimeoutExpired):
         listed = None
     if listed is None:

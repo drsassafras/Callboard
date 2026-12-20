@@ -42,7 +42,7 @@ const [TOOL, JOB_FILE] = process.argv.slice(2);
 /** @typedef {{ path: string, line: number, col: number, severity: string, message: string, code: string }} Finding */
 /** @typedef {{ cmd: string[], env?: Record<string, string>, ready?: string }} ServerSpec */
 /** @typedef {{ url?: string, server?: string, path?: string, label?: string, scheme?: string, storage?: Record<string, string> }} PageJob */
-/** @typedef {{ servers?: Record<string, ServerSpec>, pages?: PageJob[], wait_for?: string, settle?: number }} DrawPlan */
+/** @typedef {{ servers?: Record<string, ServerSpec>, pages?: PageJob[], wait_for?: string, settle?: number, draw_wait?: number }} DrawPlan */
 /** @typedef {{ extends?: string | string[], rules?: Record<string, unknown>, ignoreFiles?: string | string[] } & Record<string, unknown>} StylelintSettings */
 /** @typedef {{ extends?: string[], ecmaVersion?: string | number, sourceType?: string, globals?: Record<string, boolean | string>, rules?: Record<string, unknown>, reportUnusedDisableDirectives?: boolean }} EslintSettings */
 /**
@@ -51,7 +51,7 @@ const [TOOL, JOB_FILE] = process.argv.slice(2);
  *   beside?: string, inline?: boolean, drawn?: boolean, drawer?: string, a11y?: DrawPlan, nocompat?: boolean, tsconfig?: string, eslint_own?: { config: string, files: JobFile[] } | null,
  *   standards?: { eslint?: { rules?: Record<string, unknown>, plugins?: Record<string, string>, typed?: boolean }, stylelint?: { rules?: Record<string, unknown> } },
  *   flags?: Record<string, string[]>, axe?: { standard?: string, skip?: string[], opened?: boolean }, chromium?: string, workers?: number,
- *   template?: string, skip?: unknown }} Job
+ *   template?: string, skip?: unknown, capture?: string, drawn_from?: string }} Job
  */
 // (the page checks' template, as this runs it: callboard/templates/pagechecks/pagechecks.js, or the person's own copy)
 /**
@@ -601,6 +601,29 @@ async function htmlvalidate() {
   return { version: versionOf("html-validate"), findings: found };
 }
 
+// A page's document as the browser has it now (its doctype, then the whole of it): what html-validate reads as drawn.
+/** @param {Pw.Page} p @returns {Promise<string>} */
+const drawnHtml = (p) => p.evaluate(() => { const d = globalThis.document; return (d.doctype ? `<!DOCTYPE ${d.doctype.name}>\n` : "") + d.documentElement.outerHTML; });
+
+// The pages axe-core's pass drew and kept for html-validate ("capture": {"pages": [[label, html]], in the plan's order}
+// or {"error"}), each read by ``read``; a capture that isn't there, or doesn't hold every page, is said as an error.
+/** @param {string} file @param {(html: string, label: string) => Promise<void>} read @returns {Promise<{ pages: number, error?: undefined } | { error: string, pages?: undefined }>} */
+async function fromCapture(file, read) {
+  /** @type {{ pages?: [string, string][], error?: string }} */
+  let kept;
+  try {
+    kept = /** @type {{ pages?: [string, string][], error?: string }} */ (cli.readJson(file));
+  } catch {
+    return { error: "the pages as drawn weren't kept by the accessibility check's pass" };
+  }
+  if (kept.error) return { error: kept.error };
+  const pages = kept.pages || [];
+  const want = ((JOB.a11y || {}).pages || []).length;
+  if (pages.length !== want) return { error: `the accessibility check's pass kept ${pages.length} of ${want} pages as drawn` };
+  for (const [label, html] of pages) await read(html, label);
+  return { pages: pages.length };
+}
+
 // What a drawn page can't say, as the browser writes its document out (the same for every page, whatever its source
 // says): how it was written — the doctype's case, a boolean attribute's ="" or an empty one's, quotes, case, a void
 // element's slash, spacing — and a style a script set (element.style: the page's CSS through the CSSOM, which its
@@ -616,8 +639,7 @@ const AS_WRITTEN = ["doctype-style", "attribute-boolean-style", "attribute-empty
 async function asDrawn(hv) {
   /** @type {Map<string, { m: LintMessage, where: string[] }>} */
   const found = new Map();   // rule + element + message -> { m, where: [] }
-  const got = await drawEach(JOB.a11y || {}, async (p, label) => {
-    const html = await p.evaluate(() => { const d = globalThis.document; return (d.doctype ? `<!DOCTYPE ${d.doctype.name}>\n` : "") + d.documentElement.outerHTML; });
+  const read = async (/** @type {string} */ html, /** @type {string} */ label) => {
     const report = await hv.validateString(html, label);
     for (const r of report.results) for (const m of r.messages) {
       const key = `${m.ruleId}\t${m.selector || ""}\t${m.message}`;
@@ -625,7 +647,10 @@ async function asDrawn(hv) {
       if (!one) found.set(key, one = { m, where: [] });
       one.where.push(label);
     }
-  });
+  };
+  // (the pages as axe-core's pass of the same run drew them, where it did — "drawn_from": each page drawn once for
+  // both; that pass's own error is this one's, never a page passed over — else drawn here)
+  const got = JOB.drawn_from ? await fromCapture(JOB.drawn_from, read) : await drawEach(JOB.a11y || {}, async (p, label) => read(await drawnHtml(p), label));
   if (got.error) return { error: got.error };
   const list = [...found.values()].sort((a, b) => String(a.m.ruleId).localeCompare(String(b.m.ruleId)) || String(a.m.selector).localeCompare(String(b.m.selector)));
   return { findings: list.map(({ m, where }) => ({ path: "", line: 0, col: 0, severity: SEVERITY[m.severity] || "error",
@@ -661,12 +686,57 @@ function axeOptions() {
   return opts;
 }
 
+// A page's requests under way (a stream's — an EventSource, a WebSocket — not counted: it never ends): {n}.
+const STREAMS = new Set(["eventsource", "websocket"]);
+/** @param {Pw.Page} p @returns {{ n: number }} */
+function inFlight(p) {
+  const f = { n: 0 };
+  const end = (/** @type {Pw.Request} */ r) => { if (!STREAMS.has(r.resourceType())) f.n = Math.max(0, f.n - 1); };
+  p.on("request", (r) => { if (!STREAMS.has(r.resourceType())) f.n++; });
+  p.on("requestfinished", end);
+  p.on("requestfailed", end);
+  return f;
+}
+
+// A page still, waited for at most ``most`` ms: nothing it asked for still loading, its fonts in, no change to its
+// document for STILL ms and no animation running that ends (one that repeats for good never does) — what a fixed
+// wait of ``most`` was for, over as soon as it's so. Never less than two frames drawn.
+const STILL = 100;   // ms
+/** @param {Pw.Page} p @param {{ n: number }} loading @param {number} most */
+async function quiet(p, loading, most) {
+  const until = Date.now() + most;
+  const watching = await p.evaluate(async () => {
+    const s = globalThis.__cbStill || (globalThis.__cbStill = { last: performance.now() });
+    if (!s.watched) {
+      s.watched = true;
+      new MutationObserver(() => { s.last = performance.now(); }).observe(globalThis.document, { subtree: true, childList: true, attributes: true, characterData: true });
+    }
+    s.last = performance.now();
+    for (let k = 0; k < 2; k++) await new Promise((ok) => { globalThis.requestAnimationFrame(() => { ok(undefined); }); });
+    return true;
+  }).catch(() => false);
+  if (!watching) { const left = until - Date.now(); if (left > 0) await p.waitForTimeout(left); return; }   // (a page that can't be watched: the whole wait)
+  while (Date.now() < until) {
+    const still = await p.evaluate((/** @type {number} */ quietFor) => {
+      const d = globalThis.document, s = globalThis.__cbStill;
+      const moving = d.getAnimations().some((a) => a.playState === "running" && a.effect !== null && a.effect.getComputedTiming().iterations !== Infinity);
+      return d.fonts.status === "loaded" && !moving && s !== undefined && performance.now() - s.last >= quietFor;
+    }, STILL).catch(() => false);
+    if (still && loading.n === 0) return;
+    await p.waitForTimeout(Math.min(50, Math.max(0, until - Date.now())));
+  }
+}
+
+// How long a page is given to show its "wait_for": at first, beside the others (the plan's "draw_wait", ms), then once
+// more, drawn alone (three times that)
+const DRAW_WAIT = 30000;   // ms
+
 // Each page of a plan ({"servers", "pages", "wait_for", "settle"}: the job's "a11y") drawn in Chromium by Playwright,
 // its servers started first, and visit(page, label) run on it once it's drawn and has settled — what axe-core and
 // html-validate's pages as drawn read alike. A page that never shows its "wait_for" isn't visited: what's read of it
 // would only be a page not drawn yet, so the run says which pages didn't draw and that it didn't run. {"pages": how many
 // were visited} or {"error"}.
-/** @param {DrawPlan} plan @param {(p: Pw.Page, label: string) => Promise<void>} visit @returns {Promise<{ pages: number, error?: undefined } | { error: string, pages?: undefined }>} */
+/** @param {DrawPlan} plan @param {(p: Pw.Page, label: string, at: number) => Promise<void>} visit @returns {Promise<{ pages: number, error?: undefined } | { error: string, pages?: undefined }>} */
 async function drawEach(plan, visit) {
   // (Playwright from the job's "drawer" where the tool reading the pages isn't the one that draws them — html-validate's,
   // with the accessibility check's install — else the tool's own)
@@ -682,10 +752,14 @@ async function drawEach(plan, visit) {
   let pages = 0;
   /** @type {string[]} */
   const undrawn = [];   // (the pages that never drew: not visited)
+  const first = Math.max(1, Number(plan.draw_wait) || DRAW_WAIT), alone = 3 * first;   // ms
   try {
     for (const [name, spec] of Object.entries(plan.servers || {})) servers[name] = await startServer(name, spec);
     const jobs = plan.pages || [];
-    const one = async (/** @type {PageJob} */ job) => {
+    // (a page given "draw_wait" (DRAW_WAIT where the plan doesn't say) to show its "wait_for"; one that didn't, tried again once every page has had its turn,
+    // one at a time and given three times that: a busy computer — the rest of the tests running beside — draws some pages
+    // far later, and with nothing else drawing it has the computer to itself. One that never draws is still said.)
+    const one = async (/** @type {PageJob} */ job, /** @type {number} */ at, wait = first, later = /** @type {Array<[PageJob, number]> | null} */ (null)) => {
       // bypassCSP: a page may forbid inline scripts, and what reads it (axe-core) is put in the page as one
       const ctx = await browser.newContext({ colorScheme: job.scheme === "dark" ? "dark" : "light", bypassCSP: true, viewport: { width: 1280, height: 900 } });
       try {
@@ -693,16 +767,19 @@ async function drawEach(plan, visit) {
           await ctx.addInitScript((/** @type {Record<string, string>} */ o) => { try { for (const [k, v] of Object.entries(o)) localStorage.setItem(k, v); } catch { /* none */ } }, job.storage);
         }
         const p = await ctx.newPage();
+        const loading = inFlight(p);
         const server = job.server ? servers[job.server] : undefined;
         await p.goto(job.url || `${server ? server.url : ""}${job.path || ""}`);
         // the page drawn (slower on a busy machine), then what it paints on the next frames
-        if (plan.wait_for && !(await p.waitForSelector(plan.wait_for, { timeout: 30000 }).then(() => true, () => false))) {
+        if (plan.wait_for && !(await p.waitForSelector(plan.wait_for, { timeout: wait }).then(() => true, () => false))) {
+          if (later) { later.push([job, at]); return; }
           undrawn.push(job.label || job.url || job.path || "");
           part(pages + undrawn.length, jobs.length);
           return;
         }
-        if (plan.settle) await p.waitForTimeout(plan.settle);
-        await visit(p, job.label || job.url || job.path || "");
+        // (then still: at most "settle", over as soon as nothing is loading, changing or moving — quiet)
+        if (plan.settle) await quiet(p, loading, plan.settle);
+        await visit(p, job.label || job.url || job.path || "", at);
         pages++;
         part(pages + undrawn.length, jobs.length);   // (each page as it's drawn and read)
       } finally {
@@ -713,12 +790,15 @@ async function drawEach(plan, visit) {
     // for it to draw and settle; four where it doesn't say)
     const atOnce = Math.max(1, Math.floor(Number(JOB.workers)) || 4);
     let next = 0;
-    await Promise.all(Array.from({ length: Math.min(atOnce, jobs.length) }, async () => { for (let j = jobs[next++]; j; j = jobs[next++]) await one(j); }));
+    /** @type {Array<[PageJob, number]>} */
+    const again = [];
+    await Promise.all(Array.from({ length: Math.min(atOnce, jobs.length) }, async () => { for (let i = next++, j = jobs[i]; j; i = next++, j = jobs[i]) await one(j, i, first, again); }));
+    for (const [j, i] of again) await one(j, i, alone);
   } finally {
     await browser.close();
     for (const s of Object.values(servers)) s.stop();
   }
-  if (undrawn.length) return { error: `${undrawn.length} of ${(plan.pages || []).length} pages never drew (no ${plan.wait_for || "page"} in 30 seconds: a busy computer, or a page that doesn't draw): ${shownPages(undrawn)}` };
+  if (undrawn.length) return { error: `${undrawn.length} of ${(plan.pages || []).length} pages never drew (no ${plan.wait_for || "page"} in ${Math.round(first / 1000)} seconds, nor in ${Math.round(alone / 1000)} more, drawn alone: a busy computer, or a page that doesn't draw): ${shownPages(undrawn)}` };
   return { pages };
 }
 
@@ -731,7 +811,7 @@ const shownPages = (/** @type {string[]} */ where) => where.slice(0, 3).join(", 
 // <details> it opens, else what appeared beside it), then closed again. At most OPENED_MOST a page. [[what, violations]]
 const OPENED_MOST = 40;
 /** @param {Pw.Page} p @returns {Promise<Array<[string, { id: string, impact: string, help: string, nodes: string[] }[]]>>} */
-async function opened(p) {
+async function opened(p, /** @type {{ n: number }} */ loading) {
   const { inPage } = pageChecks();
   await p.evaluate(inPage, []);
   /** @type {Array<{ tag: string, w: string, k: string, n?: number }>} */
@@ -741,7 +821,7 @@ async function opened(p) {
   for (const f of closed.slice(0, OPENED_MOST)) {
     const opener = await p.evaluate((/** @type {[{ tag: string, w: string, k: string, n?: number }]} */ [x]) => { const el = globalThis.__cb.find("toggle", x); if (!el) return false; el.click(); return true; }, [f]);
     if (!opener) continue;
-    await p.waitForTimeout(250);   // (what it opens drawn, and its decorations painted)
+    await quiet(p, loading, 250);   // (what it opens drawn, and its decorations painted: at most 250 ms, over once it's still)
     const got = await p.evaluate(async (/** @type {[{ tag: string, w: string, k: string, n?: number }, unknown]} */ [x, opts]) => {
       const el = globalThis.__cb.find("toggle", x);
       if (!el || !globalThis.__cb.open(el)) return null;
@@ -764,7 +844,11 @@ async function axe() {
   const source = fs.readFileSync(from.resolve("axe-core/axe.min.js"), "utf8");
   /** @type {Map<string, { id: string, el: string, impact: string, help: string, where: string[] }>} */
   const found = new Map();   // rule + element -> { id, el, impact, help, where: [] }
-  const got = await drawEach(JOB.a11y || {}, async (p, label) => {
+  // (the pages as drawn, kept for html-validate where the same run reads them — "capture": drawn once for both)
+  /** @type {Array<[string, string] | undefined>} */
+  const captured = [];
+  const got = await drawEach(JOB.a11y || {}, async (p, label, at) => {
+    if (JOB.capture) captured[at] = [label, await drawnHtml(p)];   // (before axe-core is put in it)
     await p.addScriptTag({ content: source });
     // (run in the page, not here: what it reads is the page's, through globalThis)
     /** @type {{ id: string, impact: string, help: string, nodes: string[] }[]} */
@@ -779,8 +863,9 @@ async function axe() {
       }
     };
     keep(said, label);
-    if ((JOB.axe || {}).opened) for (const [what, violations] of await opened(p)) keep(violations, `${label} · ${what} opened`);
+    if ((JOB.axe || {}).opened) for (const [what, violations] of await opened(p, inFlight(p))) keep(violations, `${label} · ${what} opened`);
   });
+  if (JOB.capture) fs.writeFileSync(JOB.capture, JSON.stringify(got.error ? { error: got.error } : { pages: captured.filter((c) => c !== undefined) }));
   if (got.error) return { version: versionOf("axe-core"), error: got.error };
   const list = [...found.values()].sort((a, b) => a.id.localeCompare(b.id) || a.el.localeCompare(b.el));
   return { version: versionOf("axe-core"), pages: got.pages, findings: list.map((f) => ({ path: "", line: 0, col: 0, severity: IMPACT[f.impact] || "error",

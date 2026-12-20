@@ -1268,7 +1268,7 @@ class UITests(unittest.TestCase):
         with open(os.path.join(empty, "favicon.svg"), "w", encoding="utf-8") as fh:
             fh.write("<svg></script>")
         page = devui.page(empty)
-        self.assertIn('const PROJECT = Object.assign({name: "", icon: ""}, {"name": "Pentoniq", "icon": "data:image/svg+xml;base64,', page)
+        self.assertIn('(Object.assign({name: "", icon: ""}, /** @type {unknown} */ ({"name": "Pentoniq", "icon": "data:image/svg+xml;base64,', page)
         self.assertNotIn("/*PROJECT*/", page)
         with open(os.path.join(empty, "favicon.svg"), "w", encoding="utf-8") as fh:
             fh.write("x")
@@ -1894,7 +1894,7 @@ class UITests(unittest.TestCase):
         self.assertEqual([b["id"] for b in data.view()["blocks"]], ["sync", "unit", "build"])
         self.assertEqual(data.view()["modules"], ["unit", "build", "tour"])
         page = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
-        self.assertIn('if (attrs && attrs.module !== undefined && !installed(attrs.module)) return null;', page)
+        self.assertIn('if (attrs && attrs.module !== undefined && !installed(String(attrs.module))) return null;', page)
         self.assertIn('if (!installed("tour")) return null;', page)   # (Connected to, and Push and Restart in it)
         self.assertEqual(page.count('h("section", {class: "card conn", module: "tour"'), 3)
 
@@ -2049,7 +2049,7 @@ class UITests(unittest.TestCase):
         self.assertIn('fixes(b) ? actBtn(b, true) : null, waitsOnYou(b) || fixes(b) ? null : runBtn("Run again"', page)   # (its hub card: in Run again's place, lit)
         self.assertIn('"/api/act": data.act', _read(os.path.join(DEVLIB, "devui.py"), encoding="utf-8"))
         self.assertIsNotNone(re.match(devui.TOOL_ACTIONS["shared"]["count"], "1 shared copy not as its source keeps it: a"))
-        self.assertIn('pri, "checks", !!(b.acts.running || b.acts.queued))', page)   # (greyed only while it waits or runs, never for the checks)
+        self.assertIn('pri, "checks", !!(a.running || a.queued))', page)   # (greyed only while it waits or runs, never for the checks)
 
     def test_a_tool_page_with_nothing_left_has_its_block_checked_again(self):
         """A block's tool page opened from the UI (the Wardrobe's review page) is told where to say it has nothing left
@@ -2172,7 +2172,7 @@ class UITests(unittest.TestCase):
             self.assertEqual(int(some(got).group(1)), n)
         page = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
         self.assertIn("function waitsOnYou(b) { return !!b.opens && b.opens.waits === true; }", page)
-        self.assertIn('(waitsOnYou(b) && b.opens.count ? " (" + b.opens.count + ")" : "")', page)   # (the count once it's known, blank till then)
+        self.assertIn('(waitsOnYou(b) && o.count ? " (" + o.count + ")" : "")', page)   # (the count once it's known, blank till then)
 
     def test_a_tool_page_that_didnt_open_says_why_on_its_block(self):
         """Review looks pressed with nothing to review (no sample, no look waiting) opens no tab: the review's own last
@@ -2776,10 +2776,10 @@ console.log(JSON.stringify(out));
         self.assertEqual(got.returncode, 0, got.stderr)
         self.assertEqual(json.loads(got.stdout), {"search": [True, 3], "row": True, "kept": True, "button": True, "none": None})
         hide = html[html.index('addEventListener("pagehide"'):html.index("(function scrollBack(y)")]
-        self.assertIn('if (WHERE === "integrations" && CONFIG && !CONFIG.error) sessionStorage.setItem("callboard.config"', hide)
+        self.assertIn('if (WHERE === "integrations" && CONFIG) sessionStorage.setItem("callboard.config"', hide)
         self.assertIn("CONFIG = kept.config; askConfig(true, true);", hide)
         ask = html[html.index("function askConfig(force, behind) {"):html.index("let LAYER = ")]
-        self.assertIn("if (!behind) CONFIG = NOT_YET;", ask)   # (read again behind the kept page: never "Reading…" over it)
+        self.assertIn("if (!behind) { CONFIG = NOT_YET; CONFIG_FAILED = \"\"; }", ask)   # (read again behind the kept page: never "Reading…" over it)
         self.assertIn("if (behind && editing()) return;", ask)   # (nor drawn over a field being typed in)
 
 class PolicyTests(unittest.TestCase):
@@ -6177,7 +6177,7 @@ class StagedGateTests(unittest.TestCase):
         for said in ('"Opt out of git"', 'h("span", {class: "tag cas"}, "Git opted out")', "if (nogit) b.git = false;", "table[name] = nogit ? {level: r.level, git: false} : r.level;"):
             self.assertIn(said, html)   # (the open row's box, the row's pill, and git = false as the file says it)
         idle = html[html.index("function gitIdle("):html.index("function autoTag(")]   # (no git event runs the gates: GitHub off, no hook of callboard's)
-        self.assertIn('if ((gh && typeof gh === "object" && gh.enabled) || C.hook === "callboard") return "";', idle)
+        self.assertIn('if (gh.enabled || C.hook === "callboard") return "";', idle)
         for said in ("greyed out because", "To make it count: ", "click Set up beside GitHub", "click Install beside Pre-push hook"):
             self.assertIn(said, idle)   # (what's wrong, and how to put it right, in the bubble)
         for said in ('h("label", {class: "cbx" + (gitIdle() ? " no" : "")}', 'disabled: gitIdle() ? true : null', 'isn\'t run at that gate\'s git events." + gitIdle()]',
@@ -7411,6 +7411,25 @@ class CheckToolTests(unittest.TestCase):
         self.assertEqual(run.call_count, 3)
         with mock.patch("subprocess.run", side_effect=FileNotFoundError(errno.ENOENT, "gone")), mock.patch("time.sleep"):
             self.assertRaises(FileNotFoundError, checks.call, ["t"])   # (any other failure is said as it is)
+
+    def test_the_checks_never_read_made_output_git_ignores_even_if_it_was_committed(self):
+        """What git ignores isn't the project's code, kept in git by mistake or not: Wardrobe's sample (a folder that
+        ignores itself, style.sample_folder) committed anyway is still never a file the check tools read, so webcheck
+        never lints its generated page; the project's own files are read as ever."""
+        from callboard import checks, style, webcheck
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        _write(folder, "web/index.html", "<p>app</p>")
+        _write(folder, "web/app.js", "let a = 1;")
+        _write(folder, "style-sample/index.html", "<script>var x</script>")
+        git = lambda *a: subprocess.run(["git", "-C", folder, *a], check=True, capture_output=True)
+        git("init", "-q")
+        git("add", "-A")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "sample kept by mistake")
+        style.sample_folder(os.path.join(folder, "style-sample"))   # (its .gitignore: *)
+        with _run_in(folder, checks, **_QUIET):
+            self.assertEqual(checks.project_files("*.html", "*.js"), ["web/app.js", "web/index.html"])
+            with mock.patch.object(webcheck, "ROOT", folder):
+                self.assertEqual(webcheck.web_files([]), ["web/app.js", "web/index.html"])
 
     def test_the_bar_counts_the_files_checked(self):
         """On callboard's board a check tool's bar is the files its checks read, each counted once every check that reads it is
@@ -8987,12 +9006,12 @@ class WebCheckTests(unittest.TestCase):
         self.assertIn("and (cfg is None or cfg.defaults or cfg.local_only) else None", _read(os.path.join(DEVLIB, "browsers.py"), encoding="utf-8"))
         # the gates are named as they are: where the code is
         self.assertIn('const GATE_NAMES = {dev: "Dev", stable: "Stable", release: "Release"};', page)
-        self.assertIn('mode === "baseline" ? gt.id === CONFIG.gates[0].id', page)
+        self.assertIn('mode === "baseline" ? !!first && gt.id === first.id', page)
         self.assertIn('if (folds.length === 1 && !(id in opened))', page)   # (a panel's only section opens by itself)
         # the year choices are a drop-down; a choice not saved yet is laid over the share as saved; Baseline always has its bar
         self.assertIn('const far = h("select", {"aria-label": "How far back"', page)   # (a drop-down of the years: the app's own select)
         self.assertIn('changed ? wasFill : null, bfill', page)
-        self.assertIn('viewing() === "baseline" ? e.tools.filter((/** @type {Row} */ t) => t.own)', page)   # (Baseline: the tools the project sets up itself)
+        self.assertIn('viewing() === "baseline" ? e.tools.filter((t) => t.own)', page)   # (Baseline: the tools the project sets up itself)
         self.assertIn('  if (got.ready) box.append(h("div", {class: "bshare"}', page[page.index("function browserBase("):page.index("function browserTargets(")])
 
     def test_the_checks_hold_the_code_to_the_targets(self):
@@ -9086,6 +9105,135 @@ class WebCheckTests(unittest.TestCase):
             self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
             self.assertRegex(got.stdout, r"p > span: Duplicate ID \"say\" \(as drawn\) on web/index\.html \(html-validate no-dup-id\)")
             self.assertIn("1 html-validate finding", got.stdout)
+
+    def test_a_page_is_read_once_its_still_and_drawn_once_for_both(self):
+        """callboard/webcheck.js's drawing of a page: read once it's still — nothing loading, nothing changing, nothing
+        moving — not after the whole of the plan's "settle", which is only the most it's waited for: what the page's
+        script adds a moment after it's drawn (an image with no words, a second element of one id) is there when it's
+        read, and a page that settles at once isn't held for the rest. axe-core's pass keeps each page as it drew it
+        ("capture"), and html-validate reads those ("drawn_from") as if it had drawn them."""
+        from callboard import checks
+        needs(command="node")()
+        page = ('<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>T</title></head><body><main><h1>T</h1><p id="say">hi</p></main>\n'
+                '<script>setTimeout(() => { const p = document.getElementById("say"); const s = document.createElement("span"); s.id = "say"; p.append(s);'
+                ' const i = document.createElement("img"); i.src = "data:image/gif;base64,R0lGODlhAQABAAAAACw="; p.append(i); }, 400);</script></body></html>\n')
+        with tempfile.TemporaryDirectory(dir=TMP) as made:
+            d = os.path.realpath(made)
+            _write(d, "index.html", page)
+            needs(tool="axe")()   # (where callboard keeps them: a fresh cache would never have them, and the test would never run)
+            needs(tool="htmlvalidate")()
+            env = {k: v for k, v in os.environ.items() if not k.startswith("CALLBOARD_")}
+
+            def run(tool: str, **job: object) -> dict:
+                where, why = checks.packages(tool)
+                self.assertTrue(where, why)
+                sent = {"packages": where, "root": d, "targets": [], "settings": {}, "files": [], "workers": 1,
+                        "a11y": {"pages": [{"url": "file://" + os.path.join(d, "index.html"), "label": "index.html"}], "wait_for": "h1", "settle": 20000}, **job}
+                _write(d, f"{tool}.json", json.dumps(sent))
+                got = subprocess.run(["node", os.path.join(DEVLIB, "webcheck.js"), tool, os.path.join(d, f"{tool}.json")], capture_output=True, text=True, timeout=120, env=env)
+                return json.loads(got.stdout or "{}") | {"_stderr": got.stderr}
+            started = time.monotonic()
+            got = run("axe", capture=os.path.join(d, "drawn.json"))
+            took = time.monotonic() - started
+            if "Chromium won't start" in str(got.get("error")):   # (the page is drawn in a browser: none here)
+                from callboard.needs import reason
+                raise unittest.SkipTest(reason("chromium", "command"))
+            self.assertNotIn("error", got, got)
+            self.assertIn("image-alt", [f["code"] for f in got["findings"]])   # (what the script added a moment later: there)
+            self.assertLess(took, 15)   # (still within a second or so: not held for the 20 s "settle")
+            kept = json.loads(_read(os.path.join(d, "drawn.json"), encoding="utf-8"))
+            self.assertEqual([label for label, _ in kept["pages"]], ["index.html"])
+            self.assertNotIn("axe.min", kept["pages"][0][1])   # (as the page drew itself: before axe-core was put in it)
+            got = run("htmlvalidate", drawn=True, drawn_from=os.path.join(d, "drawn.json"))
+            self.assertIn("Duplicate ID \"say\" (as drawn) on index.html", " ".join(f["message"] for f in got["findings"]), got)
+
+    def test_a_page_that_didnt_draw_in_time_is_tried_again_alone(self):
+        """callboard/webcheck.js's drawing of the pages: one that hasn't shown its "wait_for" in the plan's "draw_wait"
+        (beside the others, on a busy computer) is tried again once every page has had its turn, alone and given three
+        times as long, so a page that draws the second time is read and the run is clean; one that never draws is still
+        said, by name, and the run isn't."""
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        from callboard import checks
+        needs(command="node")()
+        asked = {"late": 0}
+
+        class Pages(BaseHTTPRequestHandler):
+            def do_GET(self):
+                name = self.path.strip("/")
+                asked[name] = asked.get(name, 0) + 1
+                drawn = name == "late" and asked[name] > 1   # ("late" draws its h1 only the second time: a busy computer the first)
+                body = ('<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>T</title></head><body><main>'
+                        + ("<h1>T</h1>" if drawn else "<p>drawing…</p>") + "</main></body></html>\n").encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args: Any, **_kwargs: Any) -> None:
+                pass
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Pages)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+        with tempfile.TemporaryDirectory(dir=TMP) as made:
+            d = os.path.realpath(made)
+            needs(tool="axe")()   # (where callboard keeps it: a fresh cache would never have it, and the test would never run)
+            env = {k: v for k, v in os.environ.items() if not k.startswith("CALLBOARD_")}
+            where, why = checks.packages("axe")
+            self.assertTrue(where, why)
+
+            def run(*names: str) -> dict:
+                pages = [{"url": f"{url}/{n}", "label": n} for n in names]
+                _write(d, "axe.json", json.dumps({"packages": where, "root": d, "targets": [], "settings": {}, "files": [], "workers": 2,
+                                                  "a11y": {"pages": pages, "wait_for": "h1", "settle": 200, "draw_wait": 1000}}))
+                got = subprocess.run(["node", os.path.join(DEVLIB, "webcheck.js"), "axe", os.path.join(d, "axe.json")], capture_output=True, text=True, timeout=120, env=env)
+                return json.loads(got.stdout or "{}") | {"_stderr": got.stderr}
+            got = run("late")
+            if "Chromium won't start" in str(got.get("error")):   # (the page is drawn in a browser: none here)
+                from callboard.needs import reason
+                raise unittest.SkipTest(reason("chromium", "command"))
+            self.assertNotIn("error", got, got)
+            self.assertEqual(asked["late"], 2)   # (tried again, and read then)
+            asked["late"] = 0
+            got = run("late", "never")
+            self.assertIn("1 of 2 pages never drew", str(got.get("error")), got)
+            self.assertTrue(str(got.get("error")).endswith(": never"), got)   # (the one that never drew, by name; not the late one)
+
+    def test_html_validate_reads_the_pages_as_axe_cores_pass_kept_them(self):
+        """html-validate's pages as drawn, from what axe-core's pass of the same run kept ("drawn_from"): each page read
+        as kept, by its label; a pass that couldn't draw them says why, and a capture that's gone or short of the plan's
+        pages is said as such — never a page passed over, never clean."""
+        from callboard import checks
+        needs(command="node")()
+        with tempfile.TemporaryDirectory(dir=TMP) as made:
+            d = os.path.realpath(made)
+            cache = os.path.join(d, ".cache")
+            needs(tool="htmlvalidate", cache=cache)()
+            with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache}):
+                where, why = checks.packages("htmlvalidate")
+            self.assertTrue(where, why)
+            page = '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>T</title></head><body><p id="a"></p><p id="a"></p></body></html>'
+            pages = [{"url": "file:///nowhere/a.html", "label": "a.html"}, {"url": "file:///nowhere/b.html", "label": "b.html"}]
+
+            def run(kept: object | None) -> dict:
+                if kept is not None:
+                    _write(d, "drawn.json", json.dumps(kept))
+                elif os.path.exists(os.path.join(d, "drawn.json")):
+                    os.remove(os.path.join(d, "drawn.json"))
+                _write(d, "job.json", json.dumps({"packages": where, "root": d, "targets": [], "settings": {}, "files": [], "drawn": True,
+                                                  "drawn_from": os.path.join(d, "drawn.json"), "a11y": {"pages": pages}}))
+                got = subprocess.run(["node", os.path.join(DEVLIB, "webcheck.js"), "htmlvalidate", os.path.join(d, "job.json")], capture_output=True, text=True, timeout=120)
+                return json.loads(got.stdout)
+            got = run({"pages": [["a.html", page], ["b.html", page]]})
+            dup = [f["message"] for f in got["findings"] if f["code"] == "no-dup-id"]
+            self.assertEqual(len(dup), 1, got)
+            self.assertTrue(dup[0].endswith(': Duplicate ID "a" (as drawn) on a.html, b.html'), dup)   # (each page read, by its label)
+            self.assertEqual(run({"error": "2 of 2 pages never drew"}).get("error"), "2 of 2 pages never drew")
+            self.assertIn("kept 1 of 2 pages", str(run({"pages": [["a.html", page]]}).get("error")))
+            self.assertIn("weren't kept", str(run(None).get("error")))
 
     def test_the_scripts_standards_are_eslints_rules_a_plugins_too(self):
         """[dhtml] js_likely_bugs (standards.toml's, a toggle of DHTML's): ESLint runs its rules, a plugin's too
@@ -10459,13 +10607,13 @@ class CatalogTests(unittest.TestCase):
         clash = html[html.index("function barsClash("):html.index("function ruleList(")]
         # a threshold's failure bar at or over its warning's, a count's at or under: the warning would never show (at the
         # same number, the same check twice) — and a second bar is offered only where it can differ, opened where it shows
-        self.assertIn('return kind === "threshold" ? fail.n >= warn.n : fail.n <= warn.n;', clash)
+        self.assertIn('return kind === "threshold" ? fail >= warn : fail <= warn;', clash)
         self.assertIn("function freeBar(s, level, o)", clash)
         for said in ('already: the same check twice, so the warning would never show', "const start = mate ? freeBar(s, free, mate) : undefined;", "if (mate && start === undefined) return;",
                      "if (o.mate && barsClash(row, o.mate, o.s.kind)) row.n = o.start;",
                      # a rule a gate is handed opens as it's handed (its level, its number, its git opt-out), every level
                      # open to pick: the handed bar it opened as moves with it; saved just as handed, it's refused
-                     "const free = got[0] ? got[0].level :", "else if (got[0]) row.level = got[0].level;", "if (got.some(b => b.level === o.level)) row.was = o.level;",
+                     "const free = got[0] ? got[0].level :", "else if (g0) row.level = g0.level;", "if (got.some(b => b.level === o.level)) row.was = o.level;",
                      "b.level !== w.level && b.level !== r.was", "own.some(m => m.level === x)", "|| got.some(b => b.nogit)", "its git opt-out"):
             self.assertIn(said, body)
 
@@ -10477,7 +10625,7 @@ class CatalogTests(unittest.TestCase):
         html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
         page = html[html.index("function gates() {"):html.index("function stagedGates(")]
         self.assertIn("askConfig(false);", page)
-        self.assertIn("if (CONFIG && !CONFIG.error) page.append(...nodesOf(layerPick(", page)   # (the row only once callboard.toml's read is in)
+        self.assertIn("if (CONFIG) page.append(...nodesOf(layerPick(", page)   # (the row only once callboard.toml's read is in)
         self.assertIn('"Reading callboard.toml…"', page)
         self.assertIn("askGates(true); askConfig(true);", page)   # (Read again reads both)
         self.assertIn("page.append(...nodesOf(layerPick(g.local_only, g.local_name, g.defaults)));", page)
@@ -10515,7 +10663,7 @@ class CatalogTests(unittest.TestCase):
             self.assertIn(said, pick)
         pill = html[html.index("function lyrPill("):]
         self.assertNotIn('"In effect"', pill[:600])   # (the file's own rule holding says nothing: only a winner is named)
-        self.assertIn('return won ? pill("lyr " + won.from, LAYER_NAMES[won.from] + " \\u00b7 " + ruleValue(won), key) : h("span", {});', pill[:600])
+        self.assertIn('return won ? pill("lyr " + (won.from || ""), (LAYER_NAMES[won.from || ""] || "") + " \\u00b7 " + ruleValue(won), key) : h("span", {});', pill[:600])
         rules = html[html.index("function ruleList("):html.index("function gateCard(")]
         for said in ("if (r.ghost && !isEditing) return;", "lyrPill(now, r, eff, rkey)", "openEdit(under)"):
             self.assertIn(said, rules)
@@ -10539,7 +10687,7 @@ class CatalogTests(unittest.TestCase):
         # In effect lists the tools that run here alone (catalog.entries says which: "runs"); and every Baseline row is
         # read from the project or measured from it — none holds on callboard's own say
         self.assertNotIn("r.builtin", html)
-        self.assertIn('viewing() === "effect" ? e.tools.filter((/** @type {Row} */ t) => t.runs) : viewing() === "baseline" ? e.tools.filter((/** @type {Row} */ t) => t.own) : e.tools', html)
+        self.assertIn('viewing() === "effect" ? e.tools.filter((t) => t.runs) : viewing() === "baseline" ? e.tools.filter((t) => t.own) : e.tools', html)
         from callboard import baseline, catalog, policy
         bare = baseline.rows(tempfile.mkdtemp(dir=TMP))
         self.assertEqual((bare["tests"], [r for r in bare["checks"] if not r.get("unset")], bare["previews"]), ([], [], []))
@@ -10571,7 +10719,7 @@ class CatalogTests(unittest.TestCase):
         # one that's on all the same (the person's call, or a file's) says so on its row: never on without a word; the
         # tools are listed the project's own first and those with nothing here last, and on My standard the
         # integrations this project has no use for come under the ones it has
-        self.assertIn("const rank = (/** @type {Row} */ t) => t.applies === false ? 2 : t.own ? 0 : 1;", html)
+        self.assertIn("const rank = (/** @type {EntryTool} */ t) => t.applies === false ? 2 : t.own ? 0 : 1;", html)
         self.assertIn("const rows = toolOrder(e.tools.filter(isOn)).map(t => {", html)
         self.assertIn('if (!view && layer(CONFIG.local_only) === "standard") shown = [...shown.filter(e => onBoard(e) || e.found), ...shown.filter(e => !(onBoard(e) || e.found))];', html)
         for said in ('group("Available")', 'group("Not recommended")', 't.why_not + ". Add it anyway"', '"nothing to check here"', '"Not recommended: " + t.why_not + ". Turn it off with ×, or keep it."'):
@@ -10651,7 +10799,7 @@ class CatalogTests(unittest.TestCase):
         html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
         import re
         css = _read(os.path.join(DEVLIB, "devui.css"), encoding="utf-8")
-        made = html[html.index("const INFO = new Map()"):html.index("const LEVEL_SAYS")]
+        made = html[html.index("const INFO = "):html.index("const LEVEL_SAYS")]
         for said in ("row.prepend(h(\"button\"", 'class: "info"', '"aria-label": "About " + name', '"aria-controls": "infopop"', 'pop.setAttribute("popover", "manual")',
                      'if (typeof pop.showPopover === "function")', "pop.showPopover()", "pop.hidePopover()", 'if (ev.key === "Escape" && POPFOR) hideInfo();'):
             self.assertIn(said, made)
@@ -10677,7 +10825,7 @@ class CatalogTests(unittest.TestCase):
         tour = html[html.index("function tourDrawer("):html.index("function catPanel(")]
         self.assertEqual(tour.count('h("div", {class: "row"}'), tour.count('class: "det mono"'))
         self.assertNotIn("withInfo(", tour)
-        for said in ('return SettingsLib.make({catalog: T.page, classes: SET_CLASSES, readOnly: ro,', 'h("div", {class: "fields"}, ...S.drawGroup("tour", "*")),',
+        for said in ('return SettingsLib.make({catalog: page, classes: SET_CLASSES, readOnly: ro,', 'h("div", {class: "fields"}, ...S.drawGroup("tour", "*")),',
                      'h("div", {class: "fields"}, ...S.drawGroup("tour", "r" + i)),'):
             self.assertIn(said, tour)
         self.assertEqual(re.findall(r'h\("(?:input|select|textarea)", \{type: "(\w+)", class: "([\w ]+)"|h\("(?:input|select|textarea)", \{type: "(\w+)"', tour),
@@ -10697,10 +10845,10 @@ class CatalogTests(unittest.TestCase):
         self.assertIn('out.push(para(t("Default"), sentence([s, ...(s.subs || []).map(def)]', drawer)
         # A tag, pill or mark that says what it means opens the info bubble with its words (h's says), never a browser
         # tooltip of its own: none of them is drawn with a title
-        self.assertIn("if (attrs && attrs.says) says(el, attrs.says);", html)
+        self.assertIn("if (attrs && attrs.says) says(el, String(attrs.says));", html)
         self.assertIn('INFO.set(key, infoParas([["Content", sentence(words)]]));', html)
         # The gate rule rows' layer pill belongs to the gates work and keeps its title for now.
-        self.assertEqual([m for m in re.findall(r'h\("(?:span|i|label)", \{class: "(?:tag|lyr|badge|tdot|band|toolfix|cbx|muted small)[^"]*"[^}]*?\btitle: ', html) if '"lyr " + vs.from' not in m], [])
+        self.assertEqual([m for m in re.findall(r'h\("(?:span|i|label)", \{class: "(?:tag|lyr|badge|tdot|band|toolfix|cbx|muted small)[^"]*"[^}]*?\btitle: ', html) if '"lyr " + from, title' not in m], [])
         self.assertGreaterEqual(html.count("says: "), 20)
         self.assertIn(drawer, devui.page(ROOT))   # (the page's drawer is that file, whole)
         for said in ('ev.target.closest(".info:not([data-set-info])"); if (b) showInfo(b, false); });', 'ev.target.closest(".infopop:not(#set-pop), .info:not([data-set-info])")'):
@@ -10924,6 +11072,39 @@ class CatalogTests(unittest.TestCase):
         found = sorted((f["code"], _hit(re.match(r'"(\w+)', f["message"])).group(1)) for f in said["findings"])
         self.assertEqual(found, [("focus_visible", "Plain"), ("keyboard_reach", "Trapped"), ("motion_reduced", "Spinner"), ("narrow_fits", "Wide")], said)
         self.assertTrue(all(f["severity"] == "error" for f in said["findings"]), said)
+
+    def test_tab_goes_round_again_for_a_control_drawn_while_it_went_round(self):
+        """keyboard_reach, on a page drawn in Chromium that's still drawing as Tab goes round it (its lists in late on a
+        busy computer): a button put in behind where the focus has got to is reached on the next time round, so it isn't
+        said; a button Tab can never reach (past a keyboard trap) is said all the same, every time round."""
+        needs(command="node")()
+        needs(tool="pages")()
+        from callboard import checks
+        folder, why = checks.packages("pages")
+        if folder is None:
+            self.fail(f"the page checks didn't run: {why}")
+        late = ('<!doctype html><html lang="en"><body><button id="a">First</button><button>Second</button><button id="c">Third</button><button>Fourth</button>'
+                '<script>let put = false; document.getElementById("c").addEventListener("focus", () => { if (put) return; put = true;'
+                ' const b = document.createElement("button"); b.textContent = "Late"; document.getElementById("a").after(b); });</script></body></html>')
+        trap = ('<!doctype html><html lang="en"><body><button>Before</button>'
+                '<input aria-label="Trap" onkeydown="if (event.key === \'Tab\') event.preventDefault()"><button>Trapped</button></body></html>')
+        with tempfile.TemporaryDirectory() as tmp:
+            pages = []
+            for name, html in (("late", late), ("trap", trap)):
+                page = os.path.join(tmp, name + ".html")
+                with open(page, "w", encoding="utf-8") as fh:
+                    fh.write(html)
+                pages.append({"url": "file://" + page, "label": name})
+            plan = os.path.join(tmp, "plan.json")
+            with open(plan, "w", encoding="utf-8") as fh:
+                json.dump({"pages": pages, "probes": ["keyboard_reach"]}, fh)
+            env = dict(os.environ, NODE_PATH=os.pathsep.join(p for p in (os.path.join(folder, "node_modules"), os.environ.get("NODE_PATH", "")) if p))
+            js = os.path.join(DEVLIB, "templates", "pagechecks", "pagechecks.js")
+            got = subprocess.run(["node", js, plan, "--json"], capture_output=True, text=True, timeout=300, env=env)
+        said = json.loads(got.stdout)
+        self.assertNotIn("error", said, said)
+        self.assertEqual(sorted((f["code"], f["message"]) for f in said["findings"]),
+                         [("keyboard_reach", '"Trapped" can\'t be reached with Tab, on trap')], said)
 
     def test_the_page_checks_find_a_bubble_that_runs_its_parts_together(self):
         """info_paragraphs, on a page drawn in Chromium: a bubble whose parts are each a labeled paragraph passes; one
@@ -14970,6 +15151,8 @@ class PreviewsImageTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertTrue(runs[-1][-1].endswith("/callboard/callboard/unittests.py test_x.A.test_b"), runs[-1][-1])
         self.assertIn("--init", runs[-1][:runs[-1].index("--entrypoint")])   # (an init as pid 1: the runner's workers reaped as they end)
+        self.assertIn(f"{pi.CACHE_VOLUME}:/cache", runs[-1])   # (what the tools there keep, kept for the next run)
+        self.assertIn("CALLBOARD_CACHE=/cache", runs[-1])
         self.assertIn("Python 3.16.0a1-slim-trixie, inside the image: clean.", shown.getvalue())
 
     def test_the_suite_in_the_container_is_held_to_this_blocks_rules(self):
@@ -14992,6 +15175,19 @@ class PreviewsImageTests(unittest.TestCase):
                          [policy.PASS, policy.INFO, policy.WARN, policy.FAIL, policy.FAIL, policy.NOTRUN, policy.PASS, policy.PASS])
         self.assertIn("passes, with notes", future.verdict_line("3.16", policy.INFO))
         self.assertIn("the suite fails", future.verdict_line("3.16", policy.FAIL))
+
+    def test_the_suite_in_the_container_keeps_its_tools_answers_between_runs(self):
+        """The suite in the container has a cache of the project's kept between runs (a Docker volume, its CALLBOARD_CACHE):
+        a drawing that found nothing, with nothing its servers read changed, isn't drawn again the next run — each
+        answer kept by what it read, this Python among it, so another image's is never taken for it. A run that starts
+        again (--fresh, callboard --fresh) tells the tools there so: nothing kept stands for it."""
+        from callboard import checks
+        from callboard import previewsimage as future
+        with self.image(), mock.patch.dict(os.environ, {checks.FRESH_VAR: ""}), mock.patch.object(future, "FRESH", [False]):
+            self.assertEqual(future.cache_mount(), ["-v", f"{future.CACHE_VOLUME}:/cache", "-e", "CALLBOARD_CACHE=/cache"])
+            self.assertTrue(future.CACHE_VOLUME.endswith("-previews-cache"))
+            future.FRESH[0] = True
+            self.assertEqual(future.cache_mount()[-2:], ["-e", f"{checks.FRESH_VAR}=1"])
 
     def test_docker_failing_itself_is_not_a_build_that_fails(self):
         """Docker's own storage failing (its database not written: input/output error, its disk full) or its engine gone
@@ -15330,6 +15526,42 @@ class PreviewsImageTests(unittest.TestCase):
             self.assertNotIn("does not start", got.stdout)
             self.assertIn("libatomic1", _read(os.path.join(d, "apt"), encoding="utf-8"))
             self.assertTrue(os.path.exists(os.path.join(d, "fixed")))
+
+    def test_the_stable_image_gets_node_and_npm_at_the_pin(self):
+        """--stable runs every tool at the Dockerfile's pin, Node too: its containers get the newest release of the pin's
+        line (NODE_TAG=26-slim@…: 26.x) fetched from nodejs.org and mounted in, with its npm and npx — Debian's nodejs,
+        all they had before, carries neither, so the web's packages and Playwright's Chromium weren't added and every
+        page check skipped. Where nodejs.org can't be had, Debian's npm is added beside its nodejs."""
+        dist = [{"version": "v27.1.0", "files": ["linux-x64", "linux-arm64"]}, {"version": "v26.16.0-rc.1", "files": ["linux-x64"]},
+                {"version": "v26.15.1", "files": ["linux-x64", "linux-arm64"]}, {"version": "v26.9.0", "files": ["linux-x64", "linux-arm64"]},
+                {"version": "v26.15.2", "files": ["win-x64"]}]
+        with self.image(node_arg="NODE_TAG") as (pi, _folder):
+            p = pi.pin_node(dist, "26-slim@sha256:0b", "arm64")
+            self.assertEqual((p.version, p.channel, p.value), ("26.15.1", "pin", "https://nodejs.org/dist/v26.15.1/node-v26.15.1-linux-arm64.tar.xz"))
+            self.assertEqual(pi.pin_node(dist, "26.9.0-bookworm", "x64").version, "26.9.0")   # (a pin to the patch: that release)
+            with self.assertRaisesRegex(ValueError, "no Node 25 release"):
+                pi.pin_node(dist, "25-slim", "x64")
+            with self.assertRaisesRegex(ValueError, "no Node version"):
+                pi.pin_node(dist, "lts-slim", "x64")
+            with mock.patch.object(pi, "node_index", return_value=dist):
+                self.assertEqual(pi.pinned_node("arm64").version, "26.15.1")   # (the pin read from the Dockerfile's NODE_TAG)
+            with mock.patch.object(pi, "node_index", side_effect=OSError("offline")):
+                self.assertEqual(pi.pinned_node("arm64").value, "")   # (nothing to fetch: Debian's node, and its npm)
+            setup = pi.setup_there()
+            self.assertIn("command -v npm", setup)
+            self.assertIn("apt_add npm", setup)
+            # the --stable route fetches that node and mounts it into the suite's container
+            runs, fetched = [], []
+            with mock.patch.object(pi.shutil, "which", return_value="/usr/bin/docker"), mock.patch.object(pi, "docker_up", return_value=""), \
+                    mock.patch.object(pi, "has_buildkit", return_value=True), mock.patch.object(pi, "build_image", return_value=True), mock.patch.object(pi, "docker_cpus", return_value=2), \
+                    mock.patch.object(pi, "host_arch", return_value="arm64"), mock.patch.object(pi, "node_index", return_value=dist), \
+                    mock.patch.object(pi, "fetch_node", side_effect=lambda pick: fetched.append(pick) or "/kept/node-v26.15.1-linux-arm64.tar.xz"), \
+                    mock.patch.object(pi, "install_web", return_value=[]), mock.patch.object(pi, "ready_image", side_effect=lambda base, *a, **kw: base), \
+                    mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": ""}), contextlib.redirect_stdout(io.StringIO()), \
+                    mock.patch.object(pi.subprocess, "run", side_effect=lambda cmd, **kw: runs.append(cmd) or mock.Mock(returncode=0, stdout="")):
+                self.assertEqual(pi.image_route("3.16", "3.16-rc-slim-trixie", ["test_x.A.test_b"], False, True, False), 0)
+        self.assertEqual([f.version for f in fetched], ["26.15.1"])
+        self.assertIn("/kept/node-v26.15.1-linux-arm64.tar.xz:/node.tar.xz:ro", runs[-1])
 
     def test_the_container_gets_its_packages_though_apt_fails_once(self):
         """The Debian packages the tests need that the image has no use for (image_packages: rsync, git) are installed
@@ -16977,12 +17209,12 @@ class TourTests(unittest.TestCase):
         html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
         css = _read(os.path.join(DEVLIB, "devui.css"), encoding="utf-8")
         one = html[html.index("function tourPanel("):html.index("const REMOTE_NAME")]
-        self.assertIn("if (DRAFT.tour ? DRAFT.tour.remotes : (T.remotes || []).length) return tourRemotes(e);", one)
+        self.assertIn("if (DRAFT.tour ? DRAFT.tour.remotes : T.remotes.length) return tourRemotes(T, T.page);", one)
         self.assertIn("tourAddCard(ro, () => { tourSplit(T, draft); void tourStore(); render(); })", one)   # (the one it had, named and saved at once: its light stays)
         cards = html[html.index("function tourRemotes("):html.index("\n}\n", html.index("function tourRemotes("))]
         # (each setting's row is the settings drawer's, a remote's own: all the panel draws by hand is what a push runs)
         self.assertEqual(cards.count('h("div", {class: "row"}'), cards.count('class: "det mono"'))
-        for said in ('const S = tourDrawer(T, draft, ro, one);', 'h("div", {class: "fields"}, ...S.drawGroup("tour", "r" + i)),',
+        for said in ('const S = tourDrawer(T, page, draft, ro, one);', 'h("div", {class: "fields"}, ...S.drawGroup("tour", "r" + i)),',
                      '"Make default"', '"Remove " + r.name', '"Remove it"', '"Keep it"', '"default: p pushes here"', 'EDITED = () => { if (!ro) tourSoon(); };',
                      'if (!ro) panel.append(h("div", {class: "acts catacts"}, tourSaidLine()));'):
             self.assertIn(said, cards)
@@ -16992,9 +17224,9 @@ class TourTests(unittest.TestCase):
             self.assertNotIn(gone, cards + one)
         # saved as it's changed (tourStore), all of it to this computer's file where the project has one beside its own
         saved = html[html.index("function tourBody("):html.index("function tourFlatWas(")]
-        for said in ('const shared = /** @type {Row} */ ({}), local = /** @type {Row} */ ({}), to = one ? shared : local;', 'shared.remotes = {}; local.remotes = {};', 'if (draft.def && names.includes(draft.def)) to.default = draft.def;',
-                     'if (!r.on) mine.enabled = false;', 'to.remotes[r.name] = mine;', 'await api("/api/tour", body);', "!REMOTE_NAME.test(n) || n === \"all\"",
-                     'if (naming && naming.was) return;', 'draft.remotes.filter((/** @type {Row} */ r) => r !== naming)', 'TOURSAVE.timer = window.setTimeout(() => void tourStore(), 800);'):
+        for said in ('const to = one ? shared : local;', 'shared.remotes = {}; local.remotes = {};', 'if (draft.def && names.includes(draft.def)) to.default = draft.def;',
+                     'if (!r.on) mine.enabled = false;', 'toRemotes[r.name] = mine;', 'await api("/api/tour", body);', "!REMOTE_NAME.test(n) || n === \"all\"",
+                     'if (naming && naming.was) return;', '(draft.remotes || []).filter(r => r !== naming)', 'TOURSAVE.timer = window.setTimeout(() => void tourStore(), 800);'):
             self.assertIn(said, saved)
         for rule in (".remotes{", ".remote{", ".rhead{", ".rbody{", ".remote.add{"):
             self.assertIn(rule, css)
@@ -19655,7 +19887,7 @@ class ReleaseEdgeTests(unittest.TestCase):
             page.tag({"step": "candidate"})
         html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
         card = html[html.index("function versionCard("):html.index("function gatesTail(")]
-        for said in ('act("/api/bump", {to: o.step})', 'act("/api/tag", {step: o.step})', 'g.next ? h("div", {class: "banner bn-ok"}', 'disabled: o.ok ? null : true', '(o.default ? " ★" : "")',
+        for said in ('act("/api/bump", {to: o.step})', 'act("/api/tag", {step: o.step})', 'v.next ? h("div", {class: "banner bn-ok"}', 'disabled: o.ok ? null : true', '(o.default ? " ★" : "")',
                      '{alpha: "Alpha", preview: "Beta", freeze: "RC", release: "Release"}', "A tag is made here, not pushed", '", commits Version " + o.commits + " first"',
                      "Tagging makes a commit first"):
             self.assertIn(said, card)
@@ -19945,6 +20177,62 @@ class ShippedPageChecksTests(unittest.TestCase):
                 ran.append(cmd)
             return types.SimpleNamespace(stdout=io.StringIO("".join(lines)), stderr=io.StringIO(err), wait=lambda *_: 0, poll=lambda: 0, kill=lambda: None)   # (its pipes as Popen's are: files)
         return popen
+
+    def test_a_clean_run_stands_while_what_its_servers_read_is_as_it_was(self):
+        """A whole run with no error on any page is kept with all its servers read (callboard's readset): the next, with
+        nothing of that changed, is that run — every page's answer as it was, its warnings too, nothing drawn; an edit to
+        what a server read, a run that found an error, or callboard --fresh, and the pages are drawn again."""
+        from callboard import checks
+        plan = {"servers": {"demo": {"cmd": ["python3", "server.py", "{port}"]}}, "pages": [{"server": "demo", "path": "/", "label": "/"}]}
+        mod, root = self.shipped(plan=plan)
+        _write(root, "server.py", "import os\nopen(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'app.txt')).read()\n")
+        _write(root, "app.txt", "one")
+        _write(root, "notes.md", "a note")
+        subprocess.run(["git", "init", "-q", root], check=True)
+        found: list[list] = []
+        ran: list[int] = []
+        real = subprocess.Popen
+
+        def popen(cmd, **kw):
+            if not (cmd[:1] == ["node"] and str(cmd[1]).endswith("pagechecks.js")):   # (git, and the like: as they are)
+                return real(cmd, **kw)
+            ran.append(1)
+            got = subprocess.run([sys.executable, os.path.join(root, "server.py"), "8123"], env=kw["env"], capture_output=True, text=True, timeout=60)
+            self.assertEqual(got.returncode, 0, got.stderr)
+            said = found.pop(0) if found else []
+            lines = [json.dumps({"page": 0, "label": "/", "findings": said}) + "\n", json.dumps({"page": 1, "label": mod.TOGETHER, "findings": []}) + "\n",
+                     json.dumps({"pages": 1, "findings": said}) + "\n"]
+            return self.node(lines)(cmd)
+
+        def launch() -> dict:
+            got = mod._launch()
+            page = got["pages"](0)
+            got["stop"]()
+            return page
+        with _run_in(root, checks, XDG_CACHE_HOME=tempfile.mkdtemp(dir=TMP), CALLBOARD_CACHE="", CALLBOARD_FRESH=""), \
+                mock.patch.object(mod, "needs", lambda **_kw: lambda: None), mock.patch.object(mod.checks, "own_packages", return_value=root), \
+                mock.patch.object(mod, "budget", None), mock.patch.object(mod, "_node_version", lambda: "v1"), mock.patch.object(mod.subprocess, "Popen", popen):
+            self.assertEqual(launch()["findings"], [])
+            self.assertEqual(launch(), {"page": 0, "label": "/", "findings": []})
+            self.assertEqual(len(ran), 1)   # (the second: the first said again)
+            _write(root, "notes.md", "another note")   # (no server read it)
+            launch()
+            self.assertEqual(len(ran), 1)
+            with mock.patch.dict(os.environ, {checks.FRESH_VAR: "1"}):
+                launch()
+            self.assertEqual(len(ran), 2)
+            _write(root, "app.txt", "two")   # (a server read it: drawn again)
+            found.append([{"severity": "error", "message": "x"}])
+            self.assertEqual(launch()["findings"], [{"severity": "error", "message": "x"}])
+            launch()
+            self.assertEqual(len(ran), 4)   # (that run found something: nothing kept, drawn again)
+            launch()
+            self.assertEqual(len(ran), 4)   # (that one was clean: kept)
+            _write(root, "app.txt", "three")
+            found.append([{"severity": "warning", "message": "w"}])
+            self.assertEqual(launch()["findings"], [{"severity": "warning", "message": "w"}])
+            self.assertEqual(launch()["findings"], [{"severity": "warning", "message": "w"}])
+            self.assertEqual(len(ran), 5)   # (a warning fails no test: kept, and said again as it was)
 
     # (the checks of a table of routes: a project with no copy of the routes has no table to hold, so they go with it)
     NEEDS = dict.fromkeys(("undeclared_refused", "limits_held", "malformed_no_fault", "outside_files_kept", "no_fetch_on_read", "no_command_on_read", "no_open_redirect", "asks_as_declared", "repeats_refused"), "needs routes_declared, left out here")
@@ -20483,7 +20771,7 @@ class RunnerEdgeTests(unittest.TestCase):
         stack.enter_context(mock.patch.dict(os.environ, {"CALLBOARD_CACHE": os.path.join(self.folder, ".cache")}))
         stack.enter_context(mock.patch.object(coverage, "save_lang", lambda lang, files, tests, root="", why="": self.saved.append((lang, files, tests, why))))
 
-    def went(self, runner, said=(0, ""), writes=None, covering=False, lines=(), have=lambda exe: f"/bin/{exe}", run=None):
+    def went(self, runner, said=(0, ""), writes=None, covering=False, lines=(), have=lambda exe, path=None: f"/bin/{exe}", run=None):
         """``runner`` run on a new tally, its command (stream's) answered with ``said`` (None: not installed) after
         ``writes(cmd)`` wrote what the tool would and each of ``lines`` was read; every other command by ``run``."""
         def stream(t, label, cmd, on_line=None, cwd="", env=None):
@@ -20517,7 +20805,7 @@ class RunnerEdgeTests(unittest.TestCase):
 
     def test_npm_test_is_one_result_its_coverage_c8s(self):
         from callboard import checks
-        t = self.went(self.u.run_node, have=lambda exe: None)
+        t = self.went(self.u.run_node, have=lambda exe, path=None: None)
         self.assertEqual(t.broken, ["the Node tests didn't run: npm isn't installed"])
 
         t = self.went(self.u.run_node, run=lambda cmd: subprocess.CompletedProcess(cmd, 1, "", "1 failing\n"))
@@ -21280,12 +21568,43 @@ class WardrobeLooksTests(unittest.TestCase):
         self.assertEqual(code.count("<mark"), 2)
         self.assertEqual(style._marked("a  b\n  c d", "a b c x"), ("a  b\n  c <mark class=\"was\">d</mark>", "a b c <mark class=\"now\">x</mark>"))
 
+    def test_the_sample_folder_ignores_itself_and_prepare_skips_a_project_with_no_guide(self):
+        """The sample is made output: its folder carries a .gitignore of its own (*), so git never keeps it and the check
+        tools never lint its page, in any project; one written by hand is left as it is. And prepare, run by every
+        agent's quick check in every repo, does nothing where the project keeps no style guide."""
+        from callboard import style
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "style-sample")
+            style.sample_folder(out)
+            with open(os.path.join(out, ".gitignore"), encoding="utf-8") as f:
+                self.assertIn("\n*\n", f.read())
+            subprocess.run(["git", "init", "-q", d], check=True)
+            with open(os.path.join(out, "index.html"), "w", encoding="utf-8") as f:
+                f.write("<p>made</p>")
+            listed = subprocess.run(["git", "-C", d, "ls-files", "-co", "--exclude-standard"], capture_output=True, text=True).stdout
+            self.assertEqual(listed, "")
+            with open(os.path.join(out, ".gitignore"), "w", encoding="utf-8") as f:
+                f.write("own\n")
+            style.sample_folder(out)
+            with open(os.path.join(out, ".gitignore"), encoding="utf-8") as f:
+                self.assertEqual(f.read(), "own\n")
+            with mock.patch.object(style, "GUIDE", os.path.join(d, "no-guide.json")), \
+                    mock.patch.object(style, "pending", side_effect=AssertionError("read no looks")):
+                rc, out_ = _told(style.prepare, os.path.join(d, "other"))
+            self.assertEqual(rc, 0)
+            self.assertIn("no style guide here", out_)
+            self.assertFalse(os.path.exists(os.path.join(d, "other")))
+
     def test_prepare_starts_the_sample_in_the_background_and_returns_at_once(self):
         """callboard tool style prepare: the sample made ahead in a process of its own (start_new_session, its output to
         prepare.log), the command back at once, never waited on: an agent's quick check reports done without it. A
         second prepare while one is under way starts nothing; nothing waiting, or a sample that shows it already, nothing."""
         from callboard import style
         out = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        guide = os.path.join(out, "style-guide.json")   # (a project that keeps a style guide: prepare has work)
+        with open(guide, "w", encoding="utf-8") as f:
+            f.write("{}")
+        self.enterContext(mock.patch.object(style, "GUIDE", guide))
         waiting = {"new": {"css .a": "color: red"}, "changed": {}, "gone": {}}
         child = mock.Mock(pid=4242)
         with mock.patch.object(style, "pending", return_value=waiting), mock.patch.object(style, "sample_shows", return_value=False), \
@@ -21323,6 +21642,10 @@ class WardrobeLooksTests(unittest.TestCase):
         (take_held), each only if it still differs from the guide as the sample showed it. prepare --status says how it went."""
         from callboard import style
         out = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        guide = os.path.join(out, "style-guide.json")   # (a project that keeps a style guide: prepare has work)
+        with open(guide, "w", encoding="utf-8") as f:
+            f.write("{}")
+        self.enterContext(mock.patch.object(style, "GUIDE", guide))
         waiting = {"new": {"css .a": "color: red"}, "changed": {}, "gone": {}}
         with mock.patch.object(style, "pending", return_value=waiting), mock.patch.object(style, "sample_shows", return_value=False), \
                 mock.patch.object(style, "sample", return_value=0) as made, contextlib.redirect_stdout(io.StringIO()):
@@ -22159,7 +22482,7 @@ class WardrobeEdgeTests(unittest.TestCase):
         rc, out, _ = self.sampled(folder, style, code=1)
         self.assertEqual(rc, 1)
         self.assertIn("Playwright couldn't take the pictures", out)
-        self.assertEqual(os.listdir(sample), [".sampling"])
+        self.assertEqual(sorted(os.listdir(sample)), [".gitignore", ".sampling"])   # (its own: sample_folder)
         # (one made; then one that fails: the last is still there, and said)
         rc, out, _ = self.sampled(folder, style, workers=None)
         self.assertEqual(rc, 0, out)
@@ -24654,6 +24977,30 @@ class BoardEdgeTests(unittest.TestCase):
         self.assertEqual((rc, ended), (130, [(os.getpid(), signal.SIGINT)]))
         self.assertTrue(said.endswith("\033[?25h\n"))
 
+    def test_a_guest_board_offers_setup_where_a_block_says_it_puts_what_it_lacked_here(self):
+        """No Environment block (a guest's board): a block that ended red saying 'callboard install-missing' puts what it
+        lacked here (the Unit Tests' missing Node) is offered setup the same, without an i key to mention; a block that
+        says nothing of it, or passed, isn't."""
+        from callboard import board
+        node = "the Node tests didn't run: the project asks for Node 24 (.nvmrc), and this computer's Node is 26.13.0: 'callboard install-missing' puts it here (Homebrew's node@24)"
+        unit = types.SimpleNamespace(key={}, cwd="/g", state="fail", title="Unit Tests", said=node, last="", issues=[])
+        other = types.SimpleNamespace(key={}, cwd="/g", state="fail", title="Tour", said="the last test run failed", last="", issues=[{"text": "x", "fix": ""}])
+        quiet = {"CI": "", "GITHUB_ACTIONS": "", "CALLBOARD_GATE": "", "CALLBOARD_CACHE": tempfile.mkdtemp(dir=TMP)}
+        plan = "Setting up g (dry run: nothing changed)\nWhat it would do:\n  - install Node 24, which the project asks for in .nvmrc\n"
+        self.assertIs(board.setup_block(cast(Any, types.SimpleNamespace(sections=[other, unit]))), unit)
+        self.assertIsNone(board.setup_block(cast(Any, types.SimpleNamespace(sections=[other, types.SimpleNamespace(**{**vars(unit), "state": "pass"})]))))
+        by_issue = types.SimpleNamespace(**{**vars(unit), "said": "", "issues": [{"level": "error", "text": "t", "fix": "'callboard install-missing' puts it here"}]})
+        self.assertIs(board.setup_block(cast(Any, types.SimpleNamespace(sections=[by_issue]))), by_issue)
+        fake = cast(Any, types.SimpleNamespace(sections=[other, unit], stdin_tty=True, tty=True))
+        for answer, ran in (("y", ["callboard install-missing --dry-run", "callboard install-missing"]), ("n", ["callboard install-missing --dry-run"])):
+            with mock.patch.object(board.subprocess, "run", side_effect=lambda *a, **k: types.SimpleNamespace(returncode=0, stdout=plan, stderr="")) as run, \
+                    mock.patch("builtins.input", return_value=answer), mock.patch.dict(os.environ, quiet):
+                _none, out = _told(board.offer_setup, fake)
+            self.assertEqual(([c.args[0][2] for c in run.call_args_list], {c.kwargs["cwd"] for c in run.call_args_list}), (ran, {"/g"}))
+            self.assertIn("  - install Node 24, which the project asks for in .nvmrc\n", out)
+            self.assertIn("and the Unit Tests block keeps warning", out)
+            self.assertNotIn("press i", out)   # (a guest's board has no i key)
+
     def test_setup_is_offered_only_where_it_can_say_what_it_would_do(self):
         from callboard import board
         env_block = types.SimpleNamespace(key={"key": "i", "cmd": "callboard install-missing", "cwd": "/p"}, cwd="/p", state="warn")
@@ -25120,7 +25467,11 @@ class CVELookEdgeTests(unittest.TestCase):
         stack.enter_context(mock.patch.object(cves, "_saved", lambda name: os.path.join(self.kept, name)))
         stack.enter_context(mock.patch.dict(os.environ, {**_QUIET, "CALLBOARD_COPY": "", "NVD_API_KEY": ""}))
         self.slept: list = []
-        stack.enter_context(mock.patch.object(cves.time, "sleep", self.slept.append))
+        # (the look's own pauses alone: cves given a time of its own whose sleep is kept, not every thread's time.sleep —
+        # another still running in the process, subprocess's wait backing off at 0.001 s, 0.002 s…, isn't the look's)
+        own = types.SimpleNamespace(**{k: getattr(time, k) for k in dir(time) if not k.startswith("_")})
+        own.sleep = self.slept.append
+        stack.enter_context(mock.patch.object(cves, "time", own))
 
     def docker(self, info: Any = 0, buildx: Any = 0, build: Any = 0, said: Any = (), inspect: Any = (0, "sha256:abc\n")):
         """docker stood in for: what ``docker info``, ``buildx version``, the build and ``image inspect`` each come to
@@ -26215,6 +26566,161 @@ class PreviewsEdgeTests(unittest.TestCase):
             self.assertEqual((rc, "no-such-command couldn't be run: " in said), (policy.NOTRUN, True))
 
 
+class NodeVersionTests(unittest.TestCase):
+    """The Node a project asks for (callboard/nodever.py): read from .nvmrc, .node-version, .tool-versions, package.json's
+    volta and engines; found among the Nodes on this computer (the PATH's, the version managers', Homebrew's); run with
+    by the Node tests (callboard/unittests.py's npm test) and said by the Environment block (callboard/envcheck.py)."""
+
+    def setUp(self):
+        from callboard import nodever
+        self.nv = nodever
+        self.folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        self.home = os.path.join(self.folder, "home")
+        self.project = os.path.join(self.folder, "project")
+        os.makedirs(self.project)
+        nodever.installs.cache_clear()
+        self.addCleanup(nodever.installs.cache_clear)
+
+    def node(self, folder: str, version: str) -> str:
+        """A stand-in Node in ``folder`` (its bin) that says ``version``, and an npm beside it; the folder."""
+        for name, said in (("node", f"v{version}"), ("npm", "11.0.0")):
+            path = _write(folder, name, f"#!/bin/sh\necho {said}\n")
+            os.chmod(path, 0o755)
+        return folder
+
+    def homes(self, *pairs: tuple[str, str]):
+        """Only these places looked in for Nodes (never this computer's own)."""
+        return mock.patch.object(self.nv, "_homes", return_value=list(pairs))
+
+    def test_a_semver_range_says_which_versions_it_takes(self):
+        nv = self.nv
+        for spec, version, ok in ((">=24", (26, 13, 0), True), (">=24", (22, 1, 0), False), ("^24.1", (24, 9, 0), True), ("^24.1", (24, 0, 9), False),
+                                  ("^24.1", (25, 0, 0), False), ("~24.1.2", (24, 1, 5), True), ("~24.1.2", (24, 2, 0), False), ("24.x", (24, 11, 1), True),
+                                  ("24", (25, 0, 0), False), ("22 || 24", (24, 3, 0), True), ("22 || 24", (23, 0, 0), False), (">=18 <23", (22, 9, 0), True),
+                                  (">=18 <23", (23, 0, 0), False), (">22", (22, 9, 0), False), (">22", (23, 0, 0), True), ("<=22", (22, 9, 9), True),
+                                  ("20 - 22", (22, 4, 0), True), ("20 - 22", (23, 0, 0), False), ("~> 24.1", (24, 1, 7), True), ("^0.3.1", (0, 4, 0), False),
+                                  ("v24.11.1", (24, 11, 1), True), ("=24.11.1", (24, 11, 2), False)):
+            ranges = some(nv.semver_ranges(spec))
+            self.assertEqual(nv.takes(nv.Wanted(spec, "x", ranges), version), ok, (spec, version))
+        self.assertIsNone(nv.semver_ranges(">=banana"))
+        self.assertEqual(nv.semver_ranges("*"), [nv._bounds(())])
+        self.assertEqual([nv.major_of(nv.Wanted(s, "x", some(nv.semver_ranges(s)))) for s in (">=24", "^22.1", "22 || 24", "<24.5", ">=18 <23")], [24, 22, 24, 24, 22])
+
+    def test_the_project_asks_in_the_first_file_that_says(self):
+        nv = self.nv
+        self.assertIsNone(nv.wanted(self.project))
+        _write(self.project, "package.json", '{"engines": {"node": "*"}}')
+        self.assertIsNone(nv.wanted(self.project))   # (any Node: no pin)
+        _write(self.project, "package.json", '{"engines": {"node": ">=24"}, "volta": {"node": "22.4.0"}}')
+        self.assertEqual((some(nv.wanted(self.project)).spec, some(nv.wanted(self.project)).source), ("22.4.0", "package.json volta"))
+        _write(self.project, ".tool-versions", "python 3.15.0\nnodejs 20.1.0  # the CI's\n")
+        self.assertEqual(some(nv.wanted(self.project)).source, ".tool-versions")
+        _write(self.project, ".node-version", "lts/*\n")
+        self.assertEqual(some(nv.wanted(self.project)).source, ".tool-versions")   # (no line asked for: the next file says)
+        _write(self.project, ".nvmrc", "# pinned for mocha\nv24\n")
+        got = some(nv.wanted(self.project))
+        self.assertEqual((got.spec, got.source, got.exact, got.ranges), ("v24", ".nvmrc", None, [((24, 0, 0), (25, 0, 0))]))
+        _write(self.project, ".nvmrc", "lts/krypton")
+        self.assertEqual(some(nv.wanted(self.project)).ranges, [((24, 0, 0), (25, 0, 0))])
+        _write(self.project, ".nvmrc", "24.11.1")
+        self.assertEqual(some(nv.wanted(self.project)).exact, (24, 11, 1))
+        _write(self.project, "package.json", "not json")
+        os.remove(os.path.join(self.project, ".nvmrc"))
+        os.remove(os.path.join(self.project, ".tool-versions"))
+        self.assertIsNone(nv.wanted(self.project))   # (.node-version's lts/*, and a package.json that can't be read)
+
+    def test_the_path_node_runs_where_it_will_else_the_newest_installed_that_does(self):
+        nv = self.nv
+        path_bin = self.node(os.path.join(self.folder, "path-bin"), "26.13.0")
+        nvm = os.path.join(self.home, ".nvm", "versions", "node")
+        older, newer = self.node(os.path.join(nvm, "v24.3.0", "bin"), "24.3.0"), self.node(os.path.join(nvm, "v24.11.1", "bin"), "24.11.1")
+        brew = self.node(os.path.join(self.folder, "brew", "opt", "node@22", "bin"), "22.9.0")   # (named for its line alone: asked)
+        os.makedirs(os.path.join(nvm, "v18.0.0", "bin"))   # (a folder with no Node in it: passed over)
+        with self.homes((os.path.join(nvm, "*"), "bin"), (os.path.join(self.folder, "brew", "opt", "node@*"), "bin")), \
+                mock.patch.dict(os.environ, {"PATH": path_bin + os.pathsep + "/usr/bin:/bin"}):
+            self.assertEqual(sorted(nv.installs()), [((22, 9, 0), brew), ((24, 3, 0), older), ((24, 11, 1), newer), ((26, 13, 0), path_bin)])
+            self.assertIsNone(nv.pick(self.project))   # (nothing asked: the PATH's, as ever)
+            _write(self.project, "package.json", '{"engines": {"node": ">=24"}}')
+            got = some(nv.pick(self.project))
+            self.assertEqual((got.ok, got.version, got.folder, got.said), (True, (26, 13, 0), "", "Node 26.13.0 (package.json engines: >=24)"))
+            self.assertEqual(nv.env({"PATH": "/usr/bin"}, got), {"PATH": "/usr/bin"})   # (the PATH's own: nothing put first)
+            _write(self.project, ".nvmrc", "24\n")
+            got = some(nv.pick(self.project))
+            self.assertEqual((got.ok, got.version, got.folder, got.near, got.said), (True, (24, 11, 1), newer, False, "Node 24.11.1 (.nvmrc: 24)"))
+            self.assertEqual(nv.env({"PATH": f"/usr/bin{os.pathsep}{newer}", "HOME": "h"}, got), {"PATH": f"{newer}{os.pathsep}/usr/bin", "HOME": "h"})
+            _write(self.project, ".nvmrc", "24.3.0\n")
+            self.assertEqual(some(nv.pick(self.project)).folder, older)   # (that one, though a newer 24 is here)
+            _write(self.project, ".nvmrc", "24.5.0\n")
+            got = some(nv.pick(self.project))
+            self.assertEqual((got.folder, got.near, got.said), (newer, True, "Node 24.11.1 (.nvmrc: 24.5.0, the nearest here)"))
+            _write(self.project, ".nvmrc", "lts/jod\n")
+            self.assertEqual(some(nv.pick(self.project)).folder, brew)
+            _write(self.project, ".nvmrc", "20\n")
+            got = some(nv.pick(self.project))
+            self.assertEqual((got.ok, got.version, got.folder), (False, None, ""))
+            self.assertEqual(got.why, "the project asks for Node 20 (.nvmrc), and this computer's Node is 26.13.0 (also here: 22.9.0, 24.11.1, 24.3.0): "
+                                      "'nvm install 20' puts it here")
+            _write(path_bin, "brew", "#!/bin/sh\n")
+            os.chmod(os.path.join(path_bin, "brew"), 0o755)
+            self.assertEqual(got.fix, "'callboard install-missing' puts it here (Homebrew's node@20)")   # (callboard/setup.py offers it)
+        with self.homes(), mock.patch.dict(os.environ, {"PATH": "/nowhere"}):
+            nv.installs.cache_clear()
+            self.assertEqual(some(nv.pick(self.project)).why, "the project asks for Node 20 (.nvmrc), and Node isn't on the PATH: 'nvm install 20' puts it here")
+
+    def test_the_version_managers_are_looked_for_where_their_settings_say(self):
+        nv = self.nv
+        with mock.patch.dict(os.environ, {"NVM_DIR": "/n", "FNM_DIR": "/f", "VOLTA_HOME": "/v", "ASDF_DATA_DIR": "/a", "MISE_DATA_DIR": "/m",
+                                          "NODENV_ROOT": "/e", "N_PREFIX": "/p", "HOMEBREW_PREFIX": "/b"}):
+            got = [os.path.join(p, s) for p, s in nv._homes()]
+        for want in ("/n/versions/node/*/bin", "/f/node-versions/*/installation/bin", "/v/tools/image/node/*/bin", "/a/installs/nodejs/*/bin",
+                     "/m/installs/node/*/bin", "/e/versions/*/bin", "/p/n/versions/node/*/bin", "/b/opt/node@*/bin", "/b/opt/node/bin", "/opt/homebrew/opt/node@*/bin"):
+            self.assertIn(want, got)
+        self.assertEqual((nv._named("/x/v24.11.1"), nv._named("/x/node@24"), nv.parse_version("lts"), nv.dotted(None)), ((24, 11, 1), None, (), "?"))
+        self.assertIsNone(nv.run_version(os.path.join(self.folder, "no-node")))
+
+    def test_the_node_tests_run_on_the_node_asked_for_or_say_what_to_install(self):
+        from callboard import unittests
+        nv = self.nv
+        newer = os.path.join(self.folder, "nvm", "v24.11.1", "bin")
+        picked = nv.Picked(nv.Wanted("24", ".nvmrc", [((24, 0, 0), (25, 0, 0))]), version=(24, 11, 1), folder=newer, ok=True)
+        seen: list[tuple[list[str], dict]] = []
+
+        def run(cmd, **kw):
+            seen.append((list(cmd), kw["env"]))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        with mock.patch.object(unittests, "ROOT", self.project), mock.patch.object(nv, "pick", return_value=picked), \
+                mock.patch.object(unittests.subprocess, "run", run), mock.patch.object(unittests, "COVERING", False), \
+                mock.patch("shutil.which", lambda exe, path=None: f"{(path or '').split(os.pathsep)[0]}/{exe}"):
+            t = unittests.Tally()
+            unittests.run_node(t)
+        self.assertEqual((t.ran, t.broken, t.failed), (["Node 24.11.1 (.nvmrc: 24)", "npm test"], [], 0))
+        self.assertEqual(seen[0][0], ["npm", "test", "--silent"])
+        self.assertEqual(seen[0][1]["PATH"].split(os.pathsep)[0], newer)
+        gone = nv.Picked(picked.wanted, path_version=(26, 13, 0))
+        with mock.patch.object(unittests, "ROOT", self.project), mock.patch.object(nv, "pick", return_value=gone), \
+                mock.patch.object(nv.shutil, "which", lambda exe, path=None: None):
+            t = unittests.Tally()
+            unittests.run_node(t)
+        self.assertEqual((t.ran, t.broken), ([], ["the Node tests didn't run: the project asks for Node 24 (.nvmrc), and this computer's Node is 26.13.0: 'nvm install 24' puts it here"]))
+
+    def test_the_environment_block_says_which_node_or_what_installs_one(self):
+        from callboard import envcheck
+        nv = self.nv
+        w = nv.Wanted(">=24", "package.json engines", [((24, 0, 0), (sys.maxsize, 0, 0))])
+        _write(self.project, "package.json", '{\n  "name": "x",\n  "engines": {\n    "node": ">=24"\n  }\n}\n')
+        with _run_in(self.project, envcheck, **_QUIET):
+            with mock.patch.object(nv, "pick", return_value=None):
+                self.assertEqual(envcheck.node_check().facts, ["no Node version asked for"])
+            with mock.patch.object(nv, "pick", return_value=nv.Picked(w, version=(24, 11, 1), folder="/nvm/bin", ok=True)):
+                got = envcheck.node_check()
+            self.assertEqual((got.version, got.findings, got.facts), ("24.11.1", [], ["Node 24.11.1 from /nvm/bin (package.json engines: >=24)"]))
+            with mock.patch.object(nv, "pick", return_value=nv.Picked(w, path_version=(22, 1, 0))), mock.patch.object(nv.shutil, "which", lambda exe: None):
+                got = envcheck.node_check()
+            self.assertEqual([(f.path, f.line, f.severity, f.message) for f in some(got.findings)],
+                             [("package.json", 4, "warning", "The project asks for Node >=24 (package.json engines), and this computer's Node is 22.1.0: 'nvm install 24' puts it here")])
+            self.assertEqual(got.facts, ["no Node >=24 here (package.json engines)"])
+
+
 class EnvCheckEdgeTests(unittest.TestCase):
     """The environment's check (callboard/envcheck.py) at its edges: a version with letters in it, a .venv that can't
     run, and a project that says little of what it needs."""
@@ -26262,6 +26768,136 @@ class EnvCheckEdgeTests(unittest.TestCase):
             self.assertFalse(envcheck.here_now("json", "package"))
 
 
+class ReadSetTests(unittest.TestCase):
+    """What a run read, kept as it went (callboard/readset.py, and its hook): a Python program started with it says each
+    file it read and folder it listed; a run's answer is said again only while every one of them is as it was, and a
+    drawing tool of DHTML's (callboard/webcheck.py's drawn_run) keeps only a clean run whose servers all said so."""
+
+    SERVER = ("import os, sys, tempfile\n"
+              "open(os.path.join(sys.argv[1], 'app.txt')).read()\n"
+              "os.listdir(os.path.join(sys.argv[1], 'web'))\n"
+              "open(os.path.join(sys.argv[1], 'state.json'), 'w').write('{}')\n"   # (its own: written, not read)
+              "with tempfile.NamedTemporaryFile('w', delete=False) as fh: fh.write('x')\n"
+              "open(fh.name).read()\n")   # (a temp file of its own: not the project's)
+
+    def project(self) -> str:
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        for rel, text in {"app.txt": "one", "notes.md": "a note", "web/index.html": "<p>", "server.py": self.SERVER, "state.json": "{}"}.items():
+            _write(folder, rel, text)
+        return folder
+
+    def serve(self, folder: str, records: str, port: str = "8123") -> None:
+        """The project's "server" run as a plan's server is: with the hook, a port handed it."""
+        from callboard import readset
+        got = subprocess.run([sys.executable, os.path.join(folder, "server.py"), folder, port], capture_output=True, text=True, timeout=60,
+                             env=readset.recording(records))
+        self.assertEqual(got.returncode, 0, got.stderr)
+
+    def test_a_program_says_what_it_read_and_nothing_of_its_own(self):
+        """The hook's record: the program as it was started (its port left out), each project file it read, each folder
+        it listed; not a file it wrote, nor one in a temp folder; a compiled module stands for its source."""
+        from callboard import checks, readset
+        folder = self.project()
+        with _run_in(folder, checks):
+            records = tempfile.mkdtemp(dir=TMP)
+            self.serve(folder, records, "8123")
+            self.serve(folder, records, "8124")   # (started again on another port: one program)
+            got = readset.collect(records)
+            assert got is not None
+            self.assertEqual([p["argv"] for p in got["procs"]], [[os.path.join(folder, "server.py"), folder, "#"]])
+            self.assertIn(os.path.join(folder, "app.txt"), got["opened"])
+            self.assertIn(os.path.join(folder, "server.py"), got["opened"])
+            self.assertNotIn(os.path.join(folder, "state.json"), got["opened"])
+            self.assertFalse([p for p in got["opened"] if p.startswith(os.path.realpath(tempfile.gettempdir())) and not p.startswith(folder)])
+            self.assertIn(os.path.join(folder, "web"), got["listed"])
+            self.assertTrue(readset.covers(got, {"demo": {"cmd": ["python3", "server.py", "{port}"]}}))
+            self.assertFalse(readset.covers(got, {"demo": {"cmd": ["python3", "other.py"]}}))   # (a server that said nothing)
+            self.assertFalse(readset.covers(got, {"demo": {"cmd": ["node", "server.py"]}}))      # (not Python: can't say)
+            self.assertIsNone(readset.collect(os.path.join(folder, "none")))
+        self.assertEqual(readset.source_of(os.path.join("a", "__pycache__", "b.cpython-315.pyc")), os.path.join("a", "b.py"))
+
+    def test_an_answer_stands_while_what_it_read_is_as_it_was(self):
+        """A kept answer is said again for the same run while every file it read and folder it listed is as it was:
+        an edit to a file it never read leaves it; one to a file it read, a file added to a folder it listed, another
+        job, a day gone by, or callboard --fresh, and it's run again."""
+        from callboard import checks, readset
+        folder = self.project()
+        with _run_in(folder, checks, XDG_CACHE_HOME=tempfile.mkdtemp(dir=TMP), CALLBOARD_CACHE="", CALLBOARD_FRESH=""):
+            records = tempfile.mkdtemp(dir=TMP)   # (the run's own, outside the project: the folder the server's in is listed as it starts)
+            self.serve(folder, records)
+            got = readset.collect(records)
+            assert got is not None
+            self.assertTrue(readset.keep("t", ["job"], got, {"findings": []}, "drawn"))
+            self.assertEqual(readset.kept("t", ["job"]), {"answer": {"findings": []}, "extra": "drawn"})
+            _write(folder, "notes.md", "another note")   # (never read)
+            self.assertIsNotNone(readset.kept("t", ["job"]))
+            self.assertIsNone(readset.kept("t", ["another job"]))
+            self.assertIsNone(readset.kept("t", ["job"], now=time.time() + 2 * 86400))
+            with mock.patch.dict(os.environ, {checks.FRESH_VAR: "1"}):
+                self.assertIsNone(readset.kept("t", ["job"]))
+            _write(folder, "web/new.html", "<p>")   # (beside what it listed)
+            self.assertIsNone(readset.kept("t", ["job"]))
+            self.assertTrue(readset.keep("t", ["job"], got, {"findings": []}))
+            self.assertIsNotNone(readset.kept("t", ["job"]))
+            _write(folder, "app.txt", "two")   # (what it read)
+            self.assertIsNone(readset.kept("t", ["job"]))
+            self.assertFalse(readset.keep("t", ["job"], got, {}, started=time.time() - 60))   # (changed while it ran: not kept)
+
+    def test_a_drawing_tool_is_drawn_again_only_when_what_its_servers_read_changed(self):
+        """callboard/webcheck.py's drawn_run: a clean run whose servers all said what they read is kept, its pages as
+        drawn with it; the next run with nothing of that changed is that run, nothing drawn; one with a finding, or a
+        server that isn't Python, keeps nothing; a change to what the servers read draws the pages again."""
+        from callboard import checks, readset, webcheck
+        folder = self.project()
+        plan: dict[str, Any] = {"servers": {"demo": {"cmd": ["python3", "server.py", "{port}"]}}, "pages": [{"server": "demo", "path": "/"}]}
+        answers: list[dict] = []
+        ran: list[int] = []
+
+        def node(cmd, **kw):
+            ran.append(1)
+            env = kw.get("env") or {}
+            if env.get(readset.VAR):
+                self.serve(folder, env[readset.VAR])
+            job = json.loads(_read(cmd[3], encoding="utf-8"))
+            if job.get("capture"):
+                _write(os.path.dirname(job["capture"]), os.path.basename(job["capture"]), '{"pages": [["/", "<p>"]]}')
+            said = answers.pop(0) if answers else {"version": "1", "findings": []}
+            return said, subprocess.CompletedProcess(cmd, 0, json.dumps(said), "")
+        with _run_in(folder, checks, webcheck, XDG_CACHE_HOME=tempfile.mkdtemp(dir=TMP), CALLBOARD_CACHE="", CALLBOARD_FRESH=""), \
+                mock.patch.object(checks, "json_out", node), mock.patch.object(webcheck, "node_version", lambda: "v1"):
+            subprocess.run(["git", "init", "-q", folder], check=True)
+
+            def run(**job: object) -> object:
+                scratch = tempfile.mkdtemp(dir=TMP)
+                sent = {"packages": folder, "a11y": plan, "files": [], **job}
+                if "capture" in sent:
+                    sent["capture"] = os.path.join(scratch, "drawn.json")
+                path = os.path.join(scratch, "axe.json")
+                _write(scratch, "axe.json", json.dumps(sent))
+                got, _ = webcheck.drawn_run("axe", sent, scratch, ["node", "webcheck.js", "axe", path])
+                if "capture" in sent:
+                    self.assertEqual(_read(sent["capture"], encoding="utf-8"), '{"pages": [["/", "<p>"]]}')   # (drawn, or as kept)
+                return got
+            run(capture=True)
+            run(capture=True)
+            self.assertEqual(len(ran), 1)   # (the second: the first said again, its pages as drawn with it)
+            _write(folder, "notes.md", "another")
+            run(capture=True)
+            self.assertEqual(len(ran), 1)   # (a file no server read)
+            _write(folder, "app.txt", "changed")
+            run(capture=True)
+            self.assertEqual(len(ran), 2)   # (one they read: drawn again)
+            _write(folder, "app.txt", "changed again")
+            answers.append({"version": "1", "findings": [{"message": "x"}]})
+            self.assertEqual(run(), {"version": "1", "findings": [{"message": "x"}]})
+            run()
+            self.assertEqual(len(ran), 4)   # (a finding: nothing kept, drawn again)
+            plan["servers"]["demo"]["cmd"] = ["node", "server.js"]
+            run()
+            run()
+            self.assertEqual(len(ran), 6)   # (a server that can't say what it read: always drawn)
+
+
 class WebCheckEdgeTests(unittest.TestCase):
     """DHTML's run (callboard/webcheck.py) in this process, Node stood in for: a plan that can't be used, the page
     checks' copy as it stands, and a project with no settings of its own, measured instead of held."""
@@ -26282,11 +26918,13 @@ class WebCheckEdgeTests(unittest.TestCase):
         from callboard import browsers, checks, policy, standard, webcheck
         from callboard import measure as measures
         self.jobs: dict[str, dict] = {}
+        self.ran: list[str] = []   # (each tool Node was run for, in turn)
         self.lacked: list[list[str]] = []
 
         def node(cmd, **kw):
             with open(cmd[3], encoding="utf-8") as fh:
                 self.jobs[cmd[2]] = json.load(fh)
+            self.ran.append(cmd[2])
             return {"version": "9.9", "findings": (found or {}).get(cmd[2], [])}, subprocess.CompletedProcess(cmd, 0, "", "")
 
         def measured(lacks, packages):
@@ -26339,6 +26977,26 @@ class WebCheckEdgeTests(unittest.TestCase):
             self.web(folder)
             self.assertEqual(self.jobs["htmlvalidate"]["drawn"], on, self.jobs)
             self.assertEqual([p["label"] for p in self.jobs["htmlvalidate"]["a11y"]["pages"]], ["web/index.html"])
+
+    def test_the_pages_are_drawn_once_for_axe_and_html_validate_as_drawn(self):
+        """axe-core and html-validate's pages as drawn in one run: axe-core's pass is run once, keeping each page as it
+        drew it ("capture"), and html-validate reads those ("drawn_from") instead of drawing them again; with axe-core
+        not in the run, html-validate draws them itself, and with html_as_drawn off, axe-core keeps none."""
+        folder = self.project('[dhtml]\nfolders = ["web"]\nhtml_as_drawn = true\naxe = true\n\n')
+        self.web(folder)
+        self.assertEqual(self.ran.count("axe"), 1, self.ran)
+        self.assertTrue(self.jobs["axe"]["capture"].endswith("drawn.json"))
+        self.assertEqual(self.jobs["htmlvalidate"]["drawn_from"], self.jobs["axe"]["capture"])
+        self.assertNotIn("drawer", self.jobs["htmlvalidate"])   # (nothing of its own to draw with)
+        self.assertLess(self.ran.index("axe"), self.ran.index("htmlvalidate"))   # (the pass first, whichever asked)
+        self.web(folder, "--skip", "axe")
+        self.assertNotIn("axe", self.ran)
+        self.assertNotIn("drawn_from", self.jobs["htmlvalidate"])
+        self.assertEqual(self.jobs["htmlvalidate"]["drawer"], folder)   # (drawn by itself, with the accessibility check's Playwright)
+        folder = self.project('[dhtml]\nfolders = ["web"]\nhtml_as_drawn = false\naxe = true\n\n')
+        self.web(folder)
+        self.assertNotIn("capture", self.jobs["axe"])
+        self.assertNotIn("drawn_from", self.jobs["htmlvalidate"])
 
     def test_the_standards_that_are_on_lay_their_rules_over_the_projects_own(self):
         """[dhtml] js_likely_bugs on: the job carries its ESLint rules (with the plugin they're from), but a rule the
@@ -27386,6 +28044,54 @@ class SetupEdgeTests(unittest.TestCase):
             self.assertEqual(_told(setup.main, [])[0], 0)
             with mock.patch.object(envcheck, "main", lambda: 1):
                 self.assertEqual(_told(setup.main, [])[0], 1)
+
+
+    def node_project(self, folder: str, brew: bool) -> dict[str, str]:
+        """A project in ``folder`` whose .nvmrc asks for Node 24, with only a stand-in Node 26 on the PATH (and a stand-in
+        brew there, that leaves a mark if it's ever run, where ``brew``): the PATH to run with."""
+        from callboard import nodever
+        bin_ = os.path.join(folder, "bin")
+        for name, said in (("node", "echo v26.13.0"), *([("brew", f"touch {os.path.join(folder, 'brew-ran')}")] if brew else [])):
+            os.chmod(_write(bin_, name, f"#!/bin/sh\n{said}\n"), 0o755)
+        _write(folder, ".nvmrc", "24\n")
+        nodever.installs.cache_clear()
+        self.addCleanup(nodever.installs.cache_clear)
+        self.enterContext(mock.patch.object(nodever, "_homes", list))   # (never this computer's own Nodes)
+        return {"PATH": bin_ + os.pathsep + "/usr/bin:/bin"}
+
+    def test_the_node_the_project_asks_for_is_offered_from_homebrew(self):
+        """A project whose .nvmrc asks for a Node none here takes: a dry run lists Homebrew's node@N, beside the PATH's
+        own, and installs nothing."""
+        from callboard import checks, envcheck, setup
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        path = self.node_project(folder, brew=True)
+        with _run_in(folder, setup, envcheck, checks, **_QUIET, **path, XDG_CACHE_HOME=os.path.join(folder, ".cache"), CALLBOARD_CACHE=""):
+            p = setup.plan_here(retry=True)
+            self.assertIn("install Node 24, which the project asks for in .nvmrc (Homebrew's node@24; your PATH's Node stays as it is)",
+                          [text for text, _ in p.steps])
+            rc, said = _told(setup.main, ["--dry-run"])
+        self.assertEqual(rc, 0, said)
+        self.assertIn("What it would do:\n", said)
+        self.assertIn("- install Node 24, which the project asks for in .nvmrc (Homebrew's node@24; your PATH's Node stays as it is)", said)
+        self.assertFalse(os.path.exists(os.path.join(folder, "brew-ran")))   # (a dry run: nothing installed)
+        ran: list[list[str]] = []
+        with _run_in(folder, setup, envcheck, checks, **_QUIET, **path, XDG_CACHE_HOME=os.path.join(folder, ".cache"), CALLBOARD_CACHE=""), \
+                mock.patch.object(setup.subprocess, "run", lambda cmd, **kw: ran.append(cmd) or subprocess.CompletedProcess(cmd, 0, "", "")):
+            do = next(do for text, do in setup.plan_here(retry=True).steps if text.startswith("install Node 24"))
+            self.assertEqual(do(), "")
+        self.assertIn([os.path.join(folder, "bin", "brew"), "install", "node@24"], ran)   # (with what the plan asked of git and the Python on the way)
+
+    def test_the_node_the_project_asks_for_is_the_persons_without_homebrew(self):
+        from callboard import checks, envcheck, setup
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        path = self.node_project(folder, brew=False)
+        with _run_in(folder, setup, envcheck, checks, **_QUIET, **path, XDG_CACHE_HOME=os.path.join(folder, ".cache"), CALLBOARD_CACHE=""):
+            p = setup.plan_here(retry=True)
+            rc, said = _told(setup.main, ["--dry-run"])
+        self.assertFalse([text for text, _ in p.steps if "Node" in text])
+        self.assertIn("install Node 24, which the project asks for in .nvmrc: 'nvm install 24' puts it here", p.yours)
+        self.assertEqual(rc, setup.YOURS_ONLY, said)
+        self.assertIn("What it can't do for you (install these yourself):\n  - install Node 24, which the project asks for in .nvmrc: 'nvm install 24' puts it here", said)
 
 
 class InstallEdgeTests(unittest.TestCase):
@@ -30322,7 +31028,7 @@ class HaQualityTests(unittest.TestCase):
         # (the UI draws the kind: the tiers first, the checks' own tile and findings — one tile for the scale, never one a rule —, then the rule table, by class and never an inline style)
         html = _read(os.path.join(DEVLIB, "devui.html"), encoding="utf-8")
         drawn = html[html.index("  haquality(d) {"):html.index("  websecurity(d) {")]
-        for said_ in ("if (!tiers.length) return KINDS.checks(d);", "const out = KINDS.checks(Object.assign({}, d, {tools: [Object.assign({}, d.tools[0], {findings: d.tools.flatMap((/** @type {Row} */ t) => t.findings)", 'out.unshift(h("div", {class: "tiles"}', '"waits on " + t.needs[0]', "Highest tier reached here: ", '"The quality scale, rule by rule"', '"Kept in " + d.file',
+        for said_ in ("if (!tiers.length) return KINDS.checks(d);", "const out = KINDS.checks(Object.assign({}, d, {tools: [Object.assign({}, d.tools[0], {findings: d.tools.flatMap((t) => t.findings)", 'out.unshift(h("div", {class: "tiles"}', '"waits on " + t.needs[0]', "Highest tier reached here: ", '"The quality scale, rule by rule"', '"Kept in " + d.file',
                       'class: "muted small hqsub"', 'class: "hqtier"'):
             self.assertIn(said_, drawn)
         self.assertNotIn("style:", drawn)

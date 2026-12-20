@@ -336,6 +336,19 @@ CONTEXT_KEYS = ("CALLBOARD_CONTEXT", "CALLBOARD_RULES", "CALLBOARD_CAP", "CALLBO
                 "CALLBOARD_TAG", "CALLBOARD_BRANCH", "CALLBOARD_DIFF", "CALLBOARD_GATE", "CALLBOARD_BASE", "CALLBOARD_CODE")
 
 
+# what callboard's tools keep between runs in the container (its cache: a drawing's clean answer kept by what its
+# servers read, the tools it fetched), in a Docker volume of the project's kept between runs — each answer kept by
+# what it read, this Python and its packages among it, so a run on another image is never another's answer
+CACHE_VOLUME = f"{NAME}-previews-cache"
+
+
+def cache_mount() -> list[str]:
+    """The docker run arguments that give the suite in the container a cache kept between runs (CACHE_VOLUME, as its
+    CALLBOARD_CACHE); a run that starts again (fresh) tells the tools there so too: nothing kept stands for it."""
+    from callboard import checks
+    return ["-v", f"{CACHE_VOLUME}:/cache", "-e", "CALLBOARD_CACHE=/cache", *(["-e", f"{checks.FRESH_VAR}=1"] if fresh() else [])]
+
+
 def install_mount() -> list[str]:
     """The docker run arguments that give the container the callboard install (its own project, not under /src): mounted
     read-only at /callboard, and named to the code there (CALLBOARD_HOME)."""
@@ -948,6 +961,30 @@ def resolve(python: str, debian: str, arch: str) -> list[Pick]:
     return picks
 
 
+def pin_node(dist: list[dict], pin: str, arch: str) -> Pick:
+    """Node at the Dockerfile's pin (``node_arg``: "26-slim@sha256:…", a release line), for --stable: the newest release
+    of that line with a linux build for ``arch``. Without it the container had only Debian's nodejs, which carries no
+    npm or npx: the web's packages and Playwright's Chromium weren't added, and every page check skipped."""
+    m = re.match(r"v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?![\d.])", pin)
+    if not m:
+        raise ValueError(f"no Node version in the pin {pin!r}")
+    line = [g for g in m.groups() if g is not None]
+    have = lambda e: f"linux-{arch}" in (e.get("files") or [])  # noqa: E731
+    found = [e for e in dist if have(e) and "-" not in e["version"] and e["version"].lstrip("v").split(".")[:len(line)] == line]
+    if not found:
+        raise ValueError(f"no Node {'.'.join(line)} release for linux-{arch} listed")
+    v = max(found, key=lambda e: upkeep.parse(e["version"]))["version"]
+    return Pick("Node", v.lstrip("v"), "pin", f"the pin's line ({'.'.join(line)})", f"https://nodejs.org/dist/{v}/node-{v}-linux-{arch}.tar.xz")
+
+
+def pinned_node(arch: str) -> Pick:
+    """Node at the pin (pin_node), its line of nothing fetched where the pin or nodejs.org can't be read: Debian's then."""
+    try:
+        return pin_node(node_index("dist"), _arg(PLAN[0].node_arg), arch)
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return Pick("Node", "", "pin", f"not had: {getattr(e, 'reason', e)}", "")
+
+
 def node_choice(arch: str) -> Pick:
     """Node's choice (pick_node), its pin's line of nothing fetched where nodejs.org isn't reached: Debian's then."""
     try:
@@ -1398,7 +1435,9 @@ def setup_there() -> str:
                # (node's own build needs libatomic, which a plain Python image lacks: a node that doesn't start gets it)
                "if command -v node >/dev/null 2>&1 && ! node -v >/dev/null 2>&1; then apt_add libatomic1; "
                "node -v >/dev/null 2>&1 || echo '    node does not start: the tests that use it fail'; fi; "
-               "command -v node >/dev/null 2>&1 || apt_add nodejs || echo '    node not added: the tests that use it skip'; ")
+               "command -v node >/dev/null 2>&1 || apt_add nodejs || echo '    node not added: the tests that use it skip'; "
+               # (Debian's nodejs carries no npm or npx, which the web's packages and Playwright's Chromium are added with)
+               "command -v npm >/dev/null 2>&1 || apt_add npm || echo '    npm not added: the web’s packages and Chromium aren’t'; ")
     if PLAN[0].packages:
         names = " ".join(shlex.quote(p) for p in PLAN[0].packages)
         words = " and ".join(PLAN[0].packages)
@@ -1559,7 +1598,7 @@ def parallel_route(tag: str, args: list[str], picks: list[Pick], node_pick: Pick
         run = f"python {' '.join(WARN)} {' '.join(shlex.quote(a) for a in suite(leave, jobs, only))}"
         lender, lend = lent(name, jobs)
         cmd = ["docker", "run", "--rm", *INIT, *container(name), "-e", "CALLBOARD_PROGRESS=feed", "-e", "CI=1", *told(), *suite_context(), *lend,
-               "--user", "0", "-v", f"{ROOT}:/src:ro", *install_mount(), *mount, *page.mount(name), "-w", "/src", "--entrypoint", "sh", run_on or image, "-c",
+               "--user", "0", "-v", f"{ROOT}:/src:ro", *install_mount(), *cache_mount(), *mount, *page.mount(name), "-w", "/src", "--entrypoint", "sh", run_on or image, "-c",
                f"{setup_there()}; {browser_setup()}; exec {run}"]
         last = ""
         try:
@@ -1665,6 +1704,7 @@ def image_route(python: str, tag: str | None, tests: list[str], verbose: bool, s
     node_pick = None
     if stable:
         tag = tag or future_tag(python)
+        node_pick = pinned_node(host_arch()) if PLAN[0].node_arg else None   # (the tests' node and npm at the pin: Debian's nodejs has no npm)
         print(f"The suite on python:{tag}, inside the project's image at its pins, every warning an error:")
     else:
         picks = channels(python, debian, host_arch(), fresh)
@@ -1727,7 +1767,7 @@ def image_route(python: str, tag: str | None, tests: list[str], verbose: bool, s
     print("    Adding what the tests need to the container, then running them:", flush=True)
     page = Detail()
     lender, lend = lent("image", jobs)
-    run = ["docker", "run", "--rm", *INIT, *container("image"), *tty, "-e", "CI=1", *told(), *suite_context(), *lend, "--user", "0", "-v", f"{ROOT}:/src:ro", *install_mount(), *mount,
+    run = ["docker", "run", "--rm", *INIT, *container("image"), *tty, "-e", "CI=1", *told(), *suite_context(), *lend, "--user", "0", "-v", f"{ROOT}:/src:ro", *install_mount(), *cache_mount(), *mount,
            *page.mount("image"), "-w", "/src", "--entrypoint", "sh", on, "-c", f"{setup_there()}; {browser_setup()}; exec {cmdline}"]
     try:
         if feeding():   # (on the board: the suite's output passed on as it comes, its result line kept for the block's)

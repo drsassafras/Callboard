@@ -1504,21 +1504,45 @@ def decline(root: str, steps: list[str]) -> None:
         pass   # (not kept: asked again next time, nothing worse)
 
 
+SETUP = "callboard install-missing"
+
+
+def setup_block(board: Board):
+    """The block whose warning setup answers: the Environment block (its i key runs callboard install-missing), red or
+    orange; else, where a project has none (a guest's board), a block that ended red or orange saying itself that
+    'callboard install-missing' puts what it lacked here (the Unit Tests' "the project asks for Node 24…"). None for neither."""
+    ended = [s for s in board.sections if s.state in ("warn", "fail")]
+    env = next((s for s in ended if s.key.get("cmd") == SETUP), None)
+    if env is not None:
+        return env
+    told = f"'{SETUP}'"
+    for s in ended:
+        words = [str(getattr(s, "said", "") or ""), str(getattr(s, "last", "") or ""),
+                 *(str(i.get(k) or "") for i in getattr(s, "issues", []) for k in ("text", "fix"))]
+        if any(told in w for w in words):
+            return s
+    return None
+
+
 def offer_setup(board: Board) -> None:
-    """After a run on a terminal whose Environment block found something missing: callboard install-missing's dry run, which says
+    """After a run on a terminal whose Environment block found something missing (or, with no such block, a block that
+    says 'callboard install-missing' puts what it lacked here: ``setup_block``): callboard install-missing's dry run, which says
     what it would install and where (and what it can't), then what y and N each do, and "Install now? [y/N]"; on y, it
     run there. Where setup has nothing it would do (exit 3: the block looked before this run's tests had finished, or
     only the person can install what's missing), what it said, and no question. An N is kept: while setup would do only
     what was said N to, one line says so, and nothing is asked (something new to install asks again). Never anywhere
     else — a gate, a hook (git gives it no terminal), CI, a pipe: those only warn, as the block did."""
-    s = next((s for s in board.sections if s.key.get("cmd") == "callboard install-missing" and s.state in ("warn", "fail")), None)
+    s = setup_block(board)
     if s is None or not (board.stdin_tty and board.tty) or os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS") or os.environ.get("CALLBOARD_GATE"):
         return
-    cwd = s.key.get("cwd") or s.cwd
-    got = subprocess.run(["bash", "-c", f"{s.key['cmd']} --dry-run"], cwd=cwd, capture_output=True, text=True)
+    cmd, cwd = SETUP, s.key.get("cwd") or s.cwd
+    keyed = s.key.get("cmd") == SETUP   # (the Environment block: its i key does it too; a guest's board has none)
+    block = "the Environment block" if keyed else f"the {s.title} block"
+    press, i_too = (" (or press i on the board)", " (or i on the board)") if keyed else ("", "")
+    got = subprocess.run(["bash", "-c", f"{cmd} --dry-run"], cwd=cwd, capture_output=True, text=True)
     said = "".join((got.stdout or "").splitlines(keepends=True)[1:])   # (its first line, "Setting up …", left out)
     if got.returncode in SETUP_NOTHING:
-        sys.stdout.write("\nThe Environment block warned that something the checks or tests need is missing. 'callboard install-missing' checked again:\n"
+        sys.stdout.write(f"\n{block[0].upper()}{block[1:]} warned that something the checks or tests need is missing. 'callboard install-missing' checked again:\n"
                          + said + ("" if got.returncode == SETUP_NOTHING[1] else
                                    "So nothing is missing now: the block looked before this run's tests had finished, and its warning goes on the next run.\n"))
         return
@@ -1528,12 +1552,12 @@ def offer_setup(board: Board) -> None:
     steps = offered(said)
     if steps and set(steps) <= set(declined(cwd)):   # (said N to all of it before: not asked again)
         sys.stdout.write(f"\n'callboard install-missing' can install {counted(len(steps), 'thing')} the tests need, which you said no to before: "
-                         "run 'callboard install-missing' (or press i on the board) whenever you want them.\n")
+                         f"run 'callboard install-missing'{press} whenever you want them.\n")
         return
     sys.stdout.write("\nSome things the checks or tests need aren't on this computer. 'callboard install-missing' can put them here.\n" + said
                      + "\n  y: it does each thing under \"What it would do\", and nothing else. Your code, settings and git are left alone.\n"
-                     "  N: nothing changes. Tests that need these are skipped, and the Environment block keeps warning.\n"
-                     "     Run 'callboard install-missing' (or press i on the board) whenever you like.\n")
+                     f"  N: nothing changes. Tests that need these are skipped, and {block} keeps warning.\n"
+                     f"     Run 'callboard install-missing'{press} whenever you like.\n")
     sys.stdout.flush()
     try:
         yes = input("Install now? [y/N] ").strip().lower() in ("y", "yes")
@@ -1542,11 +1566,11 @@ def offer_setup(board: Board) -> None:
         return
     if yes:
         decline(cwd, [])
-        subprocess.run(["bash", "-c", s.key["cmd"]], cwd=cwd)
+        subprocess.run(["bash", "-c", cmd], cwd=cwd)
     else:
         decline(cwd, steps)
         sys.stdout.write("Nothing installed, and this isn't asked again until there's something new to install. "
-                         "'callboard install-missing' (or i on the board) does it whenever you like.\n")
+                         f"'callboard install-missing'{i_too} does it whenever you like.\n")
 
 if __name__ == "__main__":
     from callboard import cli  # (callboard/cli.py: what every tool's command line does the same)

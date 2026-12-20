@@ -1830,7 +1830,7 @@ def sample(out: str = SAMPLE, before: str | None = None, live=None, stop=None, a
     (prepare: run by agents, never an approval): what drew exactly the same is held for the review to take in
     (sample.json's held), not written into the guide here."""
     import fcntl
-    os.makedirs(out, exist_ok=True)
+    sample_folder(out)
     lock = open(os.path.join(out, ".sampling"), "w")  # noqa: SIM115 — (held while it's made: one sample at a time)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1867,6 +1867,18 @@ def sample(out: str = SAMPLE, before: str | None = None, live=None, stop=None, a
     finally:
         shutil.rmtree(work, ignore_errors=True)
         lock.close()
+
+
+def sample_folder(out: str) -> None:
+    """The sample's folder, made, with a .gitignore of its own that ignores all of it: the sample is made output (pictures,
+    a page written from style.py, its lock and log), never the project's code, so git never keeps it and the check tools,
+    which read what git keeps or would (checks.project_files), never lint it — in every project, whatever its own
+    .gitignore says. (One already kept in git stays kept until it's taken out: git rm -r --cached.)"""
+    os.makedirs(out, exist_ok=True)
+    ignore = os.path.join(out, ".gitignore")
+    if not os.path.exists(ignore):
+        with open(ignore, "w", encoding="utf-8") as f:
+            f.write("# Wardrobe's sample: made by 'callboard tool style sample', never kept in git.\n*\n")
 
 
 def failed_captures(folder: str) -> int:
@@ -3503,7 +3515,7 @@ def _prepared(out: str = SAMPLE) -> dict:
 
 
 def _note_prepared(out: str = SAMPLE, **said) -> None:
-    os.makedirs(out, exist_ok=True)
+    sample_folder(out)
     tmp = os.path.join(out, PREPARED + f".{os.getpid()}")
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(said, f, indent=1)
@@ -3565,6 +3577,10 @@ def prepare(out: str = SAMPLE, here: bool = False) -> int:
     ``here`` (--now: in this process, as the background one does). Never an approval: it writes nothing into the style
     guide (what drew the same is held for the review: take_held). Nothing is done when nothing waits, when the sample
     shows what waits already, or when one is being made now (sample's lock: a second prepare starts nothing)."""
+    if not os.path.exists(GUIDE):   # (a project that doesn't keep a style guide: nothing of Wardrobe's to prepare —
+        # an agent's quick check runs prepare in every repo, and one without a guide would have every look "new")
+        print(f"There's no style guide here ({GUIDE_REL}): nothing to prepare.")
+        return 0
     diff = pending()
     waiting = sum(len(v) for v in diff.values())
     if not waiting:
@@ -3578,7 +3594,7 @@ def prepare(out: str = SAMPLE, here: bool = False) -> int:
         print("The sample is being made already: 'callboard tool style prepare --status' says how it's going.")
         return 0
     log = os.path.join(out, "prepare.log")
-    os.makedirs(out, exist_ok=True)
+    sample_folder(out)
     started = datetime.datetime.now().isoformat(timespec="seconds")
     if here:
         _note_prepared(out, state="running", pid=os.getpid(), started=started, log=log, looks=waiting)

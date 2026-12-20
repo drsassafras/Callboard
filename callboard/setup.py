@@ -18,6 +18,10 @@ exactly what a real one then does, and what it can't do, which is the person's t
   it belongs in the group.
 * Tools: the pinned check tools the tests were missing (callboard/tools.toml), fetched as a check run fetches them
   (callboard/checks.py).
+* Node: the one the project asks for (.nvmrc, .node-version, engines…: callboard/nodever.py) where none here takes it,
+  as Homebrew's node@N beside the PATH's own; without Homebrew, said as the person's to install (nvm's words).
+  Once installed, it's run (node --version, npm --version) before the step is said to have worked. A PATH's Node that
+  can't run at all (a Homebrew Node whose libraries were taken from under it) is mended with Homebrew's reinstall.
 * Commands: on a Mac with Homebrew, installed with it (docker as Colima, docker and Compose: a Docker that runs with no
   app to install, and starts from the command line); elsewhere, said, with the integration or test that needs it.
 
@@ -40,7 +44,7 @@ if HOME not in sys.path:
 from callboard import home  # noqa: E402 — where the install is, and the project being checked
 
 ROOT = home.on_path()   # (the project: the folder with the callboard.toml, the code a check reads)
-from callboard import checks, envcheck, plan, policy  # noqa: E402 — the tools' fetching; what's missing; .venv; callboard.toml
+from callboard import checks, envcheck, nodever, plan, policy  # noqa: E402 — the tools' fetching; what's missing; the Node the project asks for; .venv; callboard.toml
 
 VENV = ".venv"
 TIMEOUT = 900   # (pip, with the internet: a big package on a slow line)
@@ -223,6 +227,77 @@ def add_command(p: Plan, cmd: str, whos: list[str]) -> None:
         p.steps.append((f"install {cmd} with Homebrew (brew install {words}): {who_needs(whos)}", brew_run(how)))
 
 
+def add_node(p: Plan) -> None:
+    """The Node the project asks for (callboard/nodever.py: .nvmrc, .node-version, engines…) where none here takes it:
+    Homebrew's node@N, beside the PATH's Node (keg-only: found by its opt folder, the PATH left as it is), where there's
+    Homebrew, else the person's to install."""
+    add_node_repair(p)
+    got = nodever.pick(ROOT)
+    if got is None or got.ok:
+        return
+    line = nodever.major_of(got.wanted)
+    if not line:
+        p.yours.append(f"install a Node the project takes: it asks for Node {got.wanted.spec} ({got.wanted.source})")
+        return
+    asked = f"Node {line}, which the project asks for in {got.wanted.source}"
+    how = brew_install(f"node@{line}")
+    if how is None:
+        p.yours.append(f"install {asked}: {got.fix}")
+        return
+    run = brew_run(how)
+
+    def do() -> str:
+        why = run()
+        nodever.clear()   # (the Environment check after it looks again, and finds it)
+        return why or node_works(line)
+    p.steps.append((f"install {asked} (Homebrew's node@{line}; your PATH's Node stays as it is)", do))
+
+
+def node_works(line: int) -> str:
+    """After Node ``line`` is installed: "" where the project now has a Node it takes, and that Node and its npm run;
+    else what's wrong, so the install isn't said to have worked when the tests would still fail."""
+    import shutil
+    got = nodever.pick(ROOT)
+    if got is None:
+        return ""
+    if not got.ok:
+        return f"Homebrew installed node@{line}, but no Node here that the project takes runs: {got.why}"
+    node = os.path.join(got.folder, "node") if got.folder else (shutil.which("node") or "node")
+    v, why = nodever.probe(node)
+    if not v:
+        return f"Homebrew installed node@{line}, but {node} doesn't run: {why}"
+    npm = subprocess.run(["npm", "--version"], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+                         env=nodever.env(dict(os.environ), got))
+    if npm.returncode != 0:
+        return f"Homebrew installed node@{line}, but its npm doesn't run: {checks.last_line(npm)}"
+    return ""
+
+
+def add_node_repair(p: Plan) -> None:
+    """The PATH's Node where it's there and can't run (a Homebrew Node whose libraries were taken from under it): it's
+    what npm, npx and the check tools that run on Node start, so mended (Homebrew's reinstall), else the person's to do."""
+    import shutil
+    node, why = nodever.path_broken()
+    if not node:
+        return
+    formula = nodever.brew_formula(node)
+    brew = shutil.which("brew") if formula else None
+    said = f"this computer's Node ({tilde(node)}) can't run ({why})"
+    if not brew:
+        p.yours.append(f"{said}: {nodever.repair(node)}")
+        return
+    how = [brew, "reinstall", formula]
+
+    def do() -> str:
+        got = subprocess.run(how, capture_output=True, text=True, timeout=TIMEOUT * 2, env=dict(os.environ, HOMEBREW_NO_AUTO_UPDATE="1"))
+        nodever.clear()
+        if got.returncode != 0:
+            return f"brew couldn't reinstall {formula}: {checks.last_line(got)}"
+        still, why_now = nodever.path_broken()
+        return f"Homebrew reinstalled {formula}, but {tilde(still)} still can't run: {why_now}" if still else ""
+    p.steps.append((f"mend Homebrew's {formula} (brew reinstall {formula}): {said}", do))
+
+
 def wanted_packages() -> tuple[list[str], list[str]]:
     """The packages to install: (the dev group's requirements as written that the project's Python hasn't got at the
     version asked for, the ones the tests needed that it doesn't list)."""
@@ -283,6 +358,7 @@ def plan_here(retry: bool = False) -> Plan:
             p.yours.append(f"fix callboard.toml: {e}")
     for cmd, whos in commands.items():
         add_command(p, cmd, ["the tests" if w == "tests" else w for w in whos])
+    add_node(p)
     p.steps += fetches   # (after the commands they need)
     if not retry:
         before, now = tried(), fingerprint()
